@@ -15,6 +15,9 @@ const todoPath = () => process.env.TODO_PATH || path.join(os.homedir(), '.hanzo'
 async function load(): Promise<TodoList> { try { const data = JSON.parse(await fs.readFile(todoPath(), 'utf-8')); return { items: Array.isArray(data.items) ? data.items : [], lastId: typeof data.lastId === 'number' ? data.lastId : 0 }; } catch { return { items: [], lastId: 0 }; } }
 async function save(t: TodoList) { await fs.mkdir(path.dirname(todoPath()), { recursive: true }); await fs.writeFile(todoPath(), JSON.stringify(t, null, 2)); }
 
+const VALID_STATUSES = ['pending', 'in_progress', 'completed', 'cancelled'] as const;
+const VALID_PRIORITIES = ['high', 'medium', 'low'] as const;
+
 export const tasksTool: Tool = {
   name: 'tasks',
   description: 'Task tracking: add, list, update, delete, stats, search, batch, archive, move, prioritize, assign, subtasks, notes, export, import',
@@ -51,7 +54,12 @@ export const tasksTool: Tool = {
 
       switch (args.action) {
         case 'add': {
-          if (!args.content) return { content: [{ type: 'text', text: 'content required' }], isError: true };
+          if (typeof args.content !== 'string' || !args.content) {
+            return { content: [{ type: 'text', text: 'content must be a non-empty string' }], isError: true };
+          }
+          if (args.priority !== undefined && !VALID_PRIORITIES.includes(args.priority)) {
+            return { content: [{ type: 'text', text: `Invalid priority: ${args.priority}. Expected one of: ${VALID_PRIORITIES.join(', ')}` }], isError: true };
+          }
           todos.lastId++;
           const now = new Date().toISOString();
           todos.items.push({
@@ -97,9 +105,18 @@ export const tasksTool: Tool = {
         }
 
         case 'update': {
-          if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
+          if (typeof args.id !== 'string' || !args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
           const t = todos.items.find(i => i.id === args.id);
           if (!t) return { content: [{ type: 'text', text: `#${args.id} not found` }], isError: true };
+          if (args.content !== undefined && typeof args.content !== 'string') {
+            return { content: [{ type: 'text', text: 'content must be a string' }], isError: true };
+          }
+          if (args.status !== undefined && !VALID_STATUSES.includes(args.status)) {
+            return { content: [{ type: 'text', text: `Invalid status: ${args.status}. Expected one of: ${VALID_STATUSES.join(', ')}` }], isError: true };
+          }
+          if (args.priority !== undefined && !VALID_PRIORITIES.includes(args.priority)) {
+            return { content: [{ type: 'text', text: `Invalid priority: ${args.priority}. Expected one of: ${VALID_PRIORITIES.join(', ')}` }], isError: true };
+          }
           if (args.content !== undefined) t.content = args.content;
           if (args.status !== undefined) t.status = args.status as Item['status'];
           if (args.priority !== undefined) t.priority = args.priority as Item['priority'];
