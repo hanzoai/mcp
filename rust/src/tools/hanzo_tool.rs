@@ -3,7 +3,7 @@
 //! One tool for the Platform axis. `service` + `action` two-level routing
 //! dispatches to the live platform services over plain HTTP (reqwest):
 //!
-//! - iam, auth        -> hanzo.id            (/v1/iam/*)
+//! - iam, auth        -> hanzo.ai            (/v1/iam/*)
 //! - kms              -> kms.hanzo.ai        (/v1/secrets/*)
 //! - paas, ingress,   -> platform.hanzo.ai   (/v1/*)
 //!   mpc

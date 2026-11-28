@@ -435,7 +435,7 @@ export class SecureTunnel {
   }
 
   /**
-   * Verify JWT token against hanzo.id IAM.
+   * Verify JWT token against hanzo.ai IAM.
    * Returns false until IAM OIDC validation is wired up.
    */
   private verifyJWT(_token: string): boolean {

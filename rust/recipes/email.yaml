@@ -16,7 +16,7 @@ version: 1
 backend: gmail
 
 auth:
-  provider: hanzo.id          # OIDC via hanzo IAM — single sign-on
+  provider: hanzo.ai          # OIDC via hanzo IAM — single sign-on
   scopes:
     - https://www.googleapis.com/auth/gmail.readonly
     - https://www.googleapis.com/auth/gmail.compose
