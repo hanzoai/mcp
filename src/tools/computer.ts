@@ -79,7 +79,10 @@ export const computerTool: Tool = {
     required: ['action'],
   },
   handler: async (args: any = {}): Promise<ToolResult> => {
-    const action = String(args.action || 'info').trim().toLowerCase();
+    if (typeof args.action !== 'string' || !args.action.trim()) {
+      return fail('unknown', 'INVALID_ARGS', 'action required');
+    }
+    const action = args.action.trim().toLowerCase();
 
     if (action === 'gimp') {
       const sub = args.gimp_action || args.sub_action || 'version';
@@ -95,6 +98,12 @@ export const computerTool: Tool = {
         },
         'info',
       );
+    }
+
+    for (const coord of ['x', 'y', 'amount'] as const) {
+      if (args[coord] !== undefined && (typeof args[coord] !== 'number' || !Number.isFinite(args[coord]))) {
+        return fail(action, 'INVALID_ARGS', `${coord} must be a finite number`);
+      }
     }
 
     try {
