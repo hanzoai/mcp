@@ -71,12 +71,24 @@ export const thinkTool: Tool = {
 
     try {
       switch (args.action) {
-        case 'think':
+        case 'think': {
+          for (const field of ['thought', 'question', 'context'] as const) {
+            if (args[field] !== undefined && typeof args[field] !== 'string') {
+              return { content: [{ type: 'text', text: `${field} must be a string` }], isError: true };
+            }
+          }
           return { content: [{ type: 'text', text: `Thinking: ${args.thought || args.question || ''}\n${args.context ? `Context: ${args.context}` : ''}\n\nUse this tool to structure reasoning, break down problems, evaluate tradeoffs, and plan before acting. Not an LLM call — a scratchpad for the agent's own reasoning.` }] };
+        }
 
         case 'critic':
-        case 'review':
+        case 'review': {
+          for (const field of ['thought', 'code', 'language'] as const) {
+            if (args[field] !== undefined && typeof args[field] !== 'string') {
+              return { content: [{ type: 'text', text: `${field} must be a string` }], isError: true };
+            }
+          }
           return { content: [{ type: 'text', text: `Critical Analysis: ${args.thought || ''}\n${args.code ? `\nCode:\n\`\`\`${args.language || ''}\n${args.code}\n\`\`\`\n` : ''}\nConsider: edge cases, security, error handling, performance, readability, patterns, tests, simplicity, OWASP, race conditions, resource leaks.` }] };
+        }
 
         case 'consensus': {
           if (!args.question) return { content: [{ type: 'text', text: 'question required' }], isError: true };
