@@ -52,7 +52,10 @@ export const workspaceTool: Tool = {
   },
   handler: async (args) => {
     try {
-      const root = args.path || process.cwd();
+      const root = args.path ?? process.cwd();
+      if (typeof root !== 'string' || !root) {
+        return fail('INVALID_PARAMS', 'path must be a non-empty string');
+      }
 
       switch (args.action) {
         case 'detect': {
@@ -111,14 +114,23 @@ export const workspaceTool: Tool = {
           let cfg: Record<string, unknown> = {};
           try { cfg = JSON.parse(await fs.readFile(cfgPath, 'utf8')); } catch {}
           const sub = args.config_action || args.sub_action || (args.value !== undefined ? 'set' : args.key ? 'get' : 'show');
-          if (sub === 'set' && args.key) {
+          if (sub === 'set') {
+            if (typeof args.key !== 'string' || !args.key) {
+              return fail('INVALID_PARAMS', 'key must be a non-empty string for config set');
+            }
             cfg[args.key] = args.value;
             await fs.mkdir(path.dirname(cfgPath), { recursive: true });
             await fs.writeFile(cfgPath, JSON.stringify(cfg, null, 2));
             return envelope({ path: cfgPath, key: args.key, value: args.value }, 'config');
           }
-          if (sub === 'get' && args.key) {
+          if (sub === 'get') {
+            if (typeof args.key !== 'string' || !args.key) {
+              return fail('INVALID_PARAMS', 'key must be a non-empty string for config get');
+            }
             return envelope({ path: cfgPath, key: args.key, value: cfg[args.key] ?? null }, 'config');
+          }
+          if (sub !== 'show') {
+            return fail('UNKNOWN_ACTION', `Unknown config action: ${sub}`);
           }
           return envelope({ path: cfgPath, config: cfg }, 'config');
         }
