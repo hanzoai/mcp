@@ -66,6 +66,14 @@ function need(uri: unknown): string {
 
 const exists = (p: string) => fs.lstat(p).then(() => true, () => false);
 
+function optFiniteNumber(val: unknown, name: string): number | undefined {
+  if (val === undefined) return undefined;
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new Refused('INVALID_PARAMS', `${name} must be a finite number`);
+  }
+  return val;
+}
+
 async function read(a: any) {
   const p = need(a.uri);
   const st = await fs.stat(p).catch(() => { throw new Refused('NOT_FOUND', `File not found: ${p}`); });
@@ -75,7 +83,8 @@ async function read(a: any) {
   // An image is pixels, not text: it goes back as an MCP image block.
   if (mime) return envelope('read', { uri: fileUri(p), hash: contentHash(raw), mime, size: raw.length }, { data: raw.toString('base64'), mimeType: mime });
   const lines = raw.toString('utf8').split(/(?<=\n)/).filter((l, i, all) => l !== '' || i < all.length - 1);
-  const offset = a.offset ?? 0, limit = a.limit ?? 2000;
+  const offset = optFiniteNumber(a.offset, 'offset') ?? 0;
+  const limit = optFiniteNumber(a.limit, 'limit') ?? 2000;
   const text = lines.slice(offset, offset + limit).map((l, i) => {
     let s = l.replace(/\r?\n$/, '');
     if (s.length > 2000) s = s.slice(0, 2000) + '...';
@@ -106,7 +115,9 @@ async function list(a: any) {
   const p = need(a.uri);
   const st = await fs.stat(p).catch(() => { throw new Refused('NOT_FOUND', `Directory not found: ${p}`); });
   if (!st.isDirectory()) throw new Refused('INVALID_PARAMS', `Not a directory: ${p}`);
-  const depth = Math.max(1, a.depth ?? 1), limit = a.limit ?? 100, start = Number(a.cursor ?? 0) || 0;
+  const depth = Math.max(1, optFiniteNumber(a.depth, 'depth') ?? 1);
+  const limit = optFiniteNumber(a.limit, 'limit') ?? 100;
+  const start = Number(a.cursor ?? 0) || 0;
   const entries: unknown[] = [];
   let total = 0;
   // Sorted within each directory, each entry before its children; an entry
@@ -268,7 +279,8 @@ async function scan(pattern: string, root: string, glob: string | undefined, lim
 async function searchText(a: any) {
   if (!a.pattern) throw new Refused('INVALID_PARAMS', 'pattern required');
   const root = a.uri ? need(a.uri) : '.';
-  const limit = a.limit ?? 50, start = Number(a.cursor ?? 0) || 0;
+  const limit = optFiniteNumber(a.limit, 'limit') ?? 50;
+  const start = Number(a.cursor ?? 0) || 0;
   const matches = (await rg(a.pattern, root, a.glob, limit)) ?? (await scan(a.pattern, root, a.glob, limit));
   const more = matches.length >= limit;
   return envelope('search_text', { pattern: a.pattern, matches, paging: { cursor: more ? String(start + matches.length) : null, more } });
