@@ -95,7 +95,12 @@ export const memoryTool: Tool = {
 
       switch (args.action) {
         case 'store': {
-          if (!args.key || !args.value) return { content: [{ type: 'text', text: 'key and value required' }], isError: true };
+          if (typeof args.key !== 'string' || !args.key || typeof args.value !== 'string' || !args.value) {
+            return { content: [{ type: 'text', text: 'key and value must be non-empty strings' }], isError: true };
+          }
+          if (args.tags !== undefined && (!Array.isArray(args.tags) || args.tags.some((t: unknown) => typeof t !== 'string'))) {
+            return { content: [{ type: 'text', text: 'tags must be an array of strings' }], isError: true };
+          }
           const now = new Date().toISOString();
           const idx = store.entries.findIndex(e => e.key === args.key && e.namespace === ns);
           if (idx >= 0) {
