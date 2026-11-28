@@ -50,6 +50,20 @@ export const hanzoTool: Tool = {
   },
   handler: async ({ resource, service, action, args = {}, ...stray }: any = {}) => {
     try {
+      if (resource !== undefined && typeof resource !== 'string') {
+        return fail('INVALID_ARGS', 'resource must be a string');
+      }
+      if (service !== undefined && typeof service !== 'string') {
+        return fail('INVALID_ARGS', 'service must be a string');
+      }
+      const extra = Object.keys(stray);
+      if (extra.length || typeof args !== 'object' || args === null || Array.isArray(args)) {
+        return fail('INVALID_ARGS', `Pass the arguments as one object in args${extra.length ? `, not in ${extra.join(', ')}` : ''}.`);
+      }
+      if (action !== undefined && typeof action !== 'string') {
+        return fail('INVALID_ARGS', 'action must be a string');
+      }
+
       const target = String(resource ?? service ?? '').trim();
       if (!target) {
         return envelope(
@@ -66,6 +80,9 @@ export const hanzoTool: Tool = {
       if (normalized === 'auth') {
         if (!action) {
           return envelope({ resource: 'auth', actions: AUTH_ACTIONS }, 'help');
+        }
+        if (!AUTH_ACTIONS.includes(action)) {
+          return fail('INVALID_ARGS', `Unknown auth action '${action}'. Available: ${AUTH_ACTIONS.join(', ')}`);
         }
         const envKey = (
           process.env.HANZO_API_KEY ||
@@ -88,30 +105,25 @@ export const hanzoTool: Tool = {
         if (!action) {
           return envelope({ resource: 'vault', actions: VAULT_ACTIONS }, 'help');
         }
-        return vaultTool.handler({ ...(typeof args === 'object' && args ? args : {}), action });
+        return vaultTool.handler({ ...args, action });
       }
 
       if (normalized === 'connectors') {
         if (!action) {
           return envelope({ resource: 'connectors', actions: CONNECTOR_ACTIONS }, 'help');
         }
-        return connectorsTool.handler({ ...(typeof args === 'object' && args ? args : {}), action });
+        return connectorsTool.handler({ ...args, action });
       }
 
       if (normalized === 'crm') {
         if (!action) {
           return envelope({ resource: 'crm', actions: [...CRM_ACTIONS] }, 'help');
         }
-        return crmTool.handler({ ...(typeof args === 'object' && args ? args : {}), action });
+        return crmTool.handler({ ...args, action });
       }
 
       const tool = cloudToolMap.get(normalized);
       if (!tool) return fail('NOT_FOUND', `Unknown resource: ${target}. Available: ${RESOURCES.join(', ')}`);
-
-      const extra = Object.keys(stray);
-      if (extra.length || typeof args !== 'object' || args === null || Array.isArray(args)) {
-        return fail('INVALID_ARGS', `Pass the arguments as one object in args${extra.length ? `, not in ${extra.join(', ')}` : ''}.`);
-      }
 
       if (normalized === 'describe') return await tool.handler(args);
 
