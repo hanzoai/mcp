@@ -723,12 +723,6 @@ function ensureAcceptHeader(req: http.IncomingMessage): boolean {
   return wantsJsonOnly;
 }
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Authorization',
-};
-
 // Serve the tools over streamable http. A fresh server and transport per request
 // keeps the door stateless — no session header, each POST answered on its own,
 // the shape the current protocol revision settled on.
@@ -742,15 +736,6 @@ async function startHttpServer(options: any, toolConfig: ToolConfig) {
   const host = process.env.HOST || '127.0.0.1';
 
   const httpServer = http.createServer(async (req, res) => {
-    for (const [header, value] of Object.entries(CORS_HEADERS)) {
-      res.setHeader(header, value);
-    }
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, { Allow: 'POST, GET, DELETE, OPTIONS' }).end();
-      return;
-    }
-
     const reqPath = (req.url || '/').split('?')[0];
     if (req.method === 'GET' && reqPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(
@@ -765,7 +750,7 @@ async function startHttpServer(options: any, toolConfig: ToolConfig) {
     }
 
     if (req.method !== 'POST') {
-      res.writeHead(405, { Allow: 'POST, OPTIONS' }).end();
+      res.writeHead(405, { Allow: 'POST' }).end();
       return;
     }
 

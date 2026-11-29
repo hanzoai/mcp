@@ -225,7 +225,7 @@ describe('Multi-client MCP interoperability matrix', () => {
   );
 
   test(
-    'streamable HTTP and -t sse alias handle health, CORS, 405 GET, strict Accept clients, and clean shutdown',
+    'streamable HTTP and -t sse alias handle health, reject CORS preflight, 405 GET, strict Accept clients, and clean shutdown',
     async () => {
       const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hanzo-mcp-http-'));
       tempDirs.push(workDir);
@@ -264,16 +264,17 @@ describe('Multi-client MCP interoperability matrix', () => {
           headers: { Connection: 'close' },
         });
         expect(healthRes.status).toBe(200);
+        expect(healthRes.headers.get('access-control-allow-origin')).toBeNull();
         const healthBody = await healthRes.json() as any;
         expect(healthBody.ok).toBe(true);
         expect(healthBody.name).toBe('hanzo-mcp');
 
         const optionsRes = await fetch(`${baseUrl}/v1/mcp`, {
           method: 'OPTIONS',
-          headers: { Connection: 'close' },
+          headers: { Connection: 'close', Origin: 'https://evil.example' },
         });
-        expect(optionsRes.status).toBe(204);
-        expect(optionsRes.headers.get('access-control-allow-origin')).toBe('*');
+        expect(optionsRes.status).toBe(405);
+        expect(optionsRes.headers.get('access-control-allow-origin')).toBeNull();
 
         const getRes = await fetch(`${baseUrl}/v1/mcp`, {
           method: 'GET',
