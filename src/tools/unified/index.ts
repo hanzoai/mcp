@@ -250,3 +250,19 @@ export { packageTools, npxTool, uvxTool, jqTool } from '../packages.js';
 export { vaultTools, vaultTool } from '../vault.js';
 export { connectorsTools, connectorsTool, CONNECTORS, COMPATIBLE_16_APPS } from '../connectors.js';
 export { crmTools, crmTool, CRM_OBJECTS, CRM_ACTIONS, resolveCrmObject } from '../crm.js';
+export {
+  APP_CATALOG,
+  APP_ACTIONS,
+  APP_RUNTIME_BINDINGS,
+  buildLaunchLinks,
+  resolveApp,
+  listApps,
+  getAppInfo,
+  routeApp,
+  getAppStatus,
+  getAppCoverage,
+  enrollLocalApp,
+  revokeLocalApp,
+  handleAppRegistryAction,
+} from '../app-registry.js';
+export { RESEARCH_ACTIONS, SCIENCE_RESEARCH_ACTIONS } from '../research.js';
