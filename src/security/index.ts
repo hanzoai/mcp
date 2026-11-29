@@ -1,2 +1,2 @@
-export * from './prompt-injection-guard.js';
-export * from './risky-tool-simulator.js';
+export * from './prompt-injection-guard.ts';
+export * from './risky-tool-simulator.ts';
