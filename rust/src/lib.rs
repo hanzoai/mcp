@@ -582,12 +582,16 @@ impl ToolRegistry {
                         timeout: Some(tools::runner::BACKGROUND),
                         approve: params.get("approve").and_then(Value::as_bool),
                         approval_token: params.get("approval_token").and_then(Value::as_str).map(String::from),
+                        read_only: params.get("read_only").and_then(Value::as_bool),
                         ..Default::default()
                     };
                     let result = self.exec.read().await.execute_with(args, ctx).await?;
                     return Ok(ToolResult::ok(serde_json::from_str(&result)?));
                 }
-                let args: tools::ExecToolArgs = serde_json::from_value(params)?;
+                let mut args: tools::ExecToolArgs = serde_json::from_value(params.clone())?;
+                if args.read_only.is_none() {
+                    args.read_only = params.get("read_only").and_then(Value::as_bool);
+                }
                 let result = self.exec.read().await.execute_with(args, ctx).await?;
                 Ok(ToolResult::ok(serde_json::from_str(&result)?))
             }
@@ -604,6 +608,7 @@ impl ToolRegistry {
                     timeout: Some(tools::runner::BACKGROUND),
                     approve: params.get("approve").and_then(Value::as_bool),
                     approval_token: params.get("approval_token").and_then(Value::as_str).map(String::from),
+                    read_only: params.get("read_only").and_then(Value::as_bool),
                     ..Default::default()
                 };
                 let result = self.exec.read().await.execute_with(args, ctx).await?;

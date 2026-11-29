@@ -12,6 +12,9 @@ use tokio_util::sync::CancellationToken;
 pub struct Ctx {
     cancel: CancellationToken,
     progress: Option<Progress>,
+    /// When true, the session is read-only: exec writes and command execution are refused.
+    /// This is set by the CLI/harness when the session is marked read-only.
+    pub read_only: bool,
 }
 
 /// The client's `progressToken` and the line writer its notifications go to.
@@ -23,12 +26,18 @@ struct Progress {
 
 impl Ctx {
     pub fn new(cancel: CancellationToken) -> Self {
-        Self { cancel, progress: None }
+        Self { cancel, progress: None, read_only: false }
     }
 
     /// Progress notifications for `token` go to `out`, one JSON-RPC line each.
     pub fn with_progress(mut self, token: Value, out: UnboundedSender<String>) -> Self {
         self.progress = Some(Progress { token, out });
+        self
+    }
+
+    /// Mark this context as read-only: exec writes and command execution are refused.
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 

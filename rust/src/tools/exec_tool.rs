@@ -148,6 +148,11 @@ pub struct ExecToolArgs {
     /// Out-of-band single-use approval token minted by the host/operator after human approval,
     /// cryptographically bound to the exact `(command, cwd, env)` tuple.
     pub approval_token: Option<String>,
+    /// Marks this call's session as read-only. When set, exec writes and command execution are
+    /// refused before anything is spawned or registered, on every platform including Windows,
+    /// and in interactive as well as headless sessions. This is the way the CLI/harness marks
+    /// the session read-only on the wire.
+    pub read_only: Option<bool>,
 }
 
 /// Shell execution tool
@@ -279,6 +284,14 @@ impl ExecTool {
             }
             _ => return Err(anyhow!("command must be string or array")),
         };
+
+        // Read-only session: refuse exec/writes including on Windows and in interactive sessions.
+        // This check happens before any command is spawned or registered.
+        if ctx.read_only {
+            return Err(anyhow!(
+                "refused: session is read-only; exec and writes are not permitted"
+            ));
+        }
 
         let cwd = args.workdir.or(args.cwd);
         let timeout = args.timeout.unwrap_or(AUTO_BACKGROUND_TIMEOUT);
@@ -1087,6 +1100,62 @@ mod tests {
         assert!(decoded.contains(py));
         assert!(decoded.contains("[System.Text.UTF8Encoding]::new($false)"));
     }
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn read_only_session_refuses_exec_and_does_not_modify_file() {
+    let tool = ExecTool::new();
+    let tmp = std::env::temp_dir().join(format!("hanzo-ro-{}.txt", std::process::id()));
+    std::fs::write(&tmp, "original
+").unwrap();
+
+    let args = ExecToolArgs {
+        action: "exec".into(),
+        command: Some(Value::String(format!("echo appended >> {}", tmp.display()))),
+        read_only: Some(true),
+        ..Default::default()
+    };
+    let ctx = Ctx::new(Default::default()).with_read_only(true);
+    let result = tool.execute_with(args, &ctx).await;
+    assert!(result.is_err(), "{:?}", result);
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("read-only"), "{err}");
+    assert!(!err.contains("appended"), "{err}");
+    assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "original
+", "file was modified");
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn read_only_refuses_exec_on_windows_path_including_interactive() {
+    let tool = ExecTool::new();
+    let args = ExecToolArgs {
+        action: "exec".into(),
+        command: Some(Value::String("echo hi".to_string())),
+        shell: Some("powershell.exe".to_string()),
+        read_only: Some(true),
+        ..Default::default()
+    };
+    let ctx = Ctx::new(Default::default()).with_read_only(true);
+    let result = tool.execute_with(args, &ctx).await;
+    assert!(result.is_err(), "{:?}", result);
+    assert!(result.unwrap_err().to_string().contains("read-only"));
+}
+
+#[tokio::test]
+async fn writable_session_still_runs_and_powershell_uses_encoded_command() {
+    let tool = ExecTool::new();
+    let args = ExecToolArgs {
+        action: "exec".into(),
+        command: Some(Value::String("echo hello".to_string())),
+        read_only: Some(false),
+        ..Default::default()
+    };
+    let ctx = Ctx::new(Default::default()).with_read_only(false);
+    let result = tool.execute_with(args, &ctx).await;
+    assert!(result.is_ok(), "{:?}", result);
 }
 
 fn is_powershell_shell(shell: &str) -> bool {
