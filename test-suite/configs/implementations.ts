@@ -6,10 +6,18 @@
  */
 
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MCPImplementation } from '../src/types.js';
 
-// Resolve paths relative to the monorepo root ~/work/hanzo/
-const HANZO_ROOT = path.resolve(process.env.HANZO_ROOT || path.join(process.cwd(), '..'));
+// Resolve the repository from this file, not from the caller's cwd. The suite
+// is commonly launched from `test-suite/`, where cwd/.. is the parent of the
+// checkout and causes the TypeScript server to be spawned from a stale or
+// unrelated `mcp` directory.
+const REPOSITORY_ROOT = path.resolve(
+  process.env.HANZO_ROOT
+    ? path.join(process.env.HANZO_ROOT, 'mcp')
+    : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'),
+);
 
 export const implementations: MCPImplementation[] = [
   // ── TypeScript (canonical, always enabled) ─────────────────────────────
@@ -19,7 +27,7 @@ export const implementations: MCPImplementation[] = [
     language: 'typescript',
     command: 'node',
     args: ['dist/cli.js', 'serve'],
-    cwd: path.join(HANZO_ROOT, 'mcp'),
+    cwd: REPOSITORY_ROOT,
     env: {
       NODE_ENV: 'test',
       MCP_LOG_LEVEL: 'error',
@@ -55,7 +63,7 @@ export const implementations: MCPImplementation[] = [
     language: 'python',
     command: 'uv',
     args: ['run', 'hanzo-mcp', 'serve'],
-    cwd: path.join(HANZO_ROOT, 'python-sdk'),
+    cwd: path.join(REPOSITORY_ROOT, '..', 'python-sdk'),
     env: {
       LOGLEVEL: 'ERROR',
       HANZO_MCP_LOG_LEVEL: 'ERROR',
@@ -75,7 +83,7 @@ export const implementations: MCPImplementation[] = [
     language: 'rust',
     command: 'cargo',
     args: ['run', '--release', '--bin', 'hanzo-mcp-server', '--', 'serve'],
-    cwd: path.join(HANZO_ROOT, 'rust-sdk'),
+    cwd: path.join(REPOSITORY_ROOT, '..', 'rust-sdk'),
     env: {
       RUST_LOG: 'error',
     },
@@ -92,7 +100,7 @@ export const implementations: MCPImplementation[] = [
     language: 'go',
     command: 'go',
     args: ['run', 'cmd/mcp-server/main.go', 'serve'],
-    cwd: path.join(HANZO_ROOT, 'go-sdk'),
+    cwd: path.join(REPOSITORY_ROOT, '..', 'go-sdk'),
     env: {
       GO_LOG_LEVEL: 'ERROR',
     },
