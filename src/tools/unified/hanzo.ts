@@ -6,6 +6,7 @@
  */
 
 import { Tool } from '../../types/index.js';
+import { APP_ACTIONS, handleAppRegistryAction } from '../app-registry.js';
 import { cloudTools } from '../cloud.js';
 import { connectorsTool } from '../connectors.js';
 import { crmTool, CRM_ACTIONS } from '../crm.js';
@@ -16,7 +17,7 @@ const VAULT_ACTIONS = ['status', 'list', 'seal', 'sync_lastpass', 'totp', 'brows
 const CONNECTOR_ACTIONS = ['list', 'request', 'view', 'act', 'configure'];
 const AUTH_ACTIONS = ['whoami', 'status', 'list'];
 
-const RESOURCES = [...new Set(['auth', 'vault', 'connectors', 'crm', ...cloudTools.map((t) => t.name)])].sort();
+const RESOURCES = [...new Set(['apps', 'auth', 'vault', 'connectors', 'crm', ...cloudTools.map((t) => t.name)])].sort();
 
 function envelope(data: any, action: string) {
   return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, data, error: null, meta: { tool: 'hanzo', action } }, null, 2) }] };
@@ -35,7 +36,7 @@ function keyPrefix(k: string): string {
 export const hanzoTool: Tool = {
   name: 'hanzo',
   description:
-    'Hanzo Cloud platform router: resource names a subsystem (auth, iam, kms/vault, connectors, platform, compute, billing, s3, social, and all 120+ fleet services), action one of its operations, args its arguments. ' +
+    'Hanzo Cloud platform router: resource names a subsystem (apps for 99-app discovery/launch, auth, iam, kms/vault, connectors, crm, platform, compute, billing, s3, social, and all 120+ fleet services), action one of its operations, args its arguments. ' +
     'No resource lists the subsystems; no action lists the resource\'s actions; ' +
     'resource "describe" with args {subsystem, op} says what an operation takes.',
   inputSchema: {
@@ -66,6 +67,17 @@ export const hanzoTool: Tool = {
       }
 
       const normalized = target.toLowerCase() === 'connection' ? 'connectors' : target;
+
+      if (normalized === 'apps') {
+        if (!action) {
+          return envelope({ resource: 'apps', actions: [...APP_ACTIONS] }, 'help');
+        }
+        const extra = Object.keys(stray);
+        if (extra.length || typeof args !== 'object' || args === null || Array.isArray(args)) {
+          return fail('INVALID_ARGS', `Pass the arguments as one object in args${extra.length ? `, not in ${extra.join(', ')}` : ''}.`);
+        }
+        return handleAppRegistryAction(String(action), args, 'hanzo');
+      }
 
       if (normalized === 'auth') {
         if (!action) {

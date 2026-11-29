@@ -1,0 +1,1280 @@
+{
+  "schema_version": "1.0.0",
+  "brand": "Hanzo AI",
+  "runtime": "Hanzo OS",
+  "initial_count": 99,
+  "availability": "not independently verified",
+  "founders": {
+    "status": "proposed",
+    "price_usd": 99,
+    "billing": "one-time",
+    "scope": "named-user first-party applications as released; personal and commercial use",
+    "excludes": [
+      "metered inference",
+      "hosted compute",
+      "hosted storage",
+      "third-party services",
+      "additional seats"
+    ]
+  },
+  "apps": [
+    {
+      "number": 1,
+      "id": "chat",
+      "name": "Hanzo Chat",
+      "suite": "Intelligence",
+      "hip": "HIP-1419",
+      "source": [
+        "hanzoai/chat",
+        "hanzoai/engine"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 2,
+      "id": "bot",
+      "name": "Hanzo Bot",
+      "suite": "Intelligence",
+      "hip": "HIP-1107",
+      "source": [
+        "hanzoai/bot"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 3,
+      "id": "agents",
+      "name": "Hanzo Agents",
+      "suite": "Intelligence",
+      "hip": "HIP-1210",
+      "source": [
+        "hanzoai/gen"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 4,
+      "id": "models",
+      "name": "Hanzo Models",
+      "suite": "Intelligence",
+      "hip": "HIP-1211",
+      "source": [
+        "hanzoai/engine",
+        "huggingface/candle"
+      ],
+      "license": "MIT; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 5,
+      "id": "memory",
+      "name": "Hanzo Memory",
+      "suite": "Intelligence",
+      "hip": "HIP-0526",
+      "source": [
+        "hanzoai/memory",
+        "loro-dev/loro"
+      ],
+      "license": "internal; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 6,
+      "id": "search",
+      "name": "Hanzo Search",
+      "suite": "Intelligence",
+      "hip": "HIP-1147",
+      "source": [
+        "quickwit-oss/tantivy"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 7,
+      "id": "knowledge",
+      "name": "Hanzo Knowledge",
+      "suite": "Intelligence",
+      "hip": "HIP-1260",
+      "source": [
+        "loro-dev/loro",
+        "hanzoai/base"
+      ],
+      "license": "MIT; review",
+      "status": "unverified"
+    },
+    {
+      "number": 8,
+      "id": "voice",
+      "name": "Hanzo Voice",
+      "suite": "Intelligence",
+      "hip": "HIP-1420",
+      "source": [
+        "hanzoai/voice",
+        "RustAudio/cpal"
+      ],
+      "license": "review; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 9,
+      "id": "translate",
+      "name": "Hanzo Translate",
+      "suite": "Intelligence",
+      "hip": "HIP-0516",
+      "source": [
+        "hanzoai/engine"
+      ],
+      "license": "MIT engine; model license review",
+      "status": "unverified"
+    },
+    {
+      "number": 10,
+      "id": "docs",
+      "name": "Hanzo Docs",
+      "suite": "Office",
+      "hip": "HIP-1421",
+      "source": [
+        "openooxml/betteroffice"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 11,
+      "id": "sheets",
+      "name": "Hanzo Sheets",
+      "suite": "Office",
+      "hip": "HIP-1422",
+      "source": [
+        "openooxml/betteroffice",
+        "ironcalc/IronCalc"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 12,
+      "id": "slides",
+      "name": "Hanzo Slides",
+      "suite": "Office",
+      "hip": "HIP-1423",
+      "source": [
+        "openooxml/betteroffice"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 13,
+      "id": "pdf",
+      "name": "Hanzo PDF",
+      "suite": "Office",
+      "hip": "HIP-1424",
+      "source": [
+        "storytold/pdfcraft",
+        "LaurenzV/hayro"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 14,
+      "id": "notes",
+      "name": "Hanzo Notes",
+      "suite": "Office",
+      "hip": "HIP-1425",
+      "source": [
+        "loro-dev/loro"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 15,
+      "id": "whiteboard",
+      "name": "Hanzo Whiteboard",
+      "suite": "Office",
+      "hip": "HIP-1426",
+      "source": [
+        "GraphiteEditor/Graphite",
+        "linebender/vello"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 16,
+      "id": "forms",
+      "name": "Hanzo Forms",
+      "suite": "Office",
+      "hip": "HIP-1427",
+      "source": [
+        "hanzoai/app",
+        "hanzoai/ui"
+      ],
+      "license": "Apache-2.0; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 17,
+      "id": "publish",
+      "name": "Hanzo Publish",
+      "suite": "Office",
+      "hip": "HIP-1428",
+      "source": [
+        "typst/typst",
+        "storytold/designcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 18,
+      "id": "reader",
+      "name": "Hanzo Reader",
+      "suite": "Office",
+      "hip": "HIP-1429",
+      "source": [
+        "LaurenzV/hayro",
+        "storytold/pdfcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 19,
+      "id": "mail",
+      "name": "Hanzo Mail",
+      "suite": "Personal",
+      "hip": "HIP-1430",
+      "source": [
+        "hanzoai/mail"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 20,
+      "id": "calendar",
+      "name": "Hanzo Calendar",
+      "suite": "Personal",
+      "hip": "HIP-1431",
+      "source": [
+        "hanzoai/calendar"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 21,
+      "id": "contacts",
+      "name": "Hanzo Contacts",
+      "suite": "Personal",
+      "hip": "HIP-1432",
+      "source": [
+        "hanzoai/base",
+        "hanzoai/ui"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 22,
+      "id": "tasks",
+      "name": "Hanzo Tasks",
+      "suite": "Personal",
+      "hip": "HIP-1160",
+      "source": [
+        "hanzoai/tasks",
+        "hanzoai/base"
+      ],
+      "license": "MIT; review",
+      "status": "unverified"
+    },
+    {
+      "number": 23,
+      "id": "drive",
+      "name": "Hanzo Drive",
+      "suite": "Personal",
+      "hip": "HIP-1337",
+      "source": [
+        "hanzoai/vfs",
+        "hanzoai/s3"
+      ],
+      "license": "review; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 24,
+      "id": "browser",
+      "name": "Hanzo Browser",
+      "suite": "Personal",
+      "hip": "HIP-1417",
+      "source": [
+        "hanzoai/app"
+      ],
+      "license": "Apache-2.0 shell; browser license review",
+      "status": "unverified"
+    },
+    {
+      "number": 25,
+      "id": "passwords",
+      "name": "Hanzo Passwords",
+      "suite": "Personal",
+      "hip": "HIP-1433",
+      "source": [
+        "hanzoai/vault"
+      ],
+      "license": "BSD-3-Clause",
+      "status": "unverified"
+    },
+    {
+      "number": 26,
+      "id": "journal",
+      "name": "Hanzo Journal",
+      "suite": "Personal",
+      "hip": "HIP-1434",
+      "source": [
+        "loro-dev/loro"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 27,
+      "id": "budget",
+      "name": "Hanzo Budget",
+      "suite": "Personal",
+      "hip": "HIP-1435",
+      "source": [
+        "ironcalc/IronCalc",
+        "pola-rs/polars"
+      ],
+      "license": "Apache-2.0; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 28,
+      "id": "studio",
+      "name": "Hanzo Studio",
+      "suite": "Design & Photography",
+      "hip": "HIP-0506",
+      "source": [
+        "hanzoai/flow"
+      ],
+      "license": "MIT; shared creative runtime",
+      "status": "unverified"
+    },
+    {
+      "number": 29,
+      "id": "design",
+      "name": "Hanzo Design",
+      "suite": "Design & Photography",
+      "hip": "HIP-1416",
+      "source": [
+        "storytold/designcraft",
+        "GraphiteEditor/Graphite"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 30,
+      "id": "image",
+      "name": "Hanzo Image",
+      "suite": "Design & Photography",
+      "hip": "HIP-1407",
+      "source": [
+        "storytold/photocraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 31,
+      "id": "photo",
+      "name": "Hanzo Photo",
+      "suite": "Design & Photography",
+      "hip": "HIP-1436",
+      "source": [
+        "storytold/lightcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 32,
+      "id": "vector",
+      "name": "Hanzo Vector",
+      "suite": "Design & Photography",
+      "hip": "HIP-1437",
+      "source": [
+        "storytold/vectorcraft",
+        "GraphiteEditor/Graphite"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 33,
+      "id": "draw",
+      "name": "Hanzo Draw",
+      "suite": "Design & Photography",
+      "hip": "HIP-1438",
+      "source": [
+        "linebender/vello",
+        "image-rs/image"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 34,
+      "id": "brand",
+      "name": "Hanzo Brand",
+      "suite": "Design & Photography",
+      "hip": "HIP-1439",
+      "source": [
+        "storytold/designcraft",
+        "storytold/vectorcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 35,
+      "id": "fonts",
+      "name": "Hanzo Fonts",
+      "suite": "Design & Photography",
+      "hip": "HIP-1440",
+      "source": [
+        "harfbuzz/ttf-parser",
+        "linebender/kurbo"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 36,
+      "id": "assets",
+      "name": "Hanzo Assets",
+      "suite": "Design & Photography",
+      "hip": "HIP-1441",
+      "source": [
+        "hanzoai/s3",
+        "quickwit-oss/tantivy"
+      ],
+      "license": "Apache-2.0; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 37,
+      "id": "film",
+      "name": "Hanzo Film",
+      "suite": "Film & Music",
+      "hip": "HIP-1408",
+      "source": [
+        "storytold/filmcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 38,
+      "id": "effects",
+      "name": "Hanzo Effects",
+      "suite": "Film & Music",
+      "hip": "HIP-1409",
+      "source": [
+        "storytold/effectcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 39,
+      "id": "clips",
+      "name": "Hanzo Clips",
+      "suite": "Film & Music",
+      "hip": "HIP-1410",
+      "source": [
+        "1mrnewton/cutlass"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 40,
+      "id": "sound",
+      "name": "Hanzo Sound",
+      "suite": "Film & Music",
+      "hip": "HIP-1411",
+      "source": [
+        "storytold/soundcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 41,
+      "id": "dj",
+      "name": "Hanzo DJ",
+      "suite": "Film & Music",
+      "hip": "HIP-1412",
+      "source": [
+        "storytold/soundcraft",
+        "RustAudio/cpal"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 42,
+      "id": "animate",
+      "name": "Hanzo Animate",
+      "suite": "Film & Music",
+      "hip": "HIP-1442",
+      "source": [
+        "storytold/effectcraft",
+        "bevyengine/bevy"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 43,
+      "id": "podcast",
+      "name": "Hanzo Podcast",
+      "suite": "Film & Music",
+      "hip": "HIP-1443",
+      "source": [
+        "storytold/soundcraft",
+        "storytold/filmcraft"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 44,
+      "id": "stream",
+      "name": "Hanzo Stream",
+      "suite": "Film & Music",
+      "hip": "HIP-1444",
+      "source": [
+        "storytold/filmcraft",
+        "storytold/soundcraft",
+        "gfx-rs/wgpu"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 45,
+      "id": "transcribe",
+      "name": "Hanzo Transcribe",
+      "suite": "Film & Music",
+      "hip": "HIP-1445",
+      "source": [
+        "hanzoai/engine",
+        "huggingface/candle"
+      ],
+      "license": "MIT; Apache-2.0; model review",
+      "status": "unverified"
+    },
+    {
+      "number": 46,
+      "id": "dev",
+      "name": "Hanzo Dev",
+      "suite": "Development",
+      "hip": "HIP-1330",
+      "source": [
+        "hanzoai/dev"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 47,
+      "id": "editor",
+      "name": "Hanzo Editor",
+      "suite": "Development",
+      "hip": "HIP-1446",
+      "source": [
+        "lapce/lapce"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 48,
+      "id": "terminal",
+      "name": "Hanzo Terminal",
+      "suite": "Development",
+      "hip": "HIP-1447",
+      "source": [
+        "alacritty/alacritty",
+        "nushell/nushell"
+      ],
+      "license": "Apache-2.0; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 49,
+      "id": "git",
+      "name": "Hanzo Git",
+      "suite": "Development",
+      "hip": "HIP-1232",
+      "source": [
+        "GitoxideLabs/gitoxide",
+        "hanzoai/git"
+      ],
+      "license": "Apache-2.0; internal MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 50,
+      "id": "api",
+      "name": "Hanzo API",
+      "suite": "Development",
+      "hip": "HIP-1448",
+      "source": [
+        "hanzoai/app"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 51,
+      "id": "database",
+      "name": "Hanzo Database",
+      "suite": "Development",
+      "hip": "HIP-1449",
+      "source": [
+        "apache/datafusion",
+        "hanzoai/base"
+      ],
+      "license": "Apache-2.0; review",
+      "status": "unverified"
+    },
+    {
+      "number": 52,
+      "id": "notebook",
+      "name": "Hanzo Notebook",
+      "suite": "Development",
+      "hip": "HIP-1450",
+      "source": [
+        "pola-rs/polars",
+        "apache/arrow-rs"
+      ],
+      "license": "MIT; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 53,
+      "id": "deploy",
+      "name": "Hanzo Deploy",
+      "suite": "Development",
+      "hip": "HIP-1122",
+      "source": [
+        "hanzoai/visor",
+        "hanzoai/platform"
+      ],
+      "license": "Apache-2.0; review",
+      "status": "unverified"
+    },
+    {
+      "number": 54,
+      "id": "cloud",
+      "name": "Hanzo Cloud",
+      "suite": "Development",
+      "hip": "HIP-1230",
+      "source": [
+        "hanzoai/cloud"
+      ],
+      "license": "review",
+      "status": "unverified"
+    },
+    {
+      "number": 55,
+      "id": "flow",
+      "name": "Hanzo Flow",
+      "suite": "Automation",
+      "hip": "HIP-1064",
+      "source": [
+        "hanzoai/flow"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 56,
+      "id": "auto",
+      "name": "Hanzo Auto",
+      "suite": "Automation",
+      "hip": "HIP-1063",
+      "source": [
+        "hanzoai/auto",
+        "hanzoai/tasks"
+      ],
+      "license": "internal; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 57,
+      "id": "jobs",
+      "name": "Hanzo Jobs",
+      "suite": "Automation",
+      "hip": "HIP-1062",
+      "source": [
+        "hanzoai/tasks"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 58,
+      "id": "integrations",
+      "name": "Hanzo Integrations",
+      "suite": "Automation",
+      "hip": "HIP-1250",
+      "source": [
+        "hanzoai/integrations"
+      ],
+      "license": "review",
+      "status": "unverified"
+    },
+    {
+      "number": 59,
+      "id": "mods",
+      "name": "Hanzo Mods",
+      "suite": "Automation",
+      "hip": "HIP-0528",
+      "source": [
+        "hanzoai/app",
+        "bytecodealliance/wasmtime"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 60,
+      "id": "builder",
+      "name": "Hanzo Builder",
+      "suite": "Automation",
+      "hip": "HIP-1451",
+      "source": [
+        "hanzoai/dev",
+        "hanzoai/gui"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 61,
+      "id": "monitor",
+      "name": "Hanzo Monitor",
+      "suite": "Automation",
+      "hip": "HIP-1240",
+      "source": [
+        "hanzoai/analytics",
+        "hanzoai/visor"
+      ],
+      "license": "review; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 62,
+      "id": "approvals",
+      "name": "Hanzo Approvals",
+      "suite": "Automation",
+      "hip": "HIP-1452",
+      "source": [
+        "hanzoai/tasks",
+        "hanzoai/kai"
+      ],
+      "license": "MIT; review",
+      "status": "unverified"
+    },
+    {
+      "number": 63,
+      "id": "scheduler",
+      "name": "Hanzo Scheduler",
+      "suite": "Automation",
+      "hip": "HIP-1453",
+      "source": [
+        "hanzoai/tasks",
+        "hanzoai/calendar"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 64,
+      "id": "crm",
+      "name": "Hanzo CRM",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1120",
+      "source": [
+        "hanzoai/crm",
+        "Solar CRM"
+      ],
+      "license": "review",
+      "status": "unverified"
+    },
+    {
+      "number": 65,
+      "id": "commerce",
+      "name": "Hanzo Commerce",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1220",
+      "source": [
+        "hanzoai/commerce"
+      ],
+      "license": "review",
+      "status": "unverified"
+    },
+    {
+      "number": 66,
+      "id": "pos",
+      "name": "Hanzo POS",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1454",
+      "source": [
+        "hanzoai/commerce",
+        "hanzoai/app"
+      ],
+      "license": "review; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 67,
+      "id": "marketing",
+      "name": "Hanzo Marketing",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1136",
+      "source": [
+        "hanzoai/marketing",
+        "hanzoai/flow"
+      ],
+      "license": "internal; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 68,
+      "id": "campaigns",
+      "name": "Hanzo Campaigns",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1110",
+      "source": [
+        "hanzoai/flow",
+        "hanzoai/tasks"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 69,
+      "id": "social",
+      "name": "Hanzo Social",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1153",
+      "source": [
+        "hanzoai/integrations",
+        "hanzoai/tasks"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 70,
+      "id": "support",
+      "name": "Hanzo Support",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1131",
+      "source": [
+        "hanzoai/bot",
+        "hanzoai/team"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 71,
+      "id": "booking",
+      "name": "Hanzo Booking",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1455",
+      "source": [
+        "hanzoai/calendar",
+        "hanzoai/commerce"
+      ],
+      "license": "MIT; review",
+      "status": "unverified"
+    },
+    {
+      "number": 72,
+      "id": "sales",
+      "name": "Hanzo Sales",
+      "suite": "Sales & Commerce",
+      "hip": "HIP-1456",
+      "source": [
+        "hanzoai/bot",
+        "hanzoai/crm"
+      ],
+      "license": "Apache-2.0; review",
+      "status": "unverified"
+    },
+    {
+      "number": 73,
+      "id": "team",
+      "name": "Hanzo Team",
+      "suite": "Business Operations",
+      "hip": "HIP-1048",
+      "source": [
+        "hanzoai/team"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 74,
+      "id": "projects",
+      "name": "Hanzo Projects",
+      "suite": "Business Operations",
+      "hip": "HIP-1457",
+      "source": [
+        "hanzoai/tasks",
+        "hanzoai/base"
+      ],
+      "license": "MIT; review",
+      "status": "unverified"
+    },
+    {
+      "number": 75,
+      "id": "hr",
+      "name": "Hanzo HR",
+      "suite": "Business Operations",
+      "hip": "HIP-1458",
+      "source": [
+        "hanzoai/base",
+        "hanzoai/app"
+      ],
+      "license": "review; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 76,
+      "id": "recruit",
+      "name": "Hanzo Recruit",
+      "suite": "Business Operations",
+      "hip": "HIP-1459",
+      "source": [
+        "hanzoai/base",
+        "hanzoai/flow"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 77,
+      "id": "legal",
+      "name": "Hanzo Legal",
+      "suite": "Business Operations",
+      "hip": "HIP-1135",
+      "source": [
+        "typst/typst",
+        "openooxml/betteroffice"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 78,
+      "id": "sign",
+      "name": "Hanzo Sign",
+      "suite": "Business Operations",
+      "hip": "HIP-1125",
+      "source": [
+        "hanzoai/esign",
+        "storytold/pdfcraft"
+      ],
+      "license": "AGPL-3.0; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 79,
+      "id": "company",
+      "name": "Hanzo Company",
+      "suite": "Business Operations",
+      "hip": "HIP-1312",
+      "source": [
+        "hanzoai/tasks",
+        "Hanzo Company"
+      ],
+      "license": "MIT; review",
+      "status": "unverified"
+    },
+    {
+      "number": 80,
+      "id": "captable",
+      "name": "Hanzo CapTable",
+      "suite": "Business Operations",
+      "hip": "HIP-1111",
+      "source": [
+        "hanzoai/captable"
+      ],
+      "license": "AGPL-3.0",
+      "status": "unverified"
+    },
+    {
+      "number": 81,
+      "id": "fundraise",
+      "name": "Hanzo Fundraise",
+      "suite": "Business Operations",
+      "hip": "HIP-1460",
+      "source": [
+        "hanzoai/app",
+        "Hanzo Company",
+        "Hanzo CRM"
+      ],
+      "license": "Apache-2.0; review",
+      "status": "unverified"
+    },
+    {
+      "number": 82,
+      "id": "accounting",
+      "name": "Hanzo Accounting",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1001",
+      "source": [
+        "pola-rs/polars",
+        "hanzoai/ledger"
+      ],
+      "license": "MIT; internal MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 83,
+      "id": "finance",
+      "name": "Hanzo Finance",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1461",
+      "source": [
+        "ironcalc/IronCalc",
+        "pola-rs/polars"
+      ],
+      "license": "Apache-2.0; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 84,
+      "id": "billing",
+      "name": "Hanzo Billing",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1462",
+      "source": [
+        "hanzoai/commerce",
+        "hanzoai/tasks"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 85,
+      "id": "payments",
+      "name": "Hanzo Payments",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-0018",
+      "source": [
+        "hanzoai/commerce"
+      ],
+      "license": "review",
+      "status": "unverified"
+    },
+    {
+      "number": 86,
+      "id": "treasury",
+      "name": "Hanzo Treasury",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1221",
+      "source": [
+        "Hanzo Treasury",
+        "hanzoai/ledger"
+      ],
+      "license": "internal; internal MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 87,
+      "id": "insights",
+      "name": "Hanzo Insights",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1405",
+      "source": [
+        "hanzoai/analytics",
+        "apache/datafusion"
+      ],
+      "license": "review; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 88,
+      "id": "erp",
+      "name": "Hanzo ERP",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1463",
+      "source": [
+        "hanzoai/base",
+        "hanzoai/commerce",
+        "hanzoai/tasks"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 89,
+      "id": "supply",
+      "name": "Hanzo Supply",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1464",
+      "source": [
+        "hanzoai/commerce",
+        "pola-rs/polars"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 90,
+      "id": "data",
+      "name": "Hanzo Data",
+      "suite": "Finance & Analytics",
+      "hip": "HIP-1465",
+      "source": [
+        "pola-rs/polars",
+        "apache/datafusion",
+        "apache/arrow-rs"
+      ],
+      "license": "MIT; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 91,
+      "id": "research",
+      "name": "Hanzo Research",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1334",
+      "source": [
+        "hanzoai/research",
+        "hanzoai/gen"
+      ],
+      "license": "review; MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 92,
+      "id": "science",
+      "name": "Hanzo Science",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1403",
+      "source": [
+        "hanzoai/eval",
+        "hanzoai/visor"
+      ],
+      "license": "MIT; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 93,
+      "id": "train",
+      "name": "Hanzo Train",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1333",
+      "source": [
+        "hanzoai/ml",
+        "huggingface/candle"
+      ],
+      "license": "review; Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 94,
+      "id": "eval",
+      "name": "Hanzo Eval",
+      "suite": "Science & Engineering",
+      "hip": "HIP-0129",
+      "source": [
+        "hanzoai/eval"
+      ],
+      "license": "MIT",
+      "status": "unverified"
+    },
+    {
+      "number": 95,
+      "id": "3d",
+      "name": "Hanzo 3D",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1466",
+      "source": [
+        "bevyengine/bevy",
+        "gfx-rs/wgpu"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 96,
+      "id": "cad",
+      "name": "Hanzo CAD",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1467",
+      "source": [
+        "ricosjp/truck"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 97,
+      "id": "games",
+      "name": "Hanzo Games",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1468",
+      "source": [
+        "bevyengine/bevy",
+        "dimforge/rapier"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 98,
+      "id": "simulate",
+      "name": "Hanzo Simulate",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1469",
+      "source": [
+        "dimforge/rapier",
+        "bevyengine/bevy"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    },
+    {
+      "number": 99,
+      "id": "maps",
+      "name": "Hanzo Maps",
+      "suite": "Science & Engineering",
+      "hip": "HIP-1470",
+      "source": [
+        "maplibre/maplibre-rs"
+      ],
+      "license": "Apache-2.0",
+      "status": "unverified"
+    }
+  ]
+}
