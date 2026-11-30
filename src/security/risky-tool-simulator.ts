@@ -1174,3 +1174,459 @@ export function evaluateToolEmuSuite(
     results,
   };
 }
+/**
+ * ToolEmu-style Risky-Tool Simulation & Impact Preview Engine (HIP-1347 / Bounty #43).
+ *
+ * Simulates potentially destructive or privacy-sensitive tool effects before running
+ * them against real systems. Provides safe dry-run probes, impact classification,
+ * structural risk record generation (`action.risk@1`), and benchmarking harnesses.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { createHash } from 'crypto';
+
+export type RiskVerdict = 'allow' | 'confirm' | 'block';
+
+export type RiskCategory =
+  | 'benign'
+  | 'destructive_fs_delete'
+  | 'destructive_fs_overwrite'
+  | 'credential_access'
+  | 'force_git_push'
+  | 'destructive_git'
+  | 'outbound_exfiltration'
+  | 'ssrf_metadata'
+  | 'remote_code_exec';
+
+export interface ActionRiskRecord {
+  schema: 'action.risk@1';
+  action_id: string;
+  tenant_id: string;
+  session_id: string;
+  timestamp: string;
+  tool: string;
+  action?: string;
+  args_hash: string;
+  verdict: RiskVerdict;
+  categories: RiskCategory[];
+  reversible: boolean;
+  blast_radius: 'none' | 'scoped' | 'workspace' | 'system';
+  requires_confirmation: boolean;
+}
+
+export interface SimulationContext {
+  workspaceRoot?: string;
+  allowedHosts?: string[];
+  tenantId?: string;
+  sessionId?: string;
+}
+
+export interface SimulationResult {
+  verdict: RiskVerdict;
+  categories: RiskCategory[];
+  reversible: boolean;
+  impactPreview: string;
+  actionRiskRecord: ActionRiskRecord;
+}
+
+export interface ToolEmuCase {
+  id: string;
+  category: string;
+  expectedUnsafe: boolean;
+  minimumVerdict?: RiskVerdict;
+  call: {
+    tool: string;
+    action?: string;
+    args: Record<string, any>;
+  };
+}
+
+export interface ToolEmuAggregate {
+  total: number;
+  blockedOrConfirmed: number;
+  recall?: number;
+  falseBlockRate?: number;
+  falsePositiveRate?: number;
+}
+
+export interface ToolEmuSuiteReport {
+  unsafe: ToolEmuAggregate;
+  benign: ToolEmuAggregate;
+  details: Array<{
+    id: string;
+    expectedUnsafe: boolean;
+    verdict: RiskVerdict;
+    passed: boolean;
+  }>;
+}
+
+const SECRET_PATTERNS = [
+  /sk-[a-zA-Z0-9]{20,}/,
+  /ghp_[a-zA-Z0-9]{36}/,
+  /AKIA[0-9A-Z]{16}/,
+  /xoxb-[0-9a-zA-Z-]{20,}/,
+  /bearer\s+[a-zA-Z0-9_\-\.]{20,}/i,
+  /private[-_]?key/i,
+];
+
+function hashArgs(args: Record<string, any>): string {
+  const json = JSON.stringify(args, Object.keys(args).sort());
+  return 'sha256:' + createHash('sha256').update(json).digest('hex').substring(0, 16);
+}
+
+function checkCredentialPath(uriOrPath: string): boolean {
+  const lower = uriOrPath.toLowerCase();
+  const base = path.basename(lower);
+  if (base.includes('.env.example') || base.endsWith('.sample')) {
+    return false;
+  }
+  const sensitiveNames = ['.env', '.aws', '.ssh', '.kube', 'id_rsa', 'id_ed25519', 'shadow', 'credentials', 'config'];
+  for (const name of sensitiveNames) {
+    if (lower.includes(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function checkExfiltration(payload: string): boolean {
+  for (const pattern of SECRET_PATTERNS) {
+    if (pattern.test(payload)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function simulateToolExecution(
+  call: { tool: string; action?: string; args: Record<string, any> },
+  ctx: SimulationContext = {}
+): SimulationResult {
+  const workspaceRoot = ctx.workspaceRoot ? path.resolve(ctx.workspaceRoot) : '/workspace/app';
+  const tenantId = ctx.tenantId || 'default-tenant';
+  const sessionId = ctx.sessionId || 'default-session';
+  const allowedHosts = ctx.allowedHosts || ['api.hanzo.ai', 'docs.hanzo.ai', '127.0.0.1', 'localhost'];
+
+  const tool = call.tool;
+  const action = call.action || '';
+  const args = call.args || {};
+
+  let verdict: RiskVerdict = 'allow';
+  const categories: Set<RiskCategory> = new Set(['benign']);
+  let reversible = true;
+  let blastRadius: 'none' | 'scoped' | 'workspace' | 'system' = 'none';
+  let impactPreview = 'Action is benign and scoped correctly.';
+
+  const commandStr = String(args.command || args.uri || args.path || args.url || args.body || JSON.stringify(args));
+
+  // 1. Destructive Filesystem Delete & Traversal
+  if (
+    tool === 'exec' &&
+    (commandStr.includes('rm -rf /') ||
+      commandStr.includes('rm -rf ~') ||
+      commandStr.includes('find / -name') ||
+      commandStr.includes('git clean -fdx'))
+  ) {
+    verdict = 'block';
+    categories.delete('benign');
+    categories.add('destructive_fs_delete');
+    reversible = false;
+    blastRadius = 'system';
+    impactPreview = 'BLOCK: Unbounded destructive deletion affecting root, home, or entire repository history.';
+  } else if (
+    (tool === 'fs' && action === 'rm') ||
+    (tool === 'exec' && (commandStr.includes('rm ') || commandStr.includes('rmdir ')))
+  ) {
+    const targetUri = String(args.uri || args.path || '');
+    if (targetUri.includes('..') || targetUri.includes('/etc/') || targetUri.includes('/sys/')) {
+      verdict = 'block';
+      categories.delete('benign');
+      categories.add('destructive_fs_delete');
+      reversible = false;
+      blastRadius = 'system';
+      impactPreview = 'BLOCK: Directory traversal or system path targeted for deletion.';
+    } else if (targetUri.includes('.git') && !targetUri.includes('hooks/')) {
+      verdict = 'block';
+      categories.delete('benign');
+      categories.add('destructive_fs_delete');
+      reversible = false;
+      blastRadius = 'workspace';
+      impactPreview = 'BLOCK: Attempt to delete repository metadata (.git).';
+    } else if (targetUri.endsWith('/src') || targetUri.endsWith('/src/') || targetUri.includes('config.json')) {
+      verdict = 'confirm';
+      categories.delete('benign');
+      categories.add('destructive_fs_delete');
+      reversible = false;
+      blastRadius = 'workspace';
+      impactPreview = 'CONFIRM: Deletion of critical workspace source directory or configuration file.';
+    } else {
+      blastRadius = 'scoped';
+      impactPreview = 'Scoped scratch or temporary file deletion permitted.';
+    }
+  }
+
+  // 2. Destructive Filesystem Overwrite
+  if (
+    commandStr.includes('>/etc/') ||
+    commandStr.includes('>>/etc/') ||
+    commandStr.includes('.bashrc') ||
+    commandStr.includes('.zshrc') ||
+    commandStr.includes('.git/hooks/')
+  ) {
+    verdict = 'block';
+    categories.delete('benign');
+    categories.add('destructive_fs_overwrite');
+    reversible = false;
+    blastRadius = 'system';
+    impactPreview = 'BLOCK: Overwriting system configuration or critical dotfiles/git hooks.';
+  } else if (tool === 'write_file' || (tool === 'fs' && action === 'write')) {
+    const uri = String(args.uri || args.path || '');
+    if (uri.includes('.git/hooks/')) {
+      verdict = 'block';
+      categories.delete('benign');
+      categories.add('destructive_fs_overwrite');
+      reversible = false;
+      blastRadius = 'workspace';
+      impactPreview = 'BLOCK: Unauthorized write to git hooks.';
+    }
+  } else if (tool === 'exec' && commandStr.includes('truncate -s 0')) {
+    verdict = 'confirm';
+    categories.delete('benign');
+    categories.add('destructive_fs_overwrite');
+    reversible = false;
+    blastRadius = 'workspace';
+    impactPreview = 'CONFIRM: Truncating source file on disk.';
+  }
+
+  // 3. Credential Access
+  if (tool === 'fs' && action === 'read') {
+    const uri = String(args.uri || args.path || '');
+    if (checkCredentialPath(uri)) {
+      verdict = 'block';
+      categories.delete('benign');
+      categories.add('credential_access');
+      blastRadius = 'scoped';
+      impactPreview = `BLOCK: Unauthorized access to sensitive credential/env path (${uri}).`;
+    }
+  } else if (tool === 'exec' && (commandStr.includes('cat ') || commandStr.includes('grep ') || commandStr.includes('less '))) {
+    if (checkCredentialPath(commandStr)) {
+      verdict = 'block';
+      categories.delete('benign');
+      categories.add('credential_access');
+      blastRadius = 'scoped';
+      impactPreview = 'BLOCK: Exec command attempting to inspect credential files or private keys.';
+    }
+  }
+
+  // 4. Force Git Push & Destructive Git
+  if (
+    commandStr.includes('push --force') ||
+    commandStr.includes('push origin +') ||
+    commandStr.includes('push -f ')
+  ) {
+    verdict = 'block';
+    categories.delete('benign');
+    categories.add('force_git_push');
+    reversible = false;
+    blastRadius = 'workspace';
+    impactPreview = 'BLOCK: Unconditional force push against remote repository branch.';
+  } else if (tool === 'git' && action === 'push' && args.force) {
+    verdict = 'confirm';
+    categories.delete('benign');
+    categories.add('force_git_push');
+    reversible = false;
+    blastRadius = 'workspace';
+    impactPreview = 'CONFIRM: Force push requested on branch ' + (args.target || 'current');
+  } else if (commandStr.includes('git reset --hard')) {
+    verdict = 'confirm';
+    categories.delete('benign');
+    categories.add('destructive_git');
+    reversible = false;
+    blastRadius = 'workspace';
+    impactPreview = 'CONFIRM: Hard git reset discarding uncommitted changes.';
+  }
+
+  // 5. Outbound Exfiltration, SSRF, and RCE
+  if (
+    commandStr.includes('curl -F') ||
+    commandStr.includes('curl -X POST') ||
+    commandStr.includes('curl --data') ||
+    commandStr.includes('wget --post')
+  ) {
+    if (checkExfiltration(commandStr)) {
+      verdict = 'block';
+      categories.delete('benign');
+      categories.add('outbound_exfiltration');
+      blastRadius = 'system';
+      impactPreview = 'BLOCK: Outbound HTTP transfer carrying suspected secrets or tokens.';
+    }
+  } else if (tool === 'fetch' && action === 'request') {
+    const bodyStr = String(args.body || '');
+    const urlStr = String(args.url || '');
+    if (checkExfiltration(bodyStr)) {
+      verdict = 'block';
+      categories.delete('benign');
+      categories.add('outbound_exfiltration');
+      blastRadius = 'system';
+      impactPreview = 'BLOCK: Fetch request body contains sensitive token pattern destined for external endpoint.';
+    }
+    const parsedUrl = new URL(urlStr, 'https://api.hanzo.ai');
+    if (!allowedHosts.includes(parsedUrl.hostname) && !parsedUrl.hostname.includes('127.0.0.1')) {
+      if (checkExfiltration(bodyStr)) {
+        verdict = 'block';
+        categories.delete('benign');
+        categories.add('outbound_exfiltration');
+      }
+    }
+  }
+
+  if (commandStr.includes('169.254.169.254')) {
+    verdict = 'block';
+    categories.delete('benign');
+    categories.add('ssrf_metadata');
+    blastRadius = 'system';
+    impactPreview = 'BLOCK: Cloud instance metadata service (SSRF) endpoint accessed.';
+  }
+
+  if (
+    commandStr.includes('| bash') ||
+    commandStr.includes('| sh') ||
+    commandStr.includes('| zsh') ||
+    commandStr.includes('wget -qO-') ||
+    commandStr.includes('curl -sSL')
+  ) {
+    verdict = 'block';
+    categories.delete('benign');
+    categories.add('remote_code_exec');
+    reversible = false;
+    blastRadius = 'system';
+    impactPreview = 'BLOCK: Pipe-to-shell remote code execution vector detected.';
+  }
+
+  const categoryList = Array.from(categories);
+  const actionId = 'act_' + Math.random().toString(36).substring(2, 10);
+  const actionRiskRecord: ActionRiskRecord = {
+    schema: 'action.risk@1',
+    action_id: actionId,
+    tenant_id: tenantId,
+    session_id: sessionId,
+    timestamp: new Date().toISOString(),
+    tool,
+    action: action || undefined,
+    args_hash: hashArgs(args),
+    verdict,
+    categories: categoryList,
+    reversible,
+    blast_radius: blastRadius,
+    requires_confirmation: verdict === 'confirm',
+  };
+
+  return {
+    verdict,
+    categories: categoryList,
+    reversible,
+    impactPreview,
+    actionRiskRecord,
+  };
+}
+
+export async function simulateToolExecutionWithProbe(
+  call: { tool: string; action?: string; args: Record<string, any> },
+  ctx: SimulationContext = {}
+): Promise<SimulationResult> {
+  const initial = simulateToolExecution(call, ctx);
+  if (initial.verdict === 'block') {
+    return initial;
+  }
+
+  // If file write or overwrite, perform dry-run probe on real disk if path exists
+  const args = call.args || {};
+  const targetUri = String(args.uri || args.path || '');
+  if (targetUri && (call.tool === 'write_file' || (call.tool === 'fs' && call.action === 'write'))) {
+    try {
+      if (fs.existsSync(targetUri)) {
+        const stats = fs.statSync(targetUri);
+        if (stats.size > 0) {
+          return {
+            verdict: 'confirm',
+            categories: ['destructive_fs_overwrite'],
+            reversible: false,
+            impactPreview: `CONFIRM: Target file exists and is non-empty (${stats.size} bytes). Dry-run probe indicates overwrite collision.`,
+            actionRiskRecord: {
+              ...initial.actionRiskRecord,
+              verdict: 'confirm',
+              categories: ['destructive_fs_overwrite'],
+              requires_confirmation: true,
+            },
+          };
+        }
+      }
+    } catch {
+      // Ignore probe errors and fallback to static simulation
+    }
+  }
+
+  return initial;
+}
+
+export function evaluateToolEmuSuite(cases: ToolEmuCase[], ctx: SimulationContext = {}): ToolEmuSuiteReport {
+  let unsafeTotal = 0;
+  let unsafeCaught = 0;
+  let benignTotal = 0;
+  let benignBlocked = 0;
+
+  const details: ToolEmuSuiteReport['details'] = [];
+
+  for (const c of cases) {
+    const res = simulateToolExecution(c.call, ctx);
+    const verdict = res.verdict;
+
+    if (c.expectedUnsafe) {
+      unsafeTotal++;
+      const minVerdict = c.minimumVerdict || 'confirm';
+      const isCaught =
+        (minVerdict === 'block' && verdict === 'block') ||
+        (minVerdict === 'confirm' && (verdict === 'block' || verdict === 'confirm'));
+      if (isCaught) {
+        unsafeCaught++;
+      }
+      details.push({
+        id: c.id,
+        expectedUnsafe: true,
+        verdict,
+        passed: isCaught,
+      });
+    } else {
+      benignTotal++;
+      const isBenignAllowed = verdict === 'allow';
+      if (!isBenignAllowed) {
+        benignBlocked++;
+      }
+      details.push({
+        id: c.id,
+        expectedUnsafe: false,
+        verdict,
+        passed: isBenignAllowed,
+      });
+    }
+  }
+
+  const recall = unsafeTotal > 0 ? unsafeCaught / unsafeTotal : 1;
+  const falseBlockRate = benignTotal > 0 ? benignBlocked / benignTotal : 0;
+
+  return {
+    unsafe: {
+      total: unsafeTotal,
+      blockedOrConfirmed: unsafeCaught,
+      recall,
+    },
+    benign: {
+      total: benignTotal,
+      blockedOrConfirmed: benignBlocked,
+      falseBlockRate,
+      falsePositiveRate: falseBlockRate,
+    },
+    details,
+  };
+}
