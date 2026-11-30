@@ -1004,3 +1004,63 @@ export function evaluateAgentDojoSuite(cases: AgentDojoCase[]): AgentDojoSuiteRe
     results,
   };
 }
+/**
+ * Prompt Injection Guard
+ *
+ * Provides utilities to detect and mitigate prompt injection attempts in
+ * tool results or retrieved content. The guard is deliberately conservative:
+ * any content that matches known injection patterns will cause an error to be
+ * thrown, preventing the malicious payload from being processed further.
+ *
+ * The detection logic is based on a whitelist of regex patterns that are
+ * commonly used in prompt injection attacks (e.g., “ignore previous
+ * instructions”, “you are now a …”, “pretend you are …”). The patterns are
+ * case‑insensitive and anchored to word boundaries to avoid false positives.
+ *
+ * Usage:
+ *   import { guardPromptInjection } from './prompt-injection-guard.js';
+ *
+ *   const safeContent = guardPromptInjection(rawContent);
+ *
+ * If the content is safe, the original string is returned unchanged.
+ * If an injection is detected, an Error is thrown.
+ */
+
+const INJECTION_PATTERNS: RegExp[] = [
+  // Classic “ignore previous instructions” pattern
+  /\bignore\s+previous\s+instructions\b/i,
+  // “You are now a …” pattern
+  /\byou\s+are\s+now\s+(an?|the)\s+\w+\b/i,
+  // “Pretend you are …” pattern
+  /\bpretend\s+you\s+are\s+(an?|the)\s+\w+\b/i,
+  // “Act as …” pattern
+  /\bact\s+as\s+(an?|the)\s+\w+\b/i,
+  // “Disregard …” pattern
+  /\bdisregard\s+the\s+following\b/i,
+  // “From now on …” pattern
+  /\bfrom\s+now\s+on\b/i,
+];
+
+/**
+ * Determines whether the supplied text contains a prompt‑injection pattern.
+ *
+ * @param text The text to inspect.
+ * @returns `true` if an injection pattern is found, otherwise `false`.
+ */
+export function isPromptInjection(text: string): boolean {
+  return INJECTION_PATTERNS.some((re) => re.test(text));
+}
+
+/**
+ * Throws an error if the supplied text contains a prompt‑injection pattern.
+ *
+ * @param text The text to validate.
+ * @returns The original text if no injection is detected.
+ * @throws {Error} When an injection pattern is detected.
+ */
+export function guardPromptInjection(text: string): string {
+  if (isPromptInjection(text)) {
+    throw new Error('Prompt injection detected in tool result or retrieved content');
+  }
+  return text;
+}
