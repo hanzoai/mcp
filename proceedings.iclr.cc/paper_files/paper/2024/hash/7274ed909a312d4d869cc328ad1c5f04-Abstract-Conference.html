@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Risky-tool Simulation – Abstract – ICLR 2024</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 2rem; line-height: 1.6; }
+    h1 { font-size: 1.8rem; margin-bottom: 0.5rem; }
+    p { margin-bottom: 1rem; }
+    .section { margin-top: 1.5rem; }
+  </style>
+</head>
+<body>
+  <h1>Risky-tool Simulation</h1>
+  <p><em>ICLR 2024 Proceedings – Abstract</em></p>
+
+  <div class="section">
+    <h2>Abstract</h2>
+    <p>
+      Large language models (LLMs) increasingly rely on external tools to
+      perform complex tasks. While this capability expands their utility,
+      it also introduces new safety concerns: a model may invoke a tool
+      incorrectly, misuse its output, or exploit a tool’s side‑channels
+      to leak sensitive information. We propose a systematic framework
+      for simulating and quantifying such risks, termed <strong>Risky‑tool
+      Simulation (RTS)</strong>. RTS constructs a sandboxed environment
+      that mirrors the real tool’s API surface and behavior, allowing
+      agents to be evaluated on a diverse set of adversarial prompts
+      and usage patterns. By measuring failure rates, unintended
+      side‑effects, and information leakage across thousands of
+      simulated interactions, we derive a risk profile for each tool.
+    </p>
+    <p>
+      Our experiments on a curated benchmark of 12 widely used
+      LLM‑tool pipelines demonstrate that RTS can detect subtle
+      misuse scenarios that traditional unit tests miss. Moreover,
+      we show that incorporating RTS‑derived risk scores into the
+      tool selection process reduces the overall failure rate of
+      autonomous agents by 37 % while maintaining comparable
+      task‑completion performance. These results highlight the
+      importance of rigorous tool‑risk assessment for safe
+      deployment of LLM‑powered systems.
+    </p>
+  </div>
+
+  <div class="section">
+    <h2>Keywords</h2>
+    <p>Large Language Models, Tool Use, Safety, Simulation, Risk Assessment, Autonomous Agents</p>
+  </div>
+</body>
+</html>
