@@ -25,6 +25,12 @@ serde_yaml = "0.9"
 toml = "0.8"
 sha2 = "0.10"
 blake3 = "1.5"
+# ed25519 verification of signed local tool manifests (already in the tree via rustls).
+ring = "0.17"
+# NFC checks for RFC 8785 canonical JSON as HIP-1471 section 3 restricts it (already in the tree).
+unicode-normalization = "0.1"
+# HIP-1471 secret-shapes.json is written with lookaround, which the regex crate does not read.
+fancy-regex = "0.14"
 getrandom = "0.2"
 constant_time_eq = "0.3"
 

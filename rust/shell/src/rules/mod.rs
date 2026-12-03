@@ -273,7 +273,14 @@ impl Walker<'_> {
 
     /// A program run by a path that is not a standard tool directory.
     pub(crate) fn program(&mut self, path: &Val, args: &[Val], io: &Io, st: &mut State) {
-        let _ = (args, io);
+        let _ = io;
+        // Hanzo's own binaries keep their rules wherever they are run from: the tool broker's
+        // consent commands are refused to an agent whether it names `hanzo-mcp` or a copy built
+        // in the workspace (`./target/debug/hanzo-mcp broker approve ...`).
+        let base = path.exact().and_then(|p| p.rsplit(['/', '\\']).next()).map(str::to_string);
+        if let Some(name) = base.as_deref().filter(|n| matches!(*n, "hanzo" | "hanzo-mcp" | "hanzo-mcp.exe" | "hanzo.exe")) {
+            self.hanzo(name.trim_end_matches(".exe"), args, st);
+        }
         self.run_file(path, st, "runs", None);
     }
 }

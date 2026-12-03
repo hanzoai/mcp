@@ -132,6 +132,9 @@ impl FsTool {
 
     pub async fn execute(&self, args: FsToolArgs) -> Result<String> {
         let action = if args.action.is_empty() { "help".to_string() } else { args.action.clone() };
+        if let Some(Refused(code, msg)) = protected(&action, &args) {
+            return Ok(envelope_err("fs", &action, code, msg).to_string());
+        }
         let answer = match action.as_str() {
             "read" => read(&args),
             "write" => write(&args),
@@ -158,6 +161,40 @@ impl FsTool {
         }
         .to_string())
     }
+}
+
+/// Refuses a change to the local tool broker's consent, trust, audit and installed-tool state.
+/// Those record what a person allowed, and what they allowed it for; an agent that could write
+/// them could allow itself anything. A remove or move of a directory that holds them is refused
+/// too, and paths are resolved as the kernel would, `..` and symlinks included.
+fn protected(action: &str, a: &FsToolArgs) -> Option<Refused> {
+    let mut targets: Vec<(PathBuf, bool)> = Vec::new();
+    let named = |u: Option<&str>| u.filter(|u| !u.is_empty()).map(|raw| PathBuf::from(raw.strip_prefix("file://").unwrap_or(raw)));
+    match action {
+        "write" | "apply_patch" | "mkdir" => targets.extend(named(a.uri.as_deref()).map(|p| (p, false))),
+        "rm" => targets.extend(named(a.uri.as_deref()).map(|p| (p, true))),
+        "mv" => {
+            targets.extend(named(a.uri.as_deref()).map(|p| (p, true)));
+            targets.extend(named(a.destination.as_deref()).map(|p| (p, false)));
+        }
+        "patch" => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            if let Some(input) = a.input.as_deref() {
+                targets.extend(parse_patch(input).into_iter().map(|f| (cwd.join(&f.path), false)));
+            }
+        }
+        _ => return None,
+    }
+    let broker = crate::broker::state::Paths::from_env();
+    for (target, whole) in targets {
+        if broker.protects(&target, whole) {
+            return Some(Refused(
+                "PROTECTED",
+                format!("{} is the tool broker's consent, trust or installed-tool state; a person changes it with hanzo-mcp broker", target.display()),
+            ));
+        }
+    }
+    None
 }
 
 impl Default for FsTool {

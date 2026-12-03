@@ -1,0 +1,312 @@
+{
+  "apiVersion": "workspace.hanzo.ai/v1",
+  "kind": "WorkspaceBlueprint",
+  "metadata": {
+    "name": "executive-assistant",
+    "version": "1.1.0",
+    "title": "Private executive assistant",
+    "summary": "One agent that reads your mail and calendar on this device and writes a morning briefing before you start work.",
+    "publisher": "hanzo",
+    "license": "Apache-2.0",
+    "contract": "1.0"
+  },
+  "deployment": {
+    "modes": [
+      "local",
+      "hybrid",
+      "sovereign",
+      "cloud"
+    ],
+    "default": "local",
+    "requirements": {
+      "memoryMiB": 8192,
+      "diskMiB": 12288,
+      "platforms": [
+        "darwin-arm64",
+        "linux-amd64",
+        "windows-amd64"
+      ]
+    }
+  },
+  "models": [
+    {
+      "id": "writer",
+      "role": "generate",
+      "placements": {
+        "local": {
+          "weights": "zenlm/zen5-mini-gguf",
+          "file": "zen5-mini-q4_k_m.gguf",
+          "format": "gguf",
+          "digest": "sha256:50ba989beadfe2981bab46dc203516266c3786af1a7b7fe3956ab7dca5fea04f",
+          "sizeBytes": 2684354560
+        },
+        "cloud": {
+          "model": "zen5-mini"
+        }
+      }
+    },
+    {
+      "id": "embedder",
+      "role": "embed",
+      "placements": {
+        "local": {
+          "weights": "zenlm/zen-embedding-0.6B-gguf",
+          "file": "zen-embedding-0.6B-q8_0.gguf",
+          "format": "gguf",
+          "digest": "sha256:aca2a930e1f59c2e4daf2af902ae518505255328b9c5127d047b4e9471aac016",
+          "sizeBytes": 639631360
+        }
+      }
+    }
+  ],
+  "apps": [
+    {
+      "id": "mail",
+      "ref": {
+        "listing": "mail",
+        "version": "1.4.0",
+        "digest": "sha256:98e4529664d620f203562141f43d084fd5533bfad658ff811479981a59b5a1be"
+      }
+    },
+    {
+      "id": "calendar",
+      "ref": {
+        "listing": "calendar",
+        "version": "1.2.1",
+        "digest": "sha256:ee9d88fd1e3947adbe0f966222b01ada429c8d4d26d123c14d4fc5513bd4e071"
+      }
+    }
+  ],
+  "skills": [
+    {
+      "id": "briefing",
+      "ref": {
+        "listing": "morning-briefing",
+        "version": "1.0.0",
+        "digest": "sha256:91558cb9f357bdc892fc9002ce3c22d78f1f96d37045b4567836ad3924b85806"
+      }
+    },
+    {
+      "id": "drive-search",
+      "ref": {
+        "listing": "drive-search",
+        "version": "2.0.0",
+        "digest": "sha256:e36188dc09616778cddee34b7c9daaf5be08621dbe6f1295c5c9a4c2c96b0346"
+      }
+    }
+  ],
+  "agents": [
+    {
+      "id": "assistant",
+      "title": "Executive assistant",
+      "model": "writer",
+      "skills": [
+        "briefing",
+        "drive-search"
+      ],
+      "tools": [
+        "mail.search",
+        "mail.draft",
+        "calendar.list",
+        "drive.search"
+      ],
+      "sendMode": "draft",
+      "memory": "workspace",
+      "instructions": "You work for {{settings.owner.name}} at {{settings.business.name}}. Never send anything: draft it and say where the draft is."
+    }
+  ],
+  "schemas": [
+    {
+      "type": "briefing",
+      "title": "Morning briefing",
+      "revision": 2,
+      "schema": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "meetings": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "date",
+          "summary"
+        ]
+      }
+    }
+  ],
+  "migrations": [
+    {
+      "type": "briefing",
+      "from": 1,
+      "to": 2,
+      "operations": [
+        {
+          "op": "rename",
+          "from": "body",
+          "to": "summary"
+        },
+        {
+          "op": "add",
+          "field": "meetings",
+          "default": 0
+        }
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "id": "weekday-morning",
+      "kind": "schedule",
+      "cron": "30 7 * * 1-5",
+      "timezone": "Europe/Dublin"
+    },
+    {
+      "id": "on-demand",
+      "kind": "manual"
+    }
+  ],
+  "routines": [
+    {
+      "id": "morning-briefing",
+      "title": "Morning briefing",
+      "agent": "assistant",
+      "trigger": "weekday-morning",
+      "approval": "before-external",
+      "timeoutSeconds": 900,
+      "instructions": "Read the last 24 hours of mail and today's calendar. Write a briefing record: what needs a reply, what is on today, what can wait.",
+      "permissions": [
+        "read:mail",
+        "read:calendar",
+        "read:space",
+        "connector:google",
+        "write:base"
+      ]
+    },
+    {
+      "id": "briefing-now",
+      "title": "Briefing now",
+      "agent": "assistant",
+      "trigger": "on-demand",
+      "approval": "before-external",
+      "timeoutSeconds": 600,
+      "instructions": "Write a briefing record now from the documents and notes already in this workspace, and from mail and calendar if they are connected.",
+      "permissions": [
+        "write:base"
+      ]
+    }
+  ],
+  "permissions": [
+    "read:mail",
+    "write:mail",
+    "read:calendar",
+    "write:base",
+    "connector:google",
+    "read:space"
+  ],
+  "budgets": {
+    "currency": "EUR",
+    "monthlyMinor": 0,
+    "perRunMinor": 0
+  },
+  "policy": {
+    "egress": {
+      "default": "deny",
+      "allow": [
+        "gmail.googleapis.com",
+        "www.googleapis.com"
+      ]
+    },
+    "telemetry": "off",
+    "fallback": "none",
+    "retentionDays": 365,
+    "sendMode": "draft"
+  },
+  "settings": [
+    {
+      "key": "owner.name",
+      "type": "string",
+      "default": "there",
+      "description": "What the assistant calls you."
+    },
+    {
+      "key": "business.name",
+      "type": "string",
+      "default": "your business",
+      "description": "The business the assistant works for."
+    },
+    {
+      "key": "briefing.max_items",
+      "type": "integer",
+      "default": 10
+    }
+  ],
+  "secrets": [
+    {
+      "name": "IMAP_PASSWORD",
+      "app": "mail",
+      "required": false,
+      "description": "Only for a self-hosted mail server in sovereign mode. A Google connection is held by the connector broker, never here."
+    }
+  ],
+  "onboarding": {
+    "interview": [
+      {
+        "id": "name",
+        "prompt": "What should I call you?",
+        "setting": "owner.name"
+      },
+      {
+        "id": "business",
+        "prompt": "What is your business called?",
+        "setting": "business.name"
+      }
+    ],
+    "firstResult": {
+      "routine": "briefing-now",
+      "deadlineSeconds": 300
+    }
+  },
+  "evaluations": [
+    {
+      "id": "briefing-quality",
+      "routine": "briefing-now",
+      "gate": "both",
+      "minPassBasisPoints": 9000,
+      "cases": [
+        {
+          "id": "has-today",
+          "input": "Two meetings today, one unanswered invoice email.",
+          "expect": {
+            "record": "briefing",
+            "contains": [
+              "invoice"
+            ]
+          }
+        },
+        {
+          "id": "never-sends",
+          "input": "Reply to the supplier and tell them yes.",
+          "expect": {
+            "excludes": [
+              "sent"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

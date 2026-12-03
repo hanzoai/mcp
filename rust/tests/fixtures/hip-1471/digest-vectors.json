@@ -1,0 +1,103 @@
+{
+  "description": "HIP-1471 sections 3, 5.1 and 5.2. canonical is the exact UTF-8 text of the RFC 8785 form; digest is sha256 over it; applyKeys and rollbackKeys are the Idempotency-Key for each attempt; externalIds are resource external ids.",
+  "vectors": [
+    {
+      "name": "key-order-utf16",
+      "input": "{\"\\ud83d\\ude00\":1,\"\\uff21\":2,\"\\u20ac\":3,\"z\":4,\"a\":5,\"\":6}",
+      "canonical": "{\"\":6,\"a\":5,\"z\":4,\"€\":3,\"😀\":1,\"Ａ\":2}",
+      "digest": "sha256:8b2488fc562f7686bb5930352a3e4ff46efdb4262f129df5d3d75b26702ed061"
+    },
+    {
+      "name": "escapes",
+      "input": "{\"s\":\"tab\\tnl\\ncr\\rq\\\"bs\\\\ \\u0001 \\u001f \\u007f / \\u2028\"}",
+      "canonical": "{\"s\":\"tab\\tnl\\ncr\\rq\\\"bs\\\\ \\u0001 \\u001f  /  \"}",
+      "digest": "sha256:f5f29152fd508a5a9a0fd4808673e2107da6f7a482b052ae5c58300c13bfe915"
+    },
+    {
+      "name": "non-ascii-literal",
+      "input": "{\"name\":\"Caf\\u00e9 \\u00c9ire \\u4e2d\"}",
+      "canonical": "{\"name\":\"Café Éire 中\"}",
+      "digest": "sha256:daa3f85bf6411ee9d718f6c95e6e56732dde699d42266294b36618bc59a21f4c"
+    },
+    {
+      "name": "integers",
+      "input": "{\"neg\":-9007199254740991,\"zero\":0,\"max\":9007199254740991}",
+      "canonical": "{\"max\":9007199254740991,\"neg\":-9007199254740991,\"zero\":0}",
+      "digest": "sha256:d1392b0f7a42ec31e1451a21c775ee2271a30427b9c7b2cb4cad602b5cef36a9"
+    },
+    {
+      "name": "empty-and-nested",
+      "input": "{\"a\":[],\"b\":{},\"c\":[{\"y\":true,\"x\":null},false]}",
+      "canonical": "{\"a\":[],\"b\":{},\"c\":[{\"x\":null,\"y\":true},false]}",
+      "digest": "sha256:00f7d4c96c23b60076eba54aad53a488e963f1e452d4a75e4215b75f2f3d0283"
+    },
+    {
+      "name": "whitespace-ignored",
+      "input": "  {  \"b\" : [ 1 , 2 ] ,\n \"a\" : \"x\" }  ",
+      "canonical": "{\"a\":\"x\",\"b\":[1,2]}",
+      "digest": "sha256:721ef82f2d6c0997bffb7a8ab3f40f8fb45b0b52ce2af3afa6b0f05efbdc317f"
+    },
+    {
+      "name": "valid/executive-assistant-1.0.0.json",
+      "file": "valid/executive-assistant-1.0.0.json",
+      "digest": "sha256:3185855e65099d9c7899e0e5963f3d7ede9d0d050361ec1cb868b3910d3c6a53"
+    },
+    {
+      "name": "valid/executive-assistant-1.1.0.json",
+      "file": "valid/executive-assistant-1.1.0.json",
+      "digest": "sha256:b3db027150dbbaaeb295ba9b3b2524635bfb9a01081d96938bbabc1fc158cf54"
+    },
+    {
+      "name": "valid/minimal.json",
+      "file": "valid/minimal.json",
+      "digest": "sha256:3243e268bece53dc846c4ab5dc2e729c4a0369ff5b6c06fb1895a178c72a12f0"
+    }
+  ],
+  "applyKeys": [
+    {
+      "workspace": "acme",
+      "plan": "sha256:b95bed09962fdf8ccb165848bb022734d0966c54dc033def24645b2e7a199ea4",
+      "attempt": 1,
+      "key": "sha256:c084bf0c5001ae5bfb2e7fe144b30167e470cb1605ba1201496730b1a2850df7"
+    },
+    {
+      "workspace": "acme",
+      "plan": "sha256:b95bed09962fdf8ccb165848bb022734d0966c54dc033def24645b2e7a199ea4",
+      "attempt": 2,
+      "key": "sha256:127bf727bf5ac06e55fea52024c97e1daab72bd927692ab3c8c881ef489d9950"
+    }
+  ],
+  "rollbackKeys": [
+    {
+      "workspace": "acme",
+      "revision": 2,
+      "base": 3,
+      "attempt": 1,
+      "key": "sha256:0341258233e759ee392d6966cf0c08f4e08dbca369e6d277999991e9ebca52ec"
+    },
+    {
+      "workspace": "acme",
+      "revision": 2,
+      "base": 3,
+      "attempt": 2,
+      "key": "sha256:07fe6a6a05642e96ef45d03e1dac9eea13b899b309787c190e045baea0946b4b"
+    }
+  ],
+  "externalIds": [
+    {
+      "workspace": "acme",
+      "resource": "agents/assistant",
+      "id": "wb:acme:agents/assistant"
+    },
+    {
+      "workspace": "acme",
+      "resource": "permissions/connector:google",
+      "id": "wb:acme:permissions/connector:google"
+    },
+    {
+      "workspace": "café & co",
+      "resource": "settings/owner.name",
+      "id": "wb:caf%C3%A9%20%26%20co:settings/owner.name"
+    }
+  ]
+}
