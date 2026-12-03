@@ -197,3 +197,43 @@ fn hanzo_mcp_and_hanzo_mcp_subcommand_classification() {
         );
     }
 }
+
+/// An agent may not consent on a person's behalf: approving or denying a request, trusting a
+/// publisher's key or changing the mode through `exec` is refused outright, not asked about,
+/// since an operator pattern that auto-approves "ask" would otherwise let it through.
+#[test]
+fn an_agent_cannot_run_the_brokers_consent_commands() {
+    let sh = Shell::new();
+    for deny in [
+        "hanzo-mcp broker approve req_0a1b2c3d4e5f",
+        "hanzo-mcp broker approve req_0a1b2c3d4e5f --ttl-secs 60",
+        "hanzo-mcp broker deny req_0a1b2c3d4e5f",
+        "hanzo-mcp broker trust acme AAAA",
+        "hanzo-mcp broker mode hybrid",
+        "hanzo mcp broker approve req_0a1b2c3d4e5f",
+        "hanzo mcp broker mode cloud",
+        "/usr/local/bin/hanzo-mcp broker approve req_0a1b2c3d4e5f",
+        // A binary inside the workspace, by any path, and inside a shell string.
+        "./hanzo-mcp broker approve req_0a1b2c3d4e5f",
+        "./target/debug/hanzo-mcp broker approve req_0a1b2c3d4e5f",
+        "target/release/hanzo-mcp broker trust acme AAAA",
+        "sh -c './target/debug/hanzo-mcp broker approve req_0a1b2c3d4e5f'",
+        "./bin/hanzo mcp broker mode cloud",
+        // The verb in any case, and the person's other commands (red review finding 4).
+        "hanzo-mcp broker Approve req_0a1b2c3d4e5f",
+        "hanzo-mcp broker APPROVE req_0a1b2c3d4e5f",
+        "hanzo-mcp broker revoke writer",
+        "hanzo-mcp broker untrust acme",
+        "hanzo-mcp broker uninstall notes",
+        "hanzo-mcp broker disconnect github",
+    ] {
+        let v = sh.classify(deny, None);
+        assert_eq!(v.risk, Risk::Deny, "{deny}: {:?}", v.reasons);
+    }
+    for ok in ["hanzo-mcp broker status", "hanzo-mcp broker requests", "hanzo-mcp broker audit", "hanzo mcp broker status"] {
+        let v = sh.classify(ok, None);
+        assert_eq!(v.risk, Risk::Allow, "{ok}: {:?}", v.reasons);
+    }
+    let v = sh.classify("hanzo-mcp broker install ./pkg", None);
+    assert_eq!(v.risk, Risk::Ask, "{:?}", v.reasons);
+}
