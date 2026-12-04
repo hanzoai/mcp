@@ -1,0 +1,54 @@
+name: Publish Hanzo Cloud MCP metadata
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - server.json
+      - .github/workflows/mcp-registry.yml
+  workflow_dispatch:
+
+concurrency:
+  group: hanzo-public-mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'hanzoai/mcp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install the pinned publisher
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 45 https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz -o "$RUNNER_TEMP/mcp-publisher.tar.gz"
+          echo "ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59  $RUNNER_TEMP/mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/mcp-publisher.tar.gz" -C "$RUNNER_TEMP" mcp-publisher
+      - name: Validate listing and check live tool discovery
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/mcp-publisher" validate server.json
+          curl -fsS --retry 1 --max-time 20 https://api.hanzo.ai/v1/mcp \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
+            | jq -e '.jsonrpc == "2.0" and .id == 1 and (.result.tools | type == "array" and length > 0)' >/dev/null
+      - name: Publish a new version using repository identity
+        run: |
+          set -euo pipefail
+          name=$(jq -er '.name' server.json)
+          version=$(jq -er '.version' server.json)
+          curl -fsS --max-time 20 -G https://registry.modelcontextprotocol.io/v0.1/servers \
+            --data-urlencode "search=$name" > "$RUNNER_TEMP/mcp-listings.json"
+          if jq -e --arg name "$name" --arg version "$version" \
+            'any(.servers[]?; .server.name == $name and .server.version == $version)' "$RUNNER_TEMP/mcp-listings.json" >/dev/null; then
+            echo "This catalog version already exists. Bump the manifest version to publish changes."
+            exit 0
+          fi
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish
