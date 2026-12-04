@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.hanzoai/mcp",
+  "title": "Hanzo Cloud MCP",
+  "description": "Connect MCP clients to Hanzo Cloud tools using your Hanzo account permissions.",
+  "repository": {
+    "url": "https://github.com/hanzoai/mcp",
+    "source": "github"
+  },
+  "version": "8.5.1501",
+  "websiteUrl": "https://hanzo.ai/mcp",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.hanzo.ai/v1/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Enter Bearer followed by your Hanzo API key. Credentials are required for tool calls.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
