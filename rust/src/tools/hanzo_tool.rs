@@ -30,7 +30,7 @@ use crate::hanzo_api::{self, Credential, HanzoApi, Source};
 /// `auth` is answered locally from credential state; every other name comes from
 /// the generated catalog, so this list cannot describe an API that has moved.
 fn services() -> Vec<&'static str> {
-    let mut v = vec!["auth", "vault", "connectors", "crm"];
+    let mut v = vec!["auth", "broker", "vault", "connectors", "crm"];
     v.extend(crate::catalog::services());
     v.sort_unstable();
     v.dedup();
@@ -38,7 +38,7 @@ fn services() -> Vec<&'static str> {
 }
 
 fn serves(service: &str) -> bool {
-    matches!(service, "auth" | "vault" | "connectors" | "connection" | "crm") || crate::catalog::serves(service)
+    matches!(service, "auth" | "broker" | "vault" | "connectors" | "connection" | "crm") || crate::catalog::serves(service)
 }
 
 /// resolve_service normalises spelling only. It no longer renames: the aliases it
@@ -238,6 +238,20 @@ impl HanzoTool {
             return Ok(self.auth(&action, &args));
         }
 
+        // `broker`: local signed tools and consented connections (hanzoai/mcp#72). Answered in
+        // this process; it reaches the cloud only for connections, and never in private mode.
+        if service == "broker" {
+            let mut bp = Value::Object(p.clone());
+            bp.as_object_mut().map(|m| m.remove("action"));
+            return Ok(crate::broker::Broker::from_env().execute(&action, &bp).await);
+        }
+
+        // An operation whose answer is a raw credential never reaches an agent: a connection's
+        // token stays with the cloud broker, and `broker action=use` runs a call with it there.
+        if let Some(why) = withheld(&service, &action) {
+            return Ok(envelope_err("hanzo", &action, "WITHHELD", why));
+        }
+
         // `vault` (and `kms` vault operations) route to Sovereign KMS VaultTool.
         if service == "vault"
             || (service == "kms" && ["status", "list", "seal", "sync_lastpass", "totp", "browser_login"].contains(&action.as_str()))
@@ -401,42 +415,55 @@ impl HanzoTool {
     /// `platform`, `storage` had become `s3`, and `iam` carried 97 operations
     /// against the handful reachable here.
     async fn ask(&self, service: &str, action: &str, p: &Map<String, Value>, cred: &Credential, org: Option<&str>) -> Result<Value> {
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": service, "arguments": { "op": action, "input": Value::Object(p.clone()) } },
-        });
-        let mut req = self.client.post(format!("{}/v1/mcp", self.base)).json(&body).bearer_auth(&cred.token);
-        if let Some(org) = org {
-            req = req.header("X-Org-Id", org);
-        }
-        let text = req.send().await?.text().await?;
-        let answer: Value = serde_json::from_str(&text)
-            .unwrap_or_else(|_| json!({ "error": { "message": text } }));
-
-        // A refusal is the fleet declining, and it is reported as one. Folding it
-        // into a success whose body happens to say it failed is a refusal the
-        // caller cannot see, which is worse than no answer because it is acted on.
-        if let Some(e) = answer.get("error") {
-            let msg = e.get("message").and_then(Value::as_str).unwrap_or("refused").to_string();
-            return Ok(envelope_err("hanzo", action, "REFUSED", msg));
-        }
-        let result = answer.get("result").cloned().unwrap_or(answer);
-        if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
-            let msg = result
-                .get("content")
-                .and_then(Value::as_array)
-                .and_then(|c| c.first())
-                .and_then(|f| f.get("text"))
-                .and_then(Value::as_str)
-                .unwrap_or("refused")
-                .to_string();
-            return Ok(envelope_err("hanzo", action, "REFUSED", msg));
-        }
-        Ok(envelope_ok("hanzo", action, result))
+        Ok(match fleet(&self.client, &self.base, service, action, p, &cred.token, org).await? {
+            Ok(result) => envelope_ok("hanzo", action, result),
+            Err(msg) => envelope_err("hanzo", action, "REFUSED", msg),
+        })
     }
 
+}
+
+/// One fleet operation over `POST {base}/v1/mcp`: `Ok(Ok(result))`, or `Ok(Err(sentence))` when
+/// the fleet refused. A refusal is the fleet declining, and it is reported as one. Folding it
+/// into a success whose body happens to say it failed is a refusal the caller cannot see, which
+/// is worse than no answer because it is acted on.
+pub(crate) async fn fleet(
+    client: &reqwest::Client,
+    base: &str,
+    service: &str,
+    op: &str,
+    input: &Map<String, Value>,
+    token: &str,
+    org: Option<&str>,
+) -> Result<std::result::Result<Value, String>> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": service, "arguments": { "op": op, "input": Value::Object(input.clone()) } },
+    });
+    let mut req = client.post(format!("{}/v1/mcp", base.trim_end_matches('/'))).json(&body).bearer_auth(token);
+    if let Some(org) = org {
+        req = req.header("X-Org-Id", org);
+    }
+    let text = req.send().await?.text().await?;
+    let answer: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": { "message": text } }));
+    if let Some(e) = answer.get("error") {
+        return Ok(Err(e.get("message").and_then(Value::as_str).unwrap_or("refused").to_string()));
+    }
+    let result = answer.get("result").cloned().unwrap_or(answer);
+    if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        let msg = result
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+            .and_then(|f| f.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("refused")
+            .to_string();
+        return Ok(Err(msg));
+    }
+    Ok(Ok(result))
 }
 
 /// actions_for names a subsystem's operations, read from the generated catalog
@@ -447,8 +474,20 @@ fn actions_for(service: &str) -> Vec<&'static str> {
         "auth" => vec!["whoami", "status", "list", "use", "switch", "logout", "refresh"],
         "vault" => vec!["status", "list", "seal", "sync_lastpass", "totp", "browser_login"],
         "connectors" | "connection" => vec!["list", "request", "view", "act", "configure"],
+        "broker" => crate::broker::ACTIONS.to_vec(),
         "crm" => super::crm_tool::CRM_ACTIONS.to_vec(),
         _ => crate::catalog::actions(service),
+    }
+}
+
+/// Operations that answer with a raw credential, and why an agent is not given them.
+fn withheld(service: &str, action: &str) -> Option<&'static str> {
+    let action = action.trim().to_ascii_lowercase().replace('-', "_");
+    match (service, action.as_str()) {
+        ("provider", "get_connection_by_id_token") => Some(
+            "a connection's token stays with the cloud broker; run the call through it with hanzo resource=broker action=use",
+        ),
+        _ => None,
     }
 }
 

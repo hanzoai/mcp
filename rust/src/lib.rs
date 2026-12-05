@@ -4,6 +4,7 @@
 //! Canonical 19-tool orthogonal HIP-0300 surface ("one and one way to do everything"),
 //! mirrored 1-to-1 across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`), and Python (`hanzo-mcp`).
 
+pub mod broker;
 pub mod catalog;
 pub mod brain;
 pub mod bridge;

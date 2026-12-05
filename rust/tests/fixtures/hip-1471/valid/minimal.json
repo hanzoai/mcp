@@ -1,0 +1,17 @@
+{
+  "apiVersion": "workspace.hanzo.ai/v1",
+  "kind": "WorkspaceBlueprint",
+  "metadata": {
+    "name": "empty-cloud",
+    "version": "0.1.0",
+    "title": "Smallest valid blueprint",
+    "publisher": "hanzo",
+    "contract": "1.0"
+  },
+  "deployment": {
+    "modes": [
+      "cloud"
+    ],
+    "default": "cloud"
+  }
+}
