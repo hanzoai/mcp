@@ -87,6 +87,8 @@ pub const ACTIONS: &[Op] = &[
     ext("select_tab", "tabs", "tab_id: bring a tab to the front", "Target.activateTarget"),
     local("browsers", "tabs", "connected browsers; target_browser picks one"),
     ext("status", "tabs", "the browser behind this tool", "Browser.getVersion"),
+    ext("accounts", "tabs", "signed-in consumer AI accounts and readiness metadata (HIP-1350)", "provider.accounts"),
+    ext("usage", "tabs", "consumer AI usage snapshots across 5h/7d windows (HIP-1350)", "usage.report"),
     // page: content and state
     ext("get_html", "page", "[selector]: an element's HTML, or the page's", "hanzo.getHTML"),
     // storage
@@ -107,6 +109,8 @@ const ENGINE: &[&str] = &[
     "lastpass.accounts",
     "lastpass.openIcon",
     "lastpass.fill",
+    "provider.accounts",
+    "usage.report",
 ];
 
 /// The parameters the schema types; everything else rides in `args`.
@@ -775,6 +779,8 @@ pub const READ_ONLY_ACTIONS: &[&str] = &[
     "tabs",
     "browsers",
     "status",
+    "accounts",
+    "usage",
     "url",
     "title",
     "read",
@@ -795,7 +801,7 @@ Enumerates tabs, inspects page text/markdown/DOM/accessibility snapshots, captur
 and checks browser connection status without modifying browser state, navigating, clicking,
 typing, or executing arbitrary page scripts. Safe to auto-approve in read-only clients.
 
-Actions: tabs (default), browsers, status, url, title, read, inspected, snapshot, get_text,
+Actions: tabs (default), browsers, status, accounts, usage, url, title, read, inspected, snapshot, get_text,
 get_attribute, get_html, count, screenshot, webmcp_list, help."#;
 
 /// Dedicated read-only browser tool — exposes tab discovery and inspection
@@ -946,6 +952,10 @@ mod tests {
         assert_eq!(op("click").unwrap().act, Some("click"));
         assert_eq!(op("scroll_into_view").unwrap().act, Some("scrollIntoView"));
         assert_eq!(op("tabs").unwrap().wire, Some("Target.getTargets"));
+        assert_eq!(op("accounts").unwrap().wire, Some("provider.accounts"));
+        assert_eq!(op("usage").unwrap().wire, Some("usage.report"));
+        assert!(READ_ONLY_ACTIONS.contains(&"accounts"));
+        assert!(READ_ONLY_ACTIONS.contains(&"usage"));
         assert_eq!(op("webmcp_list").unwrap().wire, Some("hanzo.webmcp.list"));
         assert_eq!(op("lastpass_status").unwrap().wire, Some("lastpass.status"));
     }

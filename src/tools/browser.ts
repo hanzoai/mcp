@@ -77,6 +77,8 @@ export const ACTIONS: Record<string, Op> = {
   select_tab: ['tabs', 'tab_id (headless: args.tab_index): bring a tab to the front', 'Target.activateTarget'],
   browsers: ['tabs', 'connected browsers; target_browser picks one', null],
   status: ['tabs', 'the browser behind this tool', 'Browser.getVersion'],
+  accounts: ['tabs', 'signed-in consumer AI accounts and readiness metadata (HIP-1350)', 'provider.accounts'],
+  usage: ['tabs', 'consumer AI usage snapshots across 5h/7d windows (HIP-1350)', 'usage.report'],
   close: ['tabs', 'close the headless CDP browser', null],
   new_context: ['tabs', '[url] [args.device]: an isolated headless session (own cookies and storage)', null],
   connect: ['tabs', 'args.cdp_endpoint: attach headless CDP client to a running Chrome', null],
@@ -145,6 +147,8 @@ const ENGINE = new Set([
   'lastpass.accounts',
   'lastpass.openIcon',
   'lastpass.fill',
+  'provider.accounts',
+  'usage.report',
 ]);
 const TYPED = ['action', 'selector', 'url', 'text', 'key', 'code', 'interactive', 'compact', 'depth', 'outline',
   'filter', 'annotate', 'timeout', 'tab_id', 'target_browser', 'topic'];
@@ -494,7 +498,7 @@ Use \`browser\` for high-level verbs (navigate, click, screenshot).`,
 };
 
 const READ_ONLY_ACTIONS = new Set([
-  'tabs', 'browsers', 'status', 'url', 'title', 'read', 'inspected', 'snapshot',
+  'tabs', 'browsers', 'status', 'accounts', 'usage', 'url', 'title', 'read', 'inspected', 'snapshot',
   'get_text', 'get_attribute', 'get_html', 'count', 'screenshot', 'webmcp_list', 'help',
 ]);
 
@@ -538,7 +542,7 @@ Enumerates tabs, inspects page markdown/accessibility snapshots/DOM, captures sc
 and checks connection status without modifying browser state, navigating, clicking, typing,
 or executing arbitrary page scripts. Safe to auto-approve in read-only clients.
 
-Actions: tabs (default), browsers, status, url, title, read, inspected, snapshot, get_text,
+Actions: tabs (default), browsers, status, accounts, usage, url, title, read, inspected, snapshot, get_text,
 get_attribute, get_html, count, screenshot, webmcp_list, help.`,
   inputSchema: {
     type: 'object',

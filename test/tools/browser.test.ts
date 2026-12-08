@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
-import { browserTool, cdpTool } from '../../src/tools/browser.js';
+import { browserTool, browserReadTool, cdpTool } from '../../src/tools/browser.js';
 import * as zap from '../../src/zap.js';
 
 let dir: string;
@@ -209,6 +209,12 @@ describe('browser over ZAP', () => {
       method: 'lastpass.openIcon',
       params: { selector: 'input[name="text"]', tabId: '9' },
     });
+
+    const accountsRes = json(await browserReadTool.handler({ action: 'accounts' }));
+    expect(accountsRes).toMatchObject({ success: true, method: 'provider.accounts' });
+
+    const usageRes = json(await browserReadTool.handler({ action: 'usage' }));
+    expect(usageRes).toMatchObject({ success: true, method: 'usage.report' });
 
     const lpFill = json(await browserTool.handler({
       action: 'lastpass_fill',
