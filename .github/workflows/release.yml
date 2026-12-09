@@ -95,6 +95,14 @@ jobs:
 
       - name: Build
         working-directory: rust
+        # Self-hosted runners may carry an `insteadOf` rewrite in ~/.gitconfig
+        # (https://github.com/ -> ssh://), causing libgit2 to fail SSH auth on
+        # public Cargo git dependencies. Use git CLI with clean config instead.
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_TERMINAL_PROMPT: '0'
         run: cargo zigbuild --release --locked --bin hanzo-mcp --target "${{ matrix.triple }}"
 
       # The name the installer asks for, and the checksum it refuses to install
