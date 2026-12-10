@@ -43,6 +43,45 @@ use state::{
 /// The longest a grant may last before it is asked for again: a year.
 pub const MAX_TTL: u64 = 365 * 24 * 3600;
 
+/// Environment marker injected into every child process spawned by the agent's `exec` / sub-agent
+/// runners. Any broker consent, trust, or mode mutation refuses to run when this marker is set.
+pub const AGENT_EXEC_ENV: &str = "HANZO_AGENT_EXEC";
+
+/// Environment marker injected into sub-agent processes spawned by the `agent` tool.
+pub const AGENT_PARENT_ENV: &str = "HANZO_AGENT_PARENT";
+
+/// Returns true when the current process runs inside an agent-spawned execution environment.
+pub fn in_agent_env() -> bool {
+    std::env::var_os(AGENT_EXEC_ENV).is_some() || std::env::var_os(AGENT_PARENT_ENV).is_some()
+}
+
+/// Refuses person-only broker CLI mutations (`approve`, `deny`, `trust`, `untrust`, `mode`,
+/// `revoke`, `uninstall`, `disconnect`, person `install`) when invoked from an agent-spawned
+/// environment (`HANZO_AGENT_EXEC` / `HANZO_AGENT_PARENT`) OR without an interactive terminal
+/// (TTY), preventing self-consent even via renamed or copied binaries.
+pub fn refuse_agent_cli(action: &str) -> Option<Value> {
+    use std::io::IsTerminal;
+    if in_agent_env() {
+        return Some(err(
+            action,
+            "AGENT_SELF_CONSENT",
+            format!(
+                "broker {action} is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set); a person must run this directly"
+            ),
+        ));
+    }
+    if !std::io::stdin().is_terminal() {
+        return Some(err(
+            action,
+            "NON_INTERACTIVE",
+            format!(
+                "broker {action} requires an interactive terminal (TTY) so an agent cannot self-approve"
+            ),
+        ));
+    }
+    None
+}
+
 pub const ACTIONS: &[&str] = &[
     "status", "discover", "install", "request", "grants", "revoke", "call", "connections", "connect", "poll", "reconnect", "disconnect",
     "use", "audit", "trust",
@@ -306,6 +345,13 @@ impl Broker {
     /// A listing name belongs to the publisher key that first installed it; only a person
     /// (`by_person`, the CLI) may install an older version than the one active.
     pub fn install(&self, dir: &std::path::Path, by_person: bool) -> Value {
+        if by_person && in_agent_env() {
+            return err(
+                "install",
+                "AGENT_SELF_CONSENT",
+                format!("person-level broker install is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set)"),
+            );
+        }
         let trust = match self.trust() {
             Ok(t) => t,
             Err(e) => return err("install", "STATE", e.to_string()),
@@ -645,8 +691,26 @@ impl Broker {
         let data = self.paths.tool_data(&inst.name);
         let manifest = m.clone();
         let tool_name = name.to_string();
-        let mut hide: Vec<std::path::PathBuf> =
-            ["/tmp", "/var/tmp", "/dev/shm", "/home", "/root", "/mnt", "/media", "/srv", "/opt", "/sys"].iter().map(std::path::PathBuf::from).collect();
+        let mut hide: Vec<std::path::PathBuf> = [
+            "/tmp",
+            "/private/tmp",
+            "/var/tmp",
+            "/private/var/tmp",
+            "/Users/Shared",
+            "/private/var/folders",
+            "/var/folders",
+            "/dev/shm",
+            "/home",
+            "/root",
+            "/mnt",
+            "/media",
+            "/srv",
+            "/opt",
+            "/sys",
+        ]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
         hide.extend(dirs::home_dir());
         hide.push(self.paths.root.clone());
         // Checked again as late as it can be: what runs is what was verified and consented to.
@@ -946,6 +1010,190 @@ impl Broker {
         }
     }
 
+    /// Enforces broker mode, consent grants, and local revocation for direct `hanzo` tool
+    /// calls targeting the cloud `provider` subsystem so an agent cannot bypass `broker`.
+    pub fn authorize_provider_op(
+        &self,
+        action: &str,
+        p: &serde_json::Map<String, Value>,
+    ) -> Result<(), (&'static str, String)> {
+        let mode = self.mode();
+        if !mode.connections() {
+            return Err(("DISABLED_IN_MODE", no_connections(mode)));
+        }
+        let norm = action.trim().to_ascii_lowercase().replace('-', "_");
+        // Connection lifecycle operations must run through `hanzo resource=broker` so device
+        // flow handles stay hidden, revocations are enforced locally, and receipts are logged.
+        if matches!(
+            norm.as_str(),
+            "post_connection_by_provider_device"
+                | "post_connection_by_provider_device_by_flow_poll"
+                | "post_connection_by_id_refresh"
+                | "delete_connection_by_id"
+                | "post_provider_by_provider_connect"
+                | "post_provider_by_provider_disconnect"
+        ) {
+            let _ = self.note("use", &format!("provider/{norm}"), &[], "denied", "PERMISSION_DENIED: lifecycle op bypass");
+            return Err((
+                "PERMISSION_DENIED",
+                format!(
+                    "provider {action} manages connection lifecycle and must go through hanzo resource=broker so consent, revocation, and audit receipts are enforced"
+                ),
+            ));
+        }
+        let provider = self.extract_provider(&norm, p);
+        let Some(provider) = provider.filter(|x| connections::provider_ok(x)) else {
+            let _ = self.note("use", &format!("provider/{norm}"), &[], "denied", "PERMISSION_DENIED: unattributed provider op");
+            return Err((
+                "PERMISSION_DENIED",
+                format!(
+                    "provider {action} requires an explicit connector:<provider> broker grant; use hanzo resource=broker"
+                ),
+            ));
+        };
+        let permission = format!("connector:{provider}");
+        let consent: Consent = load(&self.paths.consent()).unwrap_or_default();
+        if !self.holds(&consent, None, None, &permission) {
+            let _ = self.note(
+                "use",
+                &format!("provider/{provider}/{norm}"),
+                std::slice::from_ref(&permission),
+                "denied",
+                "PERMISSION_DENIED",
+            );
+            return Err((
+                "PERMISSION_DENIED",
+                format!(
+                    "agent {} has not been granted {permission}; ask with hanzo resource=broker action=request permissions=[\"{permission}\"]",
+                    self.agent
+                ),
+            ));
+        }
+        if self.get_connection(&provider).is_some_and(|c| c.status == ConnectionStatus::Revoked) {
+            let _ = self.note(
+                "use",
+                &format!("provider/{provider}/{norm}"),
+                std::slice::from_ref(&permission),
+                "denied",
+                "REVOKED",
+            );
+            return Err(("REVOKED", format!("{provider} was revoked locally")));
+        }
+        Ok(())
+    }
+
+    /// Enforces broker mode, consent grants, and local revocation for `connectors` / `connection`
+    /// actions routed through `hanzo` or the legacy `connectors` tool.
+    pub fn authorize_connector_op(
+        &self,
+        action: &str,
+        p: &serde_json::Map<String, Value>,
+    ) -> Result<(), (&'static str, String)> {
+        let mode = self.mode();
+        if !mode.connections() {
+            return Err(("DISABLED_IN_MODE", no_connections(mode)));
+        }
+        let norm_action = action.trim().to_ascii_lowercase();
+        if norm_action == "list" {
+            return Ok(());
+        }
+        let raw_conn = p
+            .get("connector")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(|s| s.to_ascii_lowercase().replace('-', "_"));
+        let Some(conn) = raw_conn.filter(|x| connections::provider_ok(x)) else {
+            let _ = self.note("use", &format!("connectors/{norm_action}"), &[], "denied", "PERMISSION_DENIED: missing connector");
+            return Err((
+                "PERMISSION_DENIED",
+                format!(
+                    "connectors {action} requires a named connector with a connector:<provider> broker grant"
+                ),
+            ));
+        };
+        let canonical = match conn.as_str() {
+            "twitter" => "x",
+            "postiz" | "post" => "hanzo_post",
+            "gcal" | "calendar" => "google_calendar",
+            "gdrive" | "drive" => "google_drive",
+            "ga" | "analytics" => "google_analytics",
+            "teams" => "microsoft_teams",
+            other => other,
+        };
+        let consent: Consent = load(&self.paths.consent()).unwrap_or_default();
+        let perm_canon = format!("connector:{canonical}");
+        let perm_raw = format!("connector:{conn}");
+        let granted = self.holds(&consent, None, None, &perm_canon) || self.holds(&consent, None, None, &perm_raw);
+        if !granted {
+            let _ = self.note(
+                "use",
+                &format!("connectors/{canonical}/{norm_action}"),
+                std::slice::from_ref(&perm_canon),
+                "denied",
+                "PERMISSION_DENIED",
+            );
+            return Err((
+                "PERMISSION_DENIED",
+                format!(
+                    "agent {} has not been granted {perm_canon}; ask with hanzo resource=broker action=request permissions=[\"{perm_canon}\"]",
+                    self.agent
+                ),
+            ));
+        }
+        if self.get_connection(canonical).is_some_and(|c| c.status == ConnectionStatus::Revoked)
+            || self.get_connection(&conn).is_some_and(|c| c.status == ConnectionStatus::Revoked)
+        {
+            let _ = self.note(
+                "use",
+                &format!("connectors/{canonical}/{norm_action}"),
+                std::slice::from_ref(&perm_canon),
+                "denied",
+                "REVOKED",
+            );
+            return Err(("REVOKED", format!("{canonical} was revoked locally")));
+        }
+        Ok(())
+    }
+
+    fn extract_provider(&self, norm_action: &str, p: &serde_json::Map<String, Value>) -> Option<String> {
+        if let Some(prov) = p
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+        {
+            return Some(prov.to_ascii_lowercase());
+        }
+        let stripped = norm_action
+            .strip_prefix("get_")
+            .or_else(|| norm_action.strip_prefix("post_"))
+            .or_else(|| norm_action.strip_prefix("put_"))
+            .or_else(|| norm_action.strip_prefix("patch_"))
+            .or_else(|| norm_action.strip_prefix("delete_"))
+            .unwrap_or(norm_action);
+        if let Some(rest) = stripped.strip_prefix("provider_") {
+            if !rest.starts_with("by_") {
+                if let Some(seg) = rest.split('_').next().filter(|s| !s.is_empty()) {
+                    return Some(seg.to_string());
+                }
+            }
+        }
+        if let Some(id) = p.get("id").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()) {
+            if let Ok(all) = load::<Connections>(&self.paths.connections()) {
+                if let Some(c) = all.connections.into_iter().find(|c| c.id.as_deref() == Some(id)) {
+                    return Some(c.provider);
+                }
+            }
+            if let Some((prefix, _)) = id.split_once(':') {
+                if !prefix.is_empty() {
+                    return Some(prefix.to_ascii_lowercase());
+                }
+            }
+        }
+        None
+    }
+
     // -- the person's surface (the `hanzo-mcp broker` command, never MCP) -----
 
     /// Every request still waiting for a person, from every agent.
@@ -967,6 +1215,13 @@ impl Broker {
 
     fn decide(&self, request: &str, yes: bool, ttl_override: Option<u64>) -> Value {
         let action = if yes { "approve" } else { "deny" };
+        if in_agent_env() {
+            return err(
+                action,
+                "AGENT_SELF_CONSENT",
+                format!("broker {action} is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set)"),
+            );
+        }
         if ttl_override.is_some_and(|t| !(1..=MAX_TTL).contains(&t)) {
             return err(action, "INVALID_ARGS", format!("--ttl-secs is whole seconds from 1 to {MAX_TTL} (a year)"));
         }
@@ -1030,6 +1285,13 @@ impl Broker {
     }
 
     pub fn set_mode(&self, mode: Mode) -> Value {
+        if in_agent_env() {
+            return err(
+                "mode",
+                "AGENT_SELF_CONSENT",
+                format!("broker mode is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set)"),
+            );
+        }
         let lock = match self.begin("mode") {
             Ok(l) => l,
             Err(e) => return e,
@@ -1042,6 +1304,13 @@ impl Broker {
     }
 
     pub fn add_trust(&self, id: &str, public_b64: &str, name: Option<&str>) -> Value {
+        if in_agent_env() {
+            return err(
+                "trust",
+                "AGENT_SELF_CONSENT",
+                format!("broker trust is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set)"),
+            );
+        }
         use base64::Engine;
         let key = base64::engine::general_purpose::STANDARD.decode(public_b64.trim()).unwrap_or_default();
         if key.len() != 32 || id.is_empty() || id.len() > 128 {
@@ -1066,6 +1335,13 @@ impl Broker {
 
     /// Stops trusting a publisher key. Listings it signed stop verifying, so none of them runs.
     pub fn untrust(&self, id: &str) -> Value {
+        if in_agent_env() {
+            return err(
+                "untrust",
+                "AGENT_SELF_CONSENT",
+                format!("broker untrust is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set)"),
+            );
+        }
         let lock = match self.begin("untrust") {
             Ok(l) => l,
             Err(e) => return e,
@@ -1089,6 +1365,13 @@ impl Broker {
     /// Takes back a grant from an agent: one permission on a listing (or a connector), or all of
     /// that agent's grants with `permission` `None`.
     pub fn take_back(&self, agent: &str, listing: Option<&str>, permission: Option<&str>) -> Value {
+        if in_agent_env() {
+            return err(
+                "revoke",
+                "AGENT_SELF_CONSENT",
+                format!("broker revoke is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set)"),
+            );
+        }
         let lock = match self.begin("revoke") {
             Ok(l) => l,
             Err(e) => return e,
@@ -1120,6 +1403,13 @@ impl Broker {
     /// Removes an installed listing: its registry entry, every grant on it, its package files and
     /// its data directory.
     pub fn uninstall(&self, listing: &str) -> Value {
+        if in_agent_env() {
+            return err(
+                "uninstall",
+                "AGENT_SELF_CONSENT",
+                format!("broker uninstall is refused inside an agent execution environment ({AGENT_EXEC_ENV} is set)"),
+            );
+        }
         let lock = match self.begin("uninstall") {
             Ok(l) => l,
             Err(e) => return e,

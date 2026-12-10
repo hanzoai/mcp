@@ -264,11 +264,37 @@ impl Paths {
 
     /// Whether `path` is, or (with `whole`) contains, state only the broker may write. The path
     /// is resolved as the kernel would ([`resolved`]): a symlink elsewhere that points in here,
-    /// or a `..` that climbs back in, is in here.
+    /// or a `..` that climbs back in, is in here. On macOS and Windows (case-insensitive
+    /// filesystems by default), comparison is case-insensitive so `~/.hanzo/Trust/keys.json`
+    /// cannot bypass protection before `trust/` exists.
     pub fn protects(&self, path: &Path, whole: bool) -> bool {
-        let target = resolved(path);
-        self.held().iter().map(|d| resolved(d)).any(|d| target.starts_with(&d) || (whole && d.starts_with(&target)))
+        self.protects_with_case(path, whole, cfg!(any(target_os = "macos", target_os = "windows")))
     }
+
+    /// Like [`Self::protects`], with explicit case-sensitivity control for testing.
+    pub fn protects_with_case(&self, path: &Path, whole: bool, case_insensitive: bool) -> bool {
+        let target = resolved(path);
+        self.held().iter().map(|d| resolved(d)).any(|d| {
+            if case_insensitive {
+                starts_with_folded(&target, &d) || (whole && starts_with_folded(&d, &target))
+            } else {
+                target.starts_with(&d) || (whole && d.starts_with(&target))
+            }
+        })
+    }
+}
+
+fn starts_with_folded(path: &Path, base: &Path) -> bool {
+    let mut p = path.components();
+    for b in base.components() {
+        let Some(pc) = p.next() else {
+            return false;
+        };
+        if pc.as_os_str().to_string_lossy().to_lowercase() != b.as_os_str().to_string_lossy().to_lowercase() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Where `path` really points, resolved the way the kernel would: component by component,

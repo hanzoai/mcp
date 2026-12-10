@@ -405,6 +405,7 @@ impl ExecTool {
         } else {
             cmd.arg("-c").arg(&cmd_str);
         }
+        cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         // Its own process group, so a cancel stops what the shell started (`cargo` → `rustc`),
@@ -421,6 +422,9 @@ impl ExecTool {
                 cmd.env(k, v);
             }
         }
+        // Mark every agent-spawned child process unconditionally after user env vars so
+        // `hanzo-mcp broker` strictly refuses self-consent mutations even if renamed/copied.
+        cmd.env(crate::broker::AGENT_EXEC_ENV, "1");
 
         let start = Instant::now();
         let mut child = cmd.spawn()?;

@@ -219,6 +219,9 @@ impl Walker<'_> {
                         self.write_path(&d, st, "cargo vendor writes");
                     }
                 }
+                if (sub == "run" || sub == "r") && before_dd < rest.len() {
+                    self.check_broker_consent_args("cargo run", &rest[before_dd + 1..]);
+                }
                 if sub == "package" && o.long("allow-dirty_") {}
             }
             "install" | "uninstall" => {

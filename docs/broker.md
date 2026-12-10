@@ -122,8 +122,9 @@ receipt and writing `audit.head` makes the next check report the head as out of 
 
 ## The sandbox
 
-Linux: `unshare --user --map-current-user --net --mount` builds a root for the tool, then a
-second, unmapped user and mount namespace runs it chrooted there. The root is:
+Linux: `unshare --user --map-current-user --net --mount --pid --fork` builds a root for the tool
+with a fresh PID-isolated `/proc`, then a second, unmapped user and mount namespace runs it
+chrooted there. The root is:
 
 - the whole filesystem **read-only** (a recursive read-only bind of `/`), so nothing on the
   machine is writable, whoever the broker runs as, root included;
@@ -149,8 +150,10 @@ The environment is built from nothing: a system `PATH` plus the required program
 declared secrets. Requires util-linux 2.39 or newer, kernel 5.12 or newer (recursive read-only
 bind) and unprivileged user namespaces. A machine without them refuses local tools.
 
-macOS: `sandbox-exec` with network denied, the home and the broker's root denied, and the
-package and data directory allowed back. **This is built but has not been run on a Mac.**
+macOS: strict `(deny default)` `sandbox-exec` profile with network and Mach IPC denied,
+`/private/tmp`, `/Users/Shared`, `/private/var/folders`, the person's home and the broker's root
+denied, minimal read-only system runtime paths, the package read-only, and the data directory
+read-write; verified at startup by a live fail-closed probe.
 
 Windows: no sandbox yet, so local tools refuse to run.
 
@@ -174,8 +177,9 @@ Windows: no sandbox yet, so local tools refuse to run.
 - `disconnect` marks the connection revoked, removes every agent's `connector:<provider>`
   grant, then `DELETE /v1/connection/{id}`.
 
-The router refuses `provider get_connection_by_id_token` in any spelling (`WITHHELD`): that
-endpoint answers a raw access token, which no agent is given.
+The router enforces broker mode, per-agent `connector:<provider>` grants, and local revocations
+on catalog `provider` and `connectors` actions, and refuses `provider get_connection_by_id_token`
+in any spelling (`WITHHELD`): that endpoint answers a raw access token, which no agent is given.
 
 ## Proposed amendment to HIP-1335 (with hanzoai/hips#45)
 
@@ -202,14 +206,13 @@ offline install needs three more things. Proposed, not yet accepted:
   classifier refuses `broker approve|deny|trust|untrust|mode|revoke|uninstall|disconnect`, in
   any case, whether the binary is on PATH, run by path or wrapped in `sh -c`.
 
-  That rule matches the file name `hanzo-mcp`. A copy under another name (`cp hanzo-mcp /tmp/hm`),
-  `cargo run -- broker approve` or `xargs` still get through it. So do workspace scripts and
-  `python3 -c`, which `exec` runs without asking and which can write the consent file directly.
-  So today consent binds an agent served without `exec` and `computer` (for example
-  `hanzo-mcp --tools hanzo,fs,code`), and does not bind one with them.
-
-  Closing that needs a boundary the agent cannot cross: a separate OS user, the Visor microVM
-  (hanzo-inc/universe#224), or consent held by Hanzo Desktop behind a token the agent never sees.
+  The exec classifier also blocks `broker approve|deny|trust|untrust|mode|revoke|uninstall|disconnect`
+  regardless of binary name (including renamed copies, symlinks, and `cargo run -- broker ...`)
+  and denies tampering with `HANZO_AGENT_EXEC`. In addition, `exec` injects `HANZO_AGENT_EXEC=1`
+  with null stdin into every child process, and mutating `hanzo-mcp broker` CLI commands refuse to
+  run when `HANZO_AGENT_EXEC` is set or when stdin is not an interactive TTY. Direct filesystem
+  writes from arbitrary scripts outside `fs` still require a separate OS user, Visor microVM
+  (hanzo-inc/universe#224), or Desktop-held consent tokens.
 - **The audit chain has no key.** It finds an edited, reordered or dropped receipt, and receipts
   cut off the end (through `audit.head`). Anyone who can write the broker's directory as the
   person's OS user can rewrite the file and its head consistently.

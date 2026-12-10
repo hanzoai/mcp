@@ -176,6 +176,10 @@ fn quiet_goflags(v: &str) -> bool {
 /// The variable names that change what a command is or what it loads, when set for it.
 pub(crate) fn env_name(w: &mut Walker, name: &str, vals: &[Val]) {
     let upper = name.to_ascii_uppercase();
+    if matches!(upper.as_str(), "HANZO_AGENT_EXEC" | "HANZO_AGENT_PARENT") {
+        w.deny(Kind::Privilege, format!("changes {name}, the agent execution marker"));
+        return;
+    }
     let empty = vals.iter().all(|v| v.s.is_empty());
     let all = |f: &dyn Fn(&str) -> bool| vals.iter().all(|v| f(&v.s));
     let hard = match upper.as_str() {
@@ -267,19 +271,75 @@ impl Walker<'_> {
         if let Some(o) = self.ops_command(name, args, io, st) {
             return o;
         }
+        self.check_broker_consent_args(name, args);
         self.ask(Kind::Unknown, format!("unknown command: {name}"));
         Out::default()
+    }
+
+    /// Catches broker consent/trust/mode/policy mutation arguments (`broker approve|deny|trust|
+    /// untrust|mode|revoke|uninstall|disconnect`) regardless of what the binary was renamed or
+    /// copied to (e.g. `cp $(which hanzo-mcp) ./hm && ./hm broker approve <id>`).
+    pub(crate) fn check_broker_consent_args(&mut self, prog: &str, args: &[Val]) -> bool {
+        for (i, a) in args.iter().enumerate() {
+            if a.exact().is_some_and(|w| w.eq_ignore_ascii_case("broker")) {
+                let next_verb = args[i + 1..]
+                    .iter()
+                    .filter_map(|v| v.exact())
+                    .find(|t| !t.starts_with('-'))
+                    .map(str::to_ascii_lowercase);
+                if let Some(verb) = next_verb.as_deref() {
+                    if matches!(
+                        verb,
+                        "approve" | "deny" | "trust" | "untrust" | "mode" | "revoke" | "uninstall" | "disconnect"
+                    ) {
+                        self.deny(
+                            Kind::Privilege,
+                            format!("{prog} broker {verb} is a person's consent; an agent may not give it"),
+                        );
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// A program run by a path that is not a standard tool directory.
     pub(crate) fn program(&mut self, path: &Val, args: &[Val], io: &Io, st: &mut State) {
         let _ = io;
         // Hanzo's own binaries keep their rules wherever they are run from: the tool broker's
-        // consent commands are refused to an agent whether it names `hanzo-mcp` or a copy built
-        // in the workspace (`./target/debug/hanzo-mcp broker approve ...`).
-        let base = path.exact().and_then(|p| p.rsplit(['/', '\\']).next()).map(str::to_string);
-        if let Some(name) = base.as_deref().filter(|n| matches!(*n, "hanzo" | "hanzo-mcp" | "hanzo-mcp.exe" | "hanzo.exe")) {
-            self.hanzo(name.trim_end_matches(".exe"), args, st);
+        // consent commands are refused to an agent whether it names `hanzo-mcp`, a symlink to
+        // it, a copy built in the workspace (`./target/debug/hanzo-mcp broker approve ...`), or
+        // a renamed copy (`./hm broker approve ...`).
+        let base = path
+            .exact()
+            .and_then(|p| p.rsplit(['/', '\\']).next())
+            .map(|n| n.trim_end_matches(".exe").to_ascii_lowercase());
+        let mut matched_hanzo = false;
+        if let Some(name) = base.as_deref().filter(|n| matches!(*n, "hanzo" | "hanzo-mcp")) {
+            self.hanzo(name, args, st);
+            matched_hanzo = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !matched_hanzo {
+            if let Some(abs) = self.resolve(path, st) {
+                if let Ok(real) = std::fs::canonicalize(&abs) {
+                    if let Some(real_base) = real
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.trim_end_matches(".exe").to_ascii_lowercase())
+                    {
+                        if matches!(real_base.as_str(), "hanzo" | "hanzo-mcp") {
+                            self.hanzo(&real_base, args, st);
+                            matched_hanzo = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !matched_hanzo {
+            let shown = path.show();
+            self.check_broker_consent_args(&shown, args);
         }
         self.run_file(path, st, "runs", None);
     }

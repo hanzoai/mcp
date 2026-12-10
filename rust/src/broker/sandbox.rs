@@ -1,19 +1,21 @@
 //! Starting an installed tool and speaking MCP to it over stdio, inside a sandbox.
 //!
 //! What the child gets, and nothing more:
-//! - on Linux, its own user, network and mount namespaces
-//!   (`unshare --user --map-current-user --net --mount`), and a root built for it: the whole
-//!   filesystem read-only (a recursive read-only bind of `/`, so this holds even when the
-//!   broker runs as root); empty filesystems over the person's home, the broker's root
-//!   (consent, trust, other tools, the audit trail), `/home`, `/root`, `/tmp`, `/var/tmp`,
-//!   `/dev/shm`, `/mnt`, `/media`, `/srv`, `/opt`, `/sys` and `/run` (session bus, keyring,
-//!   sockets); its package read-only at `/run/hanzo/pkg`; and its own data directory at
+//! - on Linux, its own user, network, mount and PID namespaces
+//!   (`unshare --user --map-current-user --net --mount --pid --fork`), and a root built for it:
+//!   the whole filesystem read-only (a recursive read-only bind of `/`, so this holds even when
+//!   the broker runs as root); a fresh PID-isolated `/proc` (or empty read-only tmpfs fallback
+//!   when an outer container masks `/proc`); empty filesystems over the person's home, the
+//!   broker's root (consent, trust, other tools, the audit trail), `/home`, `/root`, `/tmp`,
+//!   `/var/tmp`, `/dev/shm`, `/mnt`, `/media`, `/srv`, `/opt`, `/sys` and `/run` (session bus,
+//!   keyring, sockets); its package read-only at `/run/hanzo/pkg`; and its own data directory at
 //!   `/run/hanzo/data`, the one writable place, which is its `HOME`, `TMPDIR` and working
 //!   directory. It runs chrooted there in a second, unmapped user namespace, so the kernel
 //!   locks that layout and the tool keeps no capabilities: it cannot unmount, remount or leave;
-//! - on macOS, `sandbox-exec` with network denied, reads and writes of the broker's root and
-//!   the home denied, and its package and data directory allowed back (built, not yet run on a
-//!   Mac);
+//! - on macOS, a strict `(deny default)` `sandbox-exec` profile with network and Mach IPC
+//!   denied, `/private/tmp`, `/Users/Shared`, `/private/var/folders`, the broker's root and the
+//!   person's home explicitly denied, minimal read-only system runtime paths, its package
+//!   read-only, and its data directory read-write, verified by a live fail-closed probe;
 //! - an environment built from nothing: `PATH` (the system directories and the directory of
 //!   the program it needs), `HOME`, `TMPDIR`, `LANG`, `PYTHONDONTWRITEBYTECODE`, the manifest's
 //!   non-secret `env`, and the secrets it declared, under their names. Not one variable of
@@ -72,6 +74,9 @@ mount -t tmpfs -o mode=0755 tmpfs /run
 new=/run/.root
 mkdir -p "$new"
 mount --rbind -o ro=recursive / "$new"
+if [ -d "$new/proc" ]; then
+  mount -t proc -o nosuid,nodev,noexec proc "$new/proc" 2>/dev/null || mount -t tmpfs -o mode=0555 tmpfs "$new/proc"
+fi
 mount -t tmpfs -o mode=0755 tmpfs "$new/dev"
 for d in null zero full random urandom tty; do
   touch "$new/dev/$d"
@@ -100,11 +105,24 @@ exec unshare --user --mount --root="$new" --wd=/run/hanzo/data -- "$@"
 pub const PKG: &str = "/run/hanzo/pkg";
 pub const DATA: &str = "/run/hanzo/data";
 
-/// The argv that runs `inner` in the Linux sandbox.
-fn linux(package: &Path, data: &Path, hide: &[PathBuf], inner: &[String]) -> Vec<String> {
-    let mut argv: Vec<String> = ["unshare", "--user", "--map-current-user", "--net", "--mount", "--", "/bin/sh", "-c", STAGE, "hanzo-sandbox"]
-        .map(String::from)
-        .to_vec();
+/// The argv that runs `inner` in the Linux sandbox (with PID namespace isolation).
+pub fn linux_argv(package: &Path, data: &Path, hide: &[PathBuf], inner: &[String]) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "unshare",
+        "--user",
+        "--map-current-user",
+        "--net",
+        "--mount",
+        "--pid",
+        "--fork",
+        "--",
+        "/bin/sh",
+        "-c",
+        STAGE,
+        "hanzo-sandbox",
+    ]
+    .map(String::from)
+    .to_vec();
     argv.push(package.to_string_lossy().into_owned());
     argv.push(data.to_string_lossy().into_owned());
     for h in hide {
@@ -125,7 +143,7 @@ pub fn offline_support() -> Result<(), String> {
                 let (pkg, data) = (dir.path().join("p"), dir.path().join("d"));
                 std::fs::create_dir_all(&pkg).and_then(|_| std::fs::create_dir_all(&data)).map_err(|e| e.to_string())?;
                 let hide = vec![std::env::temp_dir()];
-                let argv = linux(&pkg, &data, &hide, &["/bin/sh".into(), "-c".into(), "test -d /run/hanzo/pkg && ! test -e /run/hanzo/pkg/x 2>/dev/null && ! touch /run/hanzo/pkg/x 2>/dev/null".into()]);
+                let argv = linux_argv(&pkg, &data, &hide, &["/bin/sh".into(), "-c".into(), "test -d /run/hanzo/pkg && ! test -e /run/hanzo/pkg/x 2>/dev/null && ! touch /run/hanzo/pkg/x 2>/dev/null".into()]);
                 let ok = Command::new(&argv[0])
                     .args(&argv[1..])
                     .env_clear()
@@ -139,13 +157,53 @@ pub fn offline_support() -> Result<(), String> {
                 if ok {
                     Ok(())
                 } else {
-                    Err("this Linux cannot sandbox a tool: `unshare --user --map-current-user --net --mount` with tmpfs and read-only bind mounts failed (util-linux 2.34+ and unprivileged user namespaces are needed)".into())
+                    Err("this Linux cannot sandbox a tool: `unshare --user --map-current-user --net --mount --pid --fork` with tmpfs and read-only bind mounts failed (util-linux 2.34+ and unprivileged user namespaces are needed)".into())
                 }
             } else if cfg!(target_os = "macos") {
-                if Path::new("/usr/bin/sandbox-exec").exists() {
+                if !Path::new("/usr/bin/sandbox-exec").exists() {
+                    return Err("/usr/bin/sandbox-exec is missing".into());
+                }
+                let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let (pkg, data, secret) = (dir.path().join("p"), dir.path().join("d"), dir.path().join("secret"));
+                std::fs::create_dir_all(&pkg)
+                    .and_then(|_| std::fs::create_dir_all(&data))
+                    .and_then(|_| std::fs::create_dir_all(&secret))
+                    .and_then(|_| std::fs::write(secret.join("s.txt"), "topsecret"))
+                    .map_err(|e| e.to_string())?;
+                let hide = vec![dir.path().to_path_buf(), secret.clone()];
+                let profile = macos_profile(&pkg, &data, &hide, None);
+                let probe_script = concat!(
+                    "test -d \"$1\" && ",
+                    "! touch \"$1/x\" 2>/dev/null && ",
+                    "! touch \"/private/tmp/.hanzo-sb-probe-$$\" 2>/dev/null && ",
+                    "! cat \"$3/s.txt\" >/dev/null 2>&1 && ",
+                    "( [ ! -d /Users/Shared ] || ! ls /Users/Shared >/dev/null 2>&1 ) && ",
+                    "touch \"$2/ok\" && rm -f \"$2/ok\""
+                );
+                let ok = Command::new("/usr/bin/sandbox-exec")
+                    .args([
+                        "-p",
+                        &profile,
+                        "/bin/sh",
+                        "-c",
+                        probe_script,
+                        "hanzo-sandbox-probe",
+                        &pkg.to_string_lossy(),
+                        &data.to_string_lossy(),
+                        &secret.to_string_lossy(),
+                    ])
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok {
                     Ok(())
                 } else {
-                    Err("/usr/bin/sandbox-exec is missing".into())
+                    Err("macOS deny-by-default sandbox-exec probe failed; refusing to run local tools unsandboxed".into())
                 }
             } else {
                 Err("this platform has no network sandbox for local tools yet".into())
@@ -158,14 +216,96 @@ fn sbpl_string(p: &Path) -> String {
     format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The argv that runs `inner` in the macOS sandbox.
-fn macos(launch: &Launch<'_>, inner: &[String]) -> Vec<String> {
-    let mut profile = String::from("(version 1)(allow default)(deny network*)");
-    for h in &launch.hide {
-        profile.push_str(&format!("(deny file-read* file-write* (subpath {}))", sbpl_string(h)));
+fn sbpl_subpaths(p: &Path) -> Vec<String> {
+    let mut out = vec![sbpl_string(p)];
+    let real = super::state::resolved(p);
+    let real_s = sbpl_string(&real);
+    if !out.contains(&real_s) {
+        out.push(real_s);
     }
-    profile.push_str(&format!("(allow file-read* (subpath {}))", sbpl_string(launch.package)));
-    profile.push_str(&format!("(allow file-read* file-write* (subpath {}))", sbpl_string(launch.data)));
+    out
+}
+
+/// Builds a strict `(deny default)` Seatbelt (SBPL) profile for macOS.
+///
+/// Denies everything by default (network, Mach IPC, host filesystem writes, shared/temp
+/// directories), allows only minimal read-only system runtime directories, explicitly denies
+/// `/private/tmp`, `/Users/Shared`, `/private/var/folders`, and all `hide` paths (both raw and
+/// canonicalized), then allows read-only access to `package` and read-write access to `data`.
+pub fn macos_profile(package: &Path, data: &Path, hide: &[PathBuf], prog: Option<&Path>) -> String {
+    let mut profile = String::from(concat!(
+        "(version 1)",
+        "(deny default)",
+        "(allow process-exec)",
+        "(allow process-fork)",
+        "(allow signal (target self))",
+        "(allow sysctl-read)",
+        "(allow file-read-metadata)",
+        "(allow file-read*",
+        " (literal \"/\")",
+        " (subpath \"/System\")",
+        " (subpath \"/usr\")",
+        " (subpath \"/bin\")",
+        " (subpath \"/sbin\")",
+        " (subpath \"/Library/Frameworks\")",
+        " (subpath \"/Library/Developer/CommandLineTools\")",
+        " (subpath \"/Library/Apple\")",
+        " (subpath \"/opt/homebrew\")",
+        " (subpath \"/Applications/Xcode.app/Contents/Developer\")",
+        " (subpath \"/private/var/db/timezone\")",
+        " (literal \"/private/etc/localtime\")",
+        " (subpath \"/private/etc/ssl\")",
+        " (literal \"/dev/null\")",
+        " (literal \"/dev/zero\")",
+        " (literal \"/dev/random\")",
+        " (literal \"/dev/urandom\")",
+        " (literal \"/dev/tty\")",
+        " (literal \"/dev/fd\")",
+        " (subpath \"/dev/fd\")",
+        ")",
+        "(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\"))",
+    ));
+    if let Some(p) = prog {
+        // Allow reading an interpreter installed in another non-hidden system prefix (e.g. /opt/local, /nix/store).
+        if let Some(parent) = p.parent() {
+            let real = super::state::resolved(parent);
+            let hidden = hide.iter().map(|h| super::state::resolved(h)).any(|h| real.starts_with(&h));
+            if !hidden {
+                for s in sbpl_subpaths(parent) {
+                    profile.push_str(&format!("(allow file-read* (subpath {s}))"));
+                }
+            }
+        }
+    }
+    profile.push_str(concat!(
+        "(deny network*)",
+        "(deny file-read* file-write*",
+        " (subpath \"/private/tmp\")",
+        " (subpath \"/tmp\")",
+        " (subpath \"/Users/Shared\")",
+        " (subpath \"/private/var/folders\")",
+        " (subpath \"/var/folders\")",
+        " (subpath \"/private/var/tmp\")",
+        " (subpath \"/var/tmp\")",
+        ")",
+    ));
+    for h in hide {
+        for s in sbpl_subpaths(h) {
+            profile.push_str(&format!("(deny file-read* file-write* (subpath {s}))"));
+        }
+    }
+    for s in sbpl_subpaths(package) {
+        profile.push_str(&format!("(allow file-read* (subpath {s}))"));
+    }
+    for s in sbpl_subpaths(data) {
+        profile.push_str(&format!("(allow file-read* file-write* (subpath {s}))"));
+    }
+    profile
+}
+
+/// The argv that runs `inner` in the macOS sandbox.
+fn macos(launch: &Launch<'_>, prog: &Path, inner: &[String]) -> Vec<String> {
+    let profile = macos_profile(launch.package, launch.data, &launch.hide, Some(prog));
     let mut argv = vec!["/usr/bin/sandbox-exec".to_string(), "-p".into(), profile];
     argv.extend(inner.iter().cloned());
     argv
@@ -272,9 +412,9 @@ pub fn call(launch: &Launch<'_>, name: &str, arguments: Value) -> Result<Value, 
         launch.manifest.mcp.args.iter().map(|a| if launch.manifest.artifact.files.contains_key(a) { pkg.join(a).to_string_lossy().into_owned() } else { a.clone() }),
     );
     let argv = if cfg!(target_os = "linux") {
-        linux(launch.package, launch.data, &launch.hide, &inner)
+        linux_argv(launch.package, launch.data, &launch.hide, &inner)
     } else if cfg!(target_os = "macos") {
-        macos(launch, &inner)
+        macos(launch, &prog, &inner)
     } else {
         return Err(fail("SANDBOX_UNAVAILABLE", "this platform has no sandbox for local tools yet"));
     };

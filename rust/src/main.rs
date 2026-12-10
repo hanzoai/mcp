@@ -193,7 +193,28 @@ enum BrokerCmd {
 }
 
 async fn broker(cmd: BrokerCmd) -> Result<()> {
-    use hanzo_mcp::broker::{state::Mode, Broker};
+    use hanzo_mcp::broker::{refuse_agent_cli, state::Mode, Broker};
+    // Every mutating person-only broker command refuses agent-spawned environments
+    // (`HANZO_AGENT_EXEC` / `HANZO_AGENT_PARENT`) and non-interactive (non-TTY) invocations,
+    // even if the binary was copied or renamed outside the shell classifier's name rules.
+    let mutating_action = match &cmd {
+        BrokerCmd::Install { .. } => Some("install"),
+        BrokerCmd::Uninstall { .. } => Some("uninstall"),
+        BrokerCmd::Revoke { .. } => Some("revoke"),
+        BrokerCmd::Untrust { .. } => Some("untrust"),
+        BrokerCmd::Disconnect { .. } => Some("disconnect"),
+        BrokerCmd::Approve { .. } => Some("approve"),
+        BrokerCmd::Deny { .. } => Some("deny"),
+        BrokerCmd::Trust { .. } => Some("trust"),
+        BrokerCmd::Mode { .. } => Some("mode"),
+        BrokerCmd::Requests | BrokerCmd::Status | BrokerCmd::Audit { .. } => None,
+    };
+    if let Some(action) = mutating_action {
+        if let Some(refused) = refuse_agent_cli(action) {
+            println!("{}", serde_json::to_string_pretty(&refused)?);
+            std::process::exit(1);
+        }
+    }
     let b = Broker::from_env();
     let out = match cmd {
         BrokerCmd::Install { dir } => b.install(&dir, true),
