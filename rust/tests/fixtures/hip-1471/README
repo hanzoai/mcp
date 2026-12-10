@@ -1,0 +1,3 @@
+Copied byte-for-byte from hanzoai/hips (branch of hanzoai/hips#45, HIP-1471; digest vectors at d08f05d, secret-shapes.json at aa73bf7, base64-encoded because its vectors are credential-shaped test strings that secret scanners flag):
+schemas/workspace-blueprint/v1/fixtures/digest-vectors.json and the three valid/ files it names.
+Every runtime must reproduce these digests (HIP-1471 section 3). Refresh them from hips when HIP-1471 changes.

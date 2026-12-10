@@ -160,6 +160,14 @@ impl MCPTool for ConnectorsTool {
         let action = params.get("action").and_then(Value::as_str).unwrap_or("list");
         let env = params.get("env").and_then(Value::as_str).unwrap_or("prod");
 
+        // Enforce broker mode, per-agent consent grants, and local revocations even when
+        // called via the legacy direct `connectors` tool alias.
+        let empty = serde_json::Map::new();
+        let param_map = params.as_object().unwrap_or(&empty);
+        if let Err((code, why)) = crate::broker::Broker::from_env().authorize_connector_op(action, param_map) {
+            return Ok(ToolResult::ok(envelope_err("connectors", action, code, why)));
+        }
+
         match action {
             "list" => {
                 let groups = kms_list_secret_groups(&self.api, env).await;

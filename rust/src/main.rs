@@ -112,6 +112,15 @@ enum Cmd {
         args: Vec<String>,
     },
 
+    /// The person's side of the local tool broker: install a signed tool package, approve or
+    /// deny what an agent asked for, trust a publisher's key, choose local / hybrid / sovereign / cloud.
+    /// Hanzo Desktop runs these for its buttons. An agent may not: the exec classifier refuses
+    /// every one that consents, and the broker's files are closed to the fs tool.
+    Broker {
+        #[clap(subcommand)]
+        cmd: BrokerCmd,
+    },
+
     /// Connect this machine to Hanzo Cloud (`wss://api.hanzo.ai/v1/node/connect`) so mobile,
     /// Hanzo Cloud Agents, and third-party MCP clients (e.g. Muse, Claude, Codex) can invoke
     /// local computer, browser, and MCP tools under your IAM-validated org.
@@ -132,6 +141,103 @@ enum Cmd {
         #[clap(long)]
         once: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum BrokerCmd {
+    /// Verify and install the signed tool package in DIR (an older version than the active one
+    /// rolls back; only a person may do that).
+    Install { dir: PathBuf },
+    /// Remove an installed listing, every grant on it, and its files.
+    Uninstall { listing: String },
+    /// List the requests waiting for a decision, from every agent.
+    Requests,
+    /// Grant what a request asked for.
+    Approve {
+        request: String,
+        /// The grant lapses after this many seconds (default: the request's, else until revoked).
+        #[clap(long)]
+        ttl_secs: Option<u64>,
+    },
+    /// Refuse a request.
+    Deny { request: String },
+    /// Take back what an agent was granted: one permission (with --listing unless a
+    /// connector), every grant on a listing (--listing alone), or everything (neither).
+    Revoke {
+        agent: String,
+        #[clap(long)]
+        listing: Option<String>,
+        #[clap(long)]
+        permission: Option<String>,
+    },
+    /// Stop trusting a publisher key; listings it signed stop running.
+    Untrust { id: String },
+    /// Revoke a connection for every agent, here and in Hanzo Cloud.
+    Disconnect { provider: String },
+    /// Trust packages signed with this ed25519 public key (base64).
+    Trust {
+        id: String,
+        key: String,
+        #[clap(long)]
+        name: Option<String>,
+    },
+    /// Where data may go (HIP-1471): local (nothing leaves this machine), hybrid, sovereign or cloud.
+    Mode { mode: String },
+    /// Mode, installed tools, sandbox support and whether the audit chain is intact.
+    Status,
+    /// The audit receipts, newest first, after checking the chain.
+    Audit {
+        #[clap(long, default_value = "20")]
+        limit: u64,
+    },
+}
+
+async fn broker(cmd: BrokerCmd) -> Result<()> {
+    use hanzo_mcp::broker::{refuse_agent_cli, state::Mode, Broker};
+    // Every mutating person-only broker command refuses agent-spawned environments
+    // (`HANZO_AGENT_EXEC` / `HANZO_AGENT_PARENT`) and non-interactive (non-TTY) invocations,
+    // even if the binary was copied or renamed outside the shell classifier's name rules.
+    let mutating_action = match &cmd {
+        BrokerCmd::Install { .. } => Some("install"),
+        BrokerCmd::Uninstall { .. } => Some("uninstall"),
+        BrokerCmd::Revoke { .. } => Some("revoke"),
+        BrokerCmd::Untrust { .. } => Some("untrust"),
+        BrokerCmd::Disconnect { .. } => Some("disconnect"),
+        BrokerCmd::Approve { .. } => Some("approve"),
+        BrokerCmd::Deny { .. } => Some("deny"),
+        BrokerCmd::Trust { .. } => Some("trust"),
+        BrokerCmd::Mode { .. } => Some("mode"),
+        BrokerCmd::Requests | BrokerCmd::Status | BrokerCmd::Audit { .. } => None,
+    };
+    if let Some(action) = mutating_action {
+        if let Some(refused) = refuse_agent_cli(action) {
+            println!("{}", serde_json::to_string_pretty(&refused)?);
+            std::process::exit(1);
+        }
+    }
+    let b = Broker::from_env();
+    let out = match cmd {
+        BrokerCmd::Install { dir } => b.install(&dir, true),
+        BrokerCmd::Uninstall { listing } => b.uninstall(&listing),
+        BrokerCmd::Revoke { agent, listing, permission } => b.take_back(&agent, listing.as_deref(), permission.as_deref()),
+        BrokerCmd::Untrust { id } => b.untrust(&id),
+        BrokerCmd::Disconnect { provider } => b.disconnect_provider(&provider).await,
+        BrokerCmd::Requests => b.pending(),
+        BrokerCmd::Approve { request, ttl_secs } => b.approve(&request, ttl_secs),
+        BrokerCmd::Deny { request } => b.deny(&request),
+        BrokerCmd::Trust { id, key, name } => b.add_trust(&id, &key, name.as_deref()),
+        BrokerCmd::Mode { mode } => match Mode::parse(&mode) {
+            Some(m) => b.set_mode(m),
+            None => anyhow::bail!("mode is local, hybrid, sovereign or cloud"),
+        },
+        BrokerCmd::Status => b.execute("status", &serde_json::json!({})).await,
+        BrokerCmd::Audit { limit } => b.execute("audit", &serde_json::json!({ "limit": limit })).await,
+    };
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    if out.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -167,6 +273,10 @@ async fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&res)?);
         return Ok(());
     }
+    if let Some(Cmd::Broker { cmd }) = args.command {
+        return broker(cmd).await;
+    }
+
     if let Some(Cmd::Pair { reset }) = args.command {
         let p = if reset { zapd::pair::reset()? } else { zapd::pair::load()? };
         println!("{}", p.code());

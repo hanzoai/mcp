@@ -295,6 +295,7 @@ async fn exec_agent(
     // Silence OpenTelemetry noise and mark the child as an agent descendant.
     cmd.env("OTEL_SDK_DISABLED", "true");
     cmd.env("HANZO_AGENT_PARENT", "true");
+    cmd.env(crate::broker::AGENT_EXEC_ENV, "1");
     cmd.env("HANZO_AGENT_NAME", &name);
     cmd.env("HANZO_AGENT_MCP_ENABLED", "true");
     for k in KEY_ENVS {

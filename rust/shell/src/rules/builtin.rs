@@ -56,6 +56,9 @@ impl Walker<'_> {
                 if !o.has('f') {
                     for v in o.all_ops() {
                         if let Some(n) = v.exact() {
+                            if n.eq_ignore_ascii_case("HANZO_AGENT_EXEC") || n.eq_ignore_ascii_case("HANZO_AGENT_PARENT") {
+                                self.deny(Kind::Privilege, format!("unsets {n}, the agent execution marker"));
+                            }
                             st.forget(n);
                         }
                     }

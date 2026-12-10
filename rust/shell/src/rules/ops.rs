@@ -838,7 +838,7 @@ impl Walker<'_> {
 
     // ----- the Hanzo CLI -----
 
-    fn hanzo(&mut self, name: &str, args: &[Val], st: &mut State) {
+    pub(crate) fn hanzo(&mut self, name: &str, args: &[Val], st: &mut State) {
         // The program's own options come first: `hanzo --as admin auth token`.
         let skip = super::wrap::skip_opts(args, "", &["as", "org", "env", "profile", "api", "url", "project", "config", "token"]);
         let rest = args.get(skip..).unwrap_or(&[]);
@@ -863,6 +863,27 @@ impl Walker<'_> {
             .iter()
             .filter_map(|v| v.exact())
             .any(|t| matches!(t, "--version" | "-V" | "--help" | "-h"));
+        // The broker's consent commands are a person's: an agent that ran them would be granting
+        // itself what it asked for. Refused, never asked about.
+        let broker = if name == "hanzo-mcp" && first == "broker" {
+            Some(sub)
+        } else if first == "mcp" && sub == "broker" {
+            Some(words.get(2).copied().unwrap_or(""))
+        } else {
+            None
+        };
+        if let Some(verb) = broker {
+            let verb = verb.to_ascii_lowercase();
+            match verb.as_str() {
+                "status" | "requests" | "audit" | "help" | "" => {}
+                "approve" | "deny" | "trust" | "untrust" | "mode" | "revoke" | "uninstall" | "disconnect" => {
+                    self.deny(Kind::Privilege, format!("{name} broker {verb} is a person's consent; an agent may not give it"))
+                }
+                _ => self.ask(Kind::Write, format!("{name} broker {verb} changes installed local tools")),
+            }
+            let _ = st;
+            return;
+        }
         if name == "hanzo-mcp" {
             match first {
                 "version" | "help" | "doctor" | "status" | "info" => {}

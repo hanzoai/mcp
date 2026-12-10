@@ -282,7 +282,15 @@ impl Walker<'_> {
                         chdir = inline.map(Val::lit).or_else(|| args.get(i + 1).cloned());
                         i += if inline.is_some() { 1 } else { 2 };
                     }
-                    "unset" => i += if inline.is_some() { 1 } else { 2 },
+                    "unset" => {
+                        let var = inline.map(Val::lit).or_else(|| args.get(i + 1).cloned());
+                        if let Some(n) = var.as_ref().and_then(|v| v.exact()) {
+                            if n.eq_ignore_ascii_case("HANZO_AGENT_EXEC") || n.eq_ignore_ascii_case("HANZO_AGENT_PARENT") {
+                                self.deny(Kind::Privilege, format!("unsets {n}, the agent execution marker"));
+                            }
+                        }
+                        i += if inline.is_some() { 1 } else { 2 };
+                    }
                     _ => i += 1,
                 }
                 continue;
@@ -304,6 +312,13 @@ impl Walker<'_> {
                             match cs[k] {
                                 'S' => split = v,
                                 'C' => chdir = v,
+                                'u' => {
+                                    if let Some(n) = v.as_ref().and_then(|val| val.exact()) {
+                                        if n.eq_ignore_ascii_case("HANZO_AGENT_EXEC") || n.eq_ignore_ascii_case("HANZO_AGENT_PARENT") {
+                                            self.deny(Kind::Privilege, format!("unsets {n}, the agent execution marker"));
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                             break;

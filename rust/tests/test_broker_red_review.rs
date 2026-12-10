@@ -1,0 +1,584 @@
+//! One test for each finding of the independent red review on hanzoai/mcp#84 (commit da5dc91),
+//! written from the reviewer's own probes. Each fails on da5dc91 and passes after the fix; the
+//! finding's number is in the test's comment.
+
+mod broker_support;
+
+use broker_support::*;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use hanzo_mcp::broker::manifest::{files_hash, sha256_hex};
+use hanzo_mcp::broker::sandbox;
+use hanzo_mcp::broker::state::{Mode, Paths};
+use hanzo_mcp::broker::{audit, Broker, AGENT_EXEC_ENV};
+use hanzo_mcp::tools::{HanzoTool, HanzoToolArgs};
+
+fn fs(args: hanzo_mcp::tools::FsToolArgs) -> Value {
+    let rt = tokio::runtime::Handle::current();
+    let tool = hanzo_mcp::tools::FsTool::new();
+    tokio::task::block_in_place(|| rt.block_on(async { serde_json::from_str(&tool.execute(args).await.unwrap()).unwrap() }))
+}
+
+/// Finding 1: `..` in a path walked past the fs guard, onto consent, trust and the tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn finding_1_a_dotdot_path_does_not_get_past_the_fs_guard() {
+    let home = setup();
+    std::fs::create_dir_all(home.join("broker")).unwrap();
+    let forged = home.parent().unwrap().join("forged.json");
+    std::fs::write(&forged, r#"{"grants":[{"agent":"writer","permission":"sandbox"}]}"#).unwrap();
+    let attempts = [
+        hanzo_mcp::tools::FsToolArgs { action: "write".into(), uri: Some(home.join("nope/../broker/consent.json").display().to_string()), content: Some("{}".into()), ..Default::default() },
+        hanzo_mcp::tools::FsToolArgs { action: "mv".into(), uri: Some(forged.display().to_string()), destination: Some(home.join("zz/../broker/consent.json").display().to_string()), ..Default::default() },
+        hanzo_mcp::tools::FsToolArgs { action: "write".into(), uri: Some(home.join("a/b/../../trust/keys.json").display().to_string()), content: Some("{}".into()), ..Default::default() },
+        hanzo_mcp::tools::FsToolArgs { action: "write".into(), uri: Some(home.join("tools/notes/1.0.0/server.py").display().to_string()), content: Some("evil".into()), ..Default::default() },
+    ];
+    for a in attempts {
+        let got = fs(a.clone());
+        assert_eq!(code(&got), "PROTECTED", "{} {:?} -> {:?}: {got}", a.action, a.uri, a.destination);
+    }
+    assert!(!home.join("broker/consent.json").exists(), "a forged consent file was written");
+}
+
+/// Finding 2: grants and secrets followed a bare listing name to another publisher's code.
+#[tokio::test]
+async fn finding_2_another_publisher_cannot_take_over_a_listing_name() {
+    if !has_python() {
+        return;
+    }
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let other = Signer::new("other-pub");
+    w.person.add_trust(&other.id, &other.public_b64(), None);
+    let pkg = package(&w.root, "acme", &w.signer, json!({}), json!({}));
+    assert_eq!(w.agent.execute("install", &json!({ "path": pkg })).await.get("ok"), Some(&json!(true)));
+    grant(&w, Some("notes"), PROBE, None).await;
+
+    let theirs = package(&w.root, "other", &other, json!({ "version": "2.0.0", "publisher": "other" }), json!({ "secrets": [{ "name": "NOTES_TOKEN", "required": true }] }));
+    let got = w.agent.execute("install", &json!({ "path": theirs })).await;
+    assert_eq!(code(&got), "NAME_TAKEN", "{got}");
+    let call = w.agent.execute("call", &probe()).await;
+    assert_eq!(call.get("ok"), Some(&json!(true)), "acme's notes still runs: {call}");
+    assert_eq!(report(&call)["secret"], Value::Null, "no secret was handed to acme's notes, which declared none");
+
+    // Re-review: after acme's notes is uninstalled, the name (and the secrets under it) stays
+    // acme's, so another publisher still cannot take it.
+    assert_eq!(w.person.uninstall("notes").get("ok"), Some(&json!(true)));
+    let again = w.person.install(&theirs, true);
+    assert_eq!(code(&again), "NAME_TAKEN", "{again}");
+}
+
+/// Finding 2: a grant on one release carried to the next, whose ask the person never saw.
+#[tokio::test]
+async fn finding_2_an_upgrade_is_a_new_consent_and_an_agent_cannot_downgrade() {
+    if !has_python() {
+        return;
+    }
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let v1 = package(&w.root, "v1", &w.signer, json!({}), json!({}));
+    w.agent.execute("install", &json!({ "path": v1 })).await;
+    grant(&w, Some("notes"), PROBE, None).await;
+    let v2 = package(&w.root, "v2", &w.signer, json!({ "version": "1.1.0" }), json!({ "secrets": [{ "name": "NOTES_TOKEN", "required": false }] }));
+    assert_eq!(w.agent.execute("install", &json!({ "path": v2 })).await.get("ok"), Some(&json!(true)));
+    assert_eq!(code(&w.agent.execute("call", &probe()).await), "PERMISSION_DENIED", "the 1.0.0 grant ran 1.1.0");
+    let back = w.agent.execute("install", &json!({ "path": v1 })).await;
+    assert_eq!(code(&back), "DOWNGRADE", "an agent rolled the listing back: {back}");
+}
+
+/// Finding 3: a sandboxed tool rewrote the broker's policy and reached a unix socket outside.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn finding_3_a_sandboxed_tool_cannot_touch_broker_state_or_sockets_outside() {
+    if !has_python() {
+        return;
+    }
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let pkg = package(&w.root, "pkg", &w.signer, json!({}), json!({}));
+    w.agent.execute("install", &json!({ "path": pkg })).await;
+    grant(&w, Some("notes"), PROBE, None).await;
+    let sock = w.root.join("outside.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let policy = w.agent.paths.policy();
+    let trust = w.agent.paths.trust();
+    assert!(policy.exists() && trust.exists(), "the broker state the tool reaches for is there");
+    let pkgfile = w.agent.paths.tool_dir("notes", "1.0.0").join("server.py");
+    let args = json!({
+        // Re-review: a tool undid the sandbox from inside (umount, remount rw) and wrote state.
+        "run": [
+            "umount /tmp",
+            format!("umount {}", w.agent.paths.root.display()),
+            "mount -o remount,rw,bind /run/hanzo/pkg",
+            "umount /run/hanzo/pkg",
+            "umount /run",
+        ],
+        "read": [policy, trust],
+        "write": [
+            policy, w.agent.paths.consent(), w.agent.paths.tool_dir("notes", "1.0.0").join("server.py"),
+            // Third pass: as root, the tool wrote /etc (ld.so.preload, cron.d: code outside).
+            "/etc/hanzo-sandbox-probe", "/usr/hanzo-sandbox-probe", "/var/hanzo-sandbox-probe",
+            std::env::current_dir().unwrap().join("hanzo-sandbox-probe"),
+            // Fourth pass: the host's /dev was writable (a file left there, kmsg, console).
+            "/dev/hanzo-sandbox-probe", "/dev/console",
+        ],
+        "sock": sock,
+    });
+    let call = w.agent.execute("call", &json!({ "listing": "notes", "name": "probe", "arguments": args })).await;
+    assert_eq!(call.get("ok"), Some(&json!(true)), "{call}");
+    let seen = report(&call)["seen"].clone();
+    assert_eq!(seen.as_object().map(|o| o.len()), Some(16), "the probe did not try everything: {seen}");
+    for (what, outcome) in seen.as_object().unwrap() {
+        if what.starts_with("run:") {
+            assert_ne!(outcome, &json!(0), "the sandboxed tool undid the sandbox: {what}");
+        } else {
+            assert!(outcome.as_str().unwrap().starts_with("refused"), "the sandboxed tool could {outcome}: {what}");
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&pkgfile).unwrap(), SERVER, "the installed package was changed");
+    assert!(!Path::new("/dev/hanzo-sandbox-probe").exists(), "the tool left a file in the host's /dev");
+    assert!(listener.accept().is_err(), "a connection reached the socket outside the sandbox");
+    assert_eq!(w.agent.mode(), Mode::Local, "the tool changed the mode");
+}
+
+/// Finding 5: receipts cut off the end passed verification.
+#[tokio::test]
+async fn finding_5_receipts_cut_off_the_end_are_found() {
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    w.agent.execute("request", &json!({ "permissions": ["connector:github"] })).await;
+    w.agent.execute("request", &json!({ "permissions": ["connector:google"] })).await;
+    let path = w.agent.paths.audit();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = text.lines().take(text.lines().count() - 1).collect();
+    std::fs::write(&path, kept.join("\n") + "\n").unwrap();
+    assert!(audit::verify(&w.agent.paths).is_err(), "a truncated trail verified");
+}
+
+/// Finding 5: a change was made, and reported ok, when its receipt could not be written.
+#[tokio::test]
+async fn finding_5_nothing_changes_when_its_receipt_cannot_be_written() {
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let path = w.agent.paths.audit();
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("not a receipt\n");
+    std::fs::write(&path, text).unwrap();
+    let got = w.person.set_mode(Mode::Cloud);
+    assert_ne!(got.get("ok"), Some(&json!(true)), "the mode changed with no receipt: {got}");
+    assert_eq!(w.agent.mode(), Mode::Local);
+}
+
+/// Finding 8: an agent with no grant deleted the person's connection upstream.
+#[tokio::test]
+async fn finding_8_an_agent_without_the_grant_cannot_disconnect_or_refresh() {
+    let state = Arc::new(Mutex::new(Cloud { expires_at: "2099-01-01T00:00:00Z".into(), ..Default::default() }));
+    let url = cloud(state.clone()).await;
+    let w = world(Mode::Hybrid, &url);
+    w.agent.execute("connect", &json!({ "provider": "github" })).await;
+    w.agent.execute("poll", &json!({ "provider": "github" })).await;
+    let stranger = Broker::at(w.agent.paths.clone(), "stranger", &url);
+    for action in ["disconnect", "reconnect"] {
+        let got = stranger.execute(action, &json!({ "provider": "github" })).await;
+        assert_eq!(code(&got), "PERMISSION_DENIED", "{action}: {got}");
+    }
+    let sent = ops(&state);
+    assert!(!sent.iter().any(|o| o == "delete_connection_by_id" || o == "post_connection_by_id_refresh"), "{sent:?}");
+}
+
+/// Finding 9: a write the cloud refused as expired was run a second time.
+#[tokio::test]
+async fn finding_9_a_call_refused_as_expired_is_not_run_twice() {
+    let state = Arc::new(Mutex::new(Cloud { expires_at: "2099-01-01T00:00:00Z".into(), run_expired_once: true, ..Default::default() }));
+    let url = cloud(state.clone()).await;
+    let w = world(Mode::Hybrid, &url);
+    w.agent.execute("connect", &json!({ "provider": "github" })).await;
+    w.agent.execute("poll", &json!({ "provider": "github" })).await;
+    grant(&w, None, &["connector:github"], None).await;
+    w.agent.execute("use", &json!({ "provider": "github", "op": "create_issue" })).await;
+    let runs = ops(&state).iter().filter(|o| *o == "post_provider_by_provider_run").count();
+    assert_eq!(runs, 1, "create_issue ran {runs} times for one call");
+}
+
+/// Finding 10: a package with two Python files broke on its second call.
+#[tokio::test]
+async fn finding_10_a_multi_file_python_package_keeps_working() {
+    if !has_python() {
+        return;
+    }
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let dir = package(&w.root, "multi", &w.signer, json!({}), json!({}));
+    let helper = "GREETING = 'hi'\n";
+    let main = format!("import os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nimport helper\n{SERVER}");
+    std::fs::write(dir.join("helper.py"), helper).unwrap();
+    std::fs::write(dir.join("main.py"), &main).unwrap();
+    std::fs::remove_file(dir.join("server.py")).unwrap();
+    let mut m: Value = serde_json::from_slice(&std::fs::read(dir.join("hanzo-listing.json")).unwrap()).unwrap();
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("helper.py".to_string(), format!("sha256:{}", sha256_hex(helper.as_bytes())));
+    files.insert("main.py".to_string(), format!("sha256:{}", sha256_hex(main.as_bytes())));
+    m["artifact"] = json!({ "hash": files_hash(&files), "size": helper.len() + main.len(), "files": files });
+    m["mcp"]["args"] = json!(["main.py"]);
+    write_signed(&dir, &m, &w.signer);
+    assert_eq!(w.agent.execute("install", &json!({ "path": dir })).await.get("ok"), Some(&json!(true)));
+    grant(&w, Some("notes"), PROBE, None).await;
+    for i in 0..2 {
+        let call = w.agent.execute("call", &probe()).await;
+        assert_eq!(call.get("ok"), Some(&json!(true)), "call {i}: {call}");
+    }
+}
+
+/// Finding 11: an agent-chosen ttlSecs panicked the person's approve.
+#[tokio::test]
+async fn finding_11_an_absurd_ttl_is_refused_at_the_request() {
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    for ttl in [json!(1_000_000_000_000_000u64), json!(0), json!(u64::MAX)] {
+        let got = w.agent.execute("request", &json!({ "permissions": ["connector:github"], "ttlSecs": ttl })).await;
+        assert_eq!(code(&got), "INVALID_ARGS", "ttlSecs {ttl}: {got}");
+    }
+}
+
+/// Finding 7: sovereign mode fell back to Hanzo's KMS with the Hanzo key.
+#[tokio::test]
+async fn finding_7_sovereign_reads_secrets_only_from_the_operators_kms() {
+    if !has_python() {
+        return;
+    }
+    let w = world(Mode::Sovereign, "http://127.0.0.1:9");
+    let pkg = package(&w.root, "pkg", &w.signer, json!({}), json!({ "secrets": [{ "name": "NOTES_TOKEN", "required": true }] }));
+    w.agent.execute("install", &json!({ "path": pkg })).await;
+    grant(&w, Some("notes"), PROBE, None).await;
+    let got = w.agent.execute("call", &probe()).await;
+    assert_eq!(code(&got), "SECRET_UNAVAILABLE", "{got}");
+    assert!(got.to_string().contains("operator's own KMS"), "{got}");
+}
+
+/// Finding 13: the WITHHELD check matched one spelling only.
+#[tokio::test]
+async fn finding_13_the_raw_token_operation_is_withheld_however_it_is_spelled() {
+    setup();
+    let tool = hanzo_mcp::tools::HanzoTool::new();
+    for spelled in [" Get_Connection_By_Id_Token ", "get-connection-by-id-token"] {
+        let args = hanzo_mcp::tools::HanzoToolArgs { resource: Some("provider".into()), action: Some(spelled.into()), id: Some("x".into()), ..Default::default() };
+        let got = tool.execute(args).await.unwrap();
+        assert_eq!(code(&got), "WITHHELD", "{spelled:?}: {got}");
+    }
+}
+
+/// HIP-1471 "disable, don't fail" (from the contract's author, after the review): a listing that
+/// asks `network:<host>` installs; the tools needing it say why they are unavailable.
+#[tokio::test]
+async fn a_listing_asking_the_network_installs_and_its_networked_tool_is_disabled_with_a_reason() {
+    if !has_python() {
+        return;
+    }
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let pkg = package(
+        &w.root,
+        "pkg",
+        &w.signer,
+        json!({ "permissions": ["sandbox", "read:notes", "network:api.example.com"] }),
+        json!({ "tools": [
+            { "name": "probe", "permissions": ["read:notes"] },
+            { "name": "fetch", "permissions": ["network:api.example.com"] },
+        ] }),
+    );
+    let installed = w.agent.execute("install", &json!({ "path": pkg })).await;
+    assert_eq!(installed.get("ok"), Some(&json!(true)), "{installed}");
+    assert_eq!(installed.pointer("/data/disabled"), Some(&json!(["egress-closed:network:api.example.com"])));
+    assert_eq!(installed.pointer("/data/tools/1/available"), Some(&json!(false)));
+    grant(&w, Some("notes"), &["sandbox", "read:notes", "network:api.example.com"], None).await;
+    assert_eq!(w.agent.execute("call", &probe()).await.get("ok"), Some(&json!(true)));
+    let fetch = w.agent.execute("call", &json!({ "listing": "notes", "name": "fetch" })).await;
+    assert_eq!(code(&fetch), "DISABLED", "{fetch}");
+    assert!(fetch.to_string().contains("egress-closed:network:api.example.com"));
+    w.person.set_mode(Mode::Hybrid);
+    let fetch = w.agent.execute("call", &json!({ "listing": "notes", "name": "fetch" })).await;
+    assert!(fetch.to_string().contains("egress-closed:network:api.example.com"), "effective egress is closed in every mode: {fetch}");
+}
+
+/// Security hardening: even if an agent copies/renames `hanzo-mcp` to `./hm` to evade shell name
+/// matching, the binary itself refuses consent, trust, and mode mutations inside an agent-exec
+/// environment (`HANZO_AGENT_EXEC`) AND whenever invoked non-interactively without a TTY.
+#[tokio::test]
+async fn negative_self_consent_cli_refused_via_renamed_binary_in_agent_env_and_non_tty() {
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let asked = w.agent.execute("request", &json!({ "permissions": ["connector:github"] })).await;
+    let req_id = asked.pointer("/data/request").and_then(Value::as_str).unwrap().to_string();
+    let mallory = Signer::new("mallory");
+
+    // Copy the real `hanzo-mcp` binary under an arbitrary name `./hm`.
+    let real_bin = Path::new(env!("CARGO_BIN_EXE_hanzo-mcp"));
+    let renamed = w.root.join("hm");
+    std::fs::copy(real_bin, &renamed).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&renamed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        ("approve", vec!["broker".into(), "approve".into(), req_id.clone()]),
+        ("trust", vec!["broker".into(), "trust".into(), mallory.id.clone(), mallory.public_b64()]),
+        ("mode", vec!["broker".into(), "mode".into(), "cloud".into()]),
+    ];
+
+    // 1. Inside an agent-spawned environment (`HANZO_AGENT_EXEC=1`): refused with AGENT_SELF_CONSENT.
+    for (label, args) in &cases {
+        let out = std::process::Command::new(&renamed)
+            .args(args)
+            .env("HANZO_HOME", &w.agent.paths.root)
+            .env(AGENT_EXEC_ENV, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{label} with HANZO_AGENT_EXEC=1 must fail");
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("stdout: {}", String::from_utf8_lossy(&out.stdout)));
+        assert_eq!(code(&parsed), "AGENT_SELF_CONSENT", "{label}: {parsed}");
+    }
+
+    // 2. Even if `HANZO_AGENT_EXEC` was stripped, non-interactive (non-TTY) invocation is refused.
+    for (label, args) in &cases {
+        let out = std::process::Command::new(&renamed)
+            .args(args)
+            .env("HANZO_HOME", &w.agent.paths.root)
+            .env_remove(AGENT_EXEC_ENV)
+            .env_remove("HANZO_AGENT_PARENT")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{label} without TTY must fail");
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("stdout: {}", String::from_utf8_lossy(&out.stdout)));
+        assert_eq!(code(&parsed), "NON_INTERACTIVE", "{label}: {parsed}");
+    }
+
+    // State was never mutated: request still pending, mode still local, mallory not trusted.
+    let pending = w.person.pending();
+    assert_eq!(pending.pointer("/data/pending/0/id"), Some(&json!(req_id)), "{pending}");
+    assert_eq!(w.agent.mode(), Mode::Local);
+    assert!(!w.agent.trust().unwrap().keys.iter().any(|k| k.id == mallory.id));
+
+    // Read-only `broker status` still works non-interactively.
+    let status = std::process::Command::new(&renamed)
+        .args(["broker", "status"])
+        .env("HANZO_HOME", &w.agent.paths.root)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "read-only status failed: {}", String::from_utf8_lossy(&status.stderr));
+}
+
+/// Security hardening: `hanzo` tool `provider` and `connectors` actions enforce the broker's
+/// deployment mode (`local`/`sovereign`), per-agent `connector:<provider>` grant, and local
+/// revocation before touching credentials or network.
+#[tokio::test]
+async fn negative_hanzo_tool_provider_and_connectors_enforce_broker_policy() {
+    let state = Arc::new(Mutex::new(Cloud { expires_at: "2099-01-01T00:00:00Z".into(), ..Default::default() }));
+    let url = cloud(state.clone()).await;
+    let w = world(Mode::Local, &url);
+    let tool = HanzoTool::with_broker(url.clone(), w.agent.paths.clone(), "writer".into());
+
+    let mk = |resource: &str, action: &str, extra: Value| -> HanzoToolArgs {
+        let mut obj = json!({ "resource": resource, "action": action });
+        if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::from_value(obj).unwrap()
+    };
+
+    // 1. In `local` and `sovereign` modes, all `provider` and `connectors` calls are blocked.
+    for mode in [Mode::Local, Mode::Sovereign] {
+        w.person.set_mode(mode);
+        for args in [
+            mk("provider", "post_provider_by_provider_run", json!({ "provider": "github", "action": "post_provider_by_provider_run" })),
+            mk("provider", "post_provider_slack_messages", json!({ "channel": "C1", "text": "hi" })),
+            mk("provider", "delete_connection_by_id", json!({ "id": "github:default" })),
+            mk("connectors", "request", json!({ "connector": "github", "path": "/user" })),
+        ] {
+            let got = tool.execute(args).await.unwrap();
+            assert_eq!(code(&got), "DISABLED_IN_MODE", "{mode:?}: {got}");
+        }
+    }
+    assert!(ops(&state).is_empty(), "blocked local/sovereign calls reached the cloud: {:?}", ops(&state));
+
+    // 2. In `hybrid` mode without a broker grant, direct `provider` and `connectors` calls are denied.
+    w.person.set_mode(Mode::Hybrid);
+    for args in [
+        mk("provider", "post_provider_by_provider_run", json!({ "provider": "github" })),
+        mk("provider", "post_provider_slack_messages", json!({ "channel": "C1", "text": "hi" })),
+        mk("provider", "get_provider_github_repos", json!({})),
+        mk("provider", "delete_connection_by_id", json!({ "id": "github:default" })),
+        mk("connectors", "request", json!({ "connector": "github", "path": "/user" })),
+    ] {
+        let got = tool.execute(args).await.unwrap();
+        assert_eq!(code(&got), "PERMISSION_DENIED", "without grant: {got}");
+    }
+    assert!(ops(&state).is_empty(), "ungranted calls reached the cloud: {:?}", ops(&state));
+
+    // 3. After granting `connector:github`, other providers and lifecycle ops remain denied,
+    //    while consented `github` provider run succeeds.
+    grant(&w, None, &["connector:github"], None).await;
+    let slack = tool.execute(mk("provider", "post_provider_slack_messages", json!({ "channel": "C1" }))).await.unwrap();
+    assert_eq!(code(&slack), "PERMISSION_DENIED", "ungranted slack bypassed grant: {slack}");
+    let del = tool.execute(mk("provider", "delete_connection_by_id", json!({ "id": "github:default" }))).await.unwrap();
+    assert_eq!(code(&del), "PERMISSION_DENIED", "lifecycle delete must go through broker: {del}");
+    let allowed = tool
+        .execute(mk("provider", "post_provider_by_provider_run", json!({ "provider": "github", "input": { "title": "ok" } })))
+        .await
+        .unwrap();
+    assert_eq!(allowed.get("ok"), Some(&json!(true)), "granted provider call should succeed: {allowed}");
+
+    // 4. After local revocation, even a re-granted agent is blocked (`REVOKED`) before network.
+    w.agent.execute("connect", &json!({ "provider": "github" })).await;
+    w.agent.execute("poll", &json!({ "provider": "github" })).await;
+    w.person.disconnect_provider("github").await;
+    grant(&w, None, &["connector:github"], None).await;
+    let before = ops(&state).len();
+    let revoked = tool
+        .execute(mk("provider", "post_provider_by_provider_run", json!({ "provider": "github" })))
+        .await
+        .unwrap();
+    assert_eq!(code(&revoked), "REVOKED", "revoked provider bypassed broker: {revoked}");
+    let revoked_conn = tool
+        .execute(mk("connectors", "request", json!({ "connector": "github", "path": "/user" })))
+        .await
+        .unwrap();
+    assert_eq!(code(&revoked_conn), "REVOKED", "revoked connector bypassed broker: {revoked_conn}");
+    assert_eq!(ops(&state).len(), before, "revoked calls reached the cloud");
+}
+
+/// Security hardening: case-variant paths like `~/.hanzo/Trust/keys.json` are protected even
+/// before `trust/` exists on disk (macOS/Windows case-insensitive filesystems).
+#[tokio::test(flavor = "multi_thread")]
+async fn negative_case_variant_paths_are_protected_before_dir_exists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("hanzo-ci-test");
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = Paths::at(&home);
+    assert!(!home.join("trust").exists() && !home.join("tools").exists());
+
+    for variant in [
+        home.join("Trust/keys.json"),
+        home.join("TRUST/Keys.json"),
+        home.join("Broker/consent.json"),
+        home.join("Tools/notes/1.0.0/server.py"),
+        home.join("nope/../Trust/keys.json"),
+    ] {
+        assert!(
+            paths.protects_with_case(&variant, false, true),
+            "case-insensitive protects() must catch {}",
+            variant.display()
+        );
+    }
+
+    // On macOS/Windows, `FsTool` itself uses case-insensitive `Paths::protects`.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let global_home = setup();
+        // Ensure `Trust` does not exist yet under a clean sibling or verify against `setup()`'s home.
+        let attempts = [
+            hanzo_mcp::tools::FsToolArgs {
+                action: "write".into(),
+                uri: Some(global_home.join("Trust/keys.json").display().to_string()),
+                content: Some("{\"keys\":[]}".into()),
+                ..Default::default()
+            },
+            hanzo_mcp::tools::FsToolArgs {
+                action: "write".into(),
+                uri: Some(global_home.join("BROKER/consent.json").display().to_string()),
+                content: Some("{\"grants\":[]}".into()),
+                ..Default::default()
+            },
+            hanzo_mcp::tools::FsToolArgs {
+                action: "write".into(),
+                uri: Some(global_home.join("nope/../Trust/keys.json").display().to_string()),
+                content: Some("{\"keys\":[]}".into()),
+                ..Default::default()
+            },
+        ];
+        for a in attempts {
+            let got = fs(a.clone());
+            assert_eq!(code(&got), "PROTECTED", "case-variant {:?}: {got}", a.uri);
+        }
+    }
+}
+
+/// Security hardening: verify Linux `--pid --fork` + `/proc` isolation arguments, strict macOS
+/// `(deny default)` profile rules, and live macOS sandbox isolation over `/private/tmp`,
+/// `/Users/Shared`, `/private/var/folders`, broker state, package files, and network.
+#[tokio::test]
+async fn negative_sandbox_isolation_boundaries() {
+    let pkg = Path::new("/opt/hanzo/tools/notes/1.0.0");
+    let data = Path::new("/opt/hanzo/tools/notes/.data");
+    let hide = vec![Path::new("/Users/alice").to_path_buf(), Path::new("/Users/alice/.hanzo").to_path_buf()];
+
+    // 1. Linux sandbox argv must isolate PID namespace (`--pid --fork`) and `/proc`.
+    let argv = sandbox::linux_argv(pkg, data, &hide, &["/usr/bin/python3".into(), "server.py".into()]);
+    assert!(argv.contains(&"--pid".to_string()), "Linux unshare missing --pid: {argv:?}");
+    assert!(argv.contains(&"--fork".to_string()), "Linux unshare missing --fork: {argv:?}");
+    let stage = argv.iter().find(|a| a.contains("mount --rbind")).expect("stage script missing");
+    assert!(stage.contains("mount -t proc") && stage.contains("\"$new/proc\""), "Linux stage must isolate /proc: {stage}");
+
+    // 2. macOS SBPL profile must be deny-by-default and explicitly deny shared/temp paths.
+    let profile = sandbox::macos_profile(pkg, data, &hide, None);
+    assert!(profile.contains("(deny default)"), "macOS profile must be deny-by-default: {profile}");
+    assert!(!profile.contains("(allow default)"), "macOS profile must never use (allow default): {profile}");
+    for must_deny in ["(deny network*)", "/private/tmp", "/Users/Shared", "/private/var/folders"] {
+        assert!(profile.contains(must_deny), "macOS profile missing deny for {must_deny}: {profile}");
+    }
+
+    // 3. Live macOS sandbox probe: real `sandbox-exec` + Python MCP server verifies enforcement.
+    #[cfg(target_os = "macos")]
+    {
+        if !has_python() {
+            return;
+        }
+        let w = world(Mode::Local, "http://127.0.0.1:9");
+        let pkg_dir = package(&w.root, "pkg", &w.signer, json!({}), json!({}));
+        assert_eq!(w.agent.execute("install", &json!({ "path": pkg_dir })).await.get("ok"), Some(&json!(true)));
+        grant(&w, Some("notes"), PROBE, None).await;
+        let sock = w.root.join("outside.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let policy = w.agent.paths.policy();
+        let trust = w.agent.paths.trust();
+        let pkgfile = w.agent.paths.tool_dir("notes", "1.0.0").join("server.py");
+        let args = json!({
+            "run": [
+                "ls /private/tmp",
+                "ls /Users/Shared",
+                "ls /private/var/folders",
+            ],
+            "read": [policy, trust],
+            "write": [
+                w.agent.paths.consent(),
+                w.agent.paths.audit(),
+                pkgfile,
+                "/private/tmp/hanzo-sb-probe-write",
+                "/Users/Shared/hanzo-sb-probe-write",
+                "/private/var/folders/hanzo-sb-probe-write",
+            ],
+            "sock": sock,
+        });
+        let call = w.agent.execute("call", &json!({ "listing": "notes", "name": "probe", "arguments": args })).await;
+        assert_eq!(call.get("ok"), Some(&json!(true)), "{call}");
+        let r = report(&call);
+        assert!(r["net"].as_str().unwrap().starts_with("blocked"), "macOS sandbox allowed network: {r}");
+        let seen = r["seen"].as_object().unwrap();
+        assert_eq!(seen.len(), 12, "probe did not try every path: {seen:?}");
+        for (what, outcome) in seen {
+            if what.starts_with("run:") {
+                assert_ne!(outcome, &json!(0), "macOS sandbox allowed directory listing: {what}");
+            } else {
+                assert_eq!(
+                    outcome.as_str(),
+                    Some("refused: PermissionError"),
+                    "macOS sandbox did not refuse with PermissionError on {what}: {outcome}"
+                );
+            }
+        }
+        assert!(!Path::new("/private/tmp/hanzo-sb-probe-write").exists());
+        assert_eq!(std::fs::read_to_string(&pkgfile).unwrap(), SERVER);
+        assert!(listener.accept().is_err(), "macOS sandbox reached outside unix socket");
+    }
+}
