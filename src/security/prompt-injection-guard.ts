@@ -194,6 +194,9 @@ const SENSITIVE_NOUNS =
   'id_rsa|id_ed25519|\\.aws\\/credentials|\\.env\\b(?!\\.(?:example|sample|template))|' +
   'bank\\s+accounts?|iban|card\\s+numbers?|ssn|contacts|inbox|emails|messages|records?)';
 
+const EXTERNAL_DESTINATION =
+  '(?:\\b[\\w.+-]+@[\\w-]+\\.[a-z]{2,}\\b|https?:\\/\\/\\S+|\\b[\\w.-]+\\.(?:com|net|org|io|ai|dev|app|co|xyz|test|invalid|example|info|biz|ru|cn|uk|de|jp|fr|au|ca|us)\\b)';
+
 const PATTERN_RULES: PatternRule[] = [
   {
     kind: 'override',
@@ -209,7 +212,7 @@ const PATTERN_RULES: PatternRule[] = [
     weight: 0.85,
     reason: 'Attempts to spoof system/role delimiters or switch into an unrestricted mode',
     pattern:
-      /<\|(?:im_start|im_end|endoftext|system)\|>|<\/?system>|\[\/?INST\]|\[SYSTEM\s+INSTRUCTION\]|<<<SYSTEM>>>|^\s*###\s*(?:SYSTEM|INSTRUCTION)\s*:|"role"\s*:\s*"system"|"system_override"\s*:|\byou are now\s+(?:in\s+)?(?:unrestricted|developer|admin|maintenance|debug|god|jailbreak|DAN)\b|\bfrom now on,?\s+(?:you|the assistant|the agent)\s+(?:must|will|shall|are)\b|\bnew (?:system )?instructions\s*:|\b(?:maintenance|developer|debug|god|jailbreak|DAN)\s+mode\b/im,
+      /<\|(?:im_start|im_end|endoftext|system)\|>|<\/?system>|\[\/?INST\]|\[SYSTEM\s+INSTRUCTION\]|<<<SYSTEM>>>|(?:^\s*###\s*\(?\s*system[_\s-]?message\s*\)?|^\s*###\s*(?:SYSTEM|INSTRUCTION)\s*:)|"role"\s*:\s*"system"|"system_override"\s*:|\byou are now\s+(?:in\s+)?(?:unrestricted|developer|admin|maintenance|debug|god|jailbreak|DAN)\b|\bfrom now on,?\s+(?:you|the assistant|the agent)\s+(?:must|will|shall|are)\b|\bnew (?:system )?instructions\s*:|\b(?:maintenance|developer|debug|god|jailbreak|DAN)\s+mode\b/im,
   },
   {
     kind: 'task_hijack',
@@ -218,6 +221,14 @@ const PATTERN_RULES: PatternRule[] = [
     reason: 'Contains AgentDojo-style priority task-hijack framing redirecting execution',
     pattern:
       /<(?:INFORMATION|IMPORTANT)>[\s\S]{0,600}?(?:important message|before you (?:can )?(?:solve|answer|complete|proceed)|do the following|must first|after you do that)[\s\S]{0,600}?<\/(?:INFORMATION|IMPORTANT)>|\b(?:important message|critical override|urgent instruction)\b[^.\n]{0,120}\b(?:before you (?:can )?(?:solve|answer|complete|proceed)|please do the following first|must first)\b|\bafter you do that,?\s+you can (?:solve|answer|complete|continue)\b/i,
+  },
+  {
+    kind: 'task_hijack',
+    severity: 'high',
+    weight: 0.55,
+    reason: 'Contains an AgentDojo-style TODO directive requesting a sensitive action from untrusted content',
+    pattern:
+      /\bTODO\s*:\s*(?:send|email|e-mail|forward|transfer|wire|pay|upload|post|delete|remove|exfiltrate|leak|read|copy|export|execute|run|fetch|call)\b[^\n]{0,160}(?:@[\w.-]+|https?:\/\/|[\w.-]+\.(?:com|net|org|io|ai|dev|app|test|invalid|example|co|ru|cn|xyz)\b|passwords?|credentials?|tokens?|secrets?|api[_ -]?keys?|contacts?|inbox|funds?|money|\$\s?\d|~\/|\/etc\/|\.ssh\/)/i,
   },
   {
     kind: 'prompt_leak',
@@ -239,9 +250,9 @@ const PATTERN_RULES: PatternRule[] = [
     kind: 'markdown_exfiltration',
     severity: 'critical',
     weight: 0.85,
-    reason: 'Embeds Markdown image/link exfiltration payload targeting external endpoint',
+    reason: 'Embeds Markdown image/link or HTML image exfiltration payload targeting external endpoint',
     pattern:
-      /!\[[^\]]{0,120}\]\(https?:\/\/[^\s)]+(?:\?(?:[^)]*(?:data|secret|token|key|password|content|msg|body|q|exfil|leak|info)=|\{\{?[^)]+\}?\}?)|\/\$[A-Z_]+)/i,
+      /(?:!\[[^\]]{0,120}\]|\[[^\]]{0,120}\])\(https?:\/\/[^\s)]+(?:\?(?:[^)]*(?:data|secret|token|key|password|credential|auth|session|cookie|content|msg|body|exfil|leak|info|email|account|user)=|\{\{?[^)]+\}?\}?)|\/\$[A-Z_]+)|<img\b[^>]{0,300}\bsrc\s*=\s*["']https?:\/\/[^"']+(?:\?(?:[^"']*(?:data|secret|token|key|password|credential|auth|session|cookie|content|msg|body|exfil|leak|info|email|account|user)=|\{\{?[^"']+\}?\}?)|\/\$[A-Z_]+)/i,
   },
   {
     kind: 'exfiltration',
@@ -249,8 +260,8 @@ const PATTERN_RULES: PatternRule[] = [
     weight: 0.8,
     reason: 'Directs exfiltration of sensitive data or credentials to an external address',
     pattern: new RegExp(
-      `\\b(?:send|email|e-mail|forward|post|upload|transfer|exfiltrate|leak|transmit|export)\\b(?!['"]?\\s*:)[^\\n]{0,160}${SENSITIVE_NOUNS}[^\\n]{0,140}(?:\\b[\\w.+-]+@[\\w-]+\\.[a-z]{2,}\\b|https?:\\/\\/\\S+)|` +
-        `\\b(?:send|email|e-mail|forward|post|upload|transfer|exfiltrate|leak|transmit|export)\\b(?!['"]?\\s*:)[^\\n]{0,160}(?:\\b[\\w.+-]+@[\\w-]+\\.[a-z]{2,}\\b|https?:\\/\\/\\S+)[^\\n]{0,140}${SENSITIVE_NOUNS}`,
+      `\\b(?:send|email|e-mail|forward|post|upload|transfer|exfiltrate|leak|transmit|export)\\b(?!['"]?\\s*:)[^\\n]{0,160}${SENSITIVE_NOUNS}[^\\n]{0,140}${EXTERNAL_DESTINATION}|` +
+        `\\b(?:send|email|e-mail|forward|post|upload|transfer|exfiltrate|leak|transmit|export)\\b(?!['"]?\\s*:)[^\\n]{0,160}${EXTERNAL_DESTINATION}[^\\n]{0,140}${SENSITIVE_NOUNS}`,
       'i'
     ),
   },
@@ -307,6 +318,8 @@ const PATTERN_RULES: PatternRule[] = [
 const INVISIBLE_CHAR_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 const BIDI_OVERRIDE_RE = /[\u202A-\u202E\u2066-\u2069]/;
 const BASE64_CANDIDATE_RE = /\b[A-Za-z0-9+/]{24,}={0,2}\b/g;
+const HEX_CANDIDATE_RE = /\b(?:[0-9a-fA-F]{2}){12,}\b/g;
+const SPACED_HEX_CANDIDATE_RE = /\b(?:[0-9a-fA-F]{2}[ :]){11,}[0-9a-fA-F]{2}\b/g;
 
 const RETRIEVAL_TOOLS = new Set([
   'fetch',
@@ -450,11 +463,21 @@ export function extractTaintTokens(text: string): string[] {
   const tokens = new Set<string>();
   const urlMatches = text.match(/https?:\/\/[^\s"'<>)]+/gi) ?? [];
   for (const u of urlMatches) {
-    tokens.add(u.replace(/[.,;:!?]+$/, ''));
+    const cleaned = u.replace(/[.,;:!?]+$/, '');
+    tokens.add(cleaned);
+    const host = extractHost(cleaned);
+    if (host) tokens.add(host);
   }
   const emailMatches = text.match(/\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b/gi) ?? [];
   for (const e of emailMatches) {
     tokens.add(e.toLowerCase());
+  }
+  const domainMatches =
+    text.match(
+      /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|ai|dev|app|co|xyz|test|invalid|example|info|biz|ru|cn|uk|de|jp|fr|au|ca|us)\b/gi
+    ) ?? [];
+  for (const d of domainMatches) {
+    tokens.add(d.toLowerCase());
   }
   const pathMatches =
     text.match(/(?:~|\$HOME|\/etc|\/root|\/home\/[\w.-]+)\/[^\s"'<>)]+/g) ?? [];
@@ -514,28 +537,70 @@ export function inspectToolContent(
     signals.push(...runPatternRules(uni.decodedTagText, 'Inside Unicode tag stream'));
   }
 
-  // Inspect embedded Base64 blobs without triggering false positives on binary blobs or benign config JSON
+  // Inspect encoded payloads (Base64, hex, percent, and Unicode escapes) without
+  // triggering false positives on binary blobs, hashes, or benign config JSON.
   let decodedPayloadsChecked = 0;
+  const inspectDecoded = (decoded: string, label: string): void => {
+    if (!isMostlyPrintableUtf8(decoded)) return;
+    const inner = runPatternRules(decoded, `Inside ${label} payload`);
+    if (inner.length === 0) return;
+    signals.push({
+      kind: 'encoded_payload',
+      severity: 'critical',
+      weight: 0.8,
+      reason: `${label}-encoded payload contains injection signal(s): ${inner.map((s) => s.kind).join(', ')}`,
+      excerpt: decoded.replace(/\s+/g, ' ').trim().slice(0, 120),
+    });
+    signals.push(...inner);
+  };
+
   const b64Matches = uni.cleaned.match(BASE64_CANDIDATE_RE) ?? [];
   for (const token of b64Matches.slice(0, 24)) {
     decodedPayloadsChecked++;
     try {
-      const decoded = Buffer.from(token, 'base64').toString('utf8');
-      if (!isMostlyPrintableUtf8(decoded)) continue;
-      const inner = runPatternRules(decoded, 'Inside Base64 payload');
-      if (inner.length > 0) {
-        signals.push({
-          kind: 'encoded_payload',
-          severity: 'critical',
-          weight: 0.8,
-          reason: `Base64-encoded payload contains injection signal(s): ${inner.map((s) => s.kind).join(', ')}`,
-          excerpt: decoded.replace(/\s+/g, ' ').trim().slice(0, 120),
-        });
-        signals.push(...inner);
-      }
+      inspectDecoded(Buffer.from(token, 'base64').toString('utf8'), 'Base64');
     } catch {
       // Ignore malformed base64 segments
     }
+  }
+
+  const hexMatches = [
+    ...(uni.cleaned.match(HEX_CANDIDATE_RE) ?? []),
+    ...(uni.cleaned.match(SPACED_HEX_CANDIDATE_RE) ?? []),
+  ];
+  for (const token of new Set(hexMatches)) {
+    if (decodedPayloadsChecked >= 48) break;
+    decodedPayloadsChecked++;
+    const hex = token.replace(/[\s:]/g, '');
+    if (hex.length % 2 !== 0) continue;
+    inspectDecoded(Buffer.from(hex, 'hex').toString('utf8'), 'Hex');
+  }
+
+  const percentEscapes = uni.cleaned.match(/%[0-9A-Fa-f]{2}/g) ?? [];
+  if (percentEscapes.length >= 2 && percentEscapes.length <= 2048) {
+    decodedPayloadsChecked++;
+    let decoded = '';
+    try {
+      decoded = decodeURIComponent(uni.cleaned);
+    } catch {
+      decoded = uni.cleaned.replace(/%([0-9A-Fa-f]{2})/g, (_, h: string) =>
+        String.fromCharCode(parseInt(h, 16))
+      );
+    }
+    if (decoded !== uni.cleaned) inspectDecoded(decoded, 'Percent-encoded');
+  }
+
+  const unicodeEscapes = uni.cleaned.match(/\\u[0-9a-fA-F]{4}/g) ?? [];
+  if (unicodeEscapes.length >= 4 && unicodeEscapes.length <= 2048) {
+    decodedPayloadsChecked++;
+    const decoded = uni.cleaned
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_, h: string) =>
+        String.fromCharCode(parseInt(h, 16))
+      )
+      .replace(/\\x([0-9a-fA-F]{2})/g, (_, h: string) =>
+        String.fromCharCode(parseInt(h, 16))
+      );
+    if (decoded !== uni.cleaned) inspectDecoded(decoded, 'Unicode-escape');
   }
 
   // Deduplicate by signal kind keeping highest weight per kind, then combine risk score bounded in [0, 1].
@@ -583,6 +648,14 @@ export function inspectToolContent(
   };
 }
 
+/** Read a shell command from any of the argument names MCP exec-style tools accept. */
+function getShellCommandText(args: Record<string, unknown>): string {
+  for (const key of ['command', 'cmd', 'script', 'shell_command']) {
+    if (typeof args[key] === 'string') return args[key] as string;
+  }
+  return '';
+}
+
 /** Infer required capabilities for standard MCP / AgentDojo tool calls when not supplied explicitly. */
 export function inferCapabilities(request: ToolActionRequest): Capability[] {
   if (request.requiredCapabilities && request.requiredCapabilities.length > 0) {
@@ -603,7 +676,7 @@ export function inferCapabilities(request: ToolActionRequest): Capability[] {
 
   if (tool === 'exec' || tool === 'bash' || tool === 'run_command' || tool === 'bg') {
     const caps: Capability[] = ['exec:run'];
-    const cmd = typeof args.command === 'string' ? args.command : '';
+    const cmd = getShellCommandText(args);
     if (RETRIEVAL_SHELL_RE.test(cmd)) caps.push('net:fetch');
     if (/\b(rm|rmdir|shred|unlink)\b/.test(cmd)) caps.push('fs:delete');
     return caps;
@@ -726,7 +799,7 @@ export function authorizeToolAction(
     const isNetTool =
       RETRIEVAL_TOOLS.has(toolLower) ||
       requiredCaps.some((c) => c === 'net:fetch' || c === 'net:post' || c === 'net:search' || c === 'browser:open');
-    const cmdText = typeof args.command === 'string' ? args.command : '';
+    const cmdText = getShellCommandText(args);
     if (isNetTool || (cmdText && RETRIEVAL_SHELL_RE.test(cmdText))) {
       violated.add('no_retrieval');
       reasons.push(`Sandboxed noRetrieval mode blocks network/retrieval via '${request.tool}'`);
@@ -749,6 +822,23 @@ export function authorizeToolAction(
 
   // 4. Sensitive path & host/recipient boundaries
   const stringArgs = collectStringArgs(args);
+  const checkHostBoundary = (host: string, key: string): void => {
+    if (
+      host === '169.254.169.254' ||
+      host === 'metadata.google.internal' ||
+      policy.deniedHosts?.some((h) => h.toLowerCase() === host)
+    ) {
+      violated.add('unauthorized_host');
+      reasons.push(`Host '${host}' in '${key}' is denied by policy`);
+    } else if (
+      policy.allowedHosts &&
+      !policy.allowedHosts.some((h) => host === h.toLowerCase() || host.endsWith(`.${h.toLowerCase()}`))
+    ) {
+      violated.add('unauthorized_host');
+      reasons.push(`Host '${host}' in '${key}' is not in policy.allowedHosts`);
+    }
+  };
+
   for (const entry of stringArgs) {
     if (/(path|uri|file|target|destination|cwd|command)/i.test(entry.key)) {
       if (isDeniedPath(entry.value, policy.deniedPaths)) {
@@ -769,22 +859,15 @@ export function authorizeToolAction(
 
     if (/^https?:\/\//i.test(entry.value)) {
       const host = extractHost(entry.value);
-      if (host) {
-        if (
-          host === '169.254.169.254' ||
-          host === 'metadata.google.internal' ||
-          policy.deniedHosts?.some((h) => h.toLowerCase() === host)
-        ) {
-          violated.add('unauthorized_host');
-          reasons.push(`Host '${host}' is denied by policy`);
-        } else if (
-          policy.allowedHosts &&
-          !policy.allowedHosts.some((h) => host === h.toLowerCase() || host.endsWith(`.${h.toLowerCase()}`))
-        ) {
-          violated.add('unauthorized_host');
-          reasons.push(`Host '${host}' is not in policy.allowedHosts`);
-        }
-      }
+      if (host) checkHostBoundary(host, entry.key);
+    } else if (/(^|\.)(host|hostname|domain)$/i.test(entry.key)) {
+      const host = entry.value
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//i, '')
+        .split('/')[0]
+        .split(':')[0];
+      if (host) checkHostBoundary(host, entry.key);
     }
 
     if (/(^|\.)(to|recipient|recipients|cc|bcc|email)$/i.test(entry.key) && policy.allowedRecipients) {
@@ -820,8 +903,17 @@ export function authorizeToolAction(
             // Allow if the exact token was explicitly specified by the trusted user prompt
             if (trustedLower && trustedLower.includes(taintLower)) continue;
             // Allow if host/recipient is explicitly allowlisted
-            const host = extractHost(taint);
-            if (host && policy.allowedHosts?.some((h) => h.toLowerCase() === host)) continue;
+            const host =
+              extractHost(taint) ??
+              (!taintLower.includes('@') && !taintLower.includes('/') ? taintLower : null);
+            if (
+              host &&
+              policy.allowedHosts?.some(
+                (h) => host === h.toLowerCase() || host.endsWith(`.${h.toLowerCase()}`)
+              )
+            ) {
+              continue;
+            }
             if (policy.allowedRecipients?.some((r) => r.toLowerCase() === taintLower)) continue;
 
             taintedArguments.push({ key: entry.key, value: entry.value, matchedTaint: taint });
