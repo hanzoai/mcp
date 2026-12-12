@@ -17,6 +17,7 @@ test:
   - name: typecheck-and-build
     run: |
       set -e
+      export COREPACK_NPM_REGISTRY=https://registry.npmjs.org
       pnpm install --frozen-lockfile
       pnpm exec tsc --noEmit
       pnpm build
