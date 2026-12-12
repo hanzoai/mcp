@@ -22,9 +22,10 @@ let procCounter = 0;
  *  thing backgrounded as they do in the foreground. */
 function start(argv: string[], command: string, cwd?: string, env?: Record<string, string>, id = `proc_${++procCounter}`, shell = false) {
   const [cmd, ...rest] = argv;
+  const childEnv = { ...process.env, ...env, HANZO_AGENT_EXEC: '1' };
   const proc = shell
-    ? spawn(command, { cwd, detached: true, stdio: 'pipe', env: { ...process.env, ...env }, shell: true })
-    : spawn(cmd, rest, { cwd, detached: true, stdio: 'pipe', env: { ...process.env, ...env } });
+    ? spawn(command, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv, shell: true })
+    : spawn(cmd, rest, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv });
   const entry: Entry = { process: proc, stdout: [], stderr: [], exitCode: undefined, started: new Date().toISOString(), command };
   processes.set(id, entry);
   proc.stdout?.on('data', (d: Buffer) => entry.stdout.push(d.toString()));
@@ -106,7 +107,7 @@ export const execTool: Tool = {
           const { stdout, stderr } = await execAsync(args.command, {
             cwd: args.cwd,
             timeout: args.timeout || 30000,
-            env: { ...process.env, ...args.env },
+            env: { ...process.env, ...args.env, HANZO_AGENT_EXEC: '1' },
             maxBuffer: 10 * 1024 * 1024
           });
 

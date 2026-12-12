@@ -175,7 +175,7 @@ fn protected(action: &str, a: &FsToolArgs) -> Option<Refused> {
         "rm" => targets.extend(named(a.uri.as_deref()).map(|p| (p, true))),
         "mv" => {
             targets.extend(named(a.uri.as_deref()).map(|p| (p, true)));
-            targets.extend(named(a.destination.as_deref()).map(|p| (p, false)));
+            targets.extend(named(a.destination.as_deref()).map(|p| (p, true)));
         }
         "patch" => {
             let cwd = std::env::current_dir().unwrap_or_default();

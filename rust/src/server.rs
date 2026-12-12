@@ -266,6 +266,23 @@ impl MCPServer {
 
     pub async fn run(self) -> Result<()> {
         let server = ServerBuilder::new(self.handler)
+            .request_middleware(|req: jsonrpc_http_server::hyper::Request<jsonrpc_http_server::hyper::Body>| {
+                let host = req.headers().get("host").and_then(|v| v.to_str().ok());
+                if !host.is_some_and(is_allowed_local_host) {
+                    return jsonrpc_http_server::RequestMiddlewareAction::from(
+                        jsonrpc_http_server::Response::host_not_allowed(),
+                    );
+                }
+                if let Some(origin) = req.headers().get("origin") {
+                    let ok = origin.to_str().ok().is_some_and(is_allowed_local_origin);
+                    if !ok {
+                        return jsonrpc_http_server::RequestMiddlewareAction::from(
+                            jsonrpc_http_server::Response::invalid_allow_origin(),
+                        );
+                    }
+                }
+                req.into()
+            })
             .start_http(&format!("127.0.0.1:{}", self.port).parse()?)
             .map_err(|e| anyhow::anyhow!("Failed to start server: {}", e))?;
 
@@ -301,4 +318,69 @@ fn call_error(tool: &str, e: &anyhow::Error) -> String {
         String::new()
     };
     format!("Error: {tool}: {e}{hint}")
+}
+
+/// Validates a `Host` header for the loopback HTTP MCP listener, blocking DNS rebinding attacks.
+pub fn is_allowed_local_host(raw: &str) -> bool {
+    let h = raw.trim().to_ascii_lowercase();
+    if h.is_empty() || h.contains('/') || h.contains('@') || h.contains(char::is_whitespace) {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = h.strip_prefix('[') {
+        let Some((ipv6, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        let port = match tail {
+            "" => None,
+            t if t.starts_with(':') => Some(&t[1..]),
+            _ => return false,
+        };
+        (ipv6, port)
+    } else if let Some((name, p)) = h.rsplit_once(':') {
+        (name, Some(p))
+    } else {
+        (h.as_str(), None)
+    };
+    if let Some(p) = port {
+        if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// Validates an `Origin` header for the loopback HTTP MCP listener, blocking cross-origin CSRF.
+pub fn is_allowed_local_origin(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let normalized = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    matches!(normalized.as_str(), "127.0.0.1" | "localhost" | "::1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_host_and_origin_validation_blocks_rebinding_and_csrf() {
+        for ok in ["127.0.0.1", "127.0.0.1:3333", "localhost", "LOCALHOST:8080", "[::1]", "[::1]:3333"] {
+            assert!(is_allowed_local_host(ok), "expected allowed host: {ok}");
+        }
+        for bad in ["", "evil.example", "evil.example:3333", "127.0.0.1.evil.com", "localhost.evil.com:3333", "127.0.0.1:abc", "user@127.0.0.1"] {
+            assert!(!is_allowed_local_host(bad), "expected rejected host: {bad}");
+        }
+        for ok in ["http://127.0.0.1", "http://127.0.0.1:3333", "http://localhost:5173", "https://localhost", "http://[::1]:3333"] {
+            assert!(is_allowed_local_origin(ok), "expected allowed origin: {ok}");
+        }
+        for bad in ["", "null", "https://evil.example", "http://evil.example:3333", "http://127.0.0.1.evil.com", "file:///etc/passwd", "javascript:alert(1)"] {
+            assert!(!is_allowed_local_origin(bad), "expected rejected origin: {bad}");
+        }
+    }
 }

@@ -790,21 +790,48 @@ impl Broker {
             Ok(x) => x,
             Err(e) => return e,
         };
+        if self.get_connection(provider).is_some_and(|c| c.status == ConnectionStatus::Active) {
+            return err(
+                "connect",
+                "ALREADY_CONNECTED",
+                format!("{provider} is already connected; disconnect it first before starting a new flow"),
+            );
+        }
+        // Fail closed before reaching the cloud if the audit trail cannot accept a receipt.
+        if let Err(e) = self.begin("connect") {
+            return e;
+        }
         let label = s(p, "label").unwrap_or("default");
         match self.cloud.call("post_connection_by_provider_device", json!({ "provider": provider, "label": label })).await {
             Ok(answer) => {
                 let Some(flow) = answer.get("flow").and_then(Value::as_str).map(str::to_string) else {
                     return err("connect", "UPSTREAM", "the cloud started no device flow");
                 };
-                let Ok(lock) = Lock::take(&self.paths) else {
-                    return err("connect", "STATE", "broker state is locked");
+                let lock = match self.begin("connect") {
+                    Ok(l) => l,
+                    Err(e) => return e,
                 };
-                let rec = Connection { provider: provider.into(), id: None, status: ConnectionStatus::Pending, expires_at: None, flow: Some(flow), updated_at: now() };
+                let existing = self.get_connection(provider);
+                if existing.as_ref().is_some_and(|c| c.status == ConnectionStatus::Active) {
+                    return err(
+                        "connect",
+                        "ALREADY_CONNECTED",
+                        format!("{provider} is already connected; disconnect it first before starting a new flow"),
+                    );
+                }
+                // Preserve local Revoked status while a new device flow is pending so an
+                // unconsented `connect` call can never clear a revocation before the person
+                // actually completes the OAuth flow and `poll` confirms `connected`.
+                let (status, id) = match existing {
+                    Some(c) if c.status == ConnectionStatus::Revoked => (ConnectionStatus::Revoked, c.id),
+                    _ => (ConnectionStatus::Pending, None),
+                };
+                let rec = Connection { provider: provider.into(), id, status, expires_at: None, flow: Some(flow), updated_at: now() };
                 if let Err(e) = self.put_connection(&lock, rec) {
                     return err("connect", "STATE", e.to_string());
                 }
                 let receipt = self.record(&lock, "connect", provider, &[], "ok", "device flow started");
-                with_receipt(ok("connect", connections::device_view(&answer)), &receipt)
+                Self::receipted("connect", ok("connect", connections::device_view(&answer)), receipt)
             }
             Err(why) => err("connect", "UPSTREAM", why),
         }
@@ -821,6 +848,9 @@ impl Broker {
         let Some(flow) = self.get_connection(provider).and_then(|c| c.flow) else {
             return err("poll", "NOT_CONNECTING", format!("no device flow is open for {provider}; call connect first"));
         };
+        if let Err(e) = self.begin("poll") {
+            return e;
+        }
         match self.cloud.call("post_connection_by_provider_device_by_flow_poll", json!({ "provider": provider, "flow": flow })).await {
             Ok(answer) => {
                 let status = answer.get("status").and_then(Value::as_str).unwrap_or("pending").to_string();
@@ -830,8 +860,9 @@ impl Broker {
                 let Some((id, exp)) = connections::connector(&answer) else {
                     return err("poll", "UPSTREAM", "connected, but the cloud named no connector");
                 };
-                let Ok(lock) = Lock::take(&self.paths) else {
-                    return err("poll", "STATE", "broker state is locked");
+                let lock = match self.begin("poll") {
+                    Ok(l) => l,
+                    Err(e) => return e,
                 };
                 let rec = Connection { provider: provider.into(), id: Some(id), status: ConnectionStatus::Active, expires_at: exp, flow: None, updated_at: now() };
                 let view = Self::view(&rec);
@@ -839,7 +870,7 @@ impl Broker {
                     return err("poll", "STATE", e.to_string());
                 }
                 let receipt = self.record(&lock, "connect", provider, &[], "ok", "connected");
-                with_receipt(ok("poll", view), &receipt)
+                Self::receipted("poll", ok("poll", view), receipt)
             }
             Err(why) => err("poll", "UPSTREAM", why),
         }
@@ -852,6 +883,7 @@ impl Broker {
         let (id, exp) = connections::connector(&answer).ok_or("the cloud refreshed no connector")?;
         let rec = Connection { provider: c.provider.clone(), id: Some(id), status: ConnectionStatus::Active, expires_at: exp, flow: None, updated_at: now() };
         let lock = Lock::take(&self.paths).map_err(|e| e.to_string())?;
+        audit::ready(&self.paths, &lock).map_err(|e| format!("audit trail unavailable: {e}"))?;
         // A revoke that landed while the refresh was in flight wins.
         if self.get_connection(&c.provider).is_some_and(|now| now.status == ConnectionStatus::Revoked) {
             return Err(format!("{} was revoked", c.provider));
@@ -1022,8 +1054,9 @@ impl Broker {
             return Err(("DISABLED_IN_MODE", no_connections(mode)));
         }
         let norm = action.trim().to_ascii_lowercase().replace('-', "_");
-        // Connection lifecycle operations must run through `hanzo resource=broker` so device
-        // flow handles stay hidden, revocations are enforced locally, and receipts are logged.
+        // Connection lifecycle and unscoped listing operations must run through
+        // `hanzo resource=broker` so device flow handles stay hidden, revocations are enforced
+        // locally, cross-provider enumeration is prevented, and receipts are logged.
         if matches!(
             norm.as_str(),
             "post_connection_by_provider_device"
@@ -1032,24 +1065,36 @@ impl Broker {
                 | "delete_connection_by_id"
                 | "post_provider_by_provider_connect"
                 | "post_provider_by_provider_disconnect"
-        ) {
+                | "post_provider_telegram_connect"
+                | "get_connection"
+                | "get_connection_providers"
+                | "get_provider"
+        ) || norm.ends_with("_connect")
+            || norm.ends_with("_disconnect")
+        {
             let _ = self.note("use", &format!("provider/{norm}"), &[], "denied", "PERMISSION_DENIED: lifecycle op bypass");
             return Err((
                 "PERMISSION_DENIED",
                 format!(
-                    "provider {action} manages connection lifecycle and must go through hanzo resource=broker so consent, revocation, and audit receipts are enforced"
+                    "provider {action} manages connection lifecycle or unscoped listing and must go through hanzo resource=broker so consent, revocation, and audit receipts are enforced"
                 ),
             ));
         }
-        let provider = self.extract_provider(&norm, p);
-        let Some(provider) = provider.filter(|x| connections::provider_ok(x)) else {
-            let _ = self.note("use", &format!("provider/{norm}"), &[], "denied", "PERMISSION_DENIED: unattributed provider op");
-            return Err((
-                "PERMISSION_DENIED",
-                format!(
-                    "provider {action} requires an explicit connector:<provider> broker grant; use hanzo resource=broker"
-                ),
-            ));
+        let provider = match self.extract_provider(&norm, p) {
+            Ok(Some(prov)) if connections::provider_ok(&prov) => prov,
+            Ok(_) => {
+                let _ = self.note("use", &format!("provider/{norm}"), &[], "denied", "PERMISSION_DENIED: unattributed provider op");
+                return Err((
+                    "PERMISSION_DENIED",
+                    format!(
+                        "provider {action} requires an explicit connector:<provider> broker grant; use hanzo resource=broker"
+                    ),
+                ));
+            }
+            Err((code, why)) => {
+                let _ = self.note("use", &format!("provider/{norm}"), &[], "denied", &format!("{code}: {why}"));
+                return Err((code, why));
+            }
         };
         let permission = format!("connector:{provider}");
         let consent: Consent = load(&self.paths.consent()).unwrap_or_default();
@@ -1156,15 +1201,17 @@ impl Broker {
         Ok(())
     }
 
-    fn extract_provider(&self, norm_action: &str, p: &serde_json::Map<String, Value>) -> Option<String> {
-        if let Some(prov) = p
+    fn extract_provider(
+        &self,
+        norm_action: &str,
+        p: &serde_json::Map<String, Value>,
+    ) -> Result<Option<String>, (&'static str, String)> {
+        let param_prov = p
             .get("provider")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|x| !x.is_empty())
-        {
-            return Some(prov.to_ascii_lowercase());
-        }
+            .map(str::to_ascii_lowercase);
         let stripped = norm_action
             .strip_prefix("get_")
             .or_else(|| norm_action.strip_prefix("post_"))
@@ -1172,26 +1219,41 @@ impl Broker {
             .or_else(|| norm_action.strip_prefix("patch_"))
             .or_else(|| norm_action.strip_prefix("delete_"))
             .unwrap_or(norm_action);
+        // An action that explicitly names a provider (e.g. `post_provider_slack_messages`) is
+        // always bound to that provider. A caller cannot spoof a different `provider` parameter
+        // (e.g. `{"provider": "github"}`) to borrow another provider's grant.
         if let Some(rest) = stripped.strip_prefix("provider_") {
             if !rest.starts_with("by_") {
                 if let Some(seg) = rest.split('_').next().filter(|s| !s.is_empty()) {
-                    return Some(seg.to_string());
+                    if let Some(supplied) = &param_prov {
+                        if supplied != seg {
+                            return Err((
+                                "PERMISSION_DENIED",
+                                format!(
+                                    "provider parameter {supplied:?} does not match action target {seg:?}; refusing cross-provider spoof"
+                                ),
+                            ));
+                        }
+                    }
+                    return Ok(Some(seg.to_string()));
                 }
+            } else if let Some(prov) = param_prov {
+                return Ok(Some(prov));
             }
         }
         if let Some(id) = p.get("id").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()) {
             if let Ok(all) = load::<Connections>(&self.paths.connections()) {
                 if let Some(c) = all.connections.into_iter().find(|c| c.id.as_deref() == Some(id)) {
-                    return Some(c.provider);
+                    return Ok(Some(c.provider));
                 }
             }
             if let Some((prefix, _)) = id.split_once(':') {
                 if !prefix.is_empty() {
-                    return Some(prefix.to_ascii_lowercase());
+                    return Ok(Some(prefix.to_ascii_lowercase()));
                 }
             }
         }
-        None
+        Ok(None)
     }
 
     // -- the person's surface (the `hanzo-mcp broker` command, never MCP) -----

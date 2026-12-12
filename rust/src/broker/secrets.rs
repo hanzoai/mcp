@@ -29,6 +29,38 @@ fn env() -> String {
     std::env::var("HANZO_ENV").ok().filter(|e| super::manifest::id_ok(e)).unwrap_or_else(|| "prod".into())
 }
 
+/// Validates an operator-supplied sovereign KMS URL: must be `https://` (or loopback `http://`
+/// for local testing), never `hanzo.ai` / `*.hanzo.ai`, and never a cloud metadata endpoint.
+pub fn validate_sovereign_kms_url(kms: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(kms.trim()).map_err(|_| {
+        "a sovereign workspace reads secrets from the operator's own KMS: set HANZO_KMS_URL to an https:// URL outside hanzo.ai".to_string()
+    })?;
+    let host = url
+        .host_str()
+        .map(|h| h.trim_matches(|c| c == '[' || c == ']').trim_end_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+    if host.is_empty() || host == "hanzo.ai" || host.ends_with(".hanzo.ai") {
+        return Err("a sovereign workspace reads secrets from the operator's own KMS: set HANZO_KMS_URL to it".into());
+    }
+    let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1");
+    match url.scheme() {
+        "https" => {}
+        "http" if is_loopback => {}
+        _ => {
+            return Err(
+                "a sovereign workspace requires HANZO_KMS_URL to use https:// (or loopback http:// for local testing)".into(),
+            );
+        }
+    }
+    let is_metadata = host == "metadata.google.internal"
+        || host == "fd00:ec2::254"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_link_local());
+    if is_metadata {
+        return Err("HANZO_KMS_URL may not point to a cloud metadata or link-local address".into());
+    }
+    Ok(url)
+}
+
 /// The value at `app`'s secret `name`, or `None` when it is not set. `Err` says why it could not
 /// be read at all (never the value).
 pub async fn resolve(app: &str, name: &str, mode: Mode, api: &HanzoApi) -> Result<Option<String>, String> {
@@ -36,18 +68,39 @@ pub async fn resolve(app: &str, name: &str, mode: Mode, api: &HanzoApi) -> Resul
     if mode.device_secrets() {
         return keychain(&full);
     }
-    if mode == Mode::Sovereign {
-        // No Hanzo-hosted dependency at run time (HIP-1471 §7): the operator's own KMS, named.
-        let kms = std::env::var("HANZO_KMS_URL").unwrap_or_default();
-        let host = reqwest::Url::parse(&kms)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()))
-            .unwrap_or_default();
-        if host.is_empty() || host == "hanzo.ai" || host.ends_with(".hanzo.ai") {
-            return Err("a sovereign workspace reads secrets from the operator's own KMS: set HANZO_KMS_URL to it".into());
-        }
-    }
     let (key, env) = full.rsplit_once('@').unwrap_or((full.as_str(), "prod"));
+    if mode == Mode::Sovereign {
+        // No Hanzo-hosted dependency at run time (HIP-1471 §7): query the operator's own KMS
+        // URL directly over HTTP instead of invoking the unchecked `hanzo kms` CLI.
+        let kms = std::env::var("HANZO_KMS_URL").unwrap_or_default();
+        let validated = validate_sovereign_kms_url(&kms)?;
+        let Some(bearer) = api.key() else {
+            return Err("sovereign KMS requires a credential (HANZO_API_KEY)".into());
+        };
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("sovereign KMS client: {e}"))?;
+        let url = format!("{}/v1/kms/secrets/{}", validated.as_str().trim_end_matches('/'), key.trim_start_matches('/'));
+        let resp = client
+            .get(&url)
+            .query(&[("env", env)])
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| format!("sovereign KMS unreachable: {e}"))?;
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let body: serde_json::Value = resp.json().await.map_err(|e| format!("sovereign KMS response: {e}"))?;
+        return Ok(body
+            .get("value")
+            .or_else(|| body.get("secretValue"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string));
+    }
     Ok(kms_get_secret(api, key, env).await)
 }
 

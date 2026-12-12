@@ -124,6 +124,16 @@ export const hanzoTool: Tool = {
         return crmTool.handler({ ...(typeof args === 'object' && args ? args : {}), action });
       }
 
+      if (normalized === 'provider' && typeof action === 'string') {
+        const normAction = action.trim().toLowerCase().replace(/-/g, '_');
+        if (normAction === 'get_connection_by_id_token') {
+          return fail(
+            'WITHHELD',
+            "a connection's token stays with the cloud broker; run the call through it with hanzo resource=broker action=use",
+          );
+        }
+      }
+
       const tool = cloudToolMap.get(normalized);
       if (!tool) return fail('NOT_FOUND', `Unknown resource: ${target}. Available: ${RESOURCES.join(', ')}`);
 

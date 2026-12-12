@@ -393,7 +393,7 @@ fn scrub_value(v: Value, secrets: &[(String, String)]) -> Value {
     match v {
         Value::String(s) => Value::String(scrub(&s, secrets)),
         Value::Array(a) => Value::Array(a.into_iter().map(|x| scrub_value(x, secrets)).collect()),
-        Value::Object(m) => Value::Object(m.into_iter().map(|(k, x)| (k, scrub_value(x, secrets))).collect()),
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, x)| (scrub(&k, secrets), scrub_value(x, secrets))).collect()),
         other => other,
     }
 }

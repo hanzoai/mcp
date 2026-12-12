@@ -13,6 +13,8 @@
  */
 
 import * as fs from 'fs/promises';
+import * as fsSync from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
@@ -299,6 +301,83 @@ async function rm(a: any) {
   return envelope('rm', { uri: fileUri(p), removed: true });
 }
 
+function resolveKernelStyle(rawPath: string): string {
+  const abs = path.resolve(rawPath);
+  const parsed = path.parse(abs);
+  const parts = abs.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  let cur = parsed.root;
+  for (const part of parts) {
+    if (part === '.') continue;
+    if (part === '..') {
+      cur = path.dirname(cur);
+      continue;
+    }
+    cur = path.join(cur, part);
+    try {
+      cur = fsSync.realpathSync(cur);
+    } catch {
+      // Path does not exist yet; keep lexical resolution.
+    }
+  }
+  return cur;
+}
+
+function startsWithPath(target: string, base: string, caseInsensitive: boolean): boolean {
+  const norm = (s: string) => {
+    const r = path.resolve(s);
+    const trimmed = r.length > 1 ? r.replace(/[\\/]+$/, '') : r;
+    return caseInsensitive ? trimmed.toLowerCase() : trimmed;
+  };
+  const t = norm(target);
+  const b = norm(base);
+  return t === b || t.startsWith(b + path.sep);
+}
+
+function brokerProtectedDirs(): string[] {
+  const root = process.env.HANZO_HOME?.trim() || path.join(os.homedir(), '.hanzo');
+  return ['broker', 'trust', 'tools'].map((sub) => resolveKernelStyle(path.join(root, sub)));
+}
+
+function checkBrokerProtected(action: string, a: any): void {
+  const targets: Array<[string, boolean]> = [];
+  const strip = (u: unknown) =>
+    typeof u === 'string' && u.length > 0 ? (u.startsWith('file://') ? u.slice(7) : u) : null;
+  if (action === 'write' || action === 'apply_patch' || action === 'mkdir') {
+    const p = strip(a.uri);
+    if (p) targets.push([p, false]);
+  } else if (action === 'rm') {
+    const p = strip(a.uri);
+    if (p) targets.push([p, true]);
+  } else if (action === 'mv') {
+    const src = strip(a.uri);
+    const dst = strip(a.destination);
+    if (src) targets.push([src, true]);
+    if (dst) targets.push([dst, true]);
+  } else if (action === 'patch' && typeof a.input === 'string') {
+    const cwd = process.cwd();
+    for (const line of a.input.split(/\r?\n/)) {
+      const m = line.match(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/);
+      if (m) targets.push([path.resolve(cwd, m[1].trim()), false]);
+    }
+  } else {
+    return;
+  }
+
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const held = brokerProtectedDirs();
+  for (const [rawTarget, whole] of targets) {
+    const target = resolveKernelStyle(rawTarget);
+    for (const dir of held) {
+      if (startsWithPath(target, dir, caseInsensitive) || (whole && startsWithPath(dir, target, caseInsensitive))) {
+        throw new Refused(
+          'PROTECTED',
+          `${rawTarget} is the tool broker's consent, trust or installed-tool state; a person changes it with hanzo-mcp broker`,
+        );
+      }
+    }
+  }
+}
+
 const HANDLERS: Record<string, (a: any) => Promise<ToolResult>> = {
   read, write, stat, list, apply_patch: applyPatch, patch, search_text: searchText, mv, mkdir, rm,
 };
@@ -352,6 +431,7 @@ patch supports Rust grammar format: *** Begin Patch / *** Update File: / @@ / -o
     const run = HANDLERS[action];
     if (!run) return fail(action, 'INVALID_PARAMS', `Unknown action '${action}'. Available: ${Object.keys(ACTIONS).join(', ')}`);
     try {
+      checkBrokerProtected(action, a);
       return await run(a);
     } catch (e: any) {
       if (e instanceof Refused) return fail(action, e.code, e.message);
