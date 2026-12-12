@@ -5,15 +5,14 @@
 # ships the npm package; neither produces a binary, so the tarballs on the
 # rust-v1.1.23 release arrived some other way and only ever covered Linux.
 # hanzo.sh offers `mcp` as a native download, so Linux and macOS on both
-# architectures are built here. Windows is not: the browser bridge (zapd) and
-# its native host speak a Unix socket, and the build stops there.
+# architectures are built here, and Windows on amd64: zapd's router and the
+# browser's native host speak a named pipe there.
 #
 # Tagged rust-v*, because the binary is the Rust crate in rust/ — its
 # Cargo.toml is the one that calls itself hanzo-mcp.
 #
-# .hanzo/workflows, with every other pipeline in this repository. The forge
-# reads the FIRST of .hanzo/workflows and .github/workflows that exists, so a
-# file left in the other directory is a pipeline that never runs.
+# .github/workflows, with every other pipeline in this repository: github.com
+# reads only this directory, and git.hanzo.ai mirrors the repo with actions off.
 name: release
 
 on:
@@ -60,6 +59,7 @@ jobs:
           - { target: linux-arm64,   triple: aarch64-unknown-linux-gnu, bin: hanzo-mcp }
           - { target: darwin-amd64,  triple: x86_64-apple-darwin,       bin: hanzo-mcp, apple: true }
           - { target: darwin-arm64,  triple: aarch64-apple-darwin,      bin: hanzo-mcp, apple: true }
+          - { target: windows-amd64, triple: x86_64-pc-windows-gnu,     bin: hanzo-mcp.exe }
     runs-on: linux-amd64
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +69,7 @@ jobs:
           targets: ${{ matrix.triple }}
 
       # Every target is cross-linked by Zig from this one Linux pool, as the CLI's
-      # release is: no macOS or Windows runner exists, and none is needed.
+      # release is (windows-amd64 included): no macOS or Windows runner is needed.
       - name: Zig (the cross-linker)
         run: |
           set -eu
@@ -95,6 +95,14 @@ jobs:
 
       - name: Build
         working-directory: rust
+        # Self-hosted runners may carry an `insteadOf` rewrite in ~/.gitconfig
+        # (https://github.com/ -> ssh://), causing libgit2 to fail SSH auth on
+        # public Cargo git dependencies. Use git CLI with clean config instead.
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_TERMINAL_PROMPT: '0'
         run: cargo zigbuild --release --locked --bin hanzo-mcp --target "${{ matrix.triple }}"
 
       # The name the installer asks for, and the checksum it refuses to install
