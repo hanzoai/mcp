@@ -1,5 +1,5 @@
-# hanzoai/mcp — the Hanzo MCP server/toolkit (TypeScript). Publishes to npm; the
-# image lane is not declared here, so this is a gate and nothing else.
+# hanzoai/mcp — the Hanzo MCP server/toolkit (TypeScript + Rust). Publishes to
+# npm; the image lane is not declared here, so this is a gate and nothing else.
 #
 # TYPECHECK, THEN BUNDLE, and the order is the whole point. `pnpm build` is
 # esbuild, and esbuild does not typecheck — it happily bundles a tree full of
@@ -8,10 +8,11 @@
 # tsconfig asks the question esbuild skips; the bundle then proves the entry
 # points still resolve and that the externals list has not gone stale.
 #
-# Not `pnpm test`: five of the eighteen jest suites reach a network or a live
-# tool surface (search-engine, unified/fetch, tracker, code-intel,
+# Not full `pnpm test`: five of the eighteen jest suites reach a network or a
+# live tool surface (search-engine, unified/fetch, tracker, code-intel,
 # configuration). Those belong in an integration lane with the services they
-# need, not in the gate every push must pass.
+# need, not in the gate every push must pass. Deterministic offline security
+# test gates (TypeScript + Rust broker/red-review) run on every push below.
 test:
   - name: typecheck-and-build
     run: |
@@ -19,3 +20,22 @@ test:
       pnpm install --frozen-lockfile
       pnpm exec tsc --noEmit
       pnpm build
+
+  - name: ts-security-tests
+    run: |
+      set -euo pipefail
+      unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+      export NO_PROXY=127.0.0.1,localhost
+      node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/security/
+
+  - name: rust-broker-security-tests
+    run: |
+      set -euo pipefail
+      export CARGO_NET_GIT_FETCH_WITH_CLI=true
+      export GIT_CONFIG_GLOBAL=/dev/null
+      export GIT_TERMINAL_PROMPT=0
+      export ZCCACHE_DISABLE=1
+      unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+      export NO_PROXY=127.0.0.1,localhost
+      cargo test --manifest-path rust/Cargo.toml --lib broker
+      cargo test --manifest-path rust/Cargo.toml --test test_broker --test test_broker_red_review
