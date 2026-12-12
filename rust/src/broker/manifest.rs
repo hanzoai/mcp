@@ -386,9 +386,13 @@ pub fn validate(m: &Manifest, raw: &Value) -> Result<(), Rejection> {
     }
 
     let files = &m.artifact.files;
+    let mut folded_paths = BTreeSet::new();
     for (path, digest) in files {
         if !rel_ok(path) || path == MANIFEST || path == SIGNATURE {
             return bad(format!("file {path:?} is not a plain path inside the package"));
+        }
+        if !folded_paths.insert(path.to_ascii_lowercase()) {
+            return bad(format!("file {path:?} collides case-insensitively with another file in artifact.files"));
         }
         if !digest_ok(digest) {
             return bad(format!("file {path:?}: digest must be sha256:<64 lowercase hex>"));
@@ -505,6 +509,9 @@ pub fn verify_dir(dir: &Path, trust: &TrustStore) -> Result<Verified, Rejection>
         }
         if ft.is_dir() || rel == MANIFEST || rel == SIGNATURE {
             continue;
+        }
+        if !ft.is_file() {
+            return Err(Rejection::new("INVALID_PACKAGE", format!("{rel} is not a regular file; a package holds plain files")));
         }
         if !listed.contains_key(&rel) {
             return Err(Rejection::new("UNLISTED_FILE", format!("{rel} is in the package but not in artifact.files")));

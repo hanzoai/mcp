@@ -723,6 +723,46 @@ function ensureAcceptHeader(req: http.IncomingMessage): boolean {
   return wantsJsonOnly;
 }
 
+function isAllowedLocalHost(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const h = raw.trim().toLowerCase();
+  if (!h || h.includes('/') || h.includes('@') || /\s/.test(h)) return false;
+  let host = h;
+  let port: string | undefined;
+  if (h.startsWith('[')) {
+    const close = h.indexOf(']');
+    if (close === -1) return false;
+    host = h.slice(1, close);
+    const tail = h.slice(close + 1);
+    if (tail) {
+      if (!tail.startsWith(':')) return false;
+      port = tail.slice(1);
+    }
+  } else {
+    const colon = h.lastIndexOf(':');
+    if (colon !== -1) {
+      host = h.slice(0, colon);
+      port = h.slice(colon + 1);
+    }
+  }
+  if (port !== undefined && !/^\d+$/.test(port)) return false;
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+function isAllowedLocalOrigin(raw: string | undefined): boolean {
+  if (!raw) return true;
+  try {
+    const url = new URL(raw.trim());
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
+      return false;
+    }
+    const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
 // Serve the tools over streamable http. A fresh server and transport per request
 // keeps the door stateless — no session header, each POST answered on its own,
 // the shape the current protocol revision settled on.
@@ -734,8 +774,17 @@ async function startHttpServer(options: any, toolConfig: ToolConfig) {
   const parsedPort = Number.parseInt(String(options.port ?? ''), 10);
   const port = Number.isNaN(parsedPort) ? 3000 : parsedPort;
   const host = process.env.HOST || '127.0.0.1';
+  const isLoopbackBind = host === '127.0.0.1' || host === 'localhost' || host === '::1';
 
   const httpServer = http.createServer(async (req, res) => {
+    // Reject DNS-rebinding Host headers when bound to loopback.
+    if (isLoopbackBind && !isAllowedLocalHost(req.headers.host)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({ ok: false, error: { code: 'HOST_NOT_ALLOWED', message: 'Host header must be loopback' } }),
+      );
+      return;
+    }
+
     const reqPath = (req.url || '/').split('?')[0];
     if (req.method === 'GET' && reqPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(
@@ -751,6 +800,14 @@ async function startHttpServer(options: any, toolConfig: ToolConfig) {
 
     if (req.method !== 'POST') {
       res.writeHead(405, { Allow: 'POST' }).end();
+      return;
+    }
+
+    // Reject cross-origin browser CSRF requests to the local MCP server.
+    if (isLoopbackBind && req.headers.origin !== undefined && !isAllowedLocalOrigin(String(req.headers.origin))) {
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({ ok: false, error: { code: 'ORIGIN_NOT_ALLOWED', message: 'Cross-origin requests are not allowed' } }),
+      );
       return;
     }
 

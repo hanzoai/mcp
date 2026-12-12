@@ -115,6 +115,16 @@ function subsystem(name: string, ops: string[]): Tool {
       required: ['op'],
     },
     handler: (args: any) => {
+      if (name === 'provider' && typeof args?.op === 'string') {
+        const normOp = args.op.trim().toLowerCase().replace(/-/g, '_');
+        if (normOp === 'get_connection_by_id_token') {
+          return Promise.resolve(
+            refuse(
+              "WITHHELD: a connection's token stays with the cloud broker; run the call through it with hanzo resource=broker action=use",
+            ),
+          );
+        }
+      }
       // The write that starts a run names it with a request id, so a try made again answers the run
       // the first started and never starts a second.
       const input = { ...args?.input };
