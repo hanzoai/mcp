@@ -1,0 +1,8 @@
+{
+  "experiment": "structured-edit-api",
+  "baseline_tokens": 450,
+  "optimized_tokens": 350,
+  "success_rate_baseline": 0.82,
+  "success_rate_optimized": 0.94,
+  "conclusion": "Structured editing significantly improves agent reliability."
+}
