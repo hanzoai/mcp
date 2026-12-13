@@ -268,12 +268,21 @@ impl Walker<'_> {
                 i += 1;
                 break;
             }
+            if t == "-" {
+                self.deny(Kind::Privilege, "env - clears the environment, including the agent execution marker");
+                i += 1;
+                continue;
+            }
             if let Some(long) = t.strip_prefix("--") {
                 let (n, inline) = match long.find('=') {
                     Some(k) => (&long[..k], Some(&long[k + 1..])),
                     None => (long, None),
                 };
                 match n {
+                    "ignore-environment" => {
+                        self.deny(Kind::Privilege, "env --ignore-environment clears the environment, including the agent execution marker");
+                        i += 1;
+                    }
                     "split-string" => {
                         split = inline.map(Val::lit).or_else(|| args.get(i + 1).cloned());
                         i += if inline.is_some() { 1 } else { 2 };
@@ -301,6 +310,10 @@ impl Walker<'_> {
                 let mut extra = 0;
                 while k < cs.len() {
                     match cs[k] {
+                        'i' => {
+                            self.deny(Kind::Privilege, "env -i clears the environment, including the agent execution marker");
+                            k += 1;
+                        }
                         'S' | 'C' | 'u' | 'P' => {
                             let rest: String = cs[k + 1..].iter().collect();
                             let v = if rest.is_empty() {

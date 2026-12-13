@@ -298,10 +298,17 @@ fn starts_with_folded(path: &Path, base: &Path) -> bool {
 }
 
 /// Where `path` really points, resolved the way the kernel would: component by component,
-/// following each symlink as it is reached and applying `..` to what it resolved to, so neither
-/// a link nor a `..` (`<root>/x/../broker`) leads anywhere this does not see.
+/// following each symlink as it is reached (including dangling symlinks whose target does not
+/// yet exist) and applying `..` to what it resolved to, so neither a link nor a `..`
+/// (`<root>/x/../broker`, or `/tmp/dangling -> <root>/broker/consent.json`) leads anywhere this
+/// does not see.
 pub fn resolved(path: &Path) -> PathBuf {
+    resolved_depth(path, 0)
+}
+
+fn resolved_depth(path: &Path, depth: usize) -> PathBuf {
     use std::path::Component;
+    const MAX_SYMLINK_DEPTH: usize = 40;
     let mut cur = PathBuf::new();
     for c in path.components() {
         match c {
@@ -314,6 +321,15 @@ pub fn resolved(path: &Path) -> PathBuf {
                 cur.push(name);
                 if let Ok(real) = std::fs::canonicalize(&cur) {
                     cur = real;
+                } else if depth < MAX_SYMLINK_DEPTH {
+                    if let Ok(target) = std::fs::read_link(&cur) {
+                        let next = if target.is_absolute() {
+                            target
+                        } else {
+                            cur.parent().unwrap_or_else(|| Path::new("")).join(target)
+                        };
+                        cur = resolved_depth(&next, depth + 1);
+                    }
                 }
             }
         }

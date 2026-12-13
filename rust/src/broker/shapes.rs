@@ -42,3 +42,33 @@ pub fn credential(text: &str) -> Option<&'static str> {
     // match, so a string nobody could judge is refused rather than let through.
     compiled().iter().find(|(_, re)| re.is_match(text).unwrap_or(true)).map(|(n, _)| n.as_str())
 }
+
+/// Replaces every HIP-1471 credential-shaped span in `text` with `[redacted]`.
+/// If a regex fails (e.g. backtrack limit exceeded), fails closed by replacing the whole string.
+pub fn redact_all(text: &str) -> String {
+    let mut out = text.to_string();
+    for (_, re) in compiled() {
+        let mut next = String::with_capacity(out.len());
+        let mut last = 0usize;
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos <= out.len() {
+            match re.find_from_pos(&out, pos) {
+                Ok(Some(m)) => {
+                    changed = true;
+                    next.push_str(&out[last..m.start()]);
+                    next.push_str("[redacted]");
+                    last = m.end();
+                    pos = if m.end() > pos { m.end() } else { pos + 1 };
+                }
+                Ok(None) => break,
+                Err(_) => return "[redacted]".to_string(),
+            }
+        }
+        if changed {
+            next.push_str(&out[last..]);
+            out = next;
+        }
+    }
+    out
+}

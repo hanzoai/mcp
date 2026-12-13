@@ -378,15 +378,45 @@ pub fn environment(launch: &Launch<'_>, program: &Path) -> BTreeMap<String, Stri
     env
 }
 
-/// `text` with every granted secret value and every credential-shaped span removed.
+fn url_encode_all(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// `text` with every granted secret value (literal and common encodings: base64, hex, URL)
+/// and every credential-shaped span (both generic redaction and HIP-1471 shapes) removed.
 pub fn scrub(text: &str, secrets: &[(String, String)]) -> String {
+    use base64::Engine;
     let mut out = text.to_string();
     for (_, v) in secrets {
         if v.len() >= 4 {
             out = out.replace(v.as_str(), "[redacted]");
         }
+        if v.len() >= 6 {
+            let raw = v.as_bytes();
+            let b64_std = base64::engine::general_purpose::STANDARD.encode(raw);
+            let b64_std_np = base64::engine::general_purpose::STANDARD_NO_PAD.encode(raw);
+            let b64_url = base64::engine::general_purpose::URL_SAFE.encode(raw);
+            let b64_url_np = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+            let hex_lo: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+            let hex_hi: String = raw.iter().map(|b| format!("{b:02X}")).collect();
+            let url_hi = url_encode_all(raw);
+            let url_lo = url_hi.to_ascii_lowercase();
+            for variant in [b64_std, b64_std_np, b64_url, b64_url_np, hex_lo, hex_hi, url_hi, url_lo] {
+                if variant.len() >= 8 {
+                    out = out.replace(&variant, "[redacted]");
+                }
+            }
+        }
     }
-    redact(&out)
+    super::shapes::redact_all(&redact(&out))
 }
 
 fn scrub_value(v: Value, secrets: &[(String, String)]) -> Value {
