@@ -246,6 +246,24 @@ describe('SWE-agent ACI Optimization Suite (HIP-1347 / #48 / #44)', () => {
     }
   });
 
+  const posixTest = process.platform === 'win32' ? test.skip : test;
+  posixTest.each([0o600, 0o755, 0o775])('guarded edit preserves POSIX mode %i', mode => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aci-mode-'));
+    try {
+      const target = path.join(dir, 'run.sh');
+      fs.writeFileSync(target, '#!/bin/sh\necho before\n');
+      fs.chmodSync(target, mode);
+      const editor = new GuardedFileEditor({ workspaceRoot: dir });
+      const result = editor.edit({ filePath: 'run.sh', searchBlock: 'before', replaceBlock: 'after' });
+
+      expect(result.applied).toBe(true);
+      expect(fs.readFileSync(target, 'utf8')).toBe('#!/bin/sh\necho after\n');
+      expect(fs.statSync(target).mode & 0o777).toBe(mode);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('preflightSyntaxCheck handles complex valid TS/JSON/Rust/Python/Go constructs and catches syntax errors accurately', () => {
     // Valid complex TypeScript: regex with parens, nested template literals, generics, optional catch
     const validTs = [

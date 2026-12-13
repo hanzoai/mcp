@@ -1315,8 +1315,16 @@ export class NodeFsWorkspaceBackend implements AciWorkspaceBackend {
     fsSync.mkdirSync(dir, { recursive: true });
     const nonce = crypto.randomBytes(6).toString('hex');
     const tmpFile = path.join(dir, `.${path.basename(resolved)}.aci-${process.pid}-${nonce}.tmp`);
+    const target = process.platform === 'win32' ? undefined : fsSync.statSync(resolved, { throwIfNoEntry: false });
+    const fd = fsSync.openSync(tmpFile, 'wx', target ? 0o600 : 0o666);
     try {
-      fsSync.writeFileSync(tmpFile, content, 'utf8');
+      try {
+        fsSync.writeFileSync(fd, content, 'utf8');
+        // Creation applies umask. Restore the ordinary permission bits before publishing the edit.
+        if (target) fsSync.fchmodSync(fd, target.mode & 0o777);
+      } finally {
+        fsSync.closeSync(fd);
+      }
       fsSync.renameSync(tmpFile, resolved);
     } catch (err) {
       try {
