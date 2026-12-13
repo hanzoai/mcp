@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   cicd:
-    uses: hanzoai/ci/.github/workflows/build.yml@v2
+    uses: hanzoai/ci/.github/workflows/build.yml@v2.1.31
     permissions:
       contents: write
       packages: write
