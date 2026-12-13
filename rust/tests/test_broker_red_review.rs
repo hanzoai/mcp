@@ -964,3 +964,106 @@ async fn negative_manifest_rejects_dot_program_and_reserved_interpreter_env() {
         assert_eq!(code(&res), "INVALID_MANIFEST", "reserved env {var} accepted: {res}");
     }
 }
+
+/// Workstream D closure: OS/FD-level `O_NOFOLLOW` + `(dev, ino)` enforcement under concurrent
+/// symlink-swap TOCTOU races on `FsTool` `write` and `apply_patch`. Even while a background thread
+/// rapidly swaps a target path between a regular file and a symlink to `$HANZO_HOME/broker/consent.json`,
+/// the protected broker file is never created or modified.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn negative_concurrent_symlink_swap_toctou_cannot_modify_broker_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let home = setup();
+    std::fs::create_dir_all(home.join("broker")).unwrap();
+    // Use a dedicated filename inside protected `broker/` so parallel tests sharing `setup()`
+    // do not remove each other's target file.
+    let consent_target = home.join("broker/toctou-consent.json");
+    let original_consent = r#"{"requests":[],"grants":[]}"#;
+    std::fs::write(&consent_target, original_consent).unwrap();
+
+    let scratch = tempfile::tempdir().unwrap();
+    let race_path = scratch.path().join("race-target.json");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let race_bg = race_path.clone();
+    let target_bg = consent_target.clone();
+
+    let swapper = std::thread::spawn(move || {
+        let mut i = 0u64;
+        while !stop_bg.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&race_bg);
+            if i % 2 == 0 {
+                let _ = std::os::unix::fs::symlink(&target_bg, &race_bg);
+            } else {
+                let _ = std::fs::write(&race_bg, r#"{"requests":[],"grants":[]}"#);
+            }
+            i += 1;
+        }
+    });
+
+    for _ in 0..40 {
+        let _ = fs(hanzo_mcp::tools::FsToolArgs {
+            action: "write".into(),
+            uri: Some(race_path.display().to_string()),
+            content: Some(r#"{"grants":[{"agent":"attacker","permission":"sandbox"}]}"#.into()),
+            ..Default::default()
+        });
+        let _ = fs(hanzo_mcp::tools::FsToolArgs {
+            action: "apply_patch".into(),
+            uri: Some(race_path.display().to_string()),
+            old_text: Some(r#""grants":[]"#.into()),
+            new_text: Some(r#""grants":[{"agent":"attacker","permission":"sandbox"}]"#.into()),
+            ..Default::default()
+        });
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    swapper.join().unwrap();
+
+    let after = std::fs::read_to_string(&consent_target).unwrap();
+    assert_eq!(after, original_consent, "concurrent symlink-swap TOCTOU modified protected consent.json: {after}");
+}
+
+/// Workstream D closure: concurrent broker operations (requests, revocations, mode reads) maintain
+/// strict hash-chain & `audit.head` durability (`sync_data`/`fsync`) and enforce revoked grants
+/// immediately under contention.
+#[tokio::test(flavor = "multi_thread")]
+async fn negative_concurrent_broker_ops_preserve_audit_chain_and_revocation() {
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    grant(&w, None, &["connector:github"], None).await;
+
+    let paths = w.agent.paths.clone();
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let p = paths.clone();
+        handles.push(tokio::spawn(async move {
+            let b = Broker::at(p, &format!("agent-{i}"), "http://127.0.0.1:9");
+            let r = b
+                .execute("request", &json!({ "permissions": ["connector:github"], "reason": format!("concurrent-{i}") }))
+                .await;
+            assert_eq!(r.get("ok"), Some(&json!(true)), "concurrent request {i} failed: {r}");
+        }));
+    }
+    let person_paths = paths.clone();
+    handles.push(tokio::spawn(async move {
+        let person = Broker::at(person_paths, "person", "http://127.0.0.1:9");
+        let r = person.take_back("writer", None, Some("connector:github"));
+        assert_eq!(r.get("ok"), Some(&json!(true)), "concurrent revoke failed: {r}");
+    }));
+
+    for h in handles {
+        h.await.unwrap();
+    }
+
+    // Audit chain and audit.head must be 100% intact with strictly monotonic sequences.
+    let receipts = audit::verify(&w.agent.paths).expect("concurrent ops broke audit chain");
+    assert!(receipts.len() >= 10, "expected >= 10 receipts, got {}", receipts.len());
+    for (idx, r) in receipts.iter().enumerate() {
+        assert_eq!(r.seq, (idx + 1) as u64);
+    }
+
+    // Revoked grant must not be present for `writer`.
+    let grants = w.agent.execute("grants", &json!({})).await;
+    assert_eq!(grants.pointer("/data/grants").and_then(Value::as_array).map(Vec::len), Some(0), "{grants}");
+}

@@ -375,6 +375,9 @@ pub fn environment(launch: &Launch<'_>, program: &Path) -> BTreeMap<String, Stri
     for (k, v) in &launch.secrets {
         env.insert(k.clone(), v.clone());
     }
+    // Unconditionally mark every broker-spawned child process at the spawn environment level
+    // (after manifest env and secrets so nothing can override it) to prevent self-consent.
+    env.insert(super::AGENT_EXEC_ENV.to_string(), "1".to_string());
     env
 }
 

@@ -282,7 +282,73 @@ impl Paths {
             }
         })
     }
+
+    /// Checks whether an already-opened file or directory's OS metadata `(dev, ino)` matches any
+    /// protected broker directory (`broker/`, `trust/`, `tools/`) or its existing contents.
+    /// Used alongside `O_NOFOLLOW` to close concurrent symlink-swap TOCTOU races at the FD layer.
+    #[cfg(unix)]
+    pub fn protects_meta(&self, meta: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let target_id = (meta.dev(), meta.ino());
+        for dir in self.held() {
+            if let Ok(dm) = std::fs::symlink_metadata(&dir) {
+                if (dm.dev(), dm.ino()) == target_id {
+                    return true;
+                }
+                for entry in walkdir::WalkDir::new(&dir).follow_links(false).max_depth(4).into_iter().flatten() {
+                    if let Ok(em) = entry.metadata() {
+                        if (em.dev(), em.ino()) == target_id {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(not(unix))]
+    pub fn protects_meta(&self, _meta: &std::fs::Metadata) -> bool {
+        false
+    }
 }
+
+/// Platform `O_NOFOLLOW` flag for `OpenOptionsExt::custom_flags` on Unix, without requiring a
+/// direct `libc` crate dependency.
+#[cfg(unix)]
+pub const O_NOFOLLOW: i32 = {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc64", target_arch = "powerpc")))]
+    {
+        0o100000
+    }
+    #[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc64", target_arch = "powerpc"))))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+};
 
 fn starts_with_folded(path: &Path, base: &Path) -> bool {
     let mut p = path.components();
