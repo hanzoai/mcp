@@ -17,13 +17,14 @@
  */
 
 import { Tool } from '../types/index.js';
+import { applyHanzoOrgHeader, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
 
 function apiBase(): string {
-  return process.env.RESEARCH_BASE || process.env.HANZO_API_URL || process.env.API_URL || 'https://api.hanzo.ai';
+  return process.env.RESEARCH_BASE?.trim().replace(/\/+$/, '') || resolveHanzoApiBase();
 }
 
 function token(): string {
-  return process.env.HANZO_API_KEY || process.env.API_KEY || process.env.API_TOKEN || process.env.HANZO_TOKEN || '';
+  return resolveHanzoToken();
 }
 
 async function request(path: string, opts: RequestInit = {}): Promise<unknown> {
@@ -31,12 +32,12 @@ async function request(path: string, opts: RequestInit = {}): Promise<unknown> {
   if (!t) throw new Error('HANZO_API_KEY required');
   const res = await fetch(`${apiBase()}${path}`, {
     ...opts,
-    headers: {
+    headers: applyHanzoOrgHeader({
       'Content-Type': 'application/json',
       Accept: 'application/json',
       Authorization: `Bearer ${t}`,
-      ...(opts.headers || {}),
-    },
+      ...(opts.headers as Record<string, string> | undefined || {}),
+    }),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');

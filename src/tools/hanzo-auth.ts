@@ -15,14 +15,93 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-let cachedCliToken: string | null = null;
+interface CachedCliToken {
+  token: string;
+  stamp: string;
+  checkedAt: number;
+}
+
+const DEFAULT_EXPIRY_SKEW_SECONDS = 60;
+const MISSING_STATE_NEGATIVE_TTL_MS = 5_000;
+
+let cachedCliToken: CachedCliToken | null = null;
 
 /**
  * Clears the in-memory CLI token cache.
- * For test isolation so the cached token doesn't leak across tests.
+ * For test isolation and explicit invalidation (e.g., on 401/logout).
  */
 export function clearHanzoCliTokenCache(): void {
   cachedCliToken = null;
+}
+
+export const invalidateHanzoCliTokenCache = clearHanzoCliTokenCache;
+
+/**
+ * Canonical shared Hanzo CLI auth paths (matching `hanzo` CLI's `FileVault` & `Config`):
+ *   - `credentials`: `<data_local_dir>/hanzo/credentials`
+ *   - `configPath`:  `<config_dir>/hanzo/config.toml`
+ */
+export function sharedAuthPaths(
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): { credentialsPath: string; configPath: string } {
+  if (platform === 'darwin') {
+    const base = path.join(home, 'Library', 'Application Support', 'hanzo');
+    return {
+      credentialsPath: path.join(base, 'credentials'),
+      configPath: path.join(base, 'config.toml'),
+    };
+  }
+  if (platform === 'win32') {
+    const localData = env.LOCALAPPDATA?.trim() || path.join(home, 'AppData', 'Local');
+    const roamingConfig = env.APPDATA?.trim() || path.join(home, 'AppData', 'Roaming');
+    return {
+      credentialsPath: path.join(localData, 'hanzo', 'credentials'),
+      configPath: path.join(roamingConfig, 'hanzo', 'config.toml'),
+    };
+  }
+  const dataHome = env.XDG_DATA_HOME?.trim() || path.join(home, '.local', 'share');
+  const configHome = env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config');
+  return {
+    credentialsPath: path.join(dataHome, 'hanzo', 'credentials'),
+    configPath: path.join(configHome, 'hanzo', 'config.toml'),
+  };
+}
+
+function statSignature(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+function authStateStamp(): string {
+  const { credentialsPath, configPath } = sharedAuthPaths();
+  return `${statSignature(credentialsPath)}|${statSignature(configPath)}`;
+}
+
+/**
+ * Returns `true` when `token` is a JWT whose `exp` claim is within `skewSeconds`
+ * of `nowSeconds`. Non-JWT tokens (API keys) or JWTs without `exp` return `false`.
+ */
+export function isJwtExpiringSoon(
+  token: string,
+  skewSeconds = DEFAULT_EXPIRY_SKEW_SECONDS,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return false;
+  try {
+    const decoded = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const payload = JSON.parse(decoded) as { exp?: unknown };
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return false;
+    return payload.exp - skewSeconds <= nowSeconds;
+  } catch {
+    return false;
+  }
 }
 
 function resolveCliBinary(): string | null {
@@ -30,8 +109,13 @@ function resolveCliBinary(): string | null {
   if (envBin && path.resolve(envBin) !== '/usr/bin/hanzo' && path.resolve(envBin) !== '/bin/hanzo') {
     if (fs.existsSync(envBin)) return envBin;
   }
-  const localBin = path.join(os.homedir(), '.local', 'bin', 'hanzo');
-  if (fs.existsSync(localBin)) return localBin;
+  const home = os.homedir();
+  for (const candidate of [
+    path.join(home, '.local', 'bin', 'hanzo'),
+    path.join(home, '.hanzo', 'bin', 'hanzo'),
+  ]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
 
   const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
   for (const dir of pathDirs) {
@@ -57,23 +141,36 @@ export function resolveHanzoToken(): string {
   if (process.env.HANZO_AUTH_CLI === '0') return '';
   if (process.env.JEST_WORKER_ID && process.env.HANZO_AUTH_CLI !== '1') return '';
 
-  if (cachedCliToken !== null) return cachedCliToken;
+  const stamp = authStateStamp();
+  const now = Date.now();
+  if (cachedCliToken !== null && cachedCliToken.stamp === stamp) {
+    if (cachedCliToken.token !== '') {
+      if (!isJwtExpiringSoon(cachedCliToken.token)) {
+        return cachedCliToken.token;
+      }
+    } else if (stamp !== 'missing|missing' || now - cachedCliToken.checkedAt < MISSING_STATE_NEGATIVE_TTL_MS) {
+      return '';
+    }
+  }
+
   const bin = resolveCliBinary();
   if (!bin) {
-    cachedCliToken = '';
+    cachedCliToken = { token: '', stamp, checkedAt: now };
     return '';
   }
   try {
     const out = execFileSync(bin, ['auth', 'token'], {
-      timeout: 3000,
+      timeout: 5000,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     });
-    cachedCliToken = out.toString('utf8').trim();
+    const fresh = out.toString('utf8').trim();
+    cachedCliToken = { token: fresh, stamp: authStateStamp(), checkedAt: Date.now() };
+    return fresh;
   } catch {
-    cachedCliToken = '';
+    cachedCliToken = { token: '', stamp: authStateStamp(), checkedAt: Date.now() };
+    return '';
   }
-  return cachedCliToken;
 }
 
 export function resolveHanzoApiBase(defaultBase = 'https://api.hanzo.ai'): string {
