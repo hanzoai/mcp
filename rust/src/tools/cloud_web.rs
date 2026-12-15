@@ -13,16 +13,24 @@
 //! not a second capability to toggle: it is search + read + synthesis run
 //! server-side, where the loop is bounded and billed.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use anyhow::Result;
 use async_trait::async_trait;
+use reqwest::Method;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use super::{envelope_err, envelope_ok};
+use super::{envelope_err, envelope_ok, refused};
 use crate::hanzo_api::HanzoApi;
 use crate::{MCPTool, ToolResult};
 
-fn require_key(api: &HanzoApi, tool: &'static str, action: &'static str) -> Option<Result<ToolResult>> {
+fn require_key(
+    api: &HanzoApi,
+    tool: &'static str,
+    action: &'static str,
+) -> Option<Result<ToolResult>> {
     if api.has_key() {
         None
     } else {
@@ -51,7 +59,9 @@ pub struct WebSearchTool {
 
 impl WebSearchTool {
     pub fn new() -> Self {
-        Self { api: HanzoApi::from_env() }
+        Self {
+            api: HanzoApi::from_env(),
+        }
     }
     pub fn schema() -> Value {
         json!({
@@ -92,12 +102,24 @@ impl MCPTool for WebSearchTool {
         let args: WebSearchArgs = serde_json::from_value(params).unwrap_or_default();
         let query = match args.query.filter(|q| !q.trim().is_empty()) {
             Some(q) => q,
-            None => return Ok(ToolResult::ok(envelope_err("web_search", "search", "INVALID_ARGS", "query required"))),
+            None => {
+                return Ok(ToolResult::ok(envelope_err(
+                    "web_search",
+                    "search",
+                    "INVALID_ARGS",
+                    "query required",
+                )))
+            }
         };
         let q = [("q", query)];
         Ok(match self.api.get("/v1/websearch/search", &q).await {
             Ok(body) => ToolResult::ok(envelope_ok("web_search", "search", body)),
-            Err(e) => ToolResult::ok(envelope_err("web_search", "search", "UPSTREAM", e.to_string())),
+            Err(e) => ToolResult::ok(envelope_err(
+                "web_search",
+                "search",
+                "UPSTREAM",
+                e.to_string(),
+            )),
         })
     }
 }
@@ -117,7 +139,9 @@ pub struct WebReadTool {
 
 impl WebReadTool {
     pub fn new() -> Self {
-        Self { api: HanzoApi::from_env() }
+        Self {
+            api: HanzoApi::from_env(),
+        }
     }
     pub fn schema() -> Value {
         json!({
@@ -158,7 +182,14 @@ impl MCPTool for WebReadTool {
         let args: WebReadArgs = serde_json::from_value(params).unwrap_or_default();
         let url = match args.url.filter(|u| !u.trim().is_empty()) {
             Some(u) => u,
-            None => return Ok(ToolResult::ok(envelope_err("web_read", "read", "INVALID_ARGS", "url required"))),
+            None => {
+                return Ok(ToolResult::ok(envelope_err(
+                    "web_read",
+                    "read",
+                    "INVALID_ARGS",
+                    "url required",
+                )))
+            }
         };
         let body = json!({ "url": url });
         Ok(match self.api.post("/v1/crawl", body).await {
@@ -176,23 +207,148 @@ impl MCPTool for WebReadTool {
 /// as the server resolves it (cloud `apps/answer/mode.go`).
 const RESEARCH: &str = "research";
 
+const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
+const FLEET_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/fleet/activities";
+const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
+
+static GPU_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug, Default, Deserialize)]
 struct ResearchArgs {
     action: Option<String>,
+    #[serde(alias = "op")]
+    subaction: Option<String>,
     #[serde(alias = "q")]
     query: Option<String>,
     mode: Option<String>,
     id: Option<String>,
-    #[serde(alias = "run_id")]
+    #[serde(alias = "runId")]
     run_id: Option<String>,
     benchmark: Option<String>,
     system: Option<String>,
     completion: Option<String>,
     project: Option<String>,
+    family: Option<String>,
+    frontier: Option<bool>,
+    baseline: Option<String>,
+    candidate: Option<String>,
+    run_a: Option<String>,
+    run_b: Option<String>,
+    a: Option<String>,
+    b: Option<String>,
     sha256: Option<String>,
     content_b64: Option<String>,
     kind: Option<String>,
+    idempotency_key: Option<String>,
+    // Unified fleet GPU queue parameters (action=queue)
+    target: Option<String>,
+    class: Option<String>,
+    command: Option<String>,
+    required_backend: Option<String>,
+    memory_gb: Option<f64>,
+    disk_gb: Option<f64>,
+    max_compute_seconds: Option<i64>,
+    candidate_id: Option<String>,
+    study_id: Option<String>,
+    sync_cloud: Option<bool>,
+    reason: Option<String>,
+    cursor: Option<String>,
+    #[serde(alias = "pageSize", alias = "limit")]
+    page_size: Option<u64>,
     body: Option<Value>,
+}
+
+fn non_empty(opt: &Option<String>) -> Option<&str> {
+    opt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn encode_component(v: &str) -> String {
+    v.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn with_query(path: &str, query: &[(&str, String)]) -> String {
+    if query.is_empty() {
+        return path.to_string();
+    }
+    let qs: Vec<String> = query
+        .iter()
+        .map(|(k, v)| format!("{k}={}", encode_component(v)))
+        .collect();
+    format!("{path}?{}", qs.join("&"))
+}
+
+fn validate_queue_class(raw: Option<&str>) -> std::result::Result<&'static str, String> {
+    match raw.map(str::trim).unwrap_or("").to_lowercase().as_str() {
+        "" | "p2" => Ok("p2"),
+        "p1" => Ok("p1"),
+        "p3" => Ok("p3"),
+        "p4" => Ok("p4"),
+        other => Err(format!(
+            "class must be one of: p1, p2, p3, p4 (got {other:?})"
+        )),
+    }
+}
+
+fn validate_queue_target(raw: Option<&str>) -> std::result::Result<String, String> {
+    let t = raw.map(str::trim).unwrap_or("");
+    if t.is_empty() {
+        return Ok("any".to_string());
+    }
+    if t.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        Ok(t.to_string())
+    } else {
+        Err(format!(
+            "invalid target {t:?}: expected node name or \"any\""
+        ))
+    }
+}
+
+fn next_gpu_job_id() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = GPU_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("gpu-{ms}-{seq}")
+}
+
+fn extract_run_id(resp: &Value, activity_id: &str) -> Option<String> {
+    let items = resp
+        .get("activities")
+        .and_then(Value::as_array)
+        .or_else(|| {
+            resp.get("data")
+                .and_then(|d| d.get("activities"))
+                .and_then(Value::as_array)
+        })
+        .or_else(|| resp.as_array())?;
+
+    for item in items {
+        let matched = ["activityId", "activity_id", "id"]
+            .iter()
+            .filter_map(|k| item.get(*k).and_then(Value::as_str))
+            .any(|v| v == activity_id);
+        if matched {
+            if let Some(run_id) = ["runId", "run_id"]
+                .iter()
+                .filter_map(|k| item.get(*k).and_then(Value::as_str))
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+            {
+                return Some(run_id.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Resolve the requested mode to the one this door opens. Absent, `research` and
@@ -200,9 +356,16 @@ struct ResearchArgs {
 /// different depth with a different price, so it is refused rather than silently
 /// answered here — `web_search` is that door.
 fn mode(requested: Option<&str>) -> Result<&'static str, String> {
-    match requested.map(str::trim).unwrap_or("").to_lowercase().as_str() {
+    match requested
+        .map(str::trim)
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
         "" | "research" | "deep" => Ok(RESEARCH),
-        other => Err(format!("unknown mode {other:?}: research accepts \"research\" (or its retired name \"deep\")")),
+        other => Err(format!(
+            "unknown mode {other:?}: research accepts \"research\" (or its retired name \"deep\")"
+        )),
     }
 }
 
@@ -219,10 +382,19 @@ fn source(v: &Value) -> Value {
 /// a stream ends without reaching `done`, so a truncated report is still an
 /// answer rather than nothing; `status` frames are progress and retain nothing.
 fn fold(events: &[Value]) -> Result<Value, String> {
-    let kind = |e: &Value| e.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+    let kind = |e: &Value| {
+        e.get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
 
     if let Some(e) = events.iter().find(|e| kind(e) == "error") {
-        return Err(e.get("error").and_then(Value::as_str).unwrap_or("answer failed").to_string());
+        return Err(e
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("answer failed")
+            .to_string());
     }
 
     let mut answer = String::new();
@@ -245,10 +417,18 @@ fn fold(events: &[Value]) -> Result<Value, String> {
             }
             "done" => {
                 done = true;
-                if let Some(text) = e.get("answer").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Some(text) = e
+                    .get("answer")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
                     answer = text.to_string();
                 }
-                if let Some(list) = e.get("sources").and_then(Value::as_array).filter(|l| !l.is_empty()) {
+                if let Some(list) = e
+                    .get("sources")
+                    .and_then(Value::as_array)
+                    .filter(|l| !l.is_empty())
+                {
                     sources = list.iter().map(source).collect();
                 }
             }
@@ -274,20 +454,31 @@ pub struct ResearchTool {
 
 impl ResearchTool {
     pub fn new() -> Self {
-        Self { api: HanzoApi::from_env() }
+        Self {
+            api: HanzoApi::from_env(),
+        }
     }
+
+    pub fn with_api(api: HanzoApi) -> Self {
+        Self { api }
+    }
+
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence plane + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, and search.",
+            "description": "Hanzo Science & Research tool (/v1/research evidence & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, queue, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["studies", "runs", "start", "status", "ledger", "artifacts", "search"],
+                        "enum": ["studies", "runs", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "queue"],
                         "default": "search",
-                        "description": "Research action: studies | runs | start | status | ledger | artifacts | search"
+                        "description": "Research action: studies | runs | start | status | ledger | artifacts | search | candidates | compare | queue"
+                    },
+                    "subaction": {
+                        "type": "string",
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, submit, cancel, schedules, schedule)"
                     },
                     "query": { "type": "string", "description": "Question to research (action=search; alias: q)" },
                     "mode": {
@@ -296,18 +487,431 @@ impl ResearchTool {
                         "default": "research",
                         "description": "Answer mode for action=search (research or retired deep)"
                     },
-                    "id": { "type": "string", "description": "Study, experiment, or run ID (status, runs, studies)" },
-                    "benchmark": { "type": "string", "description": "Filter runs/ledger by benchmark ID" },
-                    "system": { "type": "string", "description": "Filter runs by system under test" },
+                    "id": { "type": "string", "description": "Study, experiment, run, candidate, or GPU job activity ID" },
+                    "run_id": { "type": "string", "description": "Optional workflow runId override (status, artifacts, queue get/cancel/submit)" },
+                    "benchmark": { "type": "string", "description": "Benchmark ID (filter runs/ledger/candidates or tag queue submit)" },
+                    "system": { "type": "string", "description": "Filter runs/candidates by system under test" },
                     "completion": { "type": "string", "enum": ["complete", "partial", "inconsistent", "unknown"] },
                     "project": { "type": "string", "description": "Project sub-scope" },
+                    "family": { "type": "string", "description": "Model Zoo family filter (action=candidates)" },
+                    "frontier": { "type": "boolean", "description": "Shorthand for subaction=frontier (action=candidates)" },
+                    "baseline": { "type": "string", "description": "Baseline run ID for paired delta comparison (action=compare; alias: run_a)" },
+                    "candidate": { "type": "string", "description": "Candidate run ID for paired delta comparison (action=compare; alias: run_b)" },
+                    "run_a": { "type": "string", "description": "First run ID for comparison (action=compare)" },
+                    "run_b": { "type": "string", "description": "Second run ID for comparison (action=compare)" },
                     "sha256": { "type": "string", "description": "Content-addressed artifact SHA-256 (artifacts)" },
                     "content_b64": { "type": "string", "description": "Base64-encoded artifact bytes to upload (artifacts)" },
-                    "kind": { "type": "string", "description": "Target kind for start/artifacts (study, experiment, run, snapshot, report)" },
-                    "body": { "type": "object", "description": "Payload for start or ledger write" }
+                    "kind": { "type": "string", "description": "Target kind for start/artifacts/queue submit (study, experiment, run, snapshot, report, gpu.run)" },
+                    "idempotency_key": { "type": "string", "description": "Optional Idempotency-Key header for mutating requests" },
+                    "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=queue, subaction=submit -> queue:<target>.<class>)" },
+                    "class": {
+                        "type": "string",
+                        "enum": ["p1", "p2", "p3", "p4"],
+                        "default": "p2",
+                        "description": "GPU queue priority class (action=queue, subaction=submit)"
+                    },
+                    "command": { "type": "string", "description": "Command to execute on the GPU worker (action=queue, subaction=submit)" },
+                    "required_backend": { "type": "string", "description": "Required compute backend (e.g. cuda, rocm, metal, mlx) for queue submit" },
+                    "memory_gb": { "type": "number", "description": "Minimum memory requirement in GB (action=queue, subaction=submit)" },
+                    "disk_gb": { "type": "number", "description": "Minimum disk space requirement in GB (action=queue, subaction=submit)" },
+                    "max_compute_seconds": { "type": "integer", "description": "Maximum compute duration in seconds (action=queue, subaction=submit)" },
+                    "candidate_id": { "type": "string", "description": "Optional Model Zoo candidate specimen ID linked to a GPU job" },
+                    "study_id": { "type": "string", "description": "Optional study ID linked to a GPU job" },
+                    "sync_cloud": { "type": "boolean", "description": "Whether the GPU job should sync outputs/evidence to Hanzo Cloud" },
+                    "reason": { "type": "string", "description": "Cancellation reason (action=queue, subaction=cancel)" },
+                    "cursor": { "type": "string", "description": "Pagination cursor (action=queue, subaction=ls/fleet)" },
+                    "page_size": { "type": "integer", "description": "Pagination page size (action=queue, subaction=ls/fleet)" },
+                    "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, queue schedules/submit)" }
                 }
             }
         })
+    }
+
+    async fn call_json(
+        &self,
+        action: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        idempotency_key: Option<&str>,
+    ) -> ToolResult {
+        let mut headers: Vec<(&str, String)> = Vec::new();
+        if let Some(key) = idempotency_key {
+            if method != Method::GET {
+                headers.push(("Idempotency-Key", key.to_string()));
+            }
+        }
+        match self.api.call(method, path, body, &headers).await {
+            Ok(answer) => ToolResult::ok(envelope_ok("research", action, answer.body)),
+            Err(e) => refused("research", action, &e).unwrap_or_else(|| {
+                ToolResult::ok(envelope_err("research", action, "UPSTREAM", e.to_string()))
+            }),
+        }
+    }
+
+    async fn execute_candidates(&self, args: &ResearchArgs) -> ToolResult {
+        let sub = non_empty(&args.subaction)
+            .map(str::to_lowercase)
+            .unwrap_or_default();
+        let idem = non_empty(&args.idempotency_key);
+
+        let mut cparams: Vec<(&str, String)> = Vec::new();
+        if let Some(v) = non_empty(&args.project) {
+            cparams.push(("project", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.family) {
+            cparams.push(("family", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.benchmark) {
+            cparams.push(("benchmark", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.system) {
+            cparams.push(("system", v.to_string()));
+        }
+
+        match sub.as_str() {
+            "" | "ls" | "list" => {
+                if sub.is_empty() && args.body.is_some() {
+                    return self
+                        .call_json("candidates", Method::POST, "/v1/research/candidates", args.body.clone(), idem)
+                        .await;
+                }
+                if let Some(v) = non_empty(&args.id) {
+                    cparams.push(("id", v.to_string()));
+                }
+                let base = if args.frontier == Some(true) {
+                    "/v1/research/candidates/frontier"
+                } else {
+                    "/v1/research/candidates"
+                };
+                let path = with_query(base, &cparams);
+                self.call_json("candidates", Method::GET, &path, None, None).await
+            }
+
+            "frontier" => {
+                let path = with_query("/v1/research/candidates/frontier", &cparams);
+                self.call_json("candidates", Method::GET, &path, None, None).await
+            }
+
+            "create" => {
+                let Some(payload) = args.body.clone().filter(|v| v.is_object()) else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "candidates",
+                        "INVALID_ARGS",
+                        "body object required for candidates create",
+                    ));
+                };
+                self.call_json("candidates", Method::POST, "/v1/research/candidates", Some(payload), idem)
+                    .await
+            }
+
+            "propose" => {
+                let payload = args.body.clone().unwrap_or_else(|| json!({}));
+                self.call_json("candidates", Method::POST, "/v1/research/candidates", Some(payload), idem)
+                    .await
+            }
+
+            "qualify" | "retract" => {
+                let Some(id) = non_empty(&args.id) else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "candidates",
+                        "INVALID_ARGS",
+                        format!("id required for candidates {sub}"),
+                    ));
+                };
+                let path = format!("/v1/research/candidates/{}/{sub}", encode_component(id));
+                let payload = args.body.clone().unwrap_or_else(|| json!({}));
+                self.call_json("candidates", Method::POST, &path, Some(payload), idem)
+                    .await
+            }
+
+            other => ToolResult::ok(envelope_err(
+                "research",
+                "candidates",
+                "INVALID_ARGS",
+                format!(
+                    "unknown candidates subaction {other:?}: must be one of: list, frontier, create, qualify, retract"
+                ),
+            )),
+        }
+    }
+
+    async fn execute_compare(&self, args: &ResearchArgs) -> ToolResult {
+        let a = non_empty(&args.baseline)
+            .or_else(|| non_empty(&args.run_a))
+            .or_else(|| non_empty(&args.a));
+        let b = non_empty(&args.candidate)
+            .or_else(|| non_empty(&args.run_b))
+            .or_else(|| non_empty(&args.b));
+
+        let (Some(a), Some(b)) = (a, b) else {
+            return ToolResult::ok(envelope_err(
+                "research",
+                "compare",
+                "INVALID_ARGS",
+                "baseline/run_a and candidate/run_b required for compare",
+            ));
+        };
+
+        let mut q = vec![("a", a.to_string()), ("b", b.to_string())];
+        if let Some(p) = non_empty(&args.project) {
+            q.push(("project", p.to_string()));
+        }
+        let path = with_query("/v1/research/compare", &q);
+        self.call_json("compare", Method::GET, &path, None, None)
+            .await
+    }
+
+    async fn resolve_gpu_run_id(&self, id: &str, explicit: Option<&str>) -> Result<String> {
+        if let Some(run_id) = explicit {
+            return Ok(run_id.to_string());
+        }
+        let ans = self
+            .api
+            .call(Method::GET, GPU_ACTIVITIES_PATH, None, &[])
+            .await?;
+        Ok(extract_run_id(&ans.body, id).unwrap_or_else(|| id.to_string()))
+    }
+
+    async fn execute_queue(&self, args: &ResearchArgs) -> ToolResult {
+        let sub = non_empty(&args.subaction)
+            .map(str::to_lowercase)
+            .unwrap_or_else(|| "ls".to_string());
+        let idem = non_empty(&args.idempotency_key);
+
+        let mut list_q: Vec<(&str, String)> = Vec::new();
+        if let Some(c) = non_empty(&args.cursor) {
+            list_q.push(("cursor", c.to_string()));
+        }
+        if let Some(ps) = args.page_size {
+            list_q.push(("pageSize", ps.to_string()));
+        }
+
+        match sub.as_str() {
+            "ls" | "list" => {
+                let path = with_query(GPU_ACTIVITIES_PATH, &list_q);
+                self.call_json("queue", Method::GET, &path, None, None).await
+            }
+
+            "fleet" | "workers" => {
+                let path = with_query(FLEET_ACTIVITIES_PATH, &list_q);
+                self.call_json("queue", Method::GET, &path, None, None).await
+            }
+
+            "get" | "status" => {
+                let Some(id) = non_empty(&args.id) else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "queue",
+                        "INVALID_ARGS",
+                        "id required for queue get",
+                    ));
+                };
+                let run_id = match self.resolve_gpu_run_id(id, non_empty(&args.run_id)).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return refused("research", "queue", &e).unwrap_or_else(|| {
+                            ToolResult::ok(envelope_err("research", "queue", "UPSTREAM", e.to_string()))
+                        });
+                    }
+                };
+                let path = format!(
+                    "{GPU_ACTIVITIES_PATH}/{}/{}",
+                    encode_component(id),
+                    encode_component(&run_id)
+                );
+                self.call_json("queue", Method::GET, &path, None, None).await
+            }
+
+            "cancel" => {
+                let Some(id) = non_empty(&args.id) else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "queue",
+                        "INVALID_ARGS",
+                        "id required for queue cancel",
+                    ));
+                };
+                let run_id = match self.resolve_gpu_run_id(id, non_empty(&args.run_id)).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return refused("research", "queue", &e).unwrap_or_else(|| {
+                            ToolResult::ok(envelope_err("research", "queue", "UPSTREAM", e.to_string()))
+                        });
+                    }
+                };
+                let reason = non_empty(&args.reason)
+                    .or_else(|| {
+                        args.body
+                            .as_ref()
+                            .and_then(|b| b.get("reason"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("cancelled via mcp");
+                let path = format!(
+                    "{GPU_ACTIVITIES_PATH}/{}/{}/cancel",
+                    encode_component(id),
+                    encode_component(&run_id)
+                );
+                self.call_json(
+                    "queue",
+                    Method::POST,
+                    &path,
+                    Some(json!({ "reason": reason })),
+                    idem,
+                )
+                .await
+            }
+
+            "submit" | "enqueue" => {
+                let class = match validate_queue_class(args.class.as_deref()) {
+                    Ok(c) => c,
+                    Err(msg) => {
+                        return ToolResult::ok(envelope_err("research", "queue", "INVALID_ARGS", msg));
+                    }
+                };
+                let target = match validate_queue_target(args.target.as_deref()) {
+                    Ok(t) => t,
+                    Err(msg) => {
+                        return ToolResult::ok(envelope_err("research", "queue", "INVALID_ARGS", msg));
+                    }
+                };
+                let command = non_empty(&args.command).or_else(|| {
+                    args.body
+                        .as_ref()
+                        .and_then(|b| b.get("command"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+                let Some(command) = command else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "queue",
+                        "INVALID_ARGS",
+                        "command required for queue submit",
+                    ));
+                };
+                if let Some(secs) = args.max_compute_seconds {
+                    if secs <= 0 {
+                        return ToolResult::ok(envelope_err(
+                            "research",
+                            "queue",
+                            "INVALID_ARGS",
+                            "max_compute_seconds must be > 0",
+                        ));
+                    }
+                }
+                if let Some(mem) = args.memory_gb {
+                    if mem <= 0.0 || !mem.is_finite() {
+                        return ToolResult::ok(envelope_err(
+                            "research",
+                            "queue",
+                            "INVALID_ARGS",
+                            "memory_gb must be > 0",
+                        ));
+                    }
+                }
+                if let Some(disk) = args.disk_gb {
+                    if disk <= 0.0 || !disk.is_finite() {
+                        return ToolResult::ok(envelope_err(
+                            "research",
+                            "queue",
+                            "INVALID_ARGS",
+                            "disk_gb must be > 0",
+                        ));
+                    }
+                }
+
+                let activity_id = non_empty(&args.id)
+                    .map(str::to_string)
+                    .unwrap_or_else(next_gpu_job_id);
+                let run_id = non_empty(&args.run_id)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| activity_id.clone());
+                let task_queue = format!("queue:{target}.{class}");
+                let activity_type = non_empty(&args.kind).unwrap_or("gpu.run");
+
+                let mut input = args
+                    .body
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_else(Map::new);
+                input.insert("command".into(), json!(command));
+                input.insert("class".into(), json!(class));
+                input.insert("target".into(), json!(target));
+                if let Some(v) = non_empty(&args.required_backend) {
+                    input.insert("required_backend".into(), json!(v));
+                }
+                if let Some(v) = args.memory_gb {
+                    input.insert("memory_gb".into(), json!(v));
+                }
+                if let Some(v) = args.disk_gb {
+                    input.insert("disk_gb".into(), json!(v));
+                }
+                if let Some(v) = args.max_compute_seconds {
+                    input.insert("max_compute_seconds".into(), json!(v));
+                }
+                if let Some(v) = non_empty(&args.candidate_id) {
+                    input.insert("candidate_id".into(), json!(v));
+                }
+                if let Some(v) = non_empty(&args.study_id) {
+                    input.insert("study_id".into(), json!(v));
+                }
+                if let Some(v) = non_empty(&args.benchmark) {
+                    input.insert("benchmark".into(), json!(v));
+                }
+                if let Some(v) = args.sync_cloud {
+                    input.insert("sync_cloud".into(), json!(v));
+                }
+                if let Some(v) = non_empty(&args.project) {
+                    input.insert("project".into(), json!(v));
+                }
+
+                let mut payload = Map::new();
+                payload.insert("activityId".into(), json!(activity_id));
+                payload.insert("runId".into(), json!(run_id));
+                payload.insert("activityType".into(), json!({ "name": activity_type }));
+                payload.insert("taskQueue".into(), json!(task_queue));
+                payload.insert("input".into(), Value::Object(input));
+                if let Some(secs) = args.max_compute_seconds {
+                    payload.insert("startToCloseTimeout".into(), json!(format!("{secs}s")));
+                }
+
+                self.call_json(
+                    "queue",
+                    Method::POST,
+                    GPU_ACTIVITIES_PATH,
+                    Some(Value::Object(payload)),
+                    idem,
+                )
+                .await
+            }
+
+            "schedules" | "schedule" => {
+                if let Some(payload) = args.body.clone() {
+                    self.call_json("queue", Method::POST, GPU_SCHEDULES_PATH, Some(payload), idem)
+                        .await
+                } else {
+                    self.call_json("queue", Method::GET, GPU_SCHEDULES_PATH, None, None)
+                        .await
+                }
+            }
+
+            other => ToolResult::ok(envelope_err(
+                "research",
+                "queue",
+                "INVALID_ARGS",
+                format!(
+                    "unknown queue subaction {other:?}: must be one of: ls, fleet, get, submit, cancel, schedules, schedule"
+                ),
+            )),
+        }
     }
 }
 
@@ -323,7 +927,7 @@ impl MCPTool for ResearchTool {
         "research"
     }
     fn description(&self) -> &str {
-        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts + /v1/ask deep cited search)"
+        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare + /v1/workflow fleet GPU queue + /v1/ask deep cited search)"
     }
     fn parameters(&self) -> Value {
         Self::schema()["inputSchema"].clone()
@@ -348,11 +952,21 @@ impl MCPTool for ResearchTool {
         }
 
         let mut qparams: Vec<(&str, String)> = Vec::new();
-        if let Some(v) = &args.id { qparams.push(("id", v.clone())); }
-        if let Some(v) = &args.benchmark { qparams.push(("benchmark", v.clone())); }
-        if let Some(v) = &args.system { qparams.push(("system", v.clone())); }
-        if let Some(v) = &args.completion { qparams.push(("completion", v.clone())); }
-        if let Some(v) = &args.project { qparams.push(("project", v.clone())); }
+        if let Some(v) = &args.id {
+            qparams.push(("id", v.clone()));
+        }
+        if let Some(v) = &args.benchmark {
+            qparams.push(("benchmark", v.clone()));
+        }
+        if let Some(v) = &args.system {
+            qparams.push(("system", v.clone()));
+        }
+        if let Some(v) = &args.completion {
+            qparams.push(("completion", v.clone()));
+        }
+        if let Some(v) = &args.project {
+            qparams.push(("project", v.clone()));
+        }
 
         match action.as_str() {
             "studies" => Ok(match self.api.get("/v1/research/studies", &qparams).await {
@@ -430,6 +1044,12 @@ impl MCPTool for ResearchTool {
                 }
             }
 
+            "candidates" => Ok(self.execute_candidates(&args).await),
+
+            "compare" => Ok(self.execute_compare(&args).await),
+
+            "queue" => Ok(self.execute_queue(&args).await),
+
             "search" => {
                 let query = match args.query.filter(|q| !q.trim().is_empty()) {
                     Some(q) => q,
@@ -456,7 +1076,7 @@ impl MCPTool for ResearchTool {
                 "research",
                 &action,
                 "INVALID_ARGS",
-                "action must be one of: studies, runs, start, status, ledger, artifacts, search",
+                "action must be one of: studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue",
             ))),
         }
     }
@@ -469,12 +1089,21 @@ mod tests {
     #[test]
     fn schemas_shape() {
         assert_eq!(WebSearchTool::schema()["name"], "web_search");
-        assert_eq!(WebSearchTool::schema()["inputSchema"]["required"][0], "query");
+        assert_eq!(
+            WebSearchTool::schema()["inputSchema"]["required"][0],
+            "query"
+        );
         assert_eq!(WebReadTool::schema()["name"], "web_read");
         assert_eq!(WebReadTool::schema()["inputSchema"]["required"][0], "url");
         assert_eq!(ResearchTool::schema()["name"], "research");
-        assert_eq!(ResearchTool::schema()["inputSchema"]["properties"]["mode"]["default"], "research");
-        assert_eq!(ResearchTool::schema()["inputSchema"]["properties"]["action"]["default"], "search");
+        assert_eq!(
+            ResearchTool::schema()["inputSchema"]["properties"]["mode"]["default"],
+            "research"
+        );
+        assert_eq!(
+            ResearchTool::schema()["inputSchema"]["properties"]["action"]["default"],
+            "search"
+        );
     }
 
     #[test]
@@ -492,11 +1121,15 @@ mod tests {
 
     #[test]
     fn research_accepts_q_alias_and_its_retired_mode_name() {
-        let a: ResearchArgs = serde_json::from_value(json!({ "q": "hello", "mode": "DEEP " })).unwrap();
+        let a: ResearchArgs =
+            serde_json::from_value(json!({ "q": "hello", "mode": "DEEP " })).unwrap();
         assert_eq!(a.query.as_deref(), Some("hello"));
         assert_eq!(mode(a.mode.as_deref()).unwrap(), "research");
         assert_eq!(mode(None).unwrap(), "research");
-        assert!(mode(Some("search")).is_err(), "a fast answer is web_search's door, not this one");
+        assert!(
+            mode(Some("search")).is_err(),
+            "a fast answer is web_search's door, not this one"
+        );
     }
 
     /// The exact stream the server writes for one answer (cloud `apps/answer`),
@@ -547,7 +1180,10 @@ mod tests {
     #[test]
     fn an_error_frame_and_an_empty_stream_are_failures() {
         let body = "data: {\"type\":\"error\",\"error\":\"401 sign in\"}\n\ndata: [DONE]\n\n";
-        assert_eq!(fold(&crate::hanzo_api::frames(body)).unwrap_err(), "401 sign in");
+        assert_eq!(
+            fold(&crate::hanzo_api::frames(body)).unwrap_err(),
+            "401 sign in"
+        );
         assert!(fold(&[]).is_err(), "no frames is no answer");
     }
 
@@ -557,16 +1193,25 @@ mod tests {
     async fn live_research_via_registry() {
         let registry = crate::ToolRegistry::with_defaults();
         let out = registry
-            .execute("research", json!({ "q": "what is the hanzo answer engine" }))
+            .execute(
+                "research",
+                json!({ "q": "what is the hanzo answer engine" }),
+            )
             .await
             .unwrap();
-        assert_eq!(out.content["ok"], true, "research envelope: {}", out.content);
+        assert_eq!(
+            out.content["ok"], true,
+            "research envelope: {}",
+            out.content
+        );
         let answer = out.content["data"]["answer"].as_str().unwrap_or_default();
         assert!(!answer.is_empty(), "expected a report");
         println!(
             "research: {} chars over {} sources",
             answer.len(),
-            out.content["data"]["sources"].as_array().map_or(0, Vec::len)
+            out.content["data"]["sources"]
+                .as_array()
+                .map_or(0, Vec::len)
         );
     }
 
@@ -579,8 +1224,15 @@ mod tests {
             .execute("web_search", json!({ "q": "hanzo ai" }))
             .await
             .unwrap();
-        assert_eq!(out.content["ok"], true, "web_search envelope: {}", out.content);
-        let results = out.content["data"]["results"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            out.content["ok"], true,
+            "web_search envelope: {}",
+            out.content
+        );
+        let results = out.content["data"]["results"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         assert!(!results.is_empty(), "expected web results");
         println!("web_search returned {} results", results.len());
     }
