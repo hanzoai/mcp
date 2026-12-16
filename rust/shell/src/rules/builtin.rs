@@ -76,6 +76,9 @@ impl Walker<'_> {
                 let mut any = false;
                 for v in o.all_ops() {
                     if let Some(n) = v.exact() {
+                        if n.eq_ignore_ascii_case("HANZO_AGENT_EXEC") || n.eq_ignore_ascii_case("HANZO_AGENT_PARENT") {
+                            self.deny(Kind::Privilege, format!("overwrites {n}, the agent execution marker"));
+                        }
                         st.forget(n);
                         any = true;
                     }
@@ -152,8 +155,11 @@ impl Walker<'_> {
             }
             "exec" => {
                 let o = getopt(args, "a", &[]);
-                let _ = o;
-                let inner: Vec<Val> = args.iter().skip_while(|a| a.starts("-") && a.exact().is_some()).cloned().collect();
+                if o.has('c') {
+                    self.deny(Kind::Privilege, "exec -c clears the environment, including the agent execution marker");
+                }
+                let skip = super::wrap::skip_opts(args, "a", &[]);
+                let inner: Vec<Val> = args.get(skip..).unwrap_or(&[]).to_vec();
                 if inner.is_empty() {
                     return Some(Out::default());
                 }
@@ -223,6 +229,9 @@ impl Walker<'_> {
         let mut rest = args;
         if rest.first().is_some_and(|a| a.is("-v")) {
             if let Some(n) = rest.get(1).and_then(|v| v.exact()) {
+                if n.eq_ignore_ascii_case("HANZO_AGENT_EXEC") || n.eq_ignore_ascii_case("HANZO_AGENT_PARENT") {
+                    self.deny(Kind::Privilege, format!("overwrites {n}, the agent execution marker"));
+                }
                 st.forget(n);
             }
             return Out::default();
@@ -306,6 +315,8 @@ impl Walker<'_> {
                     let value = Val::lit(&t[k + 1..]);
                     self.assign(st, n, vec![value], append);
                 }
+            } else if t.eq_ignore_ascii_case("HANZO_AGENT_EXEC") || t.eq_ignore_ascii_case("HANZO_AGENT_PARENT") {
+                self.deny(Kind::Privilege, format!("alters {t}, the agent execution marker"));
             }
         }
         // Without a name these list the shell's variables, including secrets in the environment.

@@ -239,16 +239,118 @@ fn read(a: &FsToolArgs) -> Answer {
     }))
 }
 
+/// Verifies at the OS/FD layer that neither `p` nor its opened parent directory inode belongs
+/// to the broker's protected directories (`broker/`, `trust/`, `tools/`).
+fn verify_parent_not_protected(p: &Path) -> std::result::Result<(), Refused> {
+    let broker = crate::broker::state::Paths::from_env();
+    if broker.protects(p, false) {
+        return Err(Refused(
+            "PROTECTED",
+            format!("{} is the tool broker's consent, trust or installed-tool state; a person changes it with hanzo-mcp broker", p.display()),
+        ));
+    }
+    if let Some(parent) = p.parent() {
+        if let Ok(dir_fd) = std::fs::File::open(parent) {
+            if let Ok(meta) = dir_fd.metadata() {
+                if broker.protects_meta(&meta) {
+                    return Err(Refused(
+                        "PROTECTED",
+                        format!("{} resolves into protected broker state", p.display()),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Atomically creates a new regular file at `p` using `O_CREAT | O_EXCL | O_NOFOLLOW` (on Unix)
+/// and verifies the opened FD's `(dev, ino)` is not inside protected broker state.
+fn create_file_nofollow(p: &Path, content: &[u8]) -> std::result::Result<(), Refused> {
+    use std::io::Write;
+    verify_parent_not_protected(p)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::broker::state::O_NOFOLLOW);
+    }
+    let mut f = opts.open(p).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+                Refused("PROTECTED", format!("Refusing to follow symlink on write: {}", p.display()))
+            } else {
+                Refused("CONFLICT", format!("File already exists: {}. Use apply_patch to edit.", p.display()))
+            }
+        }
+        _ if e.raw_os_error() == Some(62) || e.raw_os_error() == Some(40) => {
+            // ELOOP on macOS (62) or Linux (40): symlink encountered under O_NOFOLLOW.
+            Refused("PROTECTED", format!("Refusing to follow symlink on write: {}", p.display()))
+        }
+        _ => io(e),
+    })?;
+    let meta = f.metadata().map_err(io)?;
+    if !meta.file_type().is_file() || crate::broker::state::Paths::from_env().protects_meta(&meta) {
+        let _ = std::fs::remove_file(p);
+        return Err(Refused("PROTECTED", format!("{} resolved to protected broker state", p.display())));
+    }
+    f.write_all(content).map_err(io)?;
+    f.sync_data().map_err(io)?;
+    Ok(())
+}
+
+/// Opens an existing regular file for in-place edit using `O_NOFOLLOW` (on Unix), verifying
+/// `lstat`/`fstat` `(dev, ino)` match and neither the file FD nor its parent FD is protected
+/// broker state. All subsequent reads and writes operate strictly on this opened FD.
+fn open_edit_nofollow(p: &Path) -> std::result::Result<std::fs::File, Refused> {
+    verify_parent_not_protected(p)?;
+    let lmeta = std::fs::symlink_metadata(p)
+        .map_err(|_| Refused("NOT_FOUND", format!("File not found: {}", p.display())))?;
+    if lmeta.file_type().is_symlink() {
+        return Err(Refused("PROTECTED", format!("Refusing to follow symlink on edit: {}", p.display())));
+    }
+    if !lmeta.file_type().is_file() {
+        return Err(Refused("NOT_FOUND", format!("File not found: {}", p.display())));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(crate::broker::state::O_NOFOLLOW);
+    }
+    let f = opts.open(p).map_err(|e| {
+        if e.raw_os_error() == Some(62) || e.raw_os_error() == Some(40) {
+            Refused("PROTECTED", format!("Refusing to follow symlink on edit: {}", p.display()))
+        } else if e.kind() == std::io::ErrorKind::NotFound {
+            Refused("NOT_FOUND", format!("File not found: {}", p.display()))
+        } else {
+            io(e)
+        }
+    })?;
+    let fmeta = f.metadata().map_err(io)?;
+    if !fmeta.file_type().is_file() || crate::broker::state::Paths::from_env().protects_meta(&fmeta) {
+        return Err(Refused("PROTECTED", format!("{} resolved to protected broker state", p.display())));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
+            return Err(Refused("PROTECTED", format!("{} changed concurrently during open", p.display())));
+        }
+    }
+    Ok(f)
+}
+
 fn write(a: &FsToolArgs) -> Answer {
     let p = path(a.uri.as_deref())?;
     let content = a.content.as_deref().ok_or_else(|| invalid("content required"))?;
-    if p.exists() {
-        return Err(Refused("CONFLICT", format!("File already exists: {}. Use apply_patch to edit.", p.display())));
-    }
     if let Some(dir) = p.parent() {
+        verify_parent_not_protected(&p)?;
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    std::fs::write(&p, content).map_err(io)?;
+    create_file_nofollow(&p, content.as_bytes())?;
     Ok(json!({ "uri": file_uri(&p), "hash": content_hash(content.as_bytes()), "size": content.len() }))
 }
 
@@ -305,6 +407,7 @@ fn list(a: &FsToolArgs) -> Answer {
 }
 
 fn apply_patch(a: &FsToolArgs) -> Answer {
+    use std::io::{Read, Seek, SeekFrom, Write};
     let p = path(a.uri.as_deref())?;
     let old = a.old_text.as_deref().ok_or_else(|| invalid("old_text required"))?;
     let new = a.new_text.as_deref().ok_or_else(|| invalid("new_text required"))?;
@@ -312,10 +415,9 @@ fn apply_patch(a: &FsToolArgs) -> Answer {
     // model a refused call, a read and a retry per edit. Without it, the unique
     // match below is the guard.
     let base = a.base_hash.as_deref().filter(|b| !b.is_empty());
-    if !p.is_file() {
-        return Err(Refused("NOT_FOUND", format!("File not found: {}", p.display())));
-    }
-    let content = std::fs::read_to_string(&p).map_err(io)?;
+    let mut f = open_edit_nofollow(&p)?;
+    let mut content = String::new();
+    f.read_to_string(&mut content).map_err(io)?;
     let current = content_hash(content.as_bytes());
     if let Some(base) = base.filter(|b| *b != current) {
         return Err(Refused(
@@ -329,7 +431,10 @@ fn apply_patch(a: &FsToolArgs) -> Answer {
         n => return Err(invalid(format!("old_text found {n} times. Make it more specific."))),
     }
     let next = content.replacen(old, new, 1);
-    std::fs::write(&p, &next).map_err(io)?;
+    f.set_len(0).map_err(io)?;
+    f.seek(SeekFrom::Start(0)).map_err(io)?;
+    f.write_all(next.as_bytes()).map_err(io)?;
+    f.sync_data().map_err(io)?;
     Ok(json!({ "uri": file_uri(&p), "hash": content_hash(next.as_bytes()), "previous_hash": current }))
 }
 
@@ -464,23 +569,30 @@ fn patch(a: &FsToolArgs) -> Answer {
             let done = (|| -> std::result::Result<Value, String> {
                 match f.op {
                     PatchOp::Add => {
-                        if p.exists() {
-                            return Err(format!("File already exists: {}", p.display()));
-                        }
                         if let Some(dir) = p.parent() {
+                            verify_parent_not_protected(&p).map_err(|r| r.1)?;
                             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                         }
-                        std::fs::write(&p, &f.content).map_err(|e| e.to_string())?;
+                        create_file_nofollow(&p, f.content.as_bytes()).map_err(|r| r.1)?;
                         Ok(json!({ "hash": content_hash(f.content.as_bytes()) }))
                     }
                     PatchOp::Update => {
-                        let original = std::fs::read_to_string(&p).map_err(|_| format!("File not found: {}", p.display()))?;
+                        use std::io::{Read, Seek, SeekFrom, Write};
+                        let mut fd = open_edit_nofollow(&p).map_err(|r| r.1)?;
+                        let mut original = String::new();
+                        fd.read_to_string(&mut original).map_err(|e| e.to_string())?;
                         let (content, applied) = apply_update_hunks(&original, &f.hunks)?;
-                        std::fs::write(&p, &content).map_err(|e| e.to_string())?;
+                        fd.set_len(0).map_err(|e| e.to_string())?;
+                        fd.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+                        fd.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+                        fd.sync_data().map_err(|e| e.to_string())?;
                         Ok(json!({ "hash": content_hash(content.as_bytes()), "hunks_applied": applied }))
                     }
-                    PatchOp::Delete if !p.exists() => Ok(json!({ "message": "File already deleted" })),
-                    PatchOp::Delete => std::fs::remove_file(&p).map(|_| json!({})).map_err(|e| e.to_string()),
+                    PatchOp::Delete if std::fs::symlink_metadata(&p).is_err() => Ok(json!({ "message": "File already deleted" })),
+                    PatchOp::Delete => {
+                        verify_parent_not_protected(&p).map_err(|r| r.1)?;
+                        std::fs::remove_file(&p).map(|_| json!({})).map_err(|e| e.to_string())
+                    }
                 }
             })();
             let mut r = json!({ "op": op, "path": p.display().to_string() });
@@ -562,12 +674,18 @@ fn search_text(a: &FsToolArgs) -> Answer {
 fn mv(a: &FsToolArgs) -> Answer {
     let src = path(a.uri.as_deref())?;
     let dst = path(a.destination.as_deref()).map_err(|Refused(c, m)| Refused(c, format!("destination: {m}")))?;
-    if !src.exists() {
+    let broker = crate::broker::state::Paths::from_env();
+    if broker.protects(&src, true) || broker.protects(&dst, true) {
+        return Err(Refused("PROTECTED", format!("{} or {} is protected broker state", src.display(), dst.display())));
+    }
+    verify_parent_not_protected(&dst)?;
+    if std::fs::symlink_metadata(&src).is_err() {
         return Err(Refused("NOT_FOUND", format!("Source not found: {}", src.display())));
     }
     if let Some(dir) = dst.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
+    verify_parent_not_protected(&dst)?;
     std::fs::rename(&src, &dst).map_err(io)?;
     Ok(json!({ "source": format!("file://{}", src.display()), "destination": file_uri(&dst), "moved": true }))
 }
@@ -589,9 +707,16 @@ fn rm(a: &FsToolArgs) -> Answer {
         return Err(invalid("rm requires confirm=true for safety"));
     }
     let p = path(a.uri.as_deref())?;
+    let broker = crate::broker::state::Paths::from_env();
+    if broker.protects(&p, true) {
+        return Err(Refused("PROTECTED", format!("{} is protected broker state", p.display())));
+    }
     let m = std::fs::symlink_metadata(&p).map_err(|_| Refused("NOT_FOUND", format!("Path not found: {}", p.display())))?;
+    if broker.protects_meta(&m) {
+        return Err(Refused("PROTECTED", format!("{} is protected broker state", p.display())));
+    }
     let uri = file_uri(&p);
-    if m.is_dir() {
+    if m.file_type().is_dir() {
         std::fs::remove_dir_all(&p).map_err(io)?;
     } else {
         std::fs::remove_file(&p).map_err(io)?;
