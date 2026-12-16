@@ -117,6 +117,21 @@ echo tok-fresh
     expect(fs.readFileSync(path.join(dir, 'refreshes'), 'utf8').trim().split('\n')).toEqual(['refreshed']);
   });
 
+  test('a CLI that says its session ended is signed out, like one that was never signed in', async () => {
+    fs.writeFileSync(
+      path.join(dir, 'hanzo'),
+      '#!/bin/sh\necho "Error: signed out — sign in (hanzo/a): hanzo auth login --account hanzo/a" >&2\nexit 1\n',
+      { mode: 0o755 },
+    );
+    process.env.HANZO_BIN = path.join(dir, 'hanzo');
+    process.env.HANZO_AUTH_CLI = '1';
+    process.env.API_URL = 'https://api.example.test';
+    expect(resolveHanzoToken()).toBe('');
+    const out = await trackerBoardsTool.handler({});
+    expect(out.isError).toBe(true);
+    expect(out.content[0].text).toContain('signed out — sign in');
+  });
+
   test('a CLI that is signed out gives no token; signing in later is noticed at once', () => {
     cli('');
     expect(resolveHanzoToken()).toBe('');

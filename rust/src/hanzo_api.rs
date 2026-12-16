@@ -729,8 +729,14 @@ esac
             (a.resolve(None, None).unwrap_err(), a.resolve(None, Some("hanzo/a")).unwrap_err())
         };
 
-        let (any, named) = fail("Error: not signed in — run `hanzo auth login`");
-        assert_eq!((any.as_str(), named.as_str()), (SIGNED_OUT_TEXT, SIGNED_OUT_TEXT));
+        // The CLI's two sentences for no usable login: never signed in, and a session that ended.
+        for said in [
+            "Error: not signed in — run `hanzo auth login`",
+            "Error: signed out — sign in (hanzo/a): hanzo auth login --account hanzo/a",
+        ] {
+            let (any, named) = fail(said);
+            assert_eq!((any.as_str(), named.as_str()), (SIGNED_OUT_TEXT, SIGNED_OUT_TEXT), "{said}");
+        }
 
         let (any, named) = fail("refresh failed: iam unreachable \x1b[31m eyJhbGciOi.x.y");
         assert!(any.starts_with(NO_KEY), "{any}");
