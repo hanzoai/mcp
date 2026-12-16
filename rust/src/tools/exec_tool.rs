@@ -27,6 +27,36 @@ use crate::context::Ctx;
 /// Auto-background timeout in seconds
 const AUTO_BACKGROUND_TIMEOUT: u64 = 45;
 
+/// The longest command a person is asked to approve. A longer one cannot be read in a prompt.
+const ASKABLE: usize = 4000;
+
+/// What the person at the client is shown: the whole command, where it runs, what the
+/// environment adds, and why it is asked about. `None` when the command cannot be shown whole.
+/// Characters that hide or reorder text are written out, so what is read is what runs.
+fn question(command: &str, cwd: Option<&str>, env: &HashMap<String, String>, verdict: &Verdict) -> Option<String> {
+    if command.len() > ASKABLE {
+        return None;
+    }
+    let plain = |text: &str| -> String {
+        text.chars()
+            .flat_map(|c| {
+                let seen = c == '\n' || !(c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'));
+                if seen { vec![c] } else { c.escape_unicode().collect() }
+            })
+            .collect()
+    };
+    let mut text = format!("Run this command?\n\n{}\n\nWhy you are asked: {}", plain(command), plain(&verdict.reasons.join("; ")));
+    if let Some(dir) = cwd {
+        text.push_str(&format!("\nIn: {}", plain(dir)));
+    }
+    if !env.is_empty() {
+        let mut names: Vec<&str> = env.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        text.push_str(&format!("\nSets: {}", plain(&names.join(", "))));
+    }
+    Some(text)
+}
+
 /// Process info tracked by the manager
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessInfo {
@@ -337,7 +367,7 @@ impl ExecTool {
 
         // Evaluate out-of-band approval for Ask verdicts. Model self-approval (approve: true)
         // never satisfies Ask, and Deny is never lifted by any approval source.
-        let (is_approved, approval_source) = if let Some(ref v) = verdict {
+        let (mut is_approved, mut approval_source) = if let Some(ref v) = verdict {
             is_ask_approved(
                 v,
                 model_approved,
@@ -351,6 +381,23 @@ impl ExecTool {
         } else {
             (false, None)
         };
+
+        // Nothing has approved it yet: put this exact command to the person at the client.
+        if let Some(v) = verdict.as_ref().filter(|v| v.risk == Risk::Ask && !is_approved) {
+            if let Some(question) = question(&cmd_str, cwd.as_deref(), &env_vars, v) {
+                let dir = cwd.as_deref().map(std::path::Path::new);
+                let before = self.verdict(&cmd_str, dir);
+                match ctx.ask(&question).await {
+                    Some(true) if self.verdict(&cmd_str, dir) == before => {
+                        is_approved = true;
+                        approval_source = Some(super::verdict::ApprovalSource::McpElicitation);
+                    }
+                    Some(true) => return Err(anyhow!("refused: what this command runs changed while it waited for approval")),
+                    Some(false) => return Err(anyhow!("refused: not approved by the person at the client. Do not retry it or run it another way; ask them")),
+                    None => {}
+                }
+            }
+        }
 
         if let Some(why) = verdict.as_ref().and_then(|v| {
             if v.risk == Risk::Ask && is_approved {
@@ -824,7 +871,7 @@ Actions:
 Returns: {{proc_id, exit_code, stdout, stderr}}
 Auto-backgrounds commands after {}s.
 
-Ask-level commands require out-of-band approval (a single-use approval_token issued by the host/operator or a matching operator policy). Model self-approval (approve: true) is not sufficient."#,
+Ask-level commands are put to the person at the client, who sees the exact command. Where the client cannot ask, they require out-of-band approval (a single-use approval_token issued by the host/operator or a matching operator policy). Model self-approval (approve: true) is not sufficient."#,
                 AUTO_BACKGROUND_TIMEOUT
             ),
             input_schema: json!({

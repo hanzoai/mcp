@@ -54,6 +54,9 @@ pub(crate) struct Sense {
     pub touchy: Option<&'static str>,
     /// A relative path climbed out of the directory it began in.
     pub climbs: bool,
+    /// A system file an administrator edits (a unit, a firewall rule, a local script), and not
+    /// one that decides who may log in or whether the machine starts.
+    pub tended: bool,
 }
 
 /// Collapses `.`, `..` and repeated slashes in an absolute or relative path. A `..` at the
@@ -115,6 +118,26 @@ fn system(lower: &str) -> bool {
     SYSTEM.contains(&first) || SYSTEM_MAC.iter().any(|m| rest == *m || rest.starts_with(&format!("{m}/")))
 }
 
+/// Whether the (normalized, lower case) path is a file under `/etc`, `/usr/local` or `/opt` that
+/// holds no login, privilege, loader or boot setting.
+fn tended(lower: &str) -> bool {
+    const KEPT: &[&str] = &[
+        "passwd", "shadow", "gshadow", "group", "subuid", "subgid", "sudoers", "sudoers.d", "doas.conf", "pam.conf", "pam.d", "security", "ssh",
+        "ld.so.conf", "ld.so.conf.d", "ld.so.preload", "ld.so.cache", "nsswitch.conf", "login.defs", "shells", "krb5.conf", "krb5.keytab", "polkit-1",
+        "fstab", "crypttab", "default", "grub.d", "initramfs-tools", "profile", "profile.d", "environment", "bash.bashrc", "zsh",
+    ];
+    let lower = lower.strip_prefix("/private").unwrap_or(lower);
+    if lower.contains(['*', '?', '[']) {
+        return false;
+    }
+    if let Some(rest) = lower.strip_prefix("/etc/") {
+        let first = rest.split('/').next().unwrap_or("");
+        let base = first.trim_end_matches('-');
+        return !first.is_empty() && !KEPT.contains(&base);
+    }
+    ["/usr/local/", "/opt/"].iter().any(|d| lower.strip_prefix(d).is_some_and(|r| !r.is_empty()))
+}
+
 /// The places a classification is made against, built once from a [`Context`].
 pub(crate) struct Lay {
     roots: Vec<String>,
@@ -152,26 +175,26 @@ impl Lay {
         let abs = if relative {
             match cwd {
                 Some(c) => normalize(&format!("{c}/{raw}")),
-                None => return Sense { place: Place::Unknown, secret: secret(raw), touchy: touchy(raw), climbs: went_up },
+                None => return Sense { place: Place::Unknown, secret: secret(raw), touchy: touchy(raw), climbs: went_up, tended: false },
             }
         } else {
             normalize(raw)
         };
         let lower = abs.to_lowercase();
         let secret = secret(&abs).or_else(|| system_secret(&lower));
-        Sense { place: self.place_of(&abs, &lower), secret, touchy: touchy(&abs), climbs: went_up }
+        Sense { place: self.place_of(&abs, &lower), secret, touchy: touchy(&abs), climbs: went_up, tended: tended(&lower) }
     }
 
     /// A path with an unknown in it. A directory that is known down to the last name is where
     /// it is, whatever the name; a system path stays one whatever follows; the rest is anywhere.
     fn unknown(&self, raw: &str, at: usize, cwd: Option<&str>) -> Sense {
         let prefix = &raw[..at];
-        let nowhere = Sense { place: Place::Unknown, secret: secret(prefix), touchy: None, climbs: false };
+        let nowhere = Sense { place: Place::Unknown, secret: secret(prefix), touchy: None, climbs: false, tended: false };
         if prefix.starts_with('/') {
             let dir = prefix.rfind('/').map_or("/", |j| &prefix[..=j]);
             let s = self.sense(&Val::lit(dir.to_string()), cwd);
             if matches!(s.place, Place::System | Place::Disk) {
-                return s;
+                return Sense { tended: false, ..s };
             }
         }
         if raw[at..].contains('/') {

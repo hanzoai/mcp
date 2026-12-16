@@ -11,7 +11,7 @@ mod net;
 mod ops;
 pub(crate) mod paths;
 mod text;
-mod wrap;
+pub mod wrap;
 
 use crate::val::Val;
 use crate::verdict::Kind;

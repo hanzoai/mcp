@@ -28,11 +28,13 @@ pub struct Context {
     pub files: Option<Arc<dyn Files>>,
     /// The command runs on another machine (`ssh host …`): nothing there is the workspace.
     pub remote: bool,
+    /// `sudo` may be asked about. Off, it is denied.
+    pub sudo: bool,
 }
 
 impl Default for Context {
     fn default() -> Self {
-        Context { cwd: None, home: None, roots: Vec::new(), temp: TEMP.iter().map(|s| s.to_string()).collect(), files: None, remote: false }
+        Context { cwd: None, home: None, roots: Vec::new(), temp: TEMP.iter().map(|s| s.to_string()).collect(), files: None, remote: false, sudo: false }
     }
 }
 
@@ -55,6 +57,7 @@ impl Context {
             key.push('\0');
         }
         key.push(if self.remote { 'r' } else { 'l' });
+        key.push(if self.sudo { 's' } else { '-' });
         for r in self.roots.iter().chain(&self.temp) {
             key.push('\0');
             key.push_str(r);

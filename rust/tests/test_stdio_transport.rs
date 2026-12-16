@@ -419,7 +419,7 @@ fn errors_name_the_tool_and_what_to_do() {
     let mut s = Server::start();
     s.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "nope", "arguments": {} } }));
     s.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "fs", "arguments": { "action": 5 } } }));
-    s.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "exec", "arguments": { "action": "exec", "command": "sudo true" } } }));
+    s.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "exec", "arguments": { "action": "exec", "command": "doas true" } } }));
     s.send(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "exec", "arguments": { "action": "exec", "command": "git push origin main" } } }));
     let got = s.collect(Duration::from_secs(4));
     let text = |id: u64| {

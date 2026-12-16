@@ -148,6 +148,12 @@ impl Walker<'_> {
             "diskutil" | "hdiutil" | "tmutil" | "pmset" | "networksetup" | "scutil" | "csrutil" | "spctl" | "nvram" | "dscl" | "sysadminctl" | "systemsetup" | "softwareupdate" | "mdutil" | "profiles" | "security" => {
                 if name == "security" {
                     self.deny(Kind::Credential, "security reaches the keychain");
+                } else if args.first().and_then(|a| a.exact()).is_some_and(|a| match name {
+                    "scutil" => matches!(a, "--proxy" | "--dns" | "--nwi" | "--get" | "-r"),
+                    "networksetup" => a.starts_with("-get") || a.starts_with("-list"),
+                    _ => false,
+                }) {
+                    // Prints a setting and changes none.
                 } else if !args.iter().any(|a| matches!(a.exact(), Some("list") | Some("info") | Some("status") | Some("get") | Some("-get") | Some("-list") | Some("-g") | Some("listallhardwareports") | Some("--help") | Some("read") | Some("-read") | Some("-l") | Some("-s"))) {
                     self.deny(Kind::Privilege, format!("{name} changes the machine's configuration"));
                 }

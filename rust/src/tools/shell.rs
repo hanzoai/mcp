@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use hanzo_shell::{Classifier, Context, Files, Risk as Found};
@@ -29,6 +30,7 @@ pub struct Shell {
     roots: RwLock<Vec<String>>,
     home: Option<String>,
     files: Arc<Disk>,
+    sudo: AtomicBool,
 }
 
 impl Shell {
@@ -36,7 +38,12 @@ impl Shell {
     /// directory a command runs in.
     pub fn new() -> Shell {
         let roots = std::env::var("HANZO_MCP_ROOTS").map(|v| v.split(':').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
-        Shell { inner: Classifier::new(), roots: RwLock::new(roots), home: dirs::home_dir().map(|h| h.to_string_lossy().to_string()), files: Arc::new(Disk) }
+        Shell { inner: Classifier::new(), roots: RwLock::new(roots), home: dirs::home_dir().map(|h| h.to_string_lossy().to_string()), files: Arc::new(Disk), sudo: AtomicBool::new(false) }
+    }
+
+    /// Lets `sudo` be asked about (`--sudo`). There is no way to set it from a tool call.
+    pub fn allow_sudo(&self) {
+        self.sudo.store(true, Ordering::SeqCst);
     }
 
     /// Counts `root` as part of the workspace (`--project-dir`).
@@ -58,6 +65,7 @@ impl Shell {
             ctx.roots = r.clone();
         }
         ctx.files = Some(self.files.clone());
+        ctx.sudo = self.sudo.load(Ordering::SeqCst);
         ctx
     }
 }
