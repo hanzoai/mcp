@@ -17,19 +17,20 @@
  */
 
 import { Tool } from '../types/index.js';
+import { hanzoFetch, NO_KEY, resolveHanzoToken } from './hanzo-auth.js';
 
 function apiBase(): string {
   return process.env.RESEARCH_BASE || process.env.HANZO_API_URL || process.env.API_URL || 'https://api.hanzo.ai';
 }
 
 function token(): string {
-  return process.env.HANZO_API_KEY || process.env.API_KEY || process.env.API_TOKEN || process.env.HANZO_TOKEN || '';
+  return resolveHanzoToken();
 }
 
 async function request(path: string, opts: RequestInit = {}): Promise<unknown> {
   const t = token();
-  if (!t) throw new Error('HANZO_API_KEY required');
-  const res = await fetch(`${apiBase()}${path}`, {
+  if (!t) throw new Error(NO_KEY);
+  const res = await hanzoFetch(`${apiBase()}${path}`, {
     ...opts,
     headers: {
       'Content-Type': 'application/json',

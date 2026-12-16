@@ -14,8 +14,8 @@
 //!
 //! Mirrors the Python `hanzo` surface (hanzo-tools-api) and the ten service
 //! HTTP clients (hanzo-tools-{iam,kms,paas,billing,commerce,ingress,mpc,team}).
-//! Credential is `HanzoApi`'s: `HANZO_API_KEY`, else the `hanzo` login's token,
-//! else `~/.hanzo/config.json` field `apiKey`. A call may name the identity it
+//! Credential is `HanzoApi`'s: `HANZO_API_KEY`, else the `hanzo` login's token.
+//! A 401 is `signed out — sign in`, never the status or the server's body. A call may name the identity it
 //! acts as (`as`) and the org it acts in (`org`, sent as `X-Org-Id`); the `auth`
 //! actions say who is acting and choose among the logins the CLI holds.
 
@@ -410,7 +410,7 @@ impl HanzoTool {
             "logout" | "refresh" => envelope_ok(
                 "hanzo",
                 action,
-                json!({ "message": "Manage credentials with the `hanzo` CLI (`hanzo login` / `hanzo logout`)." }),
+                json!({ "message": "Manage credentials with the `hanzo` CLI (`hanzo auth login` / `hanzo auth logout`)." }),
             ),
             _ => envelope_err(
                 "hanzo",
@@ -424,7 +424,7 @@ impl HanzoTool {
     /// Who is acting, and how that was decided. Never a token: a key is its prefix.
     fn whoami(&self, who: Option<&str>) -> Value {
         let using = hanzo_api::using();
-        let Credential { source, token, named, skipped } = match self.api.credential(who) {
+        let Credential { source, token, named } = match self.api.credential(who) {
             Ok(c) => c,
             Err(why) => {
                 return json!({ "authenticated": false, "source": null, "using": using, "message": why });
@@ -433,9 +433,6 @@ impl HanzoTool {
         let mut out = json!({ "authenticated": true, "source": source.name(), "using": using });
         if source != Source::Login {
             out["key"] = json!(hanzo_api::key_prefix(&token));
-            if let Some(why) = skipped {
-                out["login"] = json!(why);
-            }
             return out;
         }
         let claims = hanzo_api::claims(&token).unwrap_or(Value::Null);
@@ -496,7 +493,11 @@ pub(crate) async fn fleet(
     if let Some(org) = org {
         req = req.header("X-Org-Id", org);
     }
-    let text = req.send().await?.text().await?;
+    let resp = req.send().await?;
+    if resp.status().as_u16() == 401 {
+        return Ok(Err(hanzo_api::SIGNED_OUT_TEXT.to_string()));
+    }
+    let text = resp.text().await?;
     let answer: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": { "message": text } }));
     if let Some(e) = answer.get("error") {
         return Ok(Err(e.get("message").and_then(Value::as_str).unwrap_or("refused").to_string()));
@@ -637,7 +638,7 @@ mod tests {
     // -- who is acting ----------------------------------------------------------
 
     /// `auth use` is the process's, so the tests that read or set it take turns.
-    static TURNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::hanzo_api::TURNS;
 
     fn jwt(claims: &Value) -> String {
         use base64::Engine;
@@ -645,7 +646,7 @@ mod tests {
         format!("{}.{}.signature", enc(&json!({"alg": "RS256"})), enc(claims))
     }
 
-    /// A `hanzo` beside the binary that holds two identities, the active one being hanzo/z.
+    /// A `hanzo` beside the binary that indexes three identities, two of them live, the active one being hanzo/z.
     #[cfg(unix)]
     fn cli(dir: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt;
@@ -658,7 +659,7 @@ case "$*" in
   "auth token --as hanzo/a") echo {a} ;;
   "auth token --as hanzo/z") echo {z} ;;
   "auth token --as "*) echo "no stored identity for $4" >&2; exit 1 ;;
-  "auth list -o json") echo '[{{"key":"hanzo/a","owner":"hanzo","active":false}},{{"key":"hanzo/z","owner":"hanzo","active":true}}]' ;;
+  "auth list -o json") echo '[{{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false}},{{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true}},{{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}}]' ;;
   "auth switch hanzo/"[az]) echo "Switched to $3" ;;
   *) echo "unknown" >&2; exit 2 ;;
 esac
@@ -694,6 +695,11 @@ esac
 
     /// The first request a local server receives, answered with an empty success.
     async fn serve() -> (String, tokio::task::JoinHandle<String>) {
+        serve_as("200 OK", r#"{"result":{"content":[]}}"#).await
+    }
+
+    /// The first request a local server receives, answered with `status` and `reply`.
+    async fn serve_as(status: &'static str, reply: &'static str) -> (String, tokio::task::JoinHandle<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -718,8 +724,7 @@ esac
                     break;
                 }
             }
-            let reply = r#"{"result":{"content":[]}}"#;
-            sock.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+            sock.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
             String::from_utf8_lossy(&raw).to_string()
         });
         (base, seen)
@@ -748,6 +753,23 @@ esac
         assert!(raw.contains("x-org-id: lux"), "{raw}");
         assert!(!raw.contains("\"org\""), "org is the header, not input: {raw}");
         assert!(raw.contains("\"op\":\"get_iam_users\""), "{raw}");
+    }
+
+    /// A 401 is `signed out — sign in`, with the sign-in action: never the status, never the server's body.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_401_is_signed_out_and_nothing_else() {
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        cli(bin.path());
+        let (base, _seen) = serve_as("401 Unauthorized", r#"{"code":"unauthorized","detail":"a validated principal is required","status":401}"#).await;
+        let t = tool(&base, Some("sk-dead"), home.path(), bin.path());
+        let r = t.execute(call(json!({"resource": "iam", "action": "get_iam_users"}))).await.unwrap();
+        assert_eq!((r["ok"].as_bool(), r["error"]["code"].as_str()), (Some(false), Some("SIGNED_OUT")), "{r}");
+        let said = r["error"]["message"].as_str().unwrap();
+        assert!(said.starts_with("signed out — sign in") && said.contains("hanzo auth login"), "{said}");
+        assert!(!said.contains("401") && !said.contains("principal"), "{said}");
     }
 
     /// Without `as` or `org`, the env key rides and no org header is sent.
@@ -804,19 +826,14 @@ esac
         assert_eq!((r["data"]["source"].as_str(), r["data"]["key"].as_str()), (Some("env"), Some("sk-…")));
         assert!(!r.to_string().contains("secretvalue"));
 
-        // A stored key, and why the login did not answer.
+        // Nothing at all: no login, and a config.json apiKey is not a credential.
         let bare = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(bare.path().join(".hanzo")).unwrap();
         std::fs::write(bare.path().join(".hanzo").join("config.json"), r#"{"apiKey":"sk-legacyvalue"}"#).unwrap();
         let none = tempfile::tempdir().unwrap();
         let r = auth(&tool("http://127.0.0.1:1", None, bare.path(), none.path()), "whoami", None).await;
-        assert_eq!((r["data"]["source"].as_str(), r["data"]["key"].as_str()), (Some("stored"), Some("sk-…")));
-        assert!(r["data"]["login"].as_str().unwrap().contains("no `hanzo` CLI"));
+        assert_eq!((r["ok"].as_bool(), r["data"]["authenticated"].as_bool(), r["data"]["source"].is_null()), (Some(true), Some(false), true));
         assert!(!r.to_string().contains("legacyvalue"));
-
-        // Nothing at all.
-        let r = auth(&tool("http://127.0.0.1:1", None, none.path(), none.path()), "whoami", None).await;
-        assert_eq!((r["ok"].as_bool(), r["data"]["authenticated"].as_bool()), (Some(true), Some(false)));
     }
 
     /// list is the CLI's rows; use is this process's; switch is the CLI's, and says it is global.
@@ -829,9 +846,11 @@ esac
         cli(bin.path());
         let t = tool("http://127.0.0.1:1", None, home.path(), bin.path());
 
+        // Only the identities the CLI holds a usable credential for; admin/a is indexed, signed out.
         let r = auth(&t, "list", None).await;
         assert_eq!(r["data"]["active"], "hanzo/z");
-        assert_eq!(r["data"]["identities"].as_array().unwrap().len(), 2);
+        let keys: Vec<&str> = r["data"]["identities"].as_array().unwrap().iter().filter_map(|i| i["key"].as_str()).collect();
+        assert_eq!(keys, ["hanzo/a", "hanzo/z"]);
 
         let r = auth(&t, "use", Some("hanzo/a")).await;
         assert_eq!((r["data"]["identity"].as_str(), r["data"]["name"].as_str(), r["data"]["using"].as_str()), (Some("hanzo/a"), Some("A"), Some("hanzo/a")));

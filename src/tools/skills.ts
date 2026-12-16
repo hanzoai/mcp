@@ -6,13 +6,17 @@
  * https://hanzoskills.com/skills/<slug>/SKILL.md (Tier-2 full markdown), overrideable via
  * HANZOSKILLS_API_URL, plus /v1/tool/skills on api.hanzo.ai. Installs SKILL.md into
  * ~/.agents/skills/<slug>/SKILL.md with strict slug sanitization (^[a-z0-9][a-z0-9_-]{0,63}$).
+ *
+ * The public catalogue (hanzoskills.com) answers with no credential. Signed in, the org's
+ * /v1/tool/skills entries are listed ahead of it. With no credential, or a 401 on the org call,
+ * only the public catalogue answers and never an error; a 401 adds `notice: signed out — sign in`.
  */
 
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Tool, ToolResult } from '../types/index.js';
-import { resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
+import { hanzoFetch, resolveHanzoApiBase, resolveHanzoToken, SignedOut, SIGNED_OUT_TEXT } from './hanzo-auth.js';
 
 export const DEFAULT_SKILLS_BASE_URL = 'https://hanzoskills.com';
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -111,7 +115,18 @@ function parseEntries(val: any, source: string, origin: string): SkillEntry[] {
   return out;
 }
 
-async function fetchCatalog(includeOrg = true): Promise<SkillEntry[]> {
+/** The skills a call can list, and whether the org's list was refused with a 401. */
+interface Catalog {
+  skills: SkillEntry[];
+  signedOut: boolean;
+}
+
+/** `data` with `notice` set to the signed-out text when the org's list was refused. */
+function noticed<T extends object>(data: T, signedOut: boolean): T & { notice?: string } {
+  return signedOut ? { ...data, notice: SIGNED_OUT_TEXT } : data;
+}
+
+async function fetchCatalog(includeOrg = true): Promise<Catalog> {
   const merged = new Map<string, SkillEntry>();
   const base = skillsBaseUrl();
   const candidates =
@@ -138,21 +153,26 @@ async function fetchCatalog(includeOrg = true): Promise<SkillEntry[]> {
 
   if (merged.size === 0 && lastErr) throw lastErr;
 
+  const bySlug = (a: SkillEntry, b: SkillEntry) => a.slug.localeCompare(b.slug);
+  const org = new Map<string, SkillEntry>();
+  let signedOut = false;
   const tok = cloudToken();
   if (includeOrg && tok) {
     try {
       const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${tok}` };
       if (process.env.HANZO_ORG?.trim()) headers['X-Org-Id'] = process.env.HANZO_ORG.trim();
-      const r = await fetch(`${cloudBase()}/v1/tool/skills`, { headers, signal: AbortSignal.timeout(8_000) });
+      const r = await hanzoFetch(`${cloudBase()}/v1/tool/skills`, { headers, signal: AbortSignal.timeout(8_000) });
       if (r.ok) {
         for (const s of parseEntries(await r.json(), 'hanzo_cloud', cloudBase())) {
-          if (!merged.has(s.slug)) merged.set(s.slug, s);
+          if (!merged.has(s.slug)) org.set(s.slug, s);
         }
       }
-    } catch {}
+    } catch (e) {
+      signedOut = e instanceof SignedOut;
+    }
   }
 
-  return [...merged.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+  return { skills: [...[...org.values()].sort(bySlug), ...[...merged.values()].sort(bySlug)], signedOut };
 }
 
 async function fetchSkillMarkdown(slug: string): Promise<{ content: string; url: string }> {
@@ -185,7 +205,7 @@ async function fetchSkillMarkdown(slug: string): Promise<{ content: string; url:
     try {
       const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${tok}` };
       if (process.env.HANZO_ORG?.trim()) headers['X-Org-Id'] = process.env.HANZO_ORG.trim();
-      const r = await fetch(`${cloudBase()}/v1/tool/skills/authored`, { headers, signal: AbortSignal.timeout(8_000) });
+      const r = await hanzoFetch(`${cloudBase()}/v1/tool/skills/authored`, { headers, signal: AbortSignal.timeout(8_000) });
       if (r.ok) {
         const authored: any = await r.json();
         const hit = Array.isArray(authored?.skills) ? authored.skills.find((x: any) => x?.name === slug) : null;
@@ -311,7 +331,7 @@ export const skillsTool: Tool = {
           const catalog = await fetchCatalog(true);
           const joined = words.join('-');
           const hits: Array<{ score: number; entry: SkillEntry }> = [];
-          for (const entry of catalog) {
+          for (const entry of catalog.skills) {
             if (catFilter && (entry.category || '').toLowerCase() !== catFilter) continue;
             const nameLc = entry.slug.toLowerCase();
             const descLc = entry.description.toLowerCase();
@@ -339,11 +359,7 @@ export const skillsTool: Tool = {
               a.entry.slug.localeCompare(b.entry.slug),
           );
           return envelope(
-            {
-              query,
-              total: hits.length,
-              skills: hits.slice(0, limit).map((h) => h.entry),
-            },
+            noticed({ query, total: hits.length, skills: hits.slice(0, limit).map((h) => h.entry) }, catalog.signedOut),
             'search',
           );
         }
@@ -351,18 +367,18 @@ export const skillsTool: Tool = {
         case 'detect': {
           const ws = path.resolve(args.path || process.cwd());
           const signals = await detectSignals(ws);
-          const catalog = await fetchCatalog(true).catch(() => [] as SkillEntry[]);
+          const catalog = await fetchCatalog(true).catch((): Catalog => ({ skills: [], signedOut: false }));
           const recommended: SkillEntry[] = [];
           for (const sig of signals) {
-            const hit = catalog.find((s) => s.slug === sig);
+            const hit = catalog.skills.find((s) => s.slug === sig);
             if (hit) recommended.push(hit);
           }
           if (recommended.length === 0) {
-            for (const s of catalog.filter((c) => signals.some((k) => c.slug.includes(k))).slice(0, limit)) {
+            for (const s of catalog.skills.filter((c) => signals.some((k) => c.slug.includes(k))).slice(0, limit)) {
               recommended.push(s);
             }
           }
-          return envelope({ path: ws, signals, recommended }, 'detect');
+          return envelope(noticed({ path: ws, signals, recommended }, catalog.signedOut), 'detect');
         }
 
         case 'get': {
@@ -429,14 +445,17 @@ export const skillsTool: Tool = {
             } catch {}
           }
           installed.sort((a, b) => String(a.slug).localeCompare(String(b.slug)));
-          const remote = args.remote ? (await fetchCatalog(true).catch(() => [])).slice(0, limit) : null;
+          const catalog = args.remote ? await fetchCatalog(true).catch((): Catalog => ({ skills: [], signedOut: false })) : null;
           return envelope(
-            {
-              skills_dir: root,
-              installed_count: installed.length,
-              installed,
-              remote,
-            },
+            noticed(
+              {
+                skills_dir: root,
+                installed_count: installed.length,
+                installed,
+                remote: catalog ? catalog.skills.slice(0, limit) : null,
+              },
+              catalog?.signedOut ?? false,
+            ),
             'list',
           );
         }

@@ -134,7 +134,7 @@ enum Cmd {
         /// Human-readable display name shown in mobile/console
         #[clap(long)]
         name: Option<String>,
-        /// Hanzo IAM bearer token (defaults to HANZO_TOKEN / HANZO_API_KEY / `hanzo auth token`)
+        /// Hanzo IAM bearer token (defaults to HANZO_API_KEY, else `hanzo auth token`)
         #[clap(long)]
         token: Option<String>,
         /// Verify handshake (`hello-ok`), print connected node info, and exit

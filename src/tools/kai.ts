@@ -12,7 +12,7 @@
  */
 
 import { Tool } from '../types/index.js';
-import { applyHanzoOrgHeader, resolveHanzoToken } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoToken } from './hanzo-auth.js';
 import { Refusal, refusal } from './refusal.js';
 
 function apiBase(): string {
@@ -37,13 +37,13 @@ function reason(body: string): string {
 async function decide(body: Record<string, unknown>): Promise<any> {
   const base = apiBase();
   const t = token();
-  if (!t && !isLocalEndpoint(base)) throw new Error('HANZO_API_KEY required');
+  if (!t && !isLocalEndpoint(base)) throw new Error(NO_KEY);
   const headers: Record<string, string> = applyHanzoOrgHeader({
     'Content-Type': 'application/json',
     'Accept': 'application/json',
   });
   if (t) headers['Authorization'] = `Bearer ${t}`;
-  const r = await fetch(`${base}/v1/decisions`, {
+  const r = await hanzoFetch(`${base}/v1/decisions`, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -245,7 +245,7 @@ export const kaiAgentStepTool: Tool = {
   handler: async (args) => {
     try {
       const t = token();
-      const r = await fetch(`${apiBase()}/v1/agent/step`, {
+      const r = await hanzoFetch(`${apiBase()}/v1/agent/step`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

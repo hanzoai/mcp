@@ -5,11 +5,14 @@
 //!
 //! Auth, in this order: a `pk-`/`sk-` bearer key from `HANZO_API_KEY` (explicit);
 //! else the person's `hanzo` login, the short-lived token `hanzo auth token`
-//! prints, asked again before it lapses; else `~/.hanzo/config.json` field
-//! `apiKey`, the legacy stored key, last, so a key left behind for another
-//! account never speaks for a person who has signed in. So a desktop app that
-//! starts `hanzo-mcp` with no environment of its own reaches Kai and Enso as the
-//! signed-in person.
+//! prints. The CLI owns the credential store, its refresh and its refresh lock;
+//! this module holds no token, so a sign-out anywhere is a sign-out here on the
+//! very next request, and concurrent requests on an expired login are one
+//! refresh in the CLI. So a desktop app that starts `hanzo-mcp` with no
+//! environment of its own reaches Kai and Enso as the signed-in person.
+//!
+//! A login that is not signed in, and a 401, are the person being signed out:
+//! [`SIGNED_OUT_TEXT`], never the status code or the server's body.
 //!
 //! A login holds several identities. The CLI's active one answers by default;
 //! naming one (`as` on a call, `use` for this process) asks the CLI for that
@@ -18,10 +21,9 @@
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Default base URL for the Hanzo cloud API.
 pub const DEFAULT_BASE_URL: &str = "https://api.hanzo.ai";
@@ -32,11 +34,23 @@ pub const DEFAULT_BASE_URL: &str = "https://api.hanzo.ai";
 /// Cloud admits two: `pk-` is the publishable key you may ship in a browser
 /// bundle, `sk-` is the one you may not. `APIKeyPrefixes` in cloud's
 /// `auth_identity.go` is the authority; anything else resolves to no principal.
-pub const NO_KEY: &str = "no API key: run `hanzo login` or set HANZO_API_KEY (pk-/sk-)";
+pub const NO_KEY: &str = "signed out — sign in: run `hanzo auth login` or set HANZO_API_KEY (pk-/sk-)";
 
-/// How long a token from `hanzo auth token` is used before it is asked for
-/// again: well inside its lifetime, and the CLI refreshes it when asked.
-const LOGIN_TTL: Duration = Duration::from_secs(300);
+/// What a 401, or a login that is not signed in, is shown as: `signed out — sign in`,
+/// then the one action that signs in.
+pub const SIGNED_OUT_TEXT: &str = "signed out — sign in: run `hanzo auth login`";
+
+/// A request answered 401.
+#[derive(Debug)]
+pub struct SignedOut;
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(SIGNED_OUT_TEXT)
+    }
+}
+
+impl std::error::Error for SignedOut {}
 
 /// What a call says when it names a login and there is no `hanzo` CLI to ask.
 const NO_CLI: &str = "no `hanzo` CLI beside this binary or at ~/.local/bin/hanzo: install it from hanzo.sh";
@@ -45,8 +59,9 @@ const NO_CLI: &str = "no `hanzo` CLI beside this binary or at ~/.local/bin/hanzo
 /// whatever tool asks: every `HanzoApi` reads it.
 static USING: Mutex<Option<String>> = Mutex::new(None);
 
-/// Tokens the CLI printed, by (CLI, identity), each with when it was asked.
-static TOKENS: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
+/// Held by a test that sets the identity above, or reads a credential through it: tests share the process.
+#[cfg(test)]
+pub(crate) static TURNS: Mutex<()> = Mutex::new(());
 
 /// The identity this process was told to act as, if any.
 pub fn using() -> Option<String> {
@@ -56,18 +71,6 @@ pub fn using() -> Option<String> {
 /// Act as `identity` in this process (`None`: back to the CLI's active one).
 pub fn set_using(identity: Option<String>) {
     *USING.lock().unwrap_or_else(|e| e.into_inner()) = identity;
-}
-
-/// The key a token is held under: the CLI asked and the identity named, if any.
-fn slot(cli: &Path, who: Option<&str>) -> String {
-    format!("{}\n{}", cli.display(), who.unwrap_or_default())
-}
-
-/// Drop the token held for `cli`'s active identity, so the next request asks
-/// again. After a switch it is the previous identity's; a named identity's token
-/// is its own and stays.
-fn forget(cli: &Path) {
-    TOKENS.lock().unwrap_or_else(|e| e.into_inner()).remove(&slot(cli, None));
 }
 
 /// Whether `s` names an identity: an owner or `owner/name`, as the CLI spells
@@ -89,8 +92,6 @@ pub enum Source {
     Env,
     /// The person's `hanzo` login.
     Login,
-    /// `~/.hanzo/config.json` `apiKey`.
-    Stored,
 }
 
 impl Source {
@@ -98,7 +99,6 @@ impl Source {
         match self {
             Source::Env => "env",
             Source::Login => "login",
-            Source::Stored => "stored",
         }
     }
 }
@@ -110,8 +110,6 @@ pub struct Credential {
     pub token: String,
     /// The identity asked for by name (`as`, or `use` in this process).
     pub named: Option<String>,
-    /// Why the login did not answer, when another source did.
-    pub skipped: Option<String>,
 }
 
 /// Client for the Hanzo cloud API (code knowledge, web, vision).
@@ -120,8 +118,6 @@ pub struct HanzoApi {
     base_url: String,
     /// `HANZO_API_KEY`.
     env_key: Option<String>,
-    /// `~/.hanzo/config.json` `apiKey`: the legacy key, consulted last.
-    stored_key: Option<String>,
     /// The `hanzo` CLI whose login answers.
     login: Option<PathBuf>,
     client: reqwest::Client,
@@ -130,8 +126,8 @@ pub struct HanzoApi {
 impl HanzoApi {
     /// Build a client from the environment: `HANZO_API_BASE` / `HANZO_API_URL` /
     /// `HANZO_CLOUD_API`, `HANZO_API_KEY` / `HANZO_USER_KEY` / `API_KEY` / `HANZO_TOKEN`,
-    /// the `hanzo` CLI beside this binary, `~/.hanzo/config.json`, and the
-    /// default base URL (`https://api.hanzo.ai`).
+    /// the `hanzo` CLI beside this binary, and the default base URL
+    /// (`https://api.hanzo.ai`).
     pub fn from_env() -> Self {
         let base_url = env_base_url(|k| std::env::var(k).ok());
         let env_key = env_api_key(|k| std::env::var(k).ok());
@@ -150,17 +146,14 @@ impl HanzoApi {
             .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        let stored_key = home
-            .and_then(|h| std::fs::read_to_string(h.join(".hanzo").join("config.json")).ok())
-            .and_then(|c| api_key_from_config_json(&c));
-        Self { base_url, env_key, stored_key, login: hanzo_cli(beside, home), client }
+        Self { base_url, env_key, login: hanzo_cli(beside, home), client }
     }
 
     /// The credential a request carries, with how it was found. `who` names a
     /// login identity for this call; without it the one `auth use` chose applies.
     /// A named identity is always the login's, whatever key is set: asking for it
-    /// is the more specific word. Unnamed, the order is the env key, the login's
-    /// active identity, the stored key.
+    /// is the more specific word. Unnamed, the order is the env key, then the
+    /// login's active identity.
     pub fn credential(&self, who: Option<&str>) -> Result<Credential, String> {
         self.resolve(using().as_deref(), who)
     }
@@ -174,19 +167,19 @@ impl HanzoApi {
                 return Err(format!("{id:?} is not an identity: say an owner or owner/name"));
             }
             let cli = self.login.as_deref().ok_or(NO_CLI)?;
-            let token = login_token(cli, Some(id))?;
-            return Ok(Credential { source: Source::Login, token, named: Some(id.to_string()), skipped: None });
+            let token = login_token(cli, Some(id)).map_err(signed_out_or)?;
+            return Ok(Credential { source: Source::Login, token, named: Some(id.to_string()) });
         }
         if let Some(key) = &self.env_key {
-            return Ok(Credential { source: Source::Env, token: key.clone(), named: None, skipped: None });
+            return Ok(Credential { source: Source::Env, token: key.clone(), named: None });
         }
-        let skipped = match self.login.as_deref().map(|cli| login_token(cli, None)).unwrap_or_else(|| Err(NO_CLI.into())) {
-            Ok(token) => return Ok(Credential { source: Source::Login, token, named: None, skipped: None }),
-            Err(why) => why,
-        };
-        match &self.stored_key {
-            Some(key) => Ok(Credential { source: Source::Stored, token: key.clone(), named: None, skipped: Some(skipped) }),
-            None => Err(format!("{NO_KEY} ({skipped})")),
+        match self.login.as_deref().map(|cli| login_token(cli, None)) {
+            Some(Ok(token)) => Ok(Credential { source: Source::Login, token, named: None }),
+            Some(Err(why)) => Err(match signed_out_or(why) {
+                said if said == SIGNED_OUT_TEXT => said,
+                why => format!("{NO_KEY} ({why})"),
+            }),
+            None => Err(format!("{NO_KEY} ({NO_CLI})")),
         }
     }
 
@@ -195,10 +188,12 @@ impl HanzoApi {
         self.credential(None).ok().map(|c| c.token)
     }
 
-    /// The CLI's identities, as `hanzo auth list -o json` prints them.
+    /// The CLI's identities that hold a usable credential: the rows of
+    /// `hanzo auth list -o json` with `live: true`.
     pub fn identities(&self) -> Result<Vec<Value>, String> {
         let out = run_cli(self.login.as_deref().ok_or(NO_CLI)?, &["auth", "list", "-o", "json"])?;
-        serde_json::from_str(&out).map_err(|e| format!("`hanzo auth list -o json` did not print JSON: {e}"))
+        let rows: Vec<Value> = serde_json::from_str(&out).map_err(|e| format!("`hanzo auth list -o json` did not print JSON: {e}"))?;
+        Ok(rows.into_iter().filter(|r| r["live"] == true).collect())
     }
 
     /// Make `identity` the CLI's active one, for every tool on this machine.
@@ -207,9 +202,7 @@ impl HanzoApi {
             return Err(format!("{identity:?} is not an identity: say an owner or owner/name"));
         }
         let cli = self.login.as_deref().ok_or(NO_CLI)?;
-        let said = run_cli(cli, &["auth", "switch", identity])?;
-        forget(cli);
-        Ok(said)
+        run_cli(cli, &["auth", "switch", identity])
     }
 
     /// Whether an API key was resolved. Tools surface a clear error when false.
@@ -259,6 +252,9 @@ impl HanzoApi {
             .json(&body);
         let resp = self.auth(req).send().await?;
         let status = resp.status();
+        if status.as_u16() == 401 {
+            return Err(SignedOut.into());
+        }
         let text = resp.text().await?;
         if !status.is_success() {
             return Err(anyhow!("{} {}", status.as_u16(), text.trim()));
@@ -288,6 +284,9 @@ impl HanzoApi {
         }
         let resp = self.auth(req).send().await?;
         let status = resp.status().as_u16();
+        if status == 401 {
+            return Err(SignedOut.into());
+        }
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         let parsed = serde_json::from_str::<Value>(&text).ok();
@@ -304,9 +303,13 @@ impl HanzoApi {
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
         // A transport error (DNS/refused/timeout) becomes Err so callers may
-        // fall back to a local path; an HTTP error body is still JSON we pass on.
+        // fall back to a local path; a 401 is `SignedOut`; any other HTTP error
+        // body is still JSON we pass on.
         let resp = self.auth(req).send().await?;
         let status = resp.status().as_u16();
+        if status == 401 {
+            return Err(SignedOut.into());
+        }
         let text = resp.text().await?;
         Ok(serde_json::from_str::<Value>(&text)
             .unwrap_or_else(|_| json!({ "status": status, "body": text })))
@@ -535,17 +538,11 @@ fn said(stderr: &[u8], args: &[&str]) -> String {
 }
 
 /// The login's access token, as `hanzo auth token` prints it (for `who`, the
-/// identity named: `--as`), kept for `LOGIN_TTL`. An `Err` is the CLI's own
-/// sentence: not signed in, a session that ended, an identity not held.
+/// identity named: `--as`), asked of the CLI on every request: it is the one that
+/// knows whether the person is still signed in, and it refreshes an expired
+/// login under its own lock, so concurrent asks are one refresh. An `Err` is the
+/// CLI's own sentence: not signed in, a session that ended, an identity not held.
 fn login_token(cli: &Path, who: Option<&str>) -> Result<String, String> {
-    let slot = slot(cli, who);
-    let mut held = TOKENS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, token)) = held.get(&slot) {
-        if at.elapsed() < LOGIN_TTL {
-            return Ok(token.clone());
-        }
-    }
-    held.remove(&slot);
     let mut args = vec!["auth", "token"];
     args.extend(who.iter().flat_map(|id| ["--as", *id]));
     let out = run_cli(cli, &args)?;
@@ -553,8 +550,18 @@ fn login_token(cli: &Path, who: Option<&str>) -> Result<String, String> {
     if token.is_empty() || token.contains(char::is_whitespace) {
         return Err("`hanzo auth token` printed no token".into());
     }
-    held.insert(slot, (Instant::now(), token.clone()));
     Ok(token)
+}
+
+/// `SIGNED_OUT_TEXT` when the CLI's sentence says there is no login (not signed in,
+/// signed out, run `hanzo auth login`), else the sentence itself.
+fn signed_out_or(cli_said: String) -> String {
+    let lower = cli_said.to_lowercase();
+    if ["not signed in", "signed out", "auth login"].iter().any(|w| lower.contains(w)) {
+        SIGNED_OUT_TEXT.to_string()
+    } else {
+        cli_said
+    }
 }
 
 /// The claims of a JWT, unverified: for saying who a token is, never for
@@ -573,16 +580,6 @@ pub fn key_prefix(key: &str) -> &'static str {
         Some("pk-") => "pk-…",
         _ => "…",
     }
-}
-
-/// Extract the `apiKey` field from a `~/.hanzo/config.json` document.
-pub fn api_key_from_config_json(content: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(content).ok()?;
-    v.get("apiKey")
-        .and_then(|k| k.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 /// Resolve the Hanzo Cloud base URL from environment variables in priority order:
@@ -618,27 +615,42 @@ fn join_url(base: &str, path: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Write `body` as an executable shell script at `path`. A file just written can fail to spawn with
+    /// "Text file busy" while another test thread's fork still holds its write descriptor, so it is run
+    /// once, retrying, before the test uses it.
+    #[cfg(unix)]
+    fn executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n[ \"$1\" = --ready ] && exit 0\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..200 {
+            match std::process::Command::new(path).arg("--ready").status() {
+                Ok(_) => return,
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("{} stayed busy", path.display());
+    }
+
     /// A `hanzo` stand-in in `dir` that logs its arguments to `dir/asked` and answers
     /// like the CLI: the active token, a named identity's token, the list, a switch.
     #[cfg(unix)]
     fn cli(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("hanzo");
         let body = format!(
-            r#"#!/bin/sh
-echo "$@" >> {log}
+            r#"echo "$@" >> {log}
 case "$*" in
   "auth token") echo tok-active ;;
   "auth token --as "*) case "$4" in nobody) echo "no stored identity for nobody (see hanzo auth list)" >&2; exit 1 ;; *) echo "tok-$4" ;; esac ;;
-  "auth list -o json") echo '[{{"key":"hanzo/a","owner":"hanzo","active":false}},{{"key":"hanzo/z","owner":"hanzo","active":true}}]' ;;
+  "auth list -o json") echo '[{{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false}},{{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true}},{{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}}]' ;;
   "auth switch "*) echo "Switched to $3" ;;
   *) echo "unknown" >&2; exit 2 ;;
 esac
 "#,
             log = dir.join("asked").display()
         );
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&path, &body);
         path
     }
 
@@ -652,7 +664,7 @@ esac
     }
 
     /// A fresh machine: an empty home, no config, a `hanzo` beside the binary. The
-    /// login answers, and is asked once, then kept.
+    /// login answers, and is asked on every request: nothing is held.
     #[cfg(unix)]
     #[test]
     fn on_a_fresh_machine_the_login_is_the_credential() {
@@ -663,7 +675,7 @@ esac
         let c = api.resolve(None, None).unwrap();
         assert_eq!((c.source, c.token.as_str(), c.named), (Source::Login, "tok-active", None));
         assert_eq!(api.resolve(None, None).unwrap().token, "tok-active");
-        assert_eq!(asked(bin.path()), ["auth token"], "asked once, then kept");
+        assert_eq!(asked(bin.path()), ["auth token", "auth token"], "asked each time, never kept");
         assert!(api.has_key());
     }
 
@@ -679,50 +691,182 @@ esac
         assert_eq!(api(None, home.path(), bin.path()).resolve(None, None).unwrap().token, "tok-active");
     }
 
-    /// Env key, then login, then the stored key; each falls through to the next.
+    /// The env key beats the login, which is then not asked. A config.json `apiKey` is no credential.
     #[cfg(unix)]
     #[test]
-    fn the_order_is_the_env_key_then_the_login_then_the_stored_key() {
+    fn the_order_is_the_env_key_then_the_login() {
         let home = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join(".hanzo")).unwrap();
         std::fs::write(home.path().join(".hanzo").join("config.json"), r#"{"apiKey":"sk-stored"}"#).unwrap();
 
-        // A stored key alone answers, last.
-        let c = api(None, home.path(), bin.path()).resolve(None, None).unwrap();
-        assert_eq!((c.source, c.token.as_str()), (Source::Stored, "sk-stored"));
-        assert!(c.skipped.unwrap().contains("no `hanzo` CLI"), "says why the login did not answer");
+        // No login, no env key: the stored key is not read, so there is no credential.
+        let err = api(None, home.path(), bin.path()).resolve(None, None).unwrap_err();
+        assert!(err.starts_with(NO_KEY) && err.contains("no `hanzo` CLI"), "{err}");
 
-        // With a login, the login beats the stored key.
+        // With a login, the login answers.
         cli(bin.path());
         let c = api(None, home.path(), bin.path()).resolve(None, None).unwrap();
         assert_eq!((c.source, c.token.as_str()), (Source::Login, "tok-active"));
 
-        // The env key beats both, and the login is not asked.
+        // The env key beats it, and the login is not asked.
         let before = asked(bin.path()).len();
         let c = api(Some("sk-env"), home.path(), bin.path()).resolve(None, None).unwrap();
         assert_eq!((c.source, c.token.as_str()), (Source::Env, "sk-env"));
         assert_eq!(asked(bin.path()).len(), before);
     }
 
-    /// A login that fails with a stored key falls to it and says why; with none, it is an error.
+    /// A login that is not signed in is `signed out — sign in`; any other failure says why, in the CLI's
+    /// own words with nothing token-shaped or coloured.
     #[cfg(unix)]
     #[test]
     fn a_login_that_cannot_answer_says_so() {
-        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let fail = |said: &str| {
+            let bin = tempfile::tempdir().unwrap();
+            executable(&bin.path().join("hanzo"), &format!("echo '{said}' >&2\nexit 1\n"));
+            let a = api(None, home.path(), bin.path());
+            (a.resolve(None, None).unwrap_err(), a.resolve(None, Some("hanzo/a")).unwrap_err())
+        };
+
+        let (any, named) = fail("Error: not signed in — run `hanzo auth login`");
+        assert_eq!((any.as_str(), named.as_str()), (SIGNED_OUT_TEXT, SIGNED_OUT_TEXT));
+
+        let (any, named) = fail("refresh failed: iam unreachable \x1b[31m eyJhbGciOi.x.y");
+        assert!(any.starts_with(NO_KEY), "{any}");
+        assert!(any.contains("iam unreachable") && !any.contains("eyJ") && !any.contains('\u{1b}'), "{any}");
+        assert!(named.contains("iam unreachable") && !named.contains("eyJ"), "{named}");
+    }
+
+    /// Revocation: the login prints a token, then the person signs out in another process. The very
+    /// next ask is signed out, and no request carries the token that was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sign_out_elsewhere_is_signed_out_on_the_next_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                log.lock().unwrap().push(req.lines().find(|l| l.starts_with("authorization:")).unwrap_or("").to_string());
+                let body = r#"{"ok":true}"#;
+                let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
         let home = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
-        let path = bin.path().join("hanzo");
-        std::fs::write(&path, "#!/bin/sh\necho 'not signed in \x1b[31m— run hanzo auth login eyJhbGciOi.x.y' >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let err = api(None, home.path(), bin.path()).resolve(None, None).unwrap_err();
-        assert!(err.starts_with(NO_KEY), "{err}");
-        assert!(err.contains("not signed in") && !err.contains("eyJ") && !err.contains('\u{1b}'), "{err}");
-        std::fs::create_dir_all(home.path().join(".hanzo")).unwrap();
-        std::fs::write(home.path().join(".hanzo").join("config.json"), r#"{"apiKey":"sk-stored"}"#).unwrap();
-        let c = api(None, home.path(), bin.path()).resolve(None, None).unwrap();
-        assert_eq!(c.source, Source::Stored);
-        assert!(c.skipped.unwrap().contains("not signed in"));
+        // `hanzo auth logout` elsewhere is the `signed-out` marker appearing.
+        executable(
+            &bin.path().join("hanzo"),
+            &format!(
+                "if [ -e {out} ]; then echo 'Error: not signed in — run `hanzo auth login`' >&2; exit 1; fi\necho tok-live\n",
+                out = bin.path().join("signed-out").display()
+            ),
+        );
+        let a = HanzoApi::with(base, None, Some(home.path()), Some(bin.path()));
+
+        assert_eq!(a.resolve(None, None).unwrap().token, "tok-live");
+        a.call(reqwest::Method::GET, "/v1/x", None, &[]).await.unwrap();
+
+        std::fs::write(bin.path().join("signed-out"), "").unwrap();
+        assert_eq!(a.resolve(None, None).unwrap_err(), SIGNED_OUT_TEXT);
+        assert!(!a.has_key());
+        a.call(reqwest::Method::GET, "/v1/x", None, &[]).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["authorization: bearer tok-live", ""], "the second request carried no stale token");
+    }
+
+    /// Refresh: N concurrent requests on an expired login are N asks of `hanzo auth token` and one
+    /// refresh, because the CLI's lock does it. The stand-in refresh is an exclusive lock file (`set -C`).
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_requests_on_an_expired_login_refresh_once() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let d = bin.path().display();
+        let body = format!(
+            r#"echo "$@" >> {d}/asked
+if [ ! -e {d}/fresh ]; then
+  if (set -C; : > {d}/lock) 2>/dev/null; then
+    if [ ! -e {d}/fresh ]; then sleep 0.4; echo refreshed >> {d}/refreshes; touch {d}/fresh; fi
+    rm -f {d}/lock
+  else while [ -e {d}/lock ]; do sleep 0.02; done; fi
+fi
+echo tok-fresh
+"#
+        );
+        executable(&bin.path().join("hanzo"), &body);
+        let a = api(None, home.path(), bin.path());
+
+        let tokens: Vec<String> = (0..8)
+            .map(|_| {
+                let a = a.clone();
+                std::thread::spawn(move || a.resolve(None, None).unwrap().token)
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert!(tokens.iter().all(|t| t == "tok-fresh"));
+        assert_eq!(asked(bin.path()), vec!["auth token"; 8], "only ever `hanzo auth token`, once per request");
+        let refreshes = std::fs::read_to_string(bin.path().join("refreshes")).unwrap();
+        assert_eq!(refreshes.lines().count(), 1, "one refresh for eight requests");
+    }
+
+    /// A request answered 401 is `SignedOut`, and carries nothing of the status or the body.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_401_is_signed_out_and_nothing_else() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"code":"unauthorized","detail":"a validated principal is required","status":401}"#;
+                let reply = format!("HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        executable(&bin.path().join("hanzo"), &format!("echo \"$@\" >> {}\necho tok-live\n", bin.path().join("asked").display()));
+        let a = HanzoApi::with(base, None, Some(home.path()), Some(bin.path()));
+
+        let outcomes = [
+            a.call(reqwest::Method::GET, "/v1/x", None, &[]).await.map(|_| ()),
+            a.get("/v1/x", &[]).await.map(|_| ()),
+            a.events("/v1/x", json!({})).await.map(|_| ()),
+        ];
+        for outcome in outcomes {
+            let err = outcome.unwrap_err();
+            assert!(err.downcast_ref::<SignedOut>().is_some(), "{err}");
+            assert_eq!(err.to_string(), SIGNED_OUT_TEXT);
+            assert!(err.to_string().starts_with("signed out — sign in") && !err.to_string().contains("401") && !err.to_string().contains("principal"));
+        }
+        assert_eq!(asked(bin.path()).len(), 3, "one ask of the CLI per request, none kept");
+        server.abort();
+    }
+
+    /// Only identities with a usable credential are listed: `live: true`.
+    #[cfg(unix)]
+    #[test]
+    fn identities_are_the_live_rows() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        cli(bin.path());
+        let keys: Vec<String> = api(None, home.path(), bin.path()).identities().unwrap().iter().map(|r| r["key"].as_str().unwrap().to_string()).collect();
+        assert_eq!(keys, ["hanzo/a", "hanzo/z"], "admin/a is indexed but signed out");
     }
 
     /// A named identity is the login's token for it (`--as`), whatever key is set, and
@@ -774,7 +918,7 @@ esac
         cli(bin.path());
         let api = api(None, home.path(), bin.path());
         let rows = api.identities().unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 2, "the signed-out row is not listed");
         assert_eq!(rows.iter().find(|r| r["active"] == true).unwrap()["key"], "hanzo/z");
         api.resolve(None, None).unwrap();
         assert_eq!(api.switch("hanzo/a").unwrap(), "Switched to hanzo/a");
@@ -804,20 +948,6 @@ esac
         assert!(!refused(&json!({"status": "ok", "data": {"id": 1}})));
         assert!(refused(&json!({"status": "error", "msg": "Unauthorized operation"})));
         assert!(refused(&json!({"status": "error", "msg": "nope", "sub": "", "name": "", "data": null, "data2": null})));
-    }
-
-    #[test]
-    fn extracts_api_key() {
-        let doc = r#"{"apiKey":"sk-abc123","accessToken":"x","user":{}}"#;
-        assert_eq!(api_key_from_config_json(doc).as_deref(), Some("sk-abc123"));
-    }
-
-    #[test]
-    fn missing_or_blank_api_key_is_none() {
-        assert!(api_key_from_config_json(r#"{"user":{}}"#).is_none());
-        assert!(api_key_from_config_json(r#"{"apiKey":""}"#).is_none());
-        assert!(api_key_from_config_json(r#"{"apiKey":"   "}"#).is_none());
-        assert!(api_key_from_config_json("not json").is_none());
     }
 
     #[test]

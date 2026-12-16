@@ -16,7 +16,7 @@
  */
 
 import { Tool } from '../types/index.js';
-import { applyHanzoOrgHeader, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
 
 // Resolved at call time (like token()) so the endpoint is overridable for tests
 // and self-hosted gateways without a rebuild.
@@ -28,9 +28,9 @@ function token(): string { return resolveHanzoToken(); }
 // ready table; a non-2xx throws `${status}: ${body}` exactly as hanzo-cloud's api().
 async function code(path: string, opts: RequestInit = {}): Promise<string> {
   const t = token();
-  if (!t) throw new Error('HANZO_API_KEY required');
+  if (!t) throw new Error(NO_KEY);
   const url = `${apiBase()}${path}${path.includes('?') ? '&' : '?'}format=md`;
-  const r = await fetch(url, { ...opts, headers: applyHanzoOrgHeader({ 'Content-Type': 'application/json', 'Accept': 'text/markdown', 'Authorization': `Bearer ${t}`, ...(opts.headers as Record<string, string> || {}) }) });
+  const r = await hanzoFetch(url, { ...opts, headers: applyHanzoOrgHeader({ 'Content-Type': 'application/json', 'Accept': 'text/markdown', 'Authorization': `Bearer ${t}`, ...(opts.headers as Record<string, string> || {}) }) });
   if (!r.ok) { const b = await r.text().catch(() => ''); throw new Error(`${r.status}: ${b.substring(0, 200)}`); }
   return (await r.text()).trim();
 }

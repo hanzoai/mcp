@@ -11,6 +11,7 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import { glob } from 'glob';
 import { Tool } from '../../types/index.js';
+import { hanzoFetch, NO_KEY, resolveHanzoApiBase, resolveHanzoToken } from '../hanzo-auth.js';
 import { codeAskTool, codeContextTool, codeIndexTool, codeSearchTool } from '../code-intel.js';
 import { jqTool } from '../packages.js';
 import { refactorTool } from '../refactor.js';
@@ -88,9 +89,9 @@ export const codeTool: Tool = {
         case 'lsp': {
           const lspOp = args.action === 'diagnostics' ? 'diagnostics' : String(args.lsp_action || args.sub_action || 'symbols');
           if (args.repo) {
-            const base = (process.env.HANZO_API_BASE || process.env.HANZO_API_URL || process.env.API_URL || 'https://api.hanzo.ai').replace(/\/+$/, '').replace(/\/v1$/, '');
-            const tok = process.env.HANZO_API_KEY || process.env.HANZO_USER_KEY || process.env.API_KEY || '';
-            if (!tok) return fail('NO_API_KEY', 'HANZO_API_KEY required for cloud LSP');
+            const base = resolveHanzoApiBase();
+            const tok = resolveHanzoToken();
+            if (!tok) return fail('NO_API_KEY', NO_KEY);
             const routeMap: Record<string, [string, string?]> = {
               definition: ['/v1/code/lsp/locate', 'definition'],
               references: ['/v1/code/lsp/locate', 'reference'],
@@ -102,7 +103,7 @@ export const codeTool: Tool = {
               completion: ['/v1/code/lsp/complete'],
             };
             const [endpoint, relation] = routeMap[lspOp] || ['/v1/code/lsp/symbols'];
-            const r = await fetch(`${base}${endpoint}`, {
+            const r = await hanzoFetch(`${base}${endpoint}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
               body: JSON.stringify({

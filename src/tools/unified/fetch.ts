@@ -10,7 +10,7 @@ import * as path from 'path';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { Tool } from '../../types/index.js';
-import { resolveHanzoToken, resolveHanzoApiBase } from '../hanzo-auth.js';
+import { hanzoFetch, NO_KEY, resolveHanzoToken, resolveHanzoApiBase } from '../hanzo-auth.js';
 
 const execAsync = promisify(exec);
 
@@ -204,10 +204,10 @@ export const fetchTool: Tool = {
           if (!key) {
             return fail(
               'NO_CREDENTIAL',
-              'web search needs a Hanzo API key: set HANZO_API_KEY (pk- or sk-). Cloud refuses anonymous search.',
+              NO_KEY,
             );
           }
-          const searchResp = await fetch(`${base}/v1/websearch`, {
+          const searchResp = await hanzoFetch(`${base}/v1/websearch`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -252,8 +252,8 @@ export const fetchTool: Tool = {
           if (!args.url) return fail('INVALID_PARAMS', 'url required');
           const base = resolveHanzoApiBase();
           const key = resolveHanzoToken();
-          if (!key) return fail('NO_CREDENTIAL', 'HANZO_API_KEY required for markdown web read (/v1/crawl)');
-          const resp = await fetch(`${base}/v1/crawl`, {
+          if (!key) return fail('NO_CREDENTIAL', NO_KEY);
+          const resp = await hanzoFetch(`${base}/v1/crawl`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
             body: JSON.stringify({ url: args.url }),
@@ -269,7 +269,7 @@ export const fetchTool: Tool = {
           if (!img) return fail('INVALID_PARAMS', 'image or url required');
           const base = resolveHanzoApiBase();
           const key = resolveHanzoToken();
-          if (!key) return fail('NO_CREDENTIAL', 'HANZO_API_KEY required for vision');
+          if (!key) return fail('NO_CREDENTIAL', NO_KEY);
           let imageUrl = String(img);
           if (!imageUrl.startsWith('http://') && !imageUrl.startsWith('https://') && !imageUrl.startsWith('data:')) {
             const bytes = await fs.readFile(imageUrl);
@@ -277,7 +277,7 @@ export const fetchTool: Tool = {
             const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
             imageUrl = `data:${mime};base64,${bytes.toString('base64')}`;
           }
-          const resp = await fetch(`${base}/v1/chat/completions`, {
+          const resp = await hanzoFetch(`${base}/v1/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
             body: JSON.stringify({

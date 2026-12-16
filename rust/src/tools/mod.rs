@@ -100,8 +100,11 @@ pub(crate) fn envelope_ok(tool: &str, action: &str, data: Value) -> Value {
 }
 
 /// Standard error envelope shared by cloud-backed tools: `{ok,data,error,meta}`.
+/// A 401 (`hanzo_api::SIGNED_OUT_TEXT`) always carries the code `SIGNED_OUT`.
 pub(crate) fn envelope_err(tool: &str, action: &str, code: &str, message: impl Into<String>) -> Value {
-    json!({ "ok": false, "data": null, "error": { "code": code, "message": message.into() }, "meta": { "tool": tool, "action": action } })
+    let message = message.into();
+    let code = if message == crate::hanzo_api::SIGNED_OUT_TEXT { "SIGNED_OUT" } else { code };
+    json!({ "ok": false, "data": null, "error": { "code": code, "message": message }, "meta": { "tool": tool, "action": action } })
 }
 
 /// A plan refusal as an MCP error result, or `None` when `e` is another error.
@@ -184,7 +187,7 @@ pub fn parity_status() -> serde_json::Value {
         "surface": names,
         "cloud": {
             "backend": "https://api.hanzo.ai",
-            "auth": "HANZO_API_KEY / HANZO_USER_KEY, else hanzo auth token, else ~/.hanzo/config.json .apiKey"
+            "auth": "HANZO_API_KEY / HANZO_USER_KEY, else hanzo auth token"
         },
         "notes": "Canonical 19-tool HIP-0300 surface (one and one way to do everything) identical across Rust, TypeScript, and Python."
     })

@@ -16,7 +16,7 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
-import { resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
+import { hanzoFetch, NO_KEY, resolveHanzoApiBase, resolveHanzoToken, SignedOut } from './hanzo-auth.js';
 import { refusal } from './refusal.js';
 
 const ACTIONS = [
@@ -164,7 +164,7 @@ export const codingTool: Tool = {
     }
     const key = token();
     if (!key) {
-      return fail(action, 'NO_API_KEY', 'no API key: run `hanzo login` or set HANZO_API_KEY (pk-/sk-)');
+      return fail(action, 'NO_API_KEY', NO_KEY);
     }
 
     try {
@@ -268,7 +268,7 @@ export const codingTool: Tool = {
         }
       }
 
-      const resp = await fetch(`${apiBase()}${urlPath}`, {
+      const resp = await hanzoFetch(`${apiBase()}${urlPath}`, {
         method,
         headers: {
           'Content-Type': 'application/json',
@@ -289,7 +289,7 @@ export const codingTool: Tool = {
       }
       return envelope(parsed, action);
     } catch (e: any) {
-      return fail(action, 'INVALID_ARGS', e?.message || String(e));
+      return fail(action, e instanceof SignedOut ? 'SIGNED_OUT' : 'INVALID_ARGS', e?.message || String(e));
     }
   },
 };

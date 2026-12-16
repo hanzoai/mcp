@@ -31,7 +31,7 @@ with 1-to-1 `tools/list` equivalence across Rust (`hanzo-mcp`), TypeScript
 15. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
 16. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
 17. `research` — Hanzo Science & Research `/v1/research` + `/v1/ask` (`studies`, `runs`, `start`, `status`, `ledger`, `artifacts`, `search`)
-18. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`)
+18. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
 19. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
 
 Legacy fragmented names (`kai_decide`, `kai_choice`, `kai_score`, `kai_noul`, `kai_compact`, `kai_tool_select`, `tracker_boards`, `tracker_issues`, `tracker_create`, `tracker_update`, `code_search`, `web_search`, `vault`, `connectors`, `llm`, `npx`, `uvx`, `jq`, `cdp`, `gimp`, `lsp`, `refactor`, `config`, `system`, `mode`, `agent`, etc.) remain callable via silent `tools/call` aliases for backward compatibility while never polluting `tools/list`.
@@ -103,7 +103,9 @@ retrieval), so neither do the tools; only `/v1/systemone` caps them, at Jev's 25
 and 10. Whether a request fits the token budget is the server's to say (422
 `state_too_long`). A plan refusal is the error result `llm` returns (below); any
 other non-2xx returns `<status>: <the server's sentence>` (decision's
-`error.message`, the gateway's `msg`).
+`error.message`, the gateway's `msg`). A 401 is never that: it is `signed out — sign in`,
+then `run hanzo auth login` (error code `SIGNED_OUT`), whatever the tool. A call with no
+credential begins with the same words (`hanzo_api::NO_KEY`).
 
 The descriptions call `instructions` recommended and steer a noul to a statement
 with both sides described, or to a choice whose labels name the outcomes (not
@@ -116,17 +118,21 @@ The Rust runtime carries `kai_decide` (`rust/src/tools/kai_tool.rs`); the other
 three, like `tracker_*`, are TypeScript only, and Python `hanzo-mcp` carries none.
 The Rust runtime's key (`rust/src/hanzo_api.rs`), in this order: `HANZO_API_KEY`
 (explicit), else the person's `hanzo` login, read as `hanzo auth token` from the
-`hanzo` beside the binary or at `~/.local/bin/hanzo` and kept five minutes, else
-`~/.hanzo/config.json` `apiKey` (legacy, last: a key left there for another
-account never speaks for a person who has signed in). Never a `hanzo` off PATH:
-Debian's `hanzo-ide` package installs a GUI at `/usr/bin/hanzo`. A desktop app's
-MCP entry therefore needs no env block once the person has signed in. The MCP
-never reads the CLI's stores; the CLI owns refresh.
+`hanzo` beside the binary or at `~/.local/bin/hanzo`. No token is held: every request
+asks the CLI (`hanzo auth token`), which alone knows whether the person is still signed
+in and refreshes an expired login under its own lock, so a sign-out in another process
+is a sign-out here on the very next call and N concurrent requests on an expired login
+are one refresh. The TypeScript runtime (`src/tools/hanzo-auth.ts`) asks the same way.
+A CLI that says `not signed in` is `signed out — sign in`. Never a `hanzo`
+off PATH: Debian's `hanzo-ide` package installs a GUI at `/usr/bin/hanzo`. A desktop
+app's MCP entry therefore needs no env block once the person has signed in. The CLI's
+credential store is the only one: the MCP never reads `~/.hanzo/config.json` or any
+other file for a key, and keeps no copy of a token; the CLI owns refresh.
 
 A login holds several identities. The `hanzo` router tool chooses among them:
-`auth whoami` (source `env`/`login`/`stored`; for a login the identity key, email,
+`auth whoami` (source `env`/`login`; for a login the identity key, email,
 name, `org` and `orgs` from the token's claims; for a key its prefix only; never
-a token), `auth list` (`hanzo auth list -o json`), `auth use {identity}` (this
+a token), `auth list` (`hanzo auth list -o json`, only rows with `live: true`: an identity the CLI indexes but holds no credential for is not listed), `auth use {identity}` (this
 process only, kept in `hanzo_api::USING`, so every tool follows it) and `auth
 switch {identity}` (`hanzo auth switch`: the CLI's active identity, GLOBAL for
 every tool and session on the machine). Every networked router call takes `as`
@@ -135,7 +141,7 @@ identity is always the login's, even with `HANZO_API_KEY` set) and `org` (sent a
 `X-Org-Id`; the gateway honours it for members and answers a non-member as the
 token's own org; an operation's own `org` parameter goes inside `args`). The CLI
 contract this relies on, in both CLIs that answer to `hanzo`: `auth token
-[--as ...]`, `auth list -o json` (`[{key, owner, subject, expiry, active}]`),
+[--as ...]`, `auth list -o json` (`[{key, owner, subject, expiry, active, live}]`),
 `auth switch <identity>`.
 
 ## `broker` — local signed tools and consented connections (Rust)
@@ -340,7 +346,8 @@ resets_at?, actions}}`. Clients switch on the code (hanzoai/ai
 `object.LimitHit`). The message is the server's own sentence, which names no
 figure. Actions keep kind, label, url, plan and model. `limit`, the name of the
 spent window, is passed on as `window`. The gate's `{error: {...}}` and a
-controller's `{status: "error", msg, code}` read the same. Any other non-2xx
+controller's `{status: "error", msg, code}` read the same. A 401 is
+`signed out — sign in` (code `SIGNED_OUT`), never the status or the server's body. Any other non-2xx
 stays `<status>: <sentence>` (in Rust, the `UPSTREAM` envelope).
 
 ## `research` — one door, one mode
@@ -679,13 +686,13 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 - Voice: "Hanzo — the Open AI Cloud." Modern, crisp, developer-first. Hanzo AI is Techstars '17.
 
 ## Cross-Runtime Parity (TypeScript, Rust, Python)
-- All three runtimes (`@hanzo/mcp` v2.4.25, Rust `hanzo-mcp` v1.1.38, and Python `hanzo-mcp`) advertise the exact same **19 canonical HIP-0300 tools** in `tools/list`:
+- All three runtimes (`@hanzo/mcp` v2.4.27, Rust `hanzo-mcp` v1.1.44, and Python `hanzo-mcp`) advertise the exact same **19 canonical HIP-0300 tools** in `tools/list`:
   `fs`, `exec`, `code`, `git`, `fetch`, `workspace`, `browser`, `computer`, `ui`, `kai`, `think`, `plan`, `memory`, `tasks`, `tracker`, `coding`, `research`, `skills`, `hanzo`.
 - Unified auth across Rust (`rust/src/hanzo_api.rs`), TypeScript (`src/tools/hanzo-auth.ts`), and Python (`hanzo_mcp/tools/canonical.py`):
-  `HANZO_API_KEY` -> `HANZO_USER_KEY` -> `API_KEY` / `HANZO_TOKEN` -> active CLI login (`hanzo auth token`, never `/usr/bin/hanzo`), respecting `HANZO_API_BASE` / `HANZO_API_URL` / `HANZO_CLOUD_API` (default `https://api.hanzo.ai`), `HANZO_ORG` (`X-Org-Id`), and `LOCAL_KAI_URL`.
+  `HANZO_API_KEY` -> `HANZO_USER_KEY` -> `API_KEY` / `HANZO_TOKEN` -> active CLI login (`hanzo auth token`, never `/usr/bin/hanzo`; asked on every request, never held), respecting `HANZO_API_BASE` / `HANZO_API_URL` / `HANZO_CLOUD_API` (default `https://api.hanzo.ai`), `HANZO_ORG` (`X-Org-Id`), and `LOCAL_KAI_URL`.
 - Binaries:
-  - Rust (primary native binary): `hanzo-mcp` v1.1.38 (`~/.local/bin/hanzo-mcp`, `~/.local/bin/mcp -> hanzo-mcp`)
-  - TypeScript: `@hanzo/mcp` v2.4.25 (`dist/cli.js`)
+  - Rust (primary native binary): `hanzo-mcp` v1.1.44 (`~/.local/bin/hanzo-mcp`, `~/.local/bin/mcp -> hanzo-mcp`)
+  - TypeScript: `@hanzo/mcp` v2.4.27 (`dist/cli.js`)
   - Python: `hanzo-mcp` (`python-sdk/pkg/hanzo-mcp` — delegates `serve` to native Rust `hanzo-mcp` unless `HANZO_MCP_PURE_PYTHON=1`, and provides all 19 canonical tools in pure-Python mode)
 
 

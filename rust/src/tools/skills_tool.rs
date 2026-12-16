@@ -5,6 +5,10 @@
 //! `https://hanzoskills.com/skills/<slug>/SKILL.md` (Tier-2 full markdown), overrideable via
 //! `HANZOSKILLS_API_URL`, plus `/v1/tool/skills` on `api.hanzo.ai`. Installs `SKILL.md` into
 //! `~/.agents/skills/<slug>/SKILL.md` with strict slug sanitization (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+//!
+//! The public catalogue (hanzoskills.com) answers with no credential. Signed in, the org's
+//! `/v1/tool/skills` entries are listed ahead of it. With no credential, or a 401 on the org call,
+//! only the public catalogue answers and never an error; a 401 adds `notice: signed out — sign in`.
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -17,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{envelope_err, envelope_ok};
-use crate::hanzo_api::HanzoApi;
+use crate::hanzo_api::{HanzoApi, SignedOut, SIGNED_OUT_TEXT};
 use crate::{MCPTool, ToolResult};
 
 pub const DEFAULT_SKILLS_BASE_URL: &str = "https://hanzoskills.com";
@@ -41,6 +45,20 @@ pub struct SkillSummary {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+}
+
+/// The skills a call can list, and whether the org's list was refused with a 401.
+struct Catalog {
+    skills: Vec<SkillSummary>,
+    signed_out: bool,
+}
+
+/// `data` with `notice` set to the signed-out text when the org's list was refused.
+fn noticed(mut data: Value, signed_out: bool) -> Value {
+    if signed_out {
+        data["notice"] = json!(SIGNED_OUT_TEXT);
+    }
+    data
 }
 
 fn skills_root() -> Result<PathBuf> {
@@ -78,16 +96,24 @@ fn frontmatter_description(md: &str) -> String {
 
 pub struct SkillsTool {
     client: reqwest::Client,
+    /// Where the public catalogue is (`HANZOSKILLS_API_URL`, else hanzoskills.com).
+    public: String,
+    api: HanzoApi,
 }
 
 impl SkillsTool {
     pub fn new() -> Self {
+        Self::at(Self::base_url(), HanzoApi::from_env())
+    }
+
+    /// The tool over the public catalogue at `public` and the org's behind `api`.
+    pub(crate) fn at(public: String, api: HanzoApi) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        Self { client }
+        Self { client, public, api }
     }
 
     pub fn schema() -> Value {
@@ -212,9 +238,9 @@ impl SkillsTool {
         out
     }
 
-    async fn fetch_catalog(&self, include_org: bool) -> Result<Vec<SkillSummary>> {
+    async fn fetch_catalog(&self, include_org: bool) -> Result<Catalog> {
         let mut merged: BTreeMap<String, SkillSummary> = BTreeMap::new();
-        let base = Self::base_url();
+        let base = self.public.clone();
 
         let candidates = if base.ends_with("/api/skills") || base.ends_with(".json") {
             vec![base.clone()]
@@ -250,18 +276,25 @@ impl SkillsTool {
             }
         }
 
+        let mut org: BTreeMap<String, SkillSummary> = BTreeMap::new();
+        let mut signed_out = false;
         if include_org {
-            let api = HanzoApi::from_env();
+            let api = &self.api;
             if api.has_key() {
-                if let Ok(org_val) = api.get("/v1/tool/skills", &[]).await {
-                    for s in Self::parse_skill_entries(&org_val, "hanzo_cloud", api.base_url()) {
-                        merged.entry(s.slug.clone()).or_insert(s);
+                match api.get("/v1/tool/skills", &[]).await {
+                    Ok(org_val) => {
+                        for s in Self::parse_skill_entries(&org_val, "hanzo_cloud", api.base_url()) {
+                            if !merged.contains_key(&s.slug) {
+                                org.insert(s.slug.clone(), s);
+                            }
+                        }
                     }
+                    Err(e) => signed_out = e.downcast_ref::<SignedOut>().is_some(),
                 }
             }
         }
 
-        Ok(merged.into_values().collect())
+        Ok(Catalog { skills: org.into_values().chain(merged.into_values()).collect(), signed_out })
     }
 
     async fn fetch_skill_markdown(&self, slug: &str) -> Result<(String, String)> {
@@ -270,7 +303,7 @@ impl SkillsTool {
                 "invalid skill slug {slug:?}: must match ^[a-z0-9][a-z0-9_-]{{0,63}}$"
             ));
         }
-        let base = Self::base_url();
+        let base = self.public.clone();
         let urls = if base.ends_with("/api/skills") {
             vec![format!("{base}/{slug}")]
         } else {
@@ -309,7 +342,7 @@ impl SkillsTool {
         }
 
         // Check org authored skills on /v1/tool/skills/authored if authenticated.
-        let api = HanzoApi::from_env();
+        let api = &self.api;
         if api.has_key() {
             if let Ok(authored) = api.get("/v1/tool/skills/authored", &[]).await {
                 if let Some(arr) = authored.get("skills").and_then(Value::as_array) {
@@ -443,7 +476,7 @@ impl MCPTool for SkillsTool {
                 };
                 let joined = words.join("-");
                 let mut hits: Vec<(i64, &SkillSummary)> = Vec::new();
-                for s in &catalog {
+                for s in &catalog.skills {
                     if let Some(ref cf) = cat_filter {
                         if s.category.as_deref().map(|c| c.to_lowercase()).as_deref() != Some(cf.as_str()) {
                             continue;
@@ -480,11 +513,7 @@ impl MCPTool for SkillsTool {
                 Ok(ToolResult::ok(envelope_ok(
                     "skills",
                     "search",
-                    json!({
-                        "query": query,
-                        "total": total,
-                        "skills": skills,
-                    }),
+                    noticed(json!({ "query": query, "total": total, "skills": skills }), catalog.signed_out),
                 )))
             }
 
@@ -496,26 +525,25 @@ impl MCPTool for SkillsTool {
                     .or_else(|| std::env::current_dir().ok())
                     .unwrap_or_else(|| PathBuf::from("."));
                 let signals = Self::detect_signals(&ws);
-                let catalog = self.fetch_catalog(true).await.unwrap_or_default();
+                let catalog = self.fetch_catalog(true).await.unwrap_or(Catalog { skills: Vec::new(), signed_out: false });
                 let mut recommended: Vec<Value> = Vec::new();
                 for sig in &signals {
-                    if let Some(found) = catalog.iter().find(|s| s.slug == *sig) {
+                    if let Some(found) = catalog.skills.iter().find(|s| s.slug == *sig) {
                         recommended.push(json!(found));
                     }
                 }
                 if recommended.is_empty() {
-                    for s in catalog.iter().filter(|s| signals.iter().any(|k| s.slug.contains(k))).take(limit) {
+                    for s in catalog.skills.iter().filter(|s| signals.iter().any(|k| s.slug.contains(k))).take(limit) {
                         recommended.push(json!(s));
                     }
                 }
                 Ok(ToolResult::ok(envelope_ok(
                     "skills",
                     "detect",
-                    json!({
-                        "path": ws.display().to_string(),
-                        "signals": signals,
-                        "recommended": recommended,
-                    }),
+                    noticed(
+                        json!({ "path": ws.display().to_string(), "signals": signals, "recommended": recommended }),
+                        catalog.signed_out,
+                    ),
                 )))
             }
 
@@ -586,23 +614,21 @@ impl MCPTool for SkillsTool {
                 let root = skills_root()?;
                 let installed = Self::list_local(&root);
                 let include_remote = params.get("remote").and_then(Value::as_bool).unwrap_or(false);
-                let remote = if include_remote {
-                    self.fetch_catalog(true)
-                        .await
-                        .ok()
-                        .map(|c| c.into_iter().take(limit).collect::<Vec<_>>())
-                } else {
-                    None
-                };
+                let catalog = if include_remote { self.fetch_catalog(true).await.ok() } else { None };
+                let signed_out = catalog.as_ref().is_some_and(|c| c.signed_out);
+                let remote = catalog.map(|c| c.skills.into_iter().take(limit).collect::<Vec<_>>());
                 Ok(ToolResult::ok(envelope_ok(
                     "skills",
                     "list",
-                    json!({
-                        "skills_dir": root.display().to_string(),
-                        "installed_count": installed.len(),
-                        "installed": installed,
-                        "remote": remote,
-                    }),
+                    noticed(
+                        json!({
+                            "skills_dir": root.display().to_string(),
+                            "installed_count": installed.len(),
+                            "installed": installed,
+                            "remote": remote,
+                        }),
+                        signed_out,
+                    ),
                 )))
             }
 
@@ -628,6 +654,103 @@ mod tests {
         for bad in ["", "-kai", "_kai", "Kai", "../evil", "a/b", "a\\b", "a.b", "a b", &"a".repeat(65)] {
             assert!(!valid_slug(bad), "expected invalid slug: {bad:?}");
         }
+    }
+
+    /// One server for both catalogues: `/search.json` is public, `/v1/tool/skills` answers 200 to the
+    /// bearer `good`, and 401 to any other or none. It records each request's path and bearer.
+    async fn serve_catalogues() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("").to_string();
+                    let bearer = req
+                        .lines()
+                        .find_map(|l| l.to_lowercase().strip_prefix("authorization: bearer ").map(str::to_string))
+                        .unwrap_or_default();
+                    log.lock().unwrap().push((path.clone(), bearer.clone()));
+                    let (status, body) = match path.as_str() {
+                        "/search.json" => ("200 OK", json!({ "s": [{ "i": "kai", "c": "hanzo", "d": "Kai decisions skill" }, { "i": "zeta", "d": "Public last" }] }).to_string()),
+                        "/v1/tool/skills" if bearer == "good" => ("200 OK", json!({ "tools": [{ "name": "skill_org_one", "description": "The org's own" }] }).to_string()),
+                        "/v1/tool/skills" => ("401 Unauthorized", json!({ "code": "unauthorized", "detail": "a validated principal is required", "status": 401 }).to_string()),
+                        _ => ("404 Not Found", "{}".to_string()),
+                    };
+                    let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (base, seen, server)
+    }
+
+    fn slugs(v: &Value) -> Vec<&str> {
+        v.as_array().unwrap().iter().filter_map(|s| s["slug"].as_str()).collect()
+    }
+
+    /// Signed out: the public catalogue answers `list` and `search`, the org is never asked,
+    /// and nothing says an error.
+    #[tokio::test]
+    async fn signed_out_lists_the_public_catalogue_and_never_errors() {
+        let _turn = crate::hanzo_api::TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, seen, server) = serve_catalogues().await;
+        let tool = SkillsTool::at(base.clone(), HanzoApi::with(base, None, None, None));
+
+        let listed = tool.execute(json!({ "action": "list", "remote": true })).await.unwrap();
+        assert_eq!(listed.content["ok"], true, "{}", listed.content);
+        assert_eq!(slugs(&listed.content["data"]["remote"]), ["kai", "zeta"]);
+        assert!(listed.content["data"].get("notice").is_none(), "{}", listed.content);
+
+        let searched = tool.execute(json!({ "action": "search", "query": "decisions" })).await.unwrap();
+        assert_eq!((searched.content["ok"].as_bool(), searched.content["data"]["skills"][0]["slug"].as_str()), (Some(true), Some("kai")));
+        assert!(seen.lock().unwrap().iter().all(|(p, _)| p != "/v1/tool/skills"), "no credential, no org call");
+        server.abort();
+    }
+
+    /// Signed in: the org's entries are listed ahead of the public catalogue's, each as its own source.
+    #[tokio::test]
+    async fn signed_in_adds_the_orgs_skills() {
+        let _turn = crate::hanzo_api::TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, seen, server) = serve_catalogues().await;
+        let tool = SkillsTool::at(base.clone(), HanzoApi::with(base, Some("good".into()), None, None));
+
+        let listed = tool.execute(json!({ "action": "list", "remote": true })).await.unwrap();
+        assert_eq!(listed.content["ok"], true, "{}", listed.content);
+        let remote = &listed.content["data"]["remote"];
+        assert_eq!(slugs(remote), ["skill_org_one", "kai", "zeta"]);
+        assert_eq!((remote[0]["source"].as_str(), remote[1]["source"].as_str()), (Some("hanzo_cloud"), Some("hanzoskills")));
+        assert!(listed.content["data"].get("notice").is_none());
+
+        let searched = tool.execute(json!({ "action": "search", "query": "org" })).await.unwrap();
+        assert_eq!(searched.content["data"]["skills"][0]["slug"], "skill_org_one");
+        assert!(seen.lock().unwrap().iter().any(|(p, b)| p == "/v1/tool/skills" && b == "good"));
+        server.abort();
+    }
+
+    /// A 401 on the org call (a dead token): the public catalogue still answers, with the signed-out
+    /// notice and nothing of the status or the server's words.
+    #[tokio::test]
+    async fn a_dead_token_lists_the_public_catalogue_and_says_signed_out() {
+        let _turn = crate::hanzo_api::TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let (base, _seen, server) = serve_catalogues().await;
+        let tool = SkillsTool::at(base.clone(), HanzoApi::with(base, Some("dead".into()), None, None));
+
+        for call in [json!({ "action": "list", "remote": true }), json!({ "action": "search", "query": "decisions" })] {
+            let r = tool.execute(call).await.unwrap();
+            assert_eq!(r.content["ok"], true, "{}", r.content);
+            assert_eq!(r.content["data"]["notice"], SIGNED_OUT_TEXT);
+            let said = r.content.to_string();
+            assert!(said.contains("kai") && !said.contains("401") && !said.contains("principal"), "{said}");
+        }
+        server.abort();
     }
 
     #[tokio::test]

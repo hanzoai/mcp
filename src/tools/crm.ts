@@ -17,11 +17,8 @@
  *   send_email   POST   /v1/marketing/mail
  */
 
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import { Tool, ToolResult } from '../types/index.js';
-import { applyHanzoOrgHeader, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoApiBase, resolveHanzoToken, SignedOut } from './hanzo-auth.js';
 import { refusal } from './refusal.js';
 
 export const CRM_OBJECTS = [
@@ -109,45 +106,6 @@ function resolveOrg(raw: unknown): string | undefined {
     throw new Error(`invalid org slug ${JSON.stringify(raw)}: use letters, digits, '.', '_', or '-'`);
   }
   return candidate;
-}
-
-function tokenFromCredentialsFile(): string {
-  if (process.env.JEST_WORKER_ID && process.env.HANZO_AUTH_CLI !== '1') return '';
-  const home = os.homedir();
-  const candidates = [
-    path.join(home, '.hanzo', 'credentials.json'),
-    path.join(home, '.hanzo', 'config.json'),
-  ];
-  for (const file of candidates) {
-    try {
-      if (!fs.existsSync(file)) continue;
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const pick = (obj: any): string => {
-        if (!obj || typeof obj !== 'object') return '';
-        for (const k of ['token', 'access_token', 'accessToken', 'apiKey', 'api_key']) {
-          if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k].trim();
-        }
-        return '';
-      };
-      const direct = pick(parsed);
-      if (direct) return direct;
-      if (typeof parsed?.active === 'string') {
-        for (const container of ['profiles', 'identities', 'accounts']) {
-          const nested = pick(parsed?.[container]?.[parsed.active]);
-          if (nested) return nested;
-        }
-      }
-    } catch {
-      // Ignore unreadable or invalid local credential files.
-    }
-  }
-  return '';
-}
-
-function resolveCrmToken(): string {
-  const t = resolveHanzoToken();
-  if (t) return t;
-  return tokenFromCredentialsFile();
 }
 
 function okEnvelope(action: string, data: unknown, extraMeta?: Record<string, unknown>): ToolResult {
@@ -259,7 +217,7 @@ async function sendRequest(
   });
   if (org) headers['X-Org-Id'] = org;
 
-  const res = await fetch(`${resolveHanzoApiBase()}${reqPath}`, {
+  const res = await hanzoFetch(`${resolveHanzoApiBase()}${reqPath}`, {
     method,
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -435,8 +393,8 @@ export const crmTool: Tool = {
     }
 
     const requireToken = (): string | ToolResult => {
-      const t = resolveCrmToken();
-      if (!t) return errEnvelope(action, 'NO_API_KEY', 'no API key: run `hanzo login` or set HANZO_API_KEY (pk-/sk-)');
+      const t = resolveHanzoToken();
+      if (!t) return errEnvelope(action, 'NO_API_KEY', NO_KEY);
       return t;
     };
 
@@ -701,7 +659,7 @@ export const crmTool: Tool = {
       }
     } catch (e: any) {
       const msg = e?.message || String(e);
-      const code = msg.startsWith('invalid ') || msg.endsWith(' required') ? 'INVALID_ARGS' : 'UPSTREAM';
+      const code = e instanceof SignedOut ? 'SIGNED_OUT' : msg.startsWith('invalid ') || msg.endsWith(' required') ? 'INVALID_ARGS' : 'UPSTREAM';
       return errEnvelope(action, code, msg);
     }
   },

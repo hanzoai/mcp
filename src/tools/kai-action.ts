@@ -14,6 +14,7 @@
 
 import { spawn } from 'node:child_process';
 import { Tool } from '../types/index.js';
+import { resolveHanzoToken } from './hanzo-auth.js';
 import { kaiCompactTool } from './compact.js';
 import {
   kaiAgentStepTool,
@@ -232,7 +233,7 @@ export function argv(args: any): string[] {
   if (args.ask !== false) {
     const base = (process.env.HANZO_API_BASE || process.env.HANZO_API_URL || 'https://api.hanzo.ai').replace(/\/+$/, '').replace(/\/v1$/, '');
     out.push('--kai', `${base}/v1`, '--model', args.model || 'kai');
-    if (process.env.HANZO_API_KEY) out.push('--key-env', 'HANZO_API_KEY');
+    if (resolveHanzoToken()) out.push('--key-env', 'HANZO_API_KEY');
   }
   if (args.cache) out.push('--cache', args.cache);
   if (args.approve === true) out.push('--approve', 'grant');
@@ -246,7 +247,9 @@ export function argv(args: any): string[] {
 function native(args: string[]): Promise<{ code: number | null; out: string; err: string }> {
   const bin = process.env.HANZO_MCP_NATIVE as string;
   return new Promise((resolve) => {
-    const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    // The key reaches the child by the environment it names, from the one place a token comes from.
+    const key = resolveHanzoToken();
+    const p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: key ? { ...process.env, HANZO_API_KEY: key } : process.env });
     let out = '';
     let err = '';
     p.stdout.on('data', (d) => { out += d; });

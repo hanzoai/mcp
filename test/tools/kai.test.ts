@@ -14,7 +14,6 @@ import {
   kaiNoulTool,
   kaiTools,
 } from '../../src/tools/kai.js';
-import { clearHanzoCliTokenCache } from '../../src/tools/hanzo-auth.js';
 
 interface Sent {
   url: string;
@@ -79,9 +78,6 @@ beforeEach(() => {
   reply = (body) => ({ status: 200, text: JSON.stringify(decision(body)) });
 });
 
-afterEach(() => {
-  clearHanzoCliTokenCache();
-});
 
 describe('the kai tool surface', () => {
   test('is four tools, each uniquely named', () => {
@@ -366,11 +362,10 @@ describe('auth', () => {
     try {
       const result = await kaiNoulTool.handler({ state: 'x', instructions: 'y' });
       expect(result.isError).toBe(true);
-      expect(text(result)).toContain('HANZO_API_KEY required');
+      expect(text(result)).toContain('signed out — sign in');
       expect(sent).toHaveLength(0);
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
-      clearHanzoCliTokenCache();
     }
   });
 
@@ -389,7 +384,6 @@ describe('auth', () => {
       expect(last().headers['Authorization']).toBe('Bearer other-key');
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
-      clearHanzoCliTokenCache();
     }
   });
 });

@@ -18,7 +18,6 @@ import {
   codeIndexTool,
   codeIntelTools,
 } from '../../src/tools/code-intel.js';
-import { clearHanzoCliTokenCache } from '../../src/tools/hanzo-auth.js';
 
 interface RecordedRequest {
   method: string;
@@ -76,9 +75,6 @@ afterAll(async () => {
   process.env.API_URL = prevApiUrl;
   process.env.HANZO_API_KEY = prevKey;
   await new Promise<void>((resolve) => server.close(() => resolve()));
-});
-afterEach(() => {
-  clearHanzoCliTokenCache();
 });
 
 const last = () => recorded[recorded.length - 1];
@@ -184,11 +180,10 @@ describe('code-intelligence tools', () => {
       const before = recorded.length;
       const result = await codeAskTool.handler({ q: 'anything' });
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('HANZO_API_KEY required');
+      expect(result.content[0].text).toContain('signed out — sign in');
       expect(recorded.length).toBe(before);
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
-      clearHanzoCliTokenCache();
     }
   });
 });

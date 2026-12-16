@@ -139,46 +139,16 @@ fn hostname_short() -> String {
     }
 }
 
-/// Resolve a Hanzo IAM bearer token: explicit flag, env var, or `hanzo auth token`.
+/// Resolve a Hanzo IAM bearer token: the explicit flag, else `HanzoApi`'s credential (the env key,
+/// else the `hanzo` login).
 pub fn resolve_token(explicit: Option<&str>) -> Result<String> {
     if let Some(t) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(t.to_string());
     }
-    for var in ["HANZO_TOKEN", "HANZO_API_KEY"] {
-        if let Ok(v) = std::env::var(var) {
-            let t = v.trim();
-            if !t.is_empty() {
-                return Ok(t.to_string());
-            }
-        }
-    }
-    let hanzo_bin = which::which("hanzo").ok().or_else(|| {
-        dirs::home_dir().and_then(|h| {
-            [".local/bin/hanzo", ".hanzo/bin/hanzo"]
-                .into_iter()
-                .map(|rel| h.join(rel))
-                .find(|p| p.exists())
-        })
-    });
-    if let Some(bin) = hanzo_bin {
-        let out = std::process::Command::new(&bin)
-            .args(["auth", "token"])
-            .output()
-            .with_context(|| format!("running {} auth token", bin.display()))?;
-        if out.status.success() {
-            let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !tok.is_empty() {
-                return Ok(tok);
-            }
-        }
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(anyhow!(
-            "hanzo auth token failed ({err}); run `hanzo auth login` or pass --token"
-        ));
-    }
-    Err(anyhow!(
-        "no Hanzo IAM token found: set HANZO_TOKEN, pass --token, or sign in with `hanzo auth login`"
-    ))
+    crate::hanzo_api::HanzoApi::from_env()
+        .credential(None)
+        .map(|c| c.token)
+        .map_err(|why| anyhow!("{why}; or pass --token"))
 }
 
 /// Build the advertised command list strictly from the tools enabled on this server.

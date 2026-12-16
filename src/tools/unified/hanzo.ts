@@ -10,6 +10,7 @@ import { APP_ACTIONS, handleAppRegistryAction } from '../app-registry.js';
 import { cloudTools } from '../cloud.js';
 import { connectorsTool } from '../connectors.js';
 import { crmTool, CRM_ACTIONS } from '../crm.js';
+import { envHanzoKey, hanzoClaims, liveHanzoIdentities, NO_KEY, resolveHanzoToken } from '../hanzo-auth.js';
 import { vaultTool } from '../vault.js';
 
 const cloudToolMap = new Map(cloudTools.map((t) => [t.name, t]));
@@ -31,6 +32,26 @@ function keyPrefix(k: string): string {
   if (k.startsWith('sk-')) return 'sk-…';
   if (k.startsWith('pk-')) return 'pk-…';
   return '…';
+}
+
+/** Who is acting, and how that was decided. Never a token: a key is its prefix. */
+function whoami() {
+  const envKey = envHanzoKey();
+  if (envKey) return { authenticated: true, source: 'env', key: keyPrefix(envKey) };
+  const token = resolveHanzoToken();
+  if (!token) return { authenticated: false, source: null, message: NO_KEY };
+  const claims = hanzoClaims(token) ?? {};
+  const claim = (k: string): string | null => (typeof claims[k] === 'string' && claims[k] ? claims[k] : null);
+  const active = liveHanzoIdentities()?.find((i) => i.active)?.key;
+  return {
+    authenticated: true,
+    source: 'login',
+    identity: active ?? (claim('owner') && claim('name') ? `${claim('owner')}/${claim('name')}` : null),
+    email: claim('email'),
+    name: claim('displayName') ?? claim('name'),
+    org: claim('owner'),
+    orgs: Array.isArray(claims.orgs) ? claims.orgs : [],
+  };
 }
 
 export const hanzoTool: Tool = {
@@ -86,21 +107,14 @@ export const hanzoTool: Tool = {
         if (typeof action !== 'string' || !AUTH_ACTIONS.includes(action)) {
           return fail('INVALID_ARGS', `Unknown auth action: ${String(action)}. Available: ${AUTH_ACTIONS.join(', ')}`);
         }
-        const envKey = (
-          process.env.HANZO_API_KEY ||
-          process.env.HANZO_USER_KEY ||
-          process.env.API_KEY ||
-          process.env.HANZO_TOKEN ||
-          ''
-        ).trim();
-        return envelope(
-          {
-            authenticated: Boolean(envKey),
-            source: envKey ? 'env' : null,
-            ...(envKey ? { key: keyPrefix(envKey) } : {}),
-          },
-          action,
-        );
+        if (action === 'list') {
+          const identities = liveHanzoIdentities();
+          if (identities === null) {
+            return fail('NOT_AUTHENTICATED', 'the `hanzo` CLI did not list identities: install it from hanzo.sh and run `hanzo auth login`');
+          }
+          return envelope({ identities, active: identities.find((i) => i.active)?.key ?? null }, action);
+        }
+        return envelope(whoami(), action);
       }
 
       if (normalized === 'vault' || (normalized === 'kms' && action && VAULT_ACTIONS.includes(action))) {

@@ -11,6 +11,7 @@
 import { execFile as nodeExecFile } from 'child_process';
 import { Tool, ToolResult } from '../types/index.js';
 import * as zap from '../zap.js';
+import { resolveHanzoToken } from './hanzo-auth.js';
 import {
   browserAutoLogin,
   kmsGetSecret,
@@ -1774,11 +1775,7 @@ export const connectorsTool: Tool = {
             args.mcpServerUrl || (args.registerMcpServer ? spec.mcpEndpoint || POSTIZ_MCP_URL : null);
           if (targetMcpUrl) {
             const apiBase = (process.env.HANZO_API_URL || 'https://api.hanzo.ai').replace(/\/+$/, '');
-            const iamToken =
-              process.env.HANZO_API_KEY ||
-              process.env.HANZO_TOKEN ||
-              (await kmsGetSecret('hanzo/HANZO_API_KEY', env)) ||
-              '';
+            const iamToken = resolveHanzoToken() || (await kmsGetSecret('hanzo/HANZO_API_KEY', env)) || '';
             if (iamToken) {
               try {
                 const regRes = await fetch(`${apiBase}/v1/tool/mcp/servers`, {

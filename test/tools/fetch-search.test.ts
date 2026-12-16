@@ -55,16 +55,35 @@ describe('fetch:search', () => {
     process.env.API_URL = 'https://api.example.invalid';
     const spy = jest.spyOn(globalThis, 'fetch' as any).mockResolvedValue({
       ok: false,
-      status: 401,
-      text: async () => '{"status":401,"error":"sign in to search the web"}',
+      status: 403,
+      text: async () => '{"status":403,"error":"web search is not on this plan"}',
     } as any);
     try {
       const res: any = await fetchTool.handler({ action: 'search', query: 'q' });
       expect(res.isError).toBe(true);
       const b = body(res);
       expect(b.error.code).toBe('SEARCH_FAILED');
-      expect(b.error.message).toContain('401');
-      expect(b.error.message).toContain('sign in to search the web');
+      expect(b.error.message).toContain('403');
+      expect(b.error.message).toContain('web search is not on this plan');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('says a 401 is signed out, never the status or the server body', async () => {
+    process.env.HANZO_API_KEY = 'sk-dead';
+    process.env.API_URL = 'https://api.example.invalid';
+    const spy = jest.spyOn(globalThis, 'fetch' as any).mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () => '{"status":401,"error":"a validated principal is required"}',
+    } as any);
+    try {
+      const res: any = await fetchTool.handler({ action: 'search', query: 'q' });
+      expect(res.isError).toBe(true);
+      const said = body(res).error.message;
+      expect(said).toContain('signed out — sign in');
+      expect(said).not.toMatch(/401|principal/);
     } finally {
       spy.mockRestore();
     }

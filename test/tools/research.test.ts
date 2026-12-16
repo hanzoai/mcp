@@ -11,7 +11,6 @@ import * as http from 'http';
 import { AddressInfo } from 'net';
 import { researchTool, RESEARCH_ACTIONS } from '../../src/tools/research.js';
 import { CANONICAL_TOOL_NAMES } from '../../src/tools/unified/index.js';
-import { clearHanzoCliTokenCache } from '../../src/tools/hanzo-auth.js';
 
 interface RecordedRequest {
   method: string;
@@ -81,9 +80,6 @@ beforeEach(() => {
   delete process.env.HANZO_ORG;
 });
 
-afterEach(() => {
-  clearHanzoCliTokenCache();
-});
 
 describe('canonical research tool surface', () => {
   test('preserves exact 19 canonical tools and exposes candidates, compare, queue actions', () => {

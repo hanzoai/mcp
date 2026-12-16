@@ -9,8 +9,8 @@
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from '@jest/globals';
 import { llmTool } from '../../src/tools/llm.js';
+import { NO_KEY } from '../../src/tools/hanzo-auth.js';
 import { allUnifiedTools, legacyToolAliasMap } from '../../src/tools/unified/index.js';
-import { clearHanzoCliTokenCache } from '../../src/tools/hanzo-auth.js';
 
 interface Sent {
   url: string;
@@ -124,9 +124,6 @@ beforeEach(() => {
   };
 });
 
-afterEach(() => {
-  clearHanzoCliTokenCache();
-});
 
 describe('llm surface', () => {
   test('is absorbed into canonical think tool while keeping silent tools/call alias', () => {
@@ -241,11 +238,10 @@ describe('query', () => {
     for (const k of Object.keys(saved)) delete process.env[k];
     try {
       const r = await llmTool.handler({ prompt: 'hi' });
-      expect(text(r)).toBe('Error: HANZO_API_KEY required');
+      expect(text(r)).toBe(`Error: ${NO_KEY}`);
       expect(sent).toHaveLength(0);
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
-      clearHanzoCliTokenCache();
     }
   });
 });

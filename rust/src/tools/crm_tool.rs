@@ -24,7 +24,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
-use std::path::Path;
 use std::time::Duration;
 
 use super::{envelope_err, envelope_ok};
@@ -136,38 +135,6 @@ fn join_url(base: &str, path: &str) -> String {
         base.trim_end_matches('/'),
         path.trim_start_matches('/')
     )
-}
-
-/// Extract a bearer token from `~/.hanzo/credentials.json` if present.
-pub fn token_from_credentials_json(content: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(content).ok()?;
-    let pick = |obj: &Value| -> Option<String> {
-        for k in ["token", "access_token", "accessToken", "apiKey", "api_key"] {
-            if let Some(s) = obj.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(s.to_string());
-            }
-        }
-        None
-    };
-    if let Some(t) = pick(&v) {
-        return Some(t);
-    }
-    if let Some(active) = v.get("active").and_then(Value::as_str) {
-        for container in ["profiles", "identities", "accounts"] {
-            if let Some(entry) = v.get(container).and_then(|c| c.get(active)) {
-                if let Some(t) = pick(entry) {
-                    return Some(t);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn read_credentials_file(home: Option<&Path>) -> Option<String> {
-    let path = home?.join(".hanzo").join("credentials.json");
-    let content = std::fs::read_to_string(path).ok()?;
-    token_from_credentials_json(&content)
 }
 
 fn str_param<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -558,10 +525,7 @@ impl CrmTool {
 
         let api = HanzoApi::from_env();
         let base_url = api.base_url().to_string();
-        let token = api
-            .key()
-            .or_else(|| read_credentials_file(dirs::home_dir().as_deref()))
-            .ok_or(("NO_API_KEY", NO_KEY.to_string()))?;
+        let token = api.key().ok_or(("NO_API_KEY", NO_KEY.to_string()))?;
 
         Ok((base_url, token, org))
     }
@@ -594,6 +558,9 @@ impl CrmTool {
 
         let resp = req.send().await?;
         let status = resp.status().as_u16();
+        if status == 401 {
+            return Err(hanzo_api::SignedOut.into());
+        }
         let text = resp.text().await?;
         let parsed = if text.trim().is_empty() {
             Value::Null
@@ -1350,23 +1317,6 @@ mod tests {
         for bad in ["", "users", "invoices", "../people", "people/1", "admin"] {
             assert!(normalize_crm_object(bad).is_err(), "expected {bad:?} to be rejected");
         }
-    }
-
-    #[test]
-    fn test_token_from_credentials_json() {
-        assert_eq!(
-            token_from_credentials_json(r#"{"token":"tok-1"}"#).as_deref(),
-            Some("tok-1")
-        );
-        assert_eq!(
-            token_from_credentials_json(r#"{"access_token":"tok-2"}"#).as_deref(),
-            Some("tok-2")
-        );
-        assert_eq!(
-            token_from_credentials_json(r#"{"active":"hanzo","profiles":{"hanzo":{"accessToken":"tok-3"}}}"#).as_deref(),
-            Some("tok-3")
-        );
-        assert_eq!(token_from_credentials_json(r#"{}"#), None);
     }
 
     #[test]

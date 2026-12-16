@@ -19,7 +19,6 @@ import {
   trackerUpdateTool,
   trackerTools,
 } from '../../src/tools/tracker.js';
-import { clearHanzoCliTokenCache } from '../../src/tools/hanzo-auth.js';
 
 interface RecordedRequest {
   method: string;
@@ -78,9 +77,6 @@ afterAll(async () => {
 });
 
 beforeEach(() => { recorded.length = 0; });
-afterEach(() => {
-  clearHanzoCliTokenCache();
-});
 
 describe('the tracker tool surface', () => {
   test('is four tools, each uniquely named', () => {
@@ -220,11 +216,10 @@ describe('failures surface honestly', () => {
     try {
       const result = await trackerBoardsTool.handler({});
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('HANZO_API_KEY required');
+      expect(result.content[0].text).toContain('signed out — sign in');
       expect(recorded).toHaveLength(0);
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
-      clearHanzoCliTokenCache();
     }
   });
 });

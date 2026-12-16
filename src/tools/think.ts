@@ -4,6 +4,7 @@
  */
 
 import { Tool } from '../types/index.js';
+import { hanzoFetch, NO_KEY, resolveHanzoToken } from './hanzo-auth.js';
 import { llmTool } from './llm.js';
 
 export const thinkTool: Tool = {
@@ -48,7 +49,7 @@ export const thinkTool: Tool = {
     required: ['action']
   },
   handler: async (args) => {
-    const apiKey = process.env.HANZO_API_KEY || process.env.HANZO_USER_KEY || process.env.API_KEY || process.env.OPENAI_API_KEY;
+    const apiKey = resolveHanzoToken();
     const baseUrl = ((process.env.HANZO_API_BASE || process.env.HANZO_API_URL || process.env.HANZO_CLOUD_API || process.env.API_URL || 'https://api.hanzo.ai').replace(/\/+$/, '').replace(/\/v1$/, '')) + '/v1';
 
     if (['llm', 'query', 'models', 'limits', 'feedback'].includes(args?.action)) {
@@ -57,13 +58,13 @@ export const thinkTool: Tool = {
     }
 
     async function llm(prompt: string, opts: { model?: string; system?: string; maxTokens?: number; temperature?: number } = {}): Promise<string> {
-      if (!apiKey) throw new Error('HANZO_API_KEY required');
+      if (!apiKey) throw new Error(NO_KEY);
       const msgs: any[] = [];
       if (opts.system) msgs.push({ role: 'system', content: opts.system });
       msgs.push({ role: 'user', content: prompt });
       const body: any = { model: opts.model || args.model || 'auto', messages: msgs, max_tokens: opts.maxTokens || args.maxTokens || 1000 };
       if (opts.temperature !== undefined || args.temperature !== undefined) body.temperature = opts.temperature ?? args.temperature;
-      const r = await fetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` }, body: JSON.stringify(body) });
+      const r = await hanzoFetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` }, body: JSON.stringify(body) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json() as any;
       return d.choices?.[0]?.message?.content || '(empty)';
@@ -80,7 +81,7 @@ export const thinkTool: Tool = {
 
         case 'consensus': {
           if (!args.question) return { content: [{ type: 'text', text: 'question required' }], isError: true };
-          if (!apiKey) return { content: [{ type: 'text', text: 'HANZO_API_KEY required' }], isError: true };
+          if (!apiKey) return { content: [{ type: 'text', text: NO_KEY }], isError: true };
           const models = args.models || ['zen6', 'zen6-flash'];
           const responses: Record<string, string> = {};
           const errors: Record<string, string> = {};
@@ -99,7 +100,7 @@ export const thinkTool: Tool = {
 
         case 'agent': {
           if (!args.task) return { content: [{ type: 'text', text: 'task required' }], isError: true };
-          if (!apiKey) return { content: [{ type: 'text', text: 'HANZO_API_KEY required' }], isError: true };
+          if (!apiKey) return { content: [{ type: 'text', text: NO_KEY }], isError: true };
           const result = await llm(args.task, { system: args.system || `You are a specialized agent. Complete the following task thoroughly and return the result.`, model: args.model, maxTokens: args.maxTokens });
           return { content: [{ type: 'text', text: `Agent (${args.model || 'auto'}):\n\n${result}` }] };
         }
@@ -119,8 +120,8 @@ export const thinkTool: Tool = {
 
         case 'embed': {
           if (!args.text) return { content: [{ type: 'text', text: 'text required' }], isError: true };
-          if (!apiKey) return { content: [{ type: 'text', text: 'HANZO_API_KEY required' }], isError: true };
-          const r = await fetch(`${baseUrl}/embeddings`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` }, body: JSON.stringify({ model: args.model || 'text-embedding-3-small', input: args.text }) });
+          if (!apiKey) return { content: [{ type: 'text', text: NO_KEY }], isError: true };
+          const r = await hanzoFetch(`${baseUrl}/embeddings`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` }, body: JSON.stringify({ model: args.model || 'text-embedding-3-small', input: args.text }) });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
           const d = await r.json() as any;
           const emb = d.data?.[0]?.embedding || [];
@@ -152,7 +153,7 @@ export const thinkTool: Tool = {
 
         case 'chain': {
           if (!args.steps?.length) return { content: [{ type: 'text', text: 'steps array required' }], isError: true };
-          if (!apiKey) return { content: [{ type: 'text', text: 'HANZO_API_KEY required' }], isError: true };
+          if (!apiKey) return { content: [{ type: 'text', text: NO_KEY }], isError: true };
           const results: string[] = [];
           let context = '';
           for (const [i, step] of args.steps.entries()) {

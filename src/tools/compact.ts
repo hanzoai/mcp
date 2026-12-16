@@ -10,7 +10,7 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
-import { resolveHanzoToken } from './hanzo-auth.js';
+import { hanzoFetch, resolveHanzoToken } from './hanzo-auth.js';
 import { Refusal, refusal } from './refusal.js';
 
 function apiBase(): string {
@@ -188,7 +188,7 @@ export const kaiCompactTool: Tool = {
             `[${idx}] ${p.toolName}(${JSON.stringify(p.toolInput).substring(0, 100)}) -> ${p.isError ? 'ERROR' : 'OK'} (${p.toolOutput.length} chars)`
           ).join('\n');
 
-          const r = await fetch(`${apiBase()}/v1/decisions`, {
+          const r = await hanzoFetch(`${apiBase()}/v1/decisions`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

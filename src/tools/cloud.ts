@@ -22,7 +22,7 @@
 import { randomUUID } from 'node:crypto';
 import { Tool, ToolResult } from '../types/index.js';
 import catalog from './catalog.json';
-import { resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
+import { NO_KEY, resolveHanzoApiBase, resolveHanzoToken, SIGNED_OUT_TEXT } from './hanzo-auth.js';
 import { send } from './retry.js';
 
 /** The catalog operation that starts a coding run: POST /v1/agent/coding. */
@@ -58,7 +58,7 @@ let seq = 0;
  */
 async function call(method: string, params: unknown, repeat = false): Promise<ToolResult> {
   const key = token();
-  if (!key) return refuse('HANZO_API_KEY required');
+  if (!key) return refuse(NO_KEY);
 
   const base = endpoint();
   let res: Response;
@@ -78,6 +78,7 @@ async function call(method: string, params: unknown, repeat = false): Promise<To
     return refuse(`${base} unreachable: ${(e as Error).message}`);
   }
 
+  if (res.status === 401) return refuse(SIGNED_OUT_TEXT);
   const raw = await res.text();
   if (!res.ok) return refuse(`${res.status}: ${raw.slice(0, 400)}`);
 

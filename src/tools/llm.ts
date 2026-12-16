@@ -12,7 +12,7 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
-import { applyHanzoOrgHeader, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
 import { Refusal, refusal } from './refusal.js';
 
 function apiBase(): string { return resolveHanzoApiBase(); }
@@ -30,8 +30,8 @@ function reason(body: string): string {
 // a Refusal, any other non-2xx, or a 200 whose envelope says error, `${status}: ${sentence}`.
 async function send(method: 'GET' | 'POST', path: string, body?: unknown, extra: Record<string, string> = {}): Promise<{ data: any; headers: Headers }> {
   const t = token();
-  if (!t) throw new Error('HANZO_API_KEY required');
-  const r = await fetch(`${apiBase()}${path}`, {
+  if (!t) throw new Error(NO_KEY);
+  const r = await hanzoFetch(`${apiBase()}${path}`, {
     method,
     headers: applyHanzoOrgHeader({ 'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': `Bearer ${t}`, ...extra }),
     body: body === undefined ? undefined : JSON.stringify(body),

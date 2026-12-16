@@ -20,7 +20,7 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
-import { applyHanzoOrgHeader, resolveHanzoToken } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoToken, SignedOut } from './hanzo-auth.js';
 
 const GPU_ACTIVITIES_PATH = '/v1/workflow/namespaces/gpu-jobs/activities';
 const FLEET_ACTIVITIES_PATH = '/v1/workflow/namespaces/fleet/activities';
@@ -229,7 +229,7 @@ async function jsonReq(
   if (idempotencyKey && method !== 'GET') {
     headers['Idempotency-Key'] = idempotencyKey;
   }
-  const r = await fetch(`${apiBase()}${path}`, {
+  const r = await hanzoFetch(`${apiBase()}${path}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -315,7 +315,7 @@ export const researchTool: Tool = {
     const action = String(args.action || 'search').trim().toLowerCase();
     const key = token();
     if (!key) {
-      return fail(action, 'NO_API_KEY', 'no API key: run `hanzo login` or set HANZO_API_KEY (pk-/sk-)');
+      return fail(action, 'NO_API_KEY', NO_KEY);
     }
 
     const idempotencyKey = typeof args.idempotency_key === 'string' && args.idempotency_key.trim()
@@ -699,7 +699,7 @@ export const researchTool: Tool = {
               `unknown mode "${rawMode}": research accepts "research" (or its retired name "deep")`,
             );
           }
-          const r = await fetch(`${apiBase()}/v1/ask`, {
+          const r = await hanzoFetch(`${apiBase()}/v1/ask`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -719,7 +719,7 @@ export const researchTool: Tool = {
           return fail(action, 'INVALID_ARGS', `action must be one of: ${ACTIONS.join(', ')}`);
       }
     } catch (e: any) {
-      return fail(action, 'UPSTREAM', e?.message || String(e));
+      return fail(action, e instanceof SignedOut ? 'SIGNED_OUT' : 'UPSTREAM', e?.message || String(e));
     }
   },
 };

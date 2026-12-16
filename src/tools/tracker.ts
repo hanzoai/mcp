@@ -25,7 +25,7 @@
  */
 
 import { Tool } from '../types/index.js';
-import { applyHanzoOrgHeader, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
 
 // Resolved at call time (like code-intel's) so the endpoint is overridable for
 // tests and self-hosted gateways without a rebuild.
@@ -42,8 +42,8 @@ function token(): string {
 // instead of being flattened into a generic failure.
 async function track(path: string, opts: RequestInit = {}): Promise<unknown> {
   const t = token();
-  if (!t) throw new Error('HANZO_API_KEY required');
-  const r = await fetch(`${apiBase()}${path}`, {
+  if (!t) throw new Error(NO_KEY);
+  const r = await hanzoFetch(`${apiBase()}${path}`, {
     ...opts,
     headers: applyHanzoOrgHeader({ 'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': `Bearer ${t}`, ...(opts.headers as Record<string, string> || {}) }),
   });

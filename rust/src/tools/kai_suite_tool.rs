@@ -108,6 +108,9 @@ async fn post_decisions(api: &HanzoApi, body: Value) -> Result<Value> {
         }
         let resp = req.send().await?;
         let status = resp.status().as_u16();
+        if status == 401 {
+            return Err(crate::hanzo_api::SignedOut.into());
+        }
         let text = resp.text().await?;
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|_| anyhow!("{status}: not JSON: {}", text.chars().take(200).collect::<String>()))?;
@@ -1100,6 +1103,9 @@ async fn run_agent_step(api: &HanzoApi, tool: &str, params: &Value) -> Result<To
             Ok(resp) if resp.status().is_success() => {
                 let val: Value = resp.json().await?;
                 Ok(ToolResult::ok(envelope_ok(tool, "agent_step", val)))
+            }
+            Ok(resp) if resp.status().as_u16() == 401 => {
+                Ok(ToolResult::ok(envelope_err(tool, "agent_step", "UPSTREAM", crate::hanzo_api::SIGNED_OUT_TEXT)))
             }
             Ok(resp) => {
                 let status = resp.status().as_u16();
