@@ -308,7 +308,11 @@ fn tool_name_ok(n: &str) -> bool {
 }
 
 fn program_ok(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
+    !n.is_empty()
+        && n.len() <= 64
+        && n != "."
+        && n != ".."
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
 }
 
 /// HIP-1471's secret name.
@@ -326,8 +330,37 @@ fn env_name_ok(n: &str) -> bool {
 
 /// Variables that change what code runs or where it reads from; a manifest may not set them.
 fn env_reserved(n: &str) -> bool {
-    matches!(n, "PATH" | "HOME" | "TMPDIR" | "NODE_OPTIONS" | "PYTHONPATH" | "PYTHONSTARTUP" | "PERL5OPT" | "RUBYOPT" | "BASH_ENV" | "ENV")
-        || n.starts_with("LD_")
+    matches!(
+        n,
+        "PATH"
+            | "HOME"
+            | "TMPDIR"
+            | "NODE_OPTIONS"
+            | "NODE_PATH"
+            | "PYTHONPATH"
+            | "PYTHONSTARTUP"
+            | "PYTHONHOME"
+            | "PYTHONUSERBASE"
+            | "PERL5OPT"
+            | "PERL5LIB"
+            | "RUBYOPT"
+            | "RUBYLIB"
+            | "JAVA_TOOL_OPTIONS"
+            | "_JAVA_OPTIONS"
+            | "JDK_JAVA_OPTIONS"
+            | "BASH_ENV"
+            | "ENV"
+            | "ZDOTDIR"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "PROMPT_COMMAND"
+            | "IFS"
+            | "GCONV_PATH"
+            | "LOCPATH"
+            | "GIT_SSH_COMMAND"
+            | "GIT_EXEC_PATH"
+            | "RUSTC_WRAPPER"
+    ) || n.starts_with("LD_")
         || n.starts_with("DYLD_")
         || n.starts_with("HANZO_")
 }
@@ -477,19 +510,55 @@ pub fn verify_signed(manifest_bytes: &[u8], signature_bytes: &[u8], trust: &Trus
     Ok((manifest, sig.key_id))
 }
 
+const MAX_MANIFEST: u64 = 1024 * 1024;
+const MAX_SIGNATURE: u64 = 64 * 1024;
+
+/// Reads a regular file without following a symlink, verifying `(dev, ino)` between `lstat`
+/// and `fstat` on Unix and enforcing `max_bytes` on the opened descriptor so a TOCTOU swap or
+/// oversized file cannot slip past.
+fn read_regular_nofollow(path: &Path, label: &str, max_bytes: u64) -> Result<Vec<u8>, Rejection> {
+    use std::io::Read;
+    let lmeta = std::fs::symlink_metadata(path)
+        .map_err(|e| Rejection::new("INVALID_PACKAGE", format!("{label}: {e}")))?;
+    if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+        return Err(Rejection::new("INVALID_PACKAGE", format!("{label} is not a regular file")));
+    }
+    if lmeta.len() > max_bytes {
+        return Err(Rejection::new("INVALID_PACKAGE", format!("{label}: exceeds size limits")));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| Rejection::new("INVALID_PACKAGE", format!("{label}: {e}")))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| Rejection::new("INVALID_PACKAGE", format!("{label}: {e}")))?;
+    if !fmeta.file_type().is_file() {
+        return Err(Rejection::new("INVALID_PACKAGE", format!("{label} is not a regular file")));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
+            return Err(Rejection::new("INVALID_PACKAGE", format!("{label} changed while being verified")));
+        }
+    }
+    if fmeta.len() > max_bytes {
+        return Err(Rejection::new("INVALID_PACKAGE", format!("{label}: exceeds size limits")));
+    }
+    let mut buf = Vec::with_capacity(fmeta.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| Rejection::new("INVALID_PACKAGE", format!("{label}: {e}")))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(Rejection::new("INVALID_PACKAGE", format!("{label}: exceeds size limits")));
+    }
+    Ok(buf)
+}
+
 /// Verifies the package directory `dir`: signature, declarations, and that the directory holds
 /// exactly the listed files with exactly the listed digests and total size.
 pub fn verify_dir(dir: &Path, trust: &TrustStore) -> Result<Verified, Rejection> {
-    let read = |name: &str| -> Result<Vec<u8>, Rejection> {
-        let p = dir.join(name);
-        let meta = std::fs::symlink_metadata(&p).map_err(|e| Rejection::new("INVALID_PACKAGE", format!("{name}: {e}")))?;
-        if !meta.file_type().is_file() {
-            return Err(Rejection::new("INVALID_PACKAGE", format!("{name} is not a regular file")));
-        }
-        std::fs::read(&p).map_err(|e| Rejection::new("INVALID_PACKAGE", format!("{name}: {e}")))
-    };
-    let manifest_bytes = read(MANIFEST)?;
-    let signature_bytes = read(SIGNATURE)?;
+    let manifest_bytes = read_regular_nofollow(&dir.join(MANIFEST), MANIFEST, MAX_MANIFEST)?;
+    let signature_bytes = read_regular_nofollow(&dir.join(SIGNATURE), SIGNATURE, MAX_SIGNATURE)?;
     let (manifest, key_id) = verify_signed(&manifest_bytes, &signature_bytes, trust)?;
     let listed = &manifest.artifact.files;
 
@@ -529,12 +598,15 @@ pub fn verify_dir(dir: &Path, trust: &TrustStore) -> Result<Verified, Rejection>
         if !found.contains(rel) {
             return Err(Rejection::new("MISSING_FILE", format!("{rel} is listed but not in the package")));
         }
-        let bytes = std::fs::read(dir.join(rel)).map_err(|e| Rejection::new("INVALID_PACKAGE", format!("{rel}: {e}")))?;
+        let bytes = read_regular_nofollow(&dir.join(rel), rel, MAX_FILE)?;
+        size = size.saturating_add(bytes.len() as u64);
+        if size > MAX_PACKAGE {
+            return Err(Rejection::new("INVALID_PACKAGE", format!("{rel}: package exceeds size limits")));
+        }
         let got = format!("sha256:{}", sha256_hex(&bytes));
         if &got != want {
             return Err(Rejection::new("DIGEST_MISMATCH", format!("{rel} is {got}, the manifest says {want}")));
         }
-        size += bytes.len() as u64;
         files.push((rel.clone(), bytes));
     }
     if size != manifest.artifact.size {

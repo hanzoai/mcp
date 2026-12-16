@@ -50,12 +50,13 @@ async fn one_click_install_runs_offline_with_nothing_inherited() {
     }
     let names: Vec<&str> = r["envNames"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(!names.contains(&"HANZO_API_KEY"), "the tool inherited the parent's credential: {names:?}");
-    let mut allowed = vec!["PATH", "HOME", "TMPDIR", "LANG", "PYTHONDONTWRITEBYTECODE", "PWD", "OLDPWD", "LC_CTYPE", "SHLVL", "_"];
+    let mut allowed = vec!["PATH", "HOME", "TMPDIR", "LANG", "PYTHONDONTWRITEBYTECODE", "HANZO_AGENT_EXEC", "PWD", "OLDPWD", "LC_CTYPE", "SHLVL", "_"];
     // On macOS, CoreFoundation injects `__CF_USER_TEXT_ENCODING` in-process during framework
     // initialization even after `Command::env_clear()`. It is OS-injected, never inherited from parent.
     if cfg!(target_os = "macos") {
         allowed.push("__CF_USER_TEXT_ENCODING");
     }
+    assert!(names.contains(&"HANZO_AGENT_EXEC"), "sandboxed tool must inherit HANZO_AGENT_EXEC=1: {names:?}");
     assert!(names.iter().all(|n| allowed.contains(n)), "unexpected env: {names:?}");
     let data = w.agent.paths.tool_data("notes");
     assert_eq!(r["home"].as_str(), Some(if cfg!(target_os = "linux") { "/run/hanzo/data" } else { data.to_str().unwrap() }));

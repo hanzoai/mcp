@@ -299,3 +299,32 @@ async fn exec_tool_injects_agent_exec_marker_unconditionally() {
     let err = t.execute(args).await.unwrap_err().to_string();
     assert!(err.starts_with("refused: privilege"), "clearing HANZO_AGENT_EXEC via env must be denied: {err}");
 }
+
+/// Workstream D Finding 3 (HIGH): global flags before `broker <mutator>` on `hanzo-mcp`/`hanzo`
+/// and environment-clearing / unexporting commands (`env -i`, `env --ignore-environment`, `env -`,
+/// `exec -c`, `export -n`, `declare +x`, `read`, `printf -v`) must all be denied.
+#[test]
+fn global_flags_before_broker_and_env_clearing_bypasses_are_denied() {
+    let sh = Shell::new();
+    for deny in [
+        "hanzo-mcp -c /tmp/x broker approve req_0a1b2c3d4e5f",
+        "hanzo-mcp --project-dir /tmp broker mode cloud",
+        "hanzo-mcp --tools fs broker trust acme AAAA",
+        "hanzo-mcp -t stdio broker deny req_0a1b2c3d4e5f",
+        "hanzo-mcp -p 3333 broker revoke writer",
+        "hanzo-mcp -d broker uninstall notes",
+        "hanzo --unknown-flag foo mcp broker approve req_0a1b2c3d4e5f",
+        "env -i echo hi",
+        "env --ignore-environment echo hi",
+        "env - echo hi",
+        "exec -c echo hi",
+        "export -n HANZO_AGENT_EXEC",
+        "declare +x HANZO_AGENT_EXEC",
+        "typeset +x HANZO_AGENT_PARENT",
+        "read HANZO_AGENT_EXEC <<< ''",
+        "printf -v HANZO_AGENT_EXEC ''",
+    ] {
+        let v = sh.classify(deny, None);
+        assert_eq!(v.risk, Risk::Deny, "{deny}: {:?}", v.reasons);
+    }
+}

@@ -839,8 +839,18 @@ impl Walker<'_> {
     // ----- the Hanzo CLI -----
 
     pub(crate) fn hanzo(&mut self, name: &str, args: &[Val], st: &mut State) {
+        // Never allow any global flag prefix (e.g. `-c /tmp/x`, `--project-dir /tmp`, `--tools fs`)
+        // to shift `broker <mutator>` past the consent denial check.
+        if self.check_broker_consent_args(name, args) {
+            let _ = st;
+            return;
+        }
         // The program's own options come first: `hanzo --as admin auth token`.
-        let skip = super::wrap::skip_opts(args, "", &["as", "org", "env", "profile", "api", "url", "project", "config", "token"]);
+        let skip = super::wrap::skip_opts(
+            args,
+            "ctp",
+            &["as", "org", "env", "profile", "api", "url", "project", "project-dir", "config", "token", "transport", "tools", "port"],
+        );
         let rest = args.get(skip..).unwrap_or(&[]);
         let words: Vec<&str> = rest.iter().filter_map(|v| v.exact()).filter(|t| !t.starts_with('-')).collect();
         let first = words.first().copied().unwrap_or("");

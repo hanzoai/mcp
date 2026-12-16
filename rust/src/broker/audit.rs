@@ -85,32 +85,43 @@ fn head_path(paths: &Paths) -> std::path::PathBuf {
     paths.broker().join("audit.head")
 }
 
-/// Whether a receipt can be appended now. A decision that changes something is not made unless
-/// it can be recorded: callers check this under the lock before they act.
-pub fn ready(paths: &Paths, _held: &Lock) -> std::io::Result<()> {
-    last(paths).map(|_| ())
+fn read_head(paths: &Paths) -> std::io::Result<Option<Head>> {
+    match std::fs::read(head_path(paths)) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("audit.head: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-/// Appends a receipt for `event`. The caller holds the broker lock, which `_held` proves.
-pub fn append(paths: &Paths, _held: &Lock, event: Event<'_>) -> std::io::Result<Receipt> {
+/// Checks that `audit.jsonl`'s tail and `audit.head` agree, so a truncated or desynced chain
+/// can never be silently healed by appending over it.
+fn checked_tail(paths: &Paths) -> std::io::Result<Option<Receipt>> {
+    let head = read_head(paths)?;
     let tail = last(paths)?;
-    let (seq, prev) = match &tail {
-        Some(r) => (r.seq + 1, r.hash.clone()),
-        None => (1, GENESIS.to_string()),
-    };
-    let mut r = Receipt {
-        seq,
-        at: now(),
-        kind: redact(event.kind),
-        agent: redact(event.agent),
-        subject: redact(event.subject),
-        permissions: event.permissions.iter().map(|s| redact(s)).collect(),
-        outcome: redact(event.outcome),
-        reason: redact(event.reason),
-        prev: prev.clone(),
-        hash: String::new(),
-    };
-    r.hash = body_hash(&prev, &r);
+    match (&head, &tail) {
+        (None, None) => Ok(None),
+        (Some(h), Some(r)) if h.seq == r.seq && h.hash == r.hash => Ok(tail),
+        (Some(h), Some(r)) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "audit chain head mismatch: audit.head is seq {} ({}), audit.jsonl ends at seq {} ({})",
+                h.seq, h.hash, r.seq, r.hash
+            ),
+        )),
+        (Some(h), None) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("audit chain truncated: audit.head is seq {}, audit.jsonl is empty", h.seq),
+        )),
+        (None, Some(r)) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("audit.head is missing while audit.jsonl has seq {}", r.seq),
+        )),
+    }
+}
+
+fn open_audit_append(paths: &Paths) -> std::io::Result<std::fs::File> {
     std::fs::create_dir_all(paths.broker())?;
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).append(true);
@@ -119,7 +130,46 @@ pub fn append(paths: &Paths, _held: &Lock, event: Event<'_>) -> std::io::Result<
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(paths.audit())?;
+    opts.open(paths.audit())
+}
+
+fn clean(s: &str) -> String {
+    super::shapes::redact_all(&redact(s))
+}
+
+/// Whether a receipt can be appended now. A decision that changes something is not made unless
+/// the existing chain head matches and the audit log is actually writable: callers check this
+/// under the lock before they act.
+pub fn ready(paths: &Paths, _held: &Lock) -> std::io::Result<()> {
+    checked_tail(paths)?;
+    let _ = open_audit_append(paths)?;
+    // Verify the broker directory can accept atomic `audit.head` updates too.
+    let probe = tempfile::NamedTempFile::new_in(paths.broker())?;
+    drop(probe);
+    Ok(())
+}
+
+/// Appends a receipt for `event`. The caller holds the broker lock, which `_held` proves.
+pub fn append(paths: &Paths, _held: &Lock, event: Event<'_>) -> std::io::Result<Receipt> {
+    let tail = checked_tail(paths)?;
+    let (seq, prev) = match &tail {
+        Some(r) => (r.seq + 1, r.hash.clone()),
+        None => (1, GENESIS.to_string()),
+    };
+    let mut r = Receipt {
+        seq,
+        at: now(),
+        kind: clean(event.kind),
+        agent: clean(event.agent),
+        subject: clean(event.subject),
+        permissions: event.permissions.iter().map(|s| clean(s)).collect(),
+        outcome: clean(event.outcome),
+        reason: clean(event.reason),
+        prev: prev.clone(),
+        hash: String::new(),
+    };
+    r.hash = body_hash(&prev, &r);
+    let mut f = open_audit_append(paths)?;
     let mut line = serde_json::to_vec(&r).map_err(std::io::Error::other)?;
     line.push(b'\n');
     f.write_all(&line)?;

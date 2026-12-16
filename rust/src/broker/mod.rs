@@ -627,7 +627,7 @@ impl Broker {
         }
         let subject = request.or(listing).unwrap_or("-");
         let receipt = self.record(&lock, "revoke", subject, &dropped, "ok", "agent dropped its own grant");
-        with_receipt(ok("revoke", json!({ "revoked": dropped, "listing": listing })), &receipt)
+        Self::receipted("revoke", ok("revoke", json!({ "revoked": dropped, "listing": listing })), receipt)
     }
 
     async fn call(&self, p: &Value) -> Value {
@@ -713,9 +713,26 @@ impl Broker {
         .collect();
         hide.extend(dirs::home_dir());
         hide.push(self.paths.root.clone());
-        // Checked again as late as it can be: what runs is what was verified and consented to.
+        // Checked again as late as it can be: what runs is what was verified and consented to,
+        // and the agent's consent grant has neither expired nor been revoked while secrets resolved.
         if let Err(r) = self.reverify(inst, &trust) {
             return deny(r.code, r.reason, &needed);
+        }
+        let latest_consent: Consent = match load(&self.paths.consent()) {
+            Ok(c) => c,
+            Err(e) => return err("call", "STATE", e.to_string()),
+        };
+        let still_missing: Vec<String> = needed
+            .iter()
+            .filter(|n| !self.holds(&latest_consent, Some(listing), Some(&inst.manifest), n))
+            .cloned()
+            .collect();
+        if !still_missing.is_empty() {
+            return deny(
+                "PERMISSION_DENIED",
+                format!("agent {} no longer holds {} on {listing}@{}", self.agent, still_missing.join(", "), inst.version),
+                &needed,
+            );
         }
         // Code runs only if the run can be recorded.
         if let Err(e) = self.begin("call") {
@@ -729,7 +746,7 @@ impl Broker {
         match joined {
             Ok(Ok(result)) => {
                 let receipt = self.note("call", &subject, &needed, "ok", "");
-                with_receipt(ok("call", json!({ "listing": listing, "name": name, "result": result })), &receipt)
+                Self::receipted("call", ok("call", json!({ "listing": listing, "name": name, "result": result })), receipt)
             }
             Ok(Err(f)) => {
                 let receipt = self.note("call", &subject, &needed, "error", &format!("{}: {}", f.code, f.reason));
@@ -964,7 +981,7 @@ impl Broker {
             },
         };
         let receipt = self.note("revoke", provider, std::slice::from_ref(&permission), "ok", "connection revoked");
-        with_receipt(ok("disconnect", json!({ "provider": provider, "status": "revoked", "upstream": upstream })), &receipt)
+        Self::receipted("disconnect", ok("disconnect", json!({ "provider": provider, "status": "revoked", "upstream": upstream })), receipt)
     }
 
     /// Runs a provider action through the cloud, which holds the credential.
@@ -1022,7 +1039,7 @@ impl Broker {
         match answer {
             Ok(a) => {
                 let receipt = self.note("use", &subject, std::slice::from_ref(&permission), "ok", "");
-                with_receipt(ok("use", json!({ "provider": provider, "op": op, "output": a.get("output").cloned().unwrap_or(a) })), &receipt)
+                Self::receipted("use", ok("use", json!({ "provider": provider, "op": op, "output": a.get("output").cloned().unwrap_or(a) })), receipt)
             }
             Err(why) => {
                 let receipt = self.note("use", &subject, std::slice::from_ref(&permission), "error", &why);

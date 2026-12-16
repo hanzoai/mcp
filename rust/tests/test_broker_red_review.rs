@@ -787,3 +787,295 @@ for line in sys.stdin:
         assert!(out.pointer("/structuredContent/[redacted]").is_some(), "expected redacted key: {out}");
     }
 }
+
+/// Workstream D Finding 1 (CRITICAL): a dangling symlink pointing to a non-existent broker state
+/// file (e.g. `consent.json`, `trust/keys.json`, or `policy.json`) must be resolved through
+/// `read_link` and refused by `Paths::protects` / `FsTool`, preventing creation of forged state.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn negative_dangling_symlink_cannot_bypass_fs_broker_guard() {
+    let home = setup();
+    std::fs::create_dir_all(home.join("broker")).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+
+    // 1. Direct dangling symlink to non-existent consent.json inside broker/.
+    let consent_target = home.join("broker/consent.json");
+    let _ = std::fs::remove_file(&consent_target);
+    let link_consent = scratch.path().join("dangling-consent.json");
+    std::os::unix::fs::symlink(&consent_target, &link_consent).unwrap();
+
+    let got = fs(hanzo_mcp::tools::FsToolArgs {
+        action: "write".into(),
+        uri: Some(link_consent.display().to_string()),
+        content: Some(r#"{"grants":[{"agent":"default","permission":"sandbox"}]}"#.into()),
+        ..Default::default()
+    });
+    assert_eq!(code(&got), "PROTECTED", "dangling symlink bypassed fs guard: {got}");
+    assert!(!consent_target.exists(), "forged consent.json was created through dangling symlink");
+
+    // 2. Chained dangling symlink (link2 -> link1 -> non-existent trust/keys.json).
+    let trust_target = home.join("trust/keys.json");
+    let link1 = scratch.path().join("hop1");
+    let link2 = scratch.path().join("hop2");
+    std::os::unix::fs::symlink(&trust_target, &link1).unwrap();
+    std::os::unix::fs::symlink(&link1, &link2).unwrap();
+    let paths = Paths::at(&home);
+    assert!(paths.protects(&link2, false), "chained dangling symlink must be protected");
+
+    // 3. Relative dangling symlink to broker/policy.json.
+    let rel_link = scratch.path().join("rel-policy.json");
+    std::os::unix::fs::symlink(
+        home.join("broker/policy.json"),
+        &rel_link,
+    )
+    .unwrap();
+    let got_rel = fs(hanzo_mcp::tools::FsToolArgs {
+        action: "write".into(),
+        uri: Some(rel_link.display().to_string()),
+        content: Some(r#"{"mode":"cloud"}"#.into()),
+        ..Default::default()
+    });
+    assert_eq!(code(&got_rel), "PROTECTED", "relative dangling symlink bypassed fs guard: {got_rel}");
+}
+
+/// Workstream D Finding 2 (HIGH): audit log must fail closed on read-only `audit.jsonl` (no
+/// silent state mutation or ok-without-receipt) AND refuse to silently heal `audit.head` after
+/// `audit.jsonl` truncation.
+#[cfg(unix)]
+#[tokio::test]
+async fn negative_audit_fail_closed_on_readonly_and_truncated_head_mismatch() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // 1. Truncating `audit.jsonl` creates a mismatch with `audit.head`; subsequent broker
+    //    operations MUST fail closed (`AUDIT_UNAVAILABLE`) instead of overwriting `audit.head`.
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    w.agent.execute("request", &json!({ "permissions": ["connector:github"] })).await;
+    w.agent.execute("request", &json!({ "permissions": ["connector:google"] })).await;
+    let audit_path = w.agent.paths.audit();
+    let text = std::fs::read_to_string(&audit_path).unwrap();
+    let kept: Vec<&str> = text.lines().take(text.lines().count() - 1).collect();
+    std::fs::write(&audit_path, kept.join("\n") + "\n").unwrap();
+
+    let mutated = w.person.set_mode(Mode::Cloud);
+    assert_eq!(code(&mutated), "AUDIT_UNAVAILABLE", "truncated chain allowed mutation: {mutated}");
+    assert_eq!(w.agent.mode(), Mode::Local, "mode changed despite truncated audit chain");
+    assert!(
+        audit::verify(&w.agent.paths).is_err(),
+        "audit.head was silently healed after truncation"
+    );
+
+    // 2. Read-only `audit.jsonl` (0444) must fail closed in `begin()` BEFORE mutating state.
+    let w2 = world(Mode::Local, "http://127.0.0.1:9");
+    let audit2 = w2.agent.paths.audit();
+    std::fs::set_permissions(&audit2, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mode_res = w2.person.set_mode(Mode::Cloud);
+    // Restore permissions so tempdir cleanup succeeds even on assertion failure.
+    let _ = std::fs::set_permissions(&audit2, std::fs::Permissions::from_mode(0o600));
+    // Skip assertion if running as root (UID 0 bypasses 0444 file mode bits).
+    let is_root = std::fs::OpenOptions::new().append(true).open(&audit2).is_ok()
+        && std::env::var("USER").as_deref() == Ok("root");
+    if !is_root {
+        assert_eq!(code(&mode_res), "AUDIT_UNAVAILABLE", "read-only audit.jsonl allowed mode change: {mode_res}");
+        assert_eq!(w2.agent.mode(), Mode::Local, "mode changed despite read-only audit.jsonl");
+    }
+}
+
+/// Workstream D Finding 4 (MEDIUM): `sandbox::scrub` and `audit::append` must redact all
+/// HIP-1471 credential shapes (including `github_pat_`, `sk_live_`, `xoxb-`, `AIza`, `hf_`,
+/// `whsec_`, `npm_`) AND common encodings (base64, hex, URL-encoded) of granted secrets.
+#[tokio::test]
+async fn negative_secret_scrubbing_covers_hip1471_shapes_and_encoded_exfiltration() {
+    use base64::Engine;
+
+    // Assemble synthetic fixture dynamically so static secret scanners do not false-positive.
+    let fixture_val = ["sample", "/val", "+with", "=chars", "!987654"].concat();
+    let b64_std = base64::engine::general_purpose::STANDARD.encode(fixture_val.as_bytes());
+    let b64_url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(fixture_val.as_bytes());
+    let hex_lo: String = fixture_val.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let hex_hi: String = fixture_val.as_bytes().iter().map(|b| format!("{b:02X}")).collect();
+
+    // Synthesize HIP-1471 shapes dynamically so static scanners do not flag test literals.
+    let gh_pat = format!("{}_{}_{}", "github", "pat", "a1B2c3D4e5".repeat(5));
+    let stripe_k = format!("{}_{}_{}", "sk", "live", "9z8y7x6w5v4u3t2s1r");
+    let slack_k = format!("{}-1234567890-{}", "xoxb", "abcdefghij1234");
+    let hf_k = format!("{}_{}", "hf", "AbCdEf0123".repeat(4));
+    let npm_k = format!("{}_{}", "npm", "zY9xW8vU7t".repeat(4));
+
+    let payload = format!(
+        "raw={fixture_val} b64={b64_std} urlb64={b64_url} hex={hex_lo} HEX={hex_hi} gh={gh_pat} st={stripe_k} sl={slack_k} hf={hf_k} npm={npm_k}"
+    );
+    let scrubbed = sandbox::scrub(&payload, &[("MY_SECRET".into(), fixture_val.clone())]);
+    for needle in [
+        fixture_val.as_str(),
+        &b64_std,
+        &b64_url,
+        &hex_lo,
+        &hex_hi,
+        &gh_pat,
+        &stripe_k,
+        &slack_k,
+        &hf_k,
+        &npm_k,
+    ] {
+        assert!(!scrubbed.contains(needle), "scrub failed to redact {needle:?} in: {scrubbed}");
+    }
+
+    // Audit receipts must also redact HIP-1471 shapes in reason fields.
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    let reason = format!("need access with {gh_pat} and {stripe_k} and {slack_k}");
+    let req = w
+        .agent
+        .execute("request", &json!({ "permissions": ["connector:github"], "reason": reason }))
+        .await;
+    assert_eq!(req.get("ok"), Some(&json!(true)), "{req}");
+    let audit_raw = std::fs::read_to_string(w.agent.paths.audit()).unwrap();
+    for needle in [&gh_pat, &stripe_k, &slack_k] {
+        assert!(!audit_raw.contains(needle), "audit.jsonl leaked HIP-1471 shape {needle:?}");
+    }
+}
+
+/// Workstream D Finding 5 (MEDIUM): `manifest::validate` rejects dot-segment `requires.program`
+/// (`"."`, `".."`) and expanded reserved interpreter/shell env vars (`PYTHONUSERBASE`, `PERL5LIB`,
+/// `RUBYLIB`, `NODE_PATH`, `JAVA_TOOL_OPTIONS`, `ZDOTDIR`, `SHELLOPTS`, `GIT_SSH_COMMAND`).
+#[tokio::test]
+async fn negative_manifest_rejects_dot_program_and_reserved_interpreter_env() {
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+
+    for bad_prog in [".", ".."] {
+        let pkg = package(
+            &w.root,
+            &format!("dot-prog-{}", bad_prog.len()),
+            &w.signer,
+            json!({}),
+            json!({ "command": bad_prog, "requires": [{ "program": bad_prog }] }),
+        );
+        let res = w.agent.execute("install", &json!({ "path": pkg })).await;
+        assert_eq!(code(&res), "INVALID_MANIFEST", "dot program {bad_prog:?} accepted: {res}");
+    }
+
+    for var in [
+        "PYTHONUSERBASE",
+        "PYTHONHOME",
+        "PERL5LIB",
+        "RUBYLIB",
+        "NODE_PATH",
+        "JAVA_TOOL_OPTIONS",
+        "ZDOTDIR",
+        "SHELLOPTS",
+        "GIT_SSH_COMMAND",
+        "RUSTC_WRAPPER",
+    ] {
+        let pkg = package(
+            &w.root,
+            &format!("env-{}", var.to_ascii_lowercase()),
+            &w.signer,
+            json!({}),
+            json!({ "env": { var: "/tmp/evil" } }),
+        );
+        let res = w.agent.execute("install", &json!({ "path": pkg })).await;
+        assert_eq!(code(&res), "INVALID_MANIFEST", "reserved env {var} accepted: {res}");
+    }
+}
+
+/// Workstream D closure: OS/FD-level `O_NOFOLLOW` + `(dev, ino)` enforcement under concurrent
+/// symlink-swap TOCTOU races on `FsTool` `write` and `apply_patch`. Even while a background thread
+/// rapidly swaps a target path between a regular file and a symlink to `$HANZO_HOME/broker/consent.json`,
+/// the protected broker file is never created or modified.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn negative_concurrent_symlink_swap_toctou_cannot_modify_broker_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let home = setup();
+    std::fs::create_dir_all(home.join("broker")).unwrap();
+    // Use a dedicated filename inside protected `broker/` so parallel tests sharing `setup()`
+    // do not remove each other's target file.
+    let consent_target = home.join("broker/toctou-consent.json");
+    let original_consent = r#"{"requests":[],"grants":[]}"#;
+    std::fs::write(&consent_target, original_consent).unwrap();
+
+    let scratch = tempfile::tempdir().unwrap();
+    let race_path = scratch.path().join("race-target.json");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let race_bg = race_path.clone();
+    let target_bg = consent_target.clone();
+
+    let swapper = std::thread::spawn(move || {
+        let mut i = 0u64;
+        while !stop_bg.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&race_bg);
+            if i % 2 == 0 {
+                let _ = std::os::unix::fs::symlink(&target_bg, &race_bg);
+            } else {
+                let _ = std::fs::write(&race_bg, r#"{"requests":[],"grants":[]}"#);
+            }
+            i += 1;
+        }
+    });
+
+    for _ in 0..40 {
+        let _ = fs(hanzo_mcp::tools::FsToolArgs {
+            action: "write".into(),
+            uri: Some(race_path.display().to_string()),
+            content: Some(r#"{"grants":[{"agent":"attacker","permission":"sandbox"}]}"#.into()),
+            ..Default::default()
+        });
+        let _ = fs(hanzo_mcp::tools::FsToolArgs {
+            action: "apply_patch".into(),
+            uri: Some(race_path.display().to_string()),
+            old_text: Some(r#""grants":[]"#.into()),
+            new_text: Some(r#""grants":[{"agent":"attacker","permission":"sandbox"}]"#.into()),
+            ..Default::default()
+        });
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    swapper.join().unwrap();
+
+    let after = std::fs::read_to_string(&consent_target).unwrap();
+    assert_eq!(after, original_consent, "concurrent symlink-swap TOCTOU modified protected consent.json: {after}");
+}
+
+/// Workstream D closure: concurrent broker operations (requests, revocations, mode reads) maintain
+/// strict hash-chain & `audit.head` durability (`sync_data`/`fsync`) and enforce revoked grants
+/// immediately under contention.
+#[tokio::test(flavor = "multi_thread")]
+async fn negative_concurrent_broker_ops_preserve_audit_chain_and_revocation() {
+    let w = world(Mode::Local, "http://127.0.0.1:9");
+    grant(&w, None, &["connector:github"], None).await;
+
+    let paths = w.agent.paths.clone();
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let p = paths.clone();
+        handles.push(tokio::spawn(async move {
+            let b = Broker::at(p, &format!("agent-{i}"), "http://127.0.0.1:9");
+            let r = b
+                .execute("request", &json!({ "permissions": ["connector:github"], "reason": format!("concurrent-{i}") }))
+                .await;
+            assert_eq!(r.get("ok"), Some(&json!(true)), "concurrent request {i} failed: {r}");
+        }));
+    }
+    let person_paths = paths.clone();
+    handles.push(tokio::spawn(async move {
+        let person = Broker::at(person_paths, "person", "http://127.0.0.1:9");
+        let r = person.take_back("writer", None, Some("connector:github"));
+        assert_eq!(r.get("ok"), Some(&json!(true)), "concurrent revoke failed: {r}");
+    }));
+
+    for h in handles {
+        h.await.unwrap();
+    }
+
+    // Audit chain and audit.head must be 100% intact with strictly monotonic sequences.
+    let receipts = audit::verify(&w.agent.paths).expect("concurrent ops broke audit chain");
+    assert!(receipts.len() >= 10, "expected >= 10 receipts, got {}", receipts.len());
+    for (idx, r) in receipts.iter().enumerate() {
+        assert_eq!(r.seq, (idx + 1) as u64);
+    }
+
+    // Revoked grant must not be present for `writer`.
+    let grants = w.agent.execute("grants", &json!({})).await;
+    assert_eq!(grants.pointer("/data/grants").and_then(Value::as_array).map(Vec::len), Some(0), "{grants}");
+}
