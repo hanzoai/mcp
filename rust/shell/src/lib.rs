@@ -25,6 +25,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 pub use context::{Context, Files, TEMP};
+pub use rules::wrap::ELEVATES;
 pub use verdict::{Finding, Kind, Report, Risk};
 
 /// The most commands cached, and the most bytes of them.

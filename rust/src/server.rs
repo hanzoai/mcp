@@ -1,4 +1,4 @@
-use crate::context::Ctx;
+use crate::context::{Asker, Ctx};
 use crate::{Config, ToolRegistry};
 use anyhow::Result;
 use jsonrpc_core::{MetaIoHandler, Params};
@@ -158,6 +158,11 @@ impl MCPServer {
         self.roots.push(root);
     }
 
+    /// Lets `exec` put a `sudo` command to the person at the client.
+    pub fn allow_sudo(&self) {
+        self.shell.allow_sudo();
+    }
+
     /// Serve JSON-RPC over STDIO: one message per line on stdin, one per line on stdout.
     ///
     /// Requests run concurrently, each in its own task, and answer in the order they finish;
@@ -177,6 +182,7 @@ impl MCPServer {
 
         let handler = Arc::new(self.handler);
         let (out, mut lines_out) = mpsc::unbounded_channel::<String>();
+        let asker = Asker::new(out.clone());
         let writer = tokio::spawn(async move {
             let mut stdout = tokio::io::stdout();
             while let Some(line) = lines_out.recv().await {
@@ -199,11 +205,17 @@ impl MCPServer {
             let message: Option<Value> = serde_json::from_str(&line).ok();
             let method = message.as_ref().and_then(|m| m.get("method")).and_then(Value::as_str);
 
-            // A reply from the client (an id, a result or an error, no method) answers nothing
-            // this server asked yet, and a server never answers a response.
+            // A reply from the client (an id, a result or an error, no method) answers a question
+            // this server asked, and a server never answers a response.
             if message.as_ref().is_some_and(|m| m.get("method").is_none() && (m.get("result").is_some() || m.get("error").is_some())) {
-                debug!("[MCP] ignored a reply: {line}");
+                if let Some(reply) = &message {
+                    asker.answer(reply);
+                }
                 continue;
+            }
+
+            if method == Some("initialize") {
+                asker.offer(message.as_ref().is_some_and(|m| m.pointer("/params/capabilities/elicitation").is_some_and(Value::is_object)));
             }
 
             if method == Some("notifications/cancelled") {
@@ -222,7 +234,7 @@ impl MCPServer {
                 .and_then(|m| m.get("id"))
                 .map(Value::to_string);
             let cancel = CancellationToken::new();
-            let mut ctx = Ctx::new(cancel.clone());
+            let mut ctx = Ctx::new(cancel.clone()).with_asker(asker.clone());
             if let Some(token) = message.as_ref().and_then(|m| m.pointer("/params/_meta/progressToken")) {
                 ctx = ctx.with_progress(token.clone(), out.clone());
             }
@@ -251,7 +263,9 @@ impl MCPServer {
             while running.try_join_next().is_some() {}
         }
 
+        asker.close();
         while running.join_next().await.is_some() {}
+        drop(asker);
         drop(out);
         // Every answer is queued by now. A sender some tool still holds would keep the writer
         // open, so it gets a moment to flush, not forever.

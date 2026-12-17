@@ -44,6 +44,11 @@ struct Args {
     #[clap(long, value_delimiter = ',')]
     tools: Vec<String>,
 
+    /// Let `exec` run `sudo`, one command at a time, each approved by the person at the client.
+    /// Off by default, and only over stdio.
+    #[clap(long)]
+    sudo: bool,
+
     /// Port to listen on (http/sse transports)
     #[clap(short, long, default_value = "3333")]
     port: u16,
@@ -247,6 +252,9 @@ async fn main() -> Result<()> {
         return hanzo_mcp::native::relay(std::io::stdin(), std::io::stdout());
     }
     let args = Args::parse();
+    if args.sudo && (args.transport != Transport::Stdio || args.command.is_some()) {
+        anyhow::bail!("--sudo works only over stdio, with a person at the client to approve each command");
+    }
     if let Some(Cmd::Index { dir }) = &args.command {
         let built = hanzo_mcp::trigram::index::build(dir)?;
         println!("indexed {} files under {}", built.files, built.root.display());
@@ -356,6 +364,11 @@ async fn main() -> Result<()> {
     }
 
     match args.transport {
+        Transport::Stdio if args.sudo => {
+            log::warn!("[MCP] sudo is on: each command is put to the person at the client");
+            server.allow_sudo();
+            server.run_stdio().await?
+        }
         Transport::Stdio => server.run_stdio().await?,
         Transport::Http | Transport::Sse => {
             info!("[MCP] JSON-RPC HTTP on http://127.0.0.1:{}", args.port);

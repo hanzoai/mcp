@@ -123,7 +123,7 @@ async fn a_script_made_and_run_in_one_command_is_read() {
 #[tokio::test]
 async fn the_registry_door_and_the_npx_door_both_ask_the_classifier() {
     let registry = ToolRegistry::new().with_classifier(Arc::new(Shell::new()));
-    let err = registry.execute("exec", json!({"action": "exec", "command": "sudo id"})).await.unwrap_err();
+    let err = registry.execute("exec", json!({"action": "exec", "command": "doas id"})).await.unwrap_err();
     assert!(err.to_string().starts_with("refused: privilege"), "{err}");
     let err = registry.execute("npx", json!({"package": "cowsay", "args": ["hi"]})).await;
     // npx runs a package fetched from the network: not without approval.

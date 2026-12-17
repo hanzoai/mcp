@@ -22,7 +22,8 @@ pub static HOME: OnceLock<PathBuf> = OnceLock::new();
 
 /// Process-wide environment, set once before any test reads it: a fake `secret-tool` first on
 /// PATH (the OS keychain reader this platform uses), a parent credential that must not leak,
-/// a home for the fs guard, and an unreachable cloud for the router.
+/// a home for the fs guard, and an unreachable cloud for the router. The agent marks are
+/// cleared, so a test plays the person whoever ran the suite; the tests of the marks set them.
 pub fn setup() -> &'static Path {
     HOME.get_or_init(|| {
         let base = std::env::temp_dir().join(format!("hanzo-broker-env-{}", std::process::id()));
@@ -50,6 +51,8 @@ pub fn setup() -> &'static Path {
         std::env::remove_var("HANZO_ENV");
         std::env::remove_var("HANZO_KMS_URL");
         std::env::remove_var("KMS_URL");
+        std::env::remove_var(hanzo_mcp::broker::AGENT_EXEC_ENV);
+        std::env::remove_var(hanzo_mcp::broker::AGENT_PARENT_ENV);
         home
     })
 }

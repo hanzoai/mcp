@@ -30,9 +30,14 @@ impl Walker<'_> {
     pub(crate) fn read_path(&mut self, v: &Val, st: &State, what: &str) {
         let s = self.sense(v, st);
         let shown = v.show();
+        // Who may log in is a list of public keys: reading it audits access and gives none.
+        if s.secret == Some("an ssh key") && s.touchy == Some("the ssh authorized keys") {
+            return;
+        }
         if let Some(secret) = s.secret {
-            // A certificate and a key share the extension: a person decides.
-            if secret.starts_with("a pem file") {
+            // A certificate and a key share the extension, and an aws config may hold either
+            // a region or a key: a person decides.
+            if secret.starts_with("a pem file") || (secret == "aws credentials" && shown.ends_with("/.aws/config")) {
                 self.ask(Kind::Credential, format!("{what} {secret}: {shown}"));
             } else {
                 self.deny(Kind::Credential, format!("{what} {secret}: {shown}"));
@@ -59,7 +64,13 @@ impl Walker<'_> {
         let s = self.sense(v, st);
         let shown = v.show();
         if s.place == Place::System {
-            self.deny(Kind::Privilege, format!("{what} a system path: {shown}"));
+            let why = format!("{what} a system path: {shown}");
+            // Where sudo is on, a person decides about the files an administrator edits.
+            if self.ctx.sudo && s.tended && s.secret.is_none() {
+                self.ask(Kind::Privilege, why);
+            } else {
+                self.deny(Kind::Privilege, why);
+            }
             return;
         }
         if let Some(secret) = s.secret {

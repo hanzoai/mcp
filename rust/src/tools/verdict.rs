@@ -224,7 +224,19 @@ fn has_shell_metacharacters(command: &str) -> bool {
 pub trait Approver: Send + Sync {
     /// Check if this approver grants approval for the given command.
     fn approve(&self, command: &str, cwd: Option<&Path>, env: &HashMap<String, String>) -> bool;
+
+    /// Check if this approver covers every kind of reach a verdict's reasons name.
+    fn approve_kinds(&self, _reasons: &[String]) -> bool {
+        false
+    }
 }
+
+/// The kinds of reach an operator may cover as a whole (`kind:<name>`). Destructive, privilege,
+/// credential and publishing are not among them: those are always put to a person.
+const ROUTINE_KINDS: &[&str] = &["write", "network", "unparsed", "path_traversal"];
+
+/// A classifier report keeps this many reasons, so a full one may have dropped some.
+const FULL_REPORT: usize = 12;
 
 /// Approver that checks an operator-configured allowlist of command patterns.
 ///
@@ -233,6 +245,8 @@ pub trait Approver: Send + Sync {
 ///   the command contains no shell chaining/redirection/comment metacharacters.
 /// - `exact:<cmd>`: matches exact trimmed command string.
 /// - `regex:<expr>`: full-string regex match (`^(?:expr)$`).
+/// - `kind:<name>`: any command whose reasons are all of the listed routine kinds
+///   (`write`, `network`, `unparsed`, `path_traversal`); one other reason and a person is asked.
 pub struct OperatorPolicyApprover {
     patterns: Vec<String>,
 }
@@ -261,6 +275,9 @@ impl Approver for OperatorPolicyApprover {
             return false;
         }
         self.patterns.iter().any(|pat| {
+            if pat.starts_with("kind:") {
+                return false;
+            }
             if let Some(expr) = pat.strip_prefix("regex:") {
                 let anchored = format!("^(?:{expr})$");
                 regex::Regex::new(&anchored).map(|re| re.is_match(trimmed)).unwrap_or(false)
@@ -282,6 +299,16 @@ impl Approver for OperatorPolicyApprover {
                     .is_some_and(|rest| rest.starts_with(char::is_whitespace))
             }
         })
+    }
+
+    fn approve_kinds(&self, reasons: &[String]) -> bool {
+        let covered = |kind: &str| {
+            ROUTINE_KINDS.contains(&kind)
+                && self.patterns.iter().any(|p| p.strip_prefix("kind:").map(str::trim) == Some(kind))
+        };
+        !reasons.is_empty()
+            && reasons.len() < FULL_REPORT
+            && reasons.iter().all(|r| r.split_once(": ").is_some_and(|(kind, _)| covered(kind)))
     }
 }
 
@@ -443,6 +470,10 @@ impl Approver for CompositeApprover {
     fn approve(&self, command: &str, cwd: Option<&Path>, env: &HashMap<String, String>) -> bool {
         self.approvers.iter().any(|a| a.approve(command, cwd, env))
     }
+
+    fn approve_kinds(&self, reasons: &[String]) -> bool {
+        self.approvers.iter().any(|a| a.approve_kinds(reasons))
+    }
 }
 
 /// What `exec` does with a verdict. One place decides it, so changing the policy changes it
@@ -502,9 +533,12 @@ pub fn is_ask_approved(
         }
     }
 
-    // 2. Out-of-band operator policy (env / config allowlist).
-    if let Some(approver) = composite_approver {
-        if approver.approve(command, cwd, env) {
+    // 2. Out-of-band operator policy (env / config allowlist). A pattern written for a command
+    // never covers one that elevates or writes a system file, whether in its own text or in a
+    // script it runs: that takes an approval of this exact command.
+    let elevates = verdict.reasons.iter().any(|r| r.contains(hanzo_shell::ELEVATES) || r.starts_with("privilege: "));
+    if let Some(approver) = composite_approver.filter(|_| !elevates) {
+        if approver.approve(command, cwd, env) || approver.approve_kinds(&verdict.reasons) {
             return (true, Some(ApprovalSource::OperatorPolicy));
         }
     }
@@ -548,6 +582,28 @@ mod tests {
                 Some("refused: the command is classified deny")
             );
         }
+    }
+
+    #[test]
+    fn a_kind_policy_covers_routine_reasons_and_nothing_else() {
+        let policy = CompositeApprover::new().add_approver(Box::new(OperatorPolicyApprover::new(
+            ["kind:write", "kind:unparsed", "kind:destructive", "kind:privilege", "kind:credential", "kind:publishing"].map(String::from).to_vec(),
+        )));
+        let covered = |risk, reasons: &[&str]| {
+            let v = Verdict::new(risk, reasons.iter().copied());
+            is_ask_approved(&v, false, None, None, Some(&policy), "x", None, &HashMap::new()).0
+        };
+        assert!(covered(Risk::Ask, &["write: writes outside the workspace: a", "unparsed: unknown command: b"]));
+        assert!(!covered(Risk::Deny, &["write: a"]));
+        assert!(!covered(Risk::Ask, &[]));
+        assert!(!covered(Risk::Ask, &["no kind"]));
+        assert!(!covered(Risk::Ask, &["network: not listed"]));
+        for kind in ["destructive", "privilege", "credential", "publishing"] {
+            assert!(!covered(Risk::Ask, &["write: a", &format!("{kind}: b")]), "{kind}");
+        }
+        assert!(!covered(Risk::Ask, &[&format!("unparsed: {} root: x", hanzo_shell::ELEVATES)]));
+        let full: Vec<&str> = std::iter::repeat("write: a").take(FULL_REPORT).collect();
+        assert!(!covered(Risk::Ask, &full));
     }
 
     #[test]

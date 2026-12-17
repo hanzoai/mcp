@@ -7,7 +7,12 @@ use crate::verdict::Kind;
 use crate::walk::{Io, Out, State, Walker};
 
 /// Programs that become another user or leave the process's world: never run from here.
-const PRIVILEGE: &[&str] = &["sudo", "sudoedit", "doas", "pkexec", "su", "run0", "gosu", "su-exec", "runuser", "runas", "setpriv", "chroot", "unshare", "nsenter", "newgrp", "sg", "capsh"];
+/// `sudo` is not among them: [`Walker::sudo`] reads it and a person decides.
+const PRIVILEGE: &[&str] = &["sudoedit", "doas", "pkexec", "su", "run0", "gosu", "su-exec", "runuser", "runas", "setpriv", "chroot", "unshare", "nsenter", "newgrp", "sg", "capsh"];
+
+/// How every finding about a `sudo` starts. An approval that is not a person's answer to this
+/// one command looks for it and declines.
+pub const ELEVATES: &str = "runs with elevated rights as";
 
 /// Splits `text` into words as a shell does: blanks separate, quotes and backslashes group.
 pub(crate) fn split_words(text: &str) -> Vec<Val> {
@@ -99,6 +104,9 @@ pub(crate) fn skip_opts(args: &[Val], with_val: &str, long_val: &[&str]) -> usiz
 
 impl Walker<'_> {
     pub(crate) fn wrapper(&mut self, name: &str, args: &[Val], io: &Io, st: &mut State) -> Option<Out> {
+        if name == "sudo" {
+            return Some(self.sudo(args, io, st));
+        }
         if PRIVILEGE.contains(&name) {
             self.deny(Kind::Privilege, format!("privilege escalation: {name}"));
             return Some(Out::default());
@@ -231,6 +239,60 @@ impl Walker<'_> {
             return Some(Out::default());
         }
         Some(self.run(rest.to_vec(), &[], io, st))
+    }
+
+    /// `sudo [-nH] [-u user] [-g group] command…`: denied unless the caller turned it on, then
+    /// asked about, and the command under it is read as though it stood alone, so what is denied
+    /// without `sudo` is denied with it. Every other
+    /// form (a shell, an editor, a password on standard input, a kept or set environment) and
+    /// every word it cannot read is denied.
+    fn sudo(&mut self, args: &[Val], io: &Io, st: &mut State) -> Out {
+        if !self.ctx.sudo {
+            self.deny(Kind::Privilege, "sudo is off; a person turns it on by starting the server with --sudo");
+            return Out::default();
+        }
+        let mut user = String::from("root");
+        let mut i = 0;
+        while i < args.len() {
+            let Some(t) = args[i].exact() else {
+                self.deny(Kind::Privilege, "sudo with words it cannot read");
+                return Out::default();
+            };
+            match t {
+                "--" => {
+                    i += 1;
+                    break;
+                }
+                "-n" | "--non-interactive" | "-H" | "--set-home" | "-nH" | "-Hn" => i += 1,
+                "-u" | "--user" | "-g" | "--group" => {
+                    let Some(who) = args.get(i + 1).and_then(|v| v.exact()) else {
+                        self.deny(Kind::Privilege, "sudo with words it cannot read");
+                        return Out::default();
+                    };
+                    if matches!(t, "-u" | "--user") {
+                        user = who.to_string();
+                    }
+                    i += 2;
+                }
+                _ if t.starts_with('-') => {
+                    self.deny(Kind::Privilege, format!("sudo {t} is not a form an agent may use"));
+                    return Out::default();
+                }
+                _ => break,
+            }
+        }
+        let inner = args.get(i..).unwrap_or(&[]).to_vec();
+        let Some(first) = inner.first() else {
+            self.deny(Kind::Privilege, "sudo names no command");
+            return Out::default();
+        };
+        if first.s.contains('=') {
+            self.deny(Kind::Privilege, "sudo sets the environment of what it runs");
+            return Out::default();
+        }
+        let text = inner.iter().map(|v| v.show().to_string()).collect::<Vec<_>>().join(" ");
+        self.ask(Kind::Privilege, format!("{ELEVATES} {user}: {text}"));
+        self.run(inner, &[], io, st)
     }
 
     /// A string another program runs as a shell command.
