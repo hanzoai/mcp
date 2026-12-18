@@ -108,6 +108,14 @@
         "type": "string",
         "description": "tool_select: What the agent is about to do"
       },
+      "selector": {
+        "type": "string", "enum": ["lexical", "local_kai"],
+        "description": "tool_select uses lexical ranking by default. local_kai asks only the loopback native engine for one recommendation, without fallback."
+      },
+      "selection_kind": {
+        "type": "string", "enum": ["tool", "file"],
+        "description": "For file selection pass authorized paths as tools[].name with optional summaries. Never reads or executes a candidate."
+      },
       "tools": {
         "type": "array",
         "items": { "type": "object" },
