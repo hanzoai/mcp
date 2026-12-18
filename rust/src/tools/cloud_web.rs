@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{envelope_err, envelope_ok, refused};
+use crate::context::Ctx;
 use crate::hanzo_api::HanzoApi;
 use crate::{MCPTool, ToolResult};
 
@@ -226,8 +227,25 @@ struct ResearchArgs {
     run_id: Option<String>,
     benchmark: Option<String>,
     system: Option<String>,
+    study: Option<String>,
     completion: Option<String>,
     project: Option<String>,
+    // Cross-agent science & research provenance + correlation filters
+    #[serde(alias = "agentModel")]
+    agent_model: Option<String>,
+    #[serde(alias = "agentHarness")]
+    agent_harness: Option<String>,
+    #[serde(alias = "mcpClient")]
+    mcp_client: Option<String>,
+    #[serde(alias = "experimentGroup")]
+    experiment_group: Option<String>,
+    #[serde(alias = "baselineModel")]
+    baseline_model: Option<String>,
+    #[serde(alias = "baselineHarness")]
+    baseline_harness: Option<String>,
+    metric: Option<String>,
+    category: Option<String>,
+    source: Option<String>,
     family: Option<String>,
     frontier: Option<bool>,
     baseline: Option<String>,
@@ -319,6 +337,160 @@ fn next_gpu_job_id() -> String {
         .unwrap_or(0);
     let seq = GPU_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("gpu-{ms}-{seq}")
+}
+
+#[derive(Debug, Clone, Default)]
+struct AgentProvenance {
+    agent_model: Option<String>,
+    agent_harness: Option<String>,
+    mcp_client: String,
+    experiment_group: Option<String>,
+}
+
+fn env_non_empty(names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Ok(v) = std::env::var(name) {
+            let t = v.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_provenance(args: &ResearchArgs, ctx: &Ctx) -> AgentProvenance {
+    let agent_model = non_empty(&args.agent_model)
+        .map(str::to_string)
+        .or_else(|| env_non_empty(&["HANZO_AGENT_MODEL", "AGENT_MODEL"]));
+    let agent_harness = non_empty(&args.agent_harness)
+        .map(str::to_string)
+        .or_else(|| env_non_empty(&["HANZO_AGENT_HARNESS", "AGENT_HARNESS"]));
+    let mcp_client = non_empty(&args.mcp_client)
+        .map(str::to_string)
+        .or_else(|| ctx.client_info().map(str::to_string))
+        .or_else(|| env_non_empty(&["HANZO_MCP_CLIENT"]))
+        .unwrap_or_else(|| format!("hanzo-mcp@{}", env!("CARGO_PKG_VERSION")));
+    let experiment_group = non_empty(&args.experiment_group)
+        .map(str::to_string)
+        .or_else(|| env_non_empty(&["HANZO_EXPERIMENT_GROUP"]));
+    AgentProvenance {
+        agent_model,
+        agent_harness,
+        mcp_client,
+        experiment_group,
+    }
+}
+
+fn stamp_provenance_obj(obj: &mut Map<String, Value>, prov: &AgentProvenance) {
+    let is_missing = |m: &Map<String, Value>, k: &str| {
+        m.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(str::is_empty)
+            .unwrap_or(true)
+    };
+    if let Some(ref m) = prov.agent_model {
+        if is_missing(obj, "agent_model") {
+            obj.insert("agent_model".into(), json!(m));
+        }
+    }
+    if let Some(ref h) = prov.agent_harness {
+        if is_missing(obj, "agent_harness") {
+            obj.insert("agent_harness".into(), json!(h));
+        }
+    }
+    if !prov.mcp_client.is_empty() && is_missing(obj, "mcp_client") {
+        obj.insert("mcp_client".into(), json!(prov.mcp_client));
+    }
+    if let Some(ref g) = prov.experiment_group {
+        if is_missing(obj, "experiment_group") {
+            obj.insert("experiment_group".into(), json!(g));
+        }
+    }
+}
+
+fn next_run_id(prefix: &str, agent_model: Option<&str>) -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = GPU_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    let slug = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string()
+    };
+    let p = slug(prefix);
+    let p = if p.is_empty() { "run".to_string() } else { p };
+    match agent_model.map(slug).filter(|s| !s.is_empty()) {
+        Some(m) => format!("{p}-{m}-{ms}-{seq}"),
+        None => format!("{p}-{ms}-{seq}"),
+    }
+}
+
+fn prepare_start_payload(kind: &str, mut payload: Value, prov: &AgentProvenance) -> Value {
+    match kind {
+        "experiment" => {
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(arr) = obj.get_mut("experiments").and_then(Value::as_array_mut) {
+                    for item in arr.iter_mut() {
+                        if let Some(m) = item.as_object_mut() {
+                            stamp_provenance_obj(m, prov);
+                            if m.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+                                let pfx = m.get("task").and_then(Value::as_str).unwrap_or("exp");
+                                m.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
+                            }
+                        }
+                    }
+                    return payload;
+                }
+                if obj.contains_key("subject") || obj.contains_key("kind") {
+                    stamp_provenance_obj(obj, prov);
+                    if obj.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+                        let pfx = obj.get("task").and_then(Value::as_str).unwrap_or("exp");
+                        obj.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
+                    }
+                    return json!({ "experiments": [payload], "attempts": [] });
+                }
+            }
+            payload
+        }
+        "study" => payload,
+        _ => {
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(arr) = obj.get_mut("runs").and_then(Value::as_array_mut) {
+                    for item in arr.iter_mut() {
+                        if let Some(m) = item.as_object_mut() {
+                            stamp_provenance_obj(m, prov);
+                            if m.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+                                let pfx = m.get("benchmark").and_then(Value::as_str).unwrap_or("run");
+                                m.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
+                            }
+                        }
+                    }
+                    return payload;
+                }
+                if obj.contains_key("benchmark") {
+                    stamp_provenance_obj(obj, prov);
+                    if obj.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+                        let pfx = obj.get("benchmark").and_then(Value::as_str).unwrap_or("run");
+                        obj.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
+                    }
+                    return json!({ "runs": [payload] });
+                }
+            }
+            payload
+        }
+    }
 }
 
 fn extract_run_id(resp: &Value, activity_id: &str) -> Option<String> {
@@ -466,15 +638,15 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, queue, and search.",
+            "description": "Hanzo Science & Research tool (/v1/research evidence, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, correlate, queue, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["studies", "runs", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "queue"],
+                        "enum": ["studies", "runs", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "queue"],
                         "default": "search",
-                        "description": "Research action: studies | runs | start | status | ledger | artifacts | search | candidates | compare | queue"
+                        "description": "Research action: studies | runs | start | status | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue"
                     },
                     "subaction": {
                         "type": "string",
@@ -489,10 +661,20 @@ impl ResearchTool {
                     },
                     "id": { "type": "string", "description": "Study, experiment, run, candidate, or GPU job activity ID" },
                     "run_id": { "type": "string", "description": "Optional workflow runId override (status, artifacts, queue get/cancel/submit)" },
-                    "benchmark": { "type": "string", "description": "Benchmark ID (filter runs/ledger/candidates or tag queue submit)" },
+                    "benchmark": { "type": "string", "description": "Benchmark ID (filter runs/ledger/candidates/correlate or tag queue submit)" },
                     "system": { "type": "string", "description": "Filter runs/candidates by system under test" },
+                    "study": { "type": "string", "description": "Filter runs/correlate by study ID" },
                     "completion": { "type": "string", "enum": ["complete", "partial", "inconsistent", "unknown"] },
                     "project": { "type": "string", "description": "Project sub-scope" },
+                    "agent_model": { "type": "string", "description": "Agent model provenance (e.g. gpt6.3-astra, fable-5.2, zen7, antigravity). Auto-populated from HANZO_AGENT_MODEL / AGENT_MODEL when omitted on writes; also filters runs & correlate." },
+                    "agent_harness": { "type": "string", "description": "Agent harness provenance (e.g. antigravity, claude-code, codex, hanzo-dev, gen). Auto-populated from HANZO_AGENT_HARNESS / AGENT_HARNESS when omitted on writes; also filters runs & correlate." },
+                    "mcp_client": { "type": "string", "description": "MCP client identity (auto-populated from MCP initialize clientInfo or HANZO_MCP_CLIENT / hanzo-mcp@<ver>). Also filters runs & correlate." },
+                    "experiment_group": { "type": "string", "description": "Head-to-head experiment group tying cross-agent runs together (auto-populated from HANZO_EXPERIMENT_GROUP when omitted on writes; also filters runs & correlate)." },
+                    "baseline_model": { "type": "string", "description": "Baseline agent_model for delta/improvement calculation (action=correlate)" },
+                    "baseline_harness": { "type": "string", "description": "Optional baseline agent_harness paired with baseline_model (action=correlate)" },
+                    "metric": { "type": "string", "description": "Primary metric to aggregate & rank by (action=correlate)" },
+                    "category": { "type": "string", "description": "Optional measure category filter (action=correlate)" },
+                    "source": { "type": "string", "enum": ["all", "runs", "experiments"], "description": "Record source for action=correlate (default: all)" },
                     "family": { "type": "string", "description": "Model Zoo family filter (action=candidates)" },
                     "frontier": { "type": "boolean", "description": "Shorthand for subaction=frontier (action=candidates)" },
                     "baseline": { "type": "string", "description": "Baseline run ID for paired delta comparison (action=compare; alias: run_a)" },
@@ -638,6 +820,32 @@ impl ResearchTool {
         }
     }
 
+    async fn execute_correlate(&self, args: &ResearchArgs) -> ToolResult {
+        let mut q: Vec<(&str, String)> = Vec::new();
+        for (k, v) in [
+            ("project", non_empty(&args.project)),
+            ("experiment_group", non_empty(&args.experiment_group)),
+            ("benchmark", non_empty(&args.benchmark)),
+            ("study", non_empty(&args.study).or_else(|| non_empty(&args.study_id))),
+            ("metric", non_empty(&args.metric)),
+            ("category", non_empty(&args.category)),
+            ("agent_model", non_empty(&args.agent_model)),
+            ("agent_harness", non_empty(&args.agent_harness)),
+            ("mcp_client", non_empty(&args.mcp_client)),
+            ("completion", non_empty(&args.completion)),
+            ("baseline_model", non_empty(&args.baseline_model)),
+            ("baseline_harness", non_empty(&args.baseline_harness)),
+            ("source", non_empty(&args.source)),
+        ] {
+            if let Some(val) = v {
+                q.push((k, val.to_string()));
+            }
+        }
+        let path = with_query("/v1/research/correlate", &q);
+        self.call_json("correlate", Method::GET, &path, None, None)
+            .await
+    }
+
     async fn execute_compare(&self, args: &ResearchArgs) -> ToolResult {
         let a = non_empty(&args.baseline)
             .or_else(|| non_empty(&args.run_a))
@@ -675,7 +883,7 @@ impl ResearchTool {
         Ok(extract_run_id(&ans.body, id).unwrap_or_else(|| id.to_string()))
     }
 
-    async fn execute_queue(&self, args: &ResearchArgs) -> ToolResult {
+    async fn execute_queue(&self, args: &ResearchArgs, prov: &AgentProvenance) -> ToolResult {
         let sub = non_empty(&args.subaction)
             .map(str::to_lowercase)
             .unwrap_or_else(|| "ls".to_string());
@@ -872,6 +1080,7 @@ impl ResearchTool {
                 if let Some(v) = non_empty(&args.project) {
                     input.insert("project".into(), json!(v));
                 }
+                stamp_provenance_obj(&mut input, prov);
 
                 let mut payload = Map::new();
                 payload.insert("activityId".into(), json!(activity_id));
@@ -927,12 +1136,15 @@ impl MCPTool for ResearchTool {
         "research"
     }
     fn description(&self) -> &str {
-        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare + /v1/workflow fleet GPU queue + /v1/ask deep cited search)"
+        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare, cross-agent correlate + /v1/workflow fleet GPU queue + /v1/ask deep cited search)"
     }
     fn parameters(&self) -> Value {
         Self::schema()["inputSchema"].clone()
     }
     async fn execute(&self, params: Value) -> Result<ToolResult> {
+        self.execute_with(params, &Ctx::default()).await
+    }
+    async fn execute_with(&self, params: Value, ctx: &Ctx) -> Result<ToolResult> {
         let args: ResearchArgs = serde_json::from_value(params.clone()).unwrap_or_default();
         let action = args
             .action
@@ -951,21 +1163,38 @@ impl MCPTool for ResearchTool {
             )));
         }
 
+        let prov = resolve_provenance(&args, ctx);
+
         let mut qparams: Vec<(&str, String)> = Vec::new();
-        if let Some(v) = &args.id {
-            qparams.push(("id", v.clone()));
+        if let Some(v) = non_empty(&args.id) {
+            qparams.push(("id", v.to_string()));
         }
-        if let Some(v) = &args.benchmark {
-            qparams.push(("benchmark", v.clone()));
+        if let Some(v) = non_empty(&args.benchmark) {
+            qparams.push(("benchmark", v.to_string()));
         }
-        if let Some(v) = &args.system {
-            qparams.push(("system", v.clone()));
+        if let Some(v) = non_empty(&args.system) {
+            qparams.push(("system", v.to_string()));
         }
-        if let Some(v) = &args.completion {
-            qparams.push(("completion", v.clone()));
+        if let Some(v) = non_empty(&args.study).or_else(|| non_empty(&args.study_id)) {
+            qparams.push(("study", v.to_string()));
         }
-        if let Some(v) = &args.project {
-            qparams.push(("project", v.clone()));
+        if let Some(v) = non_empty(&args.completion) {
+            qparams.push(("completion", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.project) {
+            qparams.push(("project", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.agent_model) {
+            qparams.push(("agent_model", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.agent_harness) {
+            qparams.push(("agent_harness", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.mcp_client) {
+            qparams.push(("mcp_client", v.to_string()));
+        }
+        if let Some(v) = non_empty(&args.experiment_group) {
+            qparams.push(("experiment_group", v.to_string()));
         }
 
         match action.as_str() {
@@ -993,16 +1222,16 @@ impl MCPTool for ResearchTool {
             }
 
             "start" => {
-                let endpoint = match args.kind.as_deref().unwrap_or("run") {
+                let kind = args.kind.as_deref().unwrap_or("run");
+                let endpoint = match kind {
                     "study" => "/v1/research/studies",
                     "experiment" => "/v1/research/experiments",
                     _ => "/v1/research/runs",
                 };
-                let payload = args.body.unwrap_or_else(|| params.clone());
-                Ok(match self.api.post(endpoint, payload).await {
-                    Ok(b) => ToolResult::ok(envelope_ok("research", "start", b)),
-                    Err(e) => ToolResult::ok(envelope_err("research", "start", "UPSTREAM", e.to_string())),
-                })
+                let raw_payload = args.body.clone().unwrap_or_else(|| params.clone());
+                let payload = prepare_start_payload(kind, raw_payload, &prov);
+                let idem = non_empty(&args.idempotency_key);
+                Ok(self.call_json("start", Method::POST, endpoint, Some(payload), idem).await)
             }
 
             "ledger" => {
@@ -1048,7 +1277,9 @@ impl MCPTool for ResearchTool {
 
             "compare" => Ok(self.execute_compare(&args).await),
 
-            "queue" => Ok(self.execute_queue(&args).await),
+            "correlate" | "compare_agents" | "leaderboard" => Ok(self.execute_correlate(&args).await),
+
+            "queue" => Ok(self.execute_queue(&args, &prov).await),
 
             "search" => {
                 let query = match args.query.filter(|q| !q.trim().is_empty()) {
@@ -1076,7 +1307,7 @@ impl MCPTool for ResearchTool {
                 "research",
                 &action,
                 "INVALID_ARGS",
-                "action must be one of: studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue",
+                "action must be one of: studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, queue",
             ))),
         }
     }

@@ -71,7 +71,7 @@ function qs(params: Record<string, string | number | undefined>): string {
 
 export const researchRunsTool: Tool = {
   name: 'research_runs',
-  description: 'List recorded executions in the Hanzo research plane by benchmark, system, or completion status.',
+  description: 'List recorded executions in the Hanzo research plane by benchmark, system, agent provenance, experiment group, or completion status.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -79,12 +79,67 @@ export const researchRunsTool: Tool = {
       system: { type: 'string', description: 'Filter by system under test (e.g. "kai-a10")' },
       completion: { type: 'string', enum: ['complete', 'partial', 'inconsistent', 'unknown'], description: 'Filter by completion state' },
       project: { type: 'string', description: 'Project sub-scope (default: caller project)' },
+      agent_model: { type: 'string', description: 'Filter by agent model (e.g. "gpt6.3-astra", "fable-5.2", "zen7", "antigravity")' },
+      agent_harness: { type: 'string', description: 'Filter by agent harness (e.g. "antigravity", "claude-code", "codex", "hanzo-dev")' },
+      mcp_client: { type: 'string', description: 'Filter by MCP client identifier' },
+      experiment_group: { type: 'string', description: 'Filter by head-to-head experiment_group' },
     },
   },
   handler: async (args: any) => {
     try {
-      const query = qs({ benchmark: args?.benchmark, system: args?.system, completion: args?.completion, project: args?.project });
+      const query = qs({
+        benchmark: args?.benchmark,
+        system: args?.system,
+        completion: args?.completion,
+        project: args?.project,
+        agent_model: args?.agent_model,
+        agent_harness: args?.agent_harness,
+        mcp_client: args?.mcp_client,
+        experiment_group: args?.experiment_group,
+      });
       const res = await request(`/v1/research/runs${query}`);
+      return ok(res);
+    } catch (e: any) {
+      return fail(e.message);
+    }
+  },
+};
+
+export const researchCorrelateTool: Tool = {
+  name: 'research_correlate',
+  description: 'Correlate and rank research runs/experiments grouped by (agent_model, agent_harness) across experiment_group or benchmark.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      experiment_group: { type: 'string', description: 'Head-to-head experiment group' },
+      benchmark: { type: 'string', description: 'Benchmark ID filter (comma-separated)' },
+      study: { type: 'string', description: 'Study ID filter' },
+      project: { type: 'string', description: 'Project sub-scope' },
+      metric: { type: 'string', description: 'Primary metric to rank by' },
+      agent_model: { type: 'string', description: 'Filter by agent_model (comma-separated)' },
+      agent_harness: { type: 'string', description: 'Filter by agent_harness (comma-separated)' },
+      mcp_client: { type: 'string', description: 'Filter by mcp_client' },
+      baseline_model: { type: 'string', description: 'Baseline agent_model for delta/improvement calculation' },
+      baseline_harness: { type: 'string', description: 'Optional baseline agent_harness' },
+      source: { type: 'string', enum: ['all', 'runs', 'experiments'], description: 'Record source (default: all)' },
+    },
+  },
+  handler: async (args: any) => {
+    try {
+      const query = qs({
+        experiment_group: args?.experiment_group,
+        benchmark: args?.benchmark,
+        study: args?.study,
+        project: args?.project,
+        metric: args?.metric,
+        agent_model: args?.agent_model,
+        agent_harness: args?.agent_harness,
+        mcp_client: args?.mcp_client,
+        baseline_model: args?.baseline_model,
+        baseline_harness: args?.baseline_harness,
+        source: args?.source,
+      });
+      const res = await request(`/v1/research/correlate${query}`);
       return ok(res);
     } catch (e: any) {
       return fail(e.message);
@@ -298,6 +353,7 @@ export const researchLineageTool: Tool = {
 
 export const researchPlaneTools: Tool[] = [
   researchRunsTool,
+  researchCorrelateTool,
   researchRunTool,
   researchArtifactTool,
   researchDatasetsTool,

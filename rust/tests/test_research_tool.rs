@@ -760,3 +760,160 @@ async fn research_reports_no_api_key_when_unauthenticated() {
     assert_eq!(res.content["ok"], false);
     assert_eq!(res.content["error"]["code"], "NO_API_KEY");
 }
+
+#[tokio::test]
+async fn research_provenance_autostamp_and_correlate_end_to_end() {
+    let _g = env_guard().await;
+
+    let prev_model = std::env::var("HANZO_AGENT_MODEL").ok();
+    let prev_harness = std::env::var("HANZO_AGENT_HARNESS").ok();
+    let prev_group = std::env::var("HANZO_EXPERIMENT_GROUP").ok();
+    std::env::set_var("HANZO_AGENT_MODEL", "gpt6.3-astra");
+    std::env::set_var("HANZO_AGENT_HARNESS", "codex");
+    std::env::set_var("HANZO_EXPERIMENT_GROUP", "arena-2026-q4");
+
+    let (base, server) = serve_json(vec![
+        (200, json!({ "recorded": 1, "canonical": 1 })),
+        (200, json!({ "data": [], "total": 0 })),
+        (
+            200,
+            json!({
+                "experiment_group": "arena-2026-q4",
+                "metric": "pass@1",
+                "baseline": "zen7/hanzo-dev",
+                "total_runs": 4,
+                "total_groups": 4,
+                "groups": [
+                    { "rank": 1, "agent_model": "antigravity", "agent_harness": "antigravity", "mean_score": 0.91 },
+                    { "rank": 2, "agent_model": "fable-5.2", "agent_harness": "claude-code", "mean_score": 0.85 },
+                    { "rank": 3, "agent_model": "gpt6.3-astra", "agent_harness": "codex", "mean_score": 0.82 },
+                    { "rank": 4, "agent_model": "zen7", "agent_harness": "hanzo-dev", "mean_score": 0.78 }
+                ]
+            }),
+        ),
+        (200, json!({ "activityId": "gpu-1", "status": "queued" })),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "hk-test-key");
+    let ctx = hanzo_mcp::context::Ctx::default().with_client_info("antigravity@2.0");
+
+    // 1. action=start auto-stamps agent_model, agent_harness, mcp_client (from MCP initialize clientInfo),
+    //    experiment_group, and auto-generates a collision-free id when omitted.
+    let res = tool
+        .execute_with(
+            json!({
+                "action": "start",
+                "kind": "run",
+                "body": {
+                    "runs": [{
+                        "benchmark": "swe_bench_verified",
+                        "system": "gpt6.3-astra",
+                        "questions": 100,
+                        "answered": 100,
+                        "ended": "2026-12-18T10:00:00Z",
+                        "measures": [{ "category": "all", "metric": "pass@1", "value": 0.82 }]
+                    }]
+                }
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.content["ok"], true, "start envelope: {}", res.content);
+
+    // 2. action=runs forwards agent_model, agent_harness, mcp_client, experiment_group filters.
+    let res = tool
+        .execute_with(
+            json!({
+                "action": "runs",
+                "agent_model": "fable-5.2",
+                "agent_harness": "claude-code",
+                "experiment_group": "arena-2026-q4"
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.content["ok"], true, "runs envelope: {}", res.content);
+
+    // 3. action=correlate (also aliased as leaderboard / compare_agents) hits GET /v1/research/correlate.
+    let res = tool
+        .execute_with(
+            json!({
+                "action": "correlate",
+                "experiment_group": "arena-2026-q4",
+                "benchmark": "swe_bench_verified",
+                "baseline_model": "zen7",
+                "baseline_harness": "hanzo-dev"
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.content["ok"], true, "correlate envelope: {}", res.content);
+    assert_eq!(res.content["data"]["groups"][0]["agent_model"], "antigravity");
+
+    // 4. action=queue subaction=submit stamps provenance into GPU job input.
+    let res = tool
+        .execute_with(
+            json!({
+                "action": "queue",
+                "subaction": "submit",
+                "target": "any",
+                "class": "p2",
+                "command": "python eval.py",
+                "benchmark": "swe_bench_verified"
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.content["ok"], true, "queue submit envelope: {}", res.content);
+
+    let seen = server.await.unwrap();
+    assert_eq!(seen.len(), 4);
+
+    // Verify stamped POST /v1/research/runs payload.
+    assert!(seen[0].start.starts_with("POST /v1/research/runs "));
+    let run0 = &seen[0].body["runs"][0];
+    assert_eq!(run0["agent_model"], "gpt6.3-astra");
+    assert_eq!(run0["agent_harness"], "codex");
+    assert_eq!(run0["mcp_client"], "antigravity@2.0");
+    assert_eq!(run0["experiment_group"], "arena-2026-q4");
+    assert!(
+        run0["id"].as_str().is_some_and(|s| s.starts_with("swe_bench_verified-gpt6.3-astra-")),
+        "expected auto-generated run id, got {:?}",
+        run0["id"]
+    );
+
+    // Verify GET /v1/research/runs query string.
+    assert!(seen[1].start.contains("agent_model=fable-5.2"), "got {}", seen[1].start);
+    assert!(seen[1].start.contains("agent_harness=claude-code"), "got {}", seen[1].start);
+    assert!(seen[1].start.contains("experiment_group=arena-2026-q4"), "got {}", seen[1].start);
+
+    // Verify GET /v1/research/correlate query string.
+    assert!(seen[2].start.starts_with("GET /v1/research/correlate?"), "got {}", seen[2].start);
+    assert!(seen[2].start.contains("experiment_group=arena-2026-q4"), "got {}", seen[2].start);
+    assert!(seen[2].start.contains("baseline_model=zen7"), "got {}", seen[2].start);
+
+    // Verify GPU queue submit input provenance.
+    let qin = &seen[3].body["input"];
+    assert_eq!(qin["agent_model"], "gpt6.3-astra");
+    assert_eq!(qin["agent_harness"], "codex");
+    assert_eq!(qin["mcp_client"], "antigravity@2.0");
+    assert_eq!(qin["experiment_group"], "arena-2026-q4");
+
+    match prev_model {
+        Some(v) => std::env::set_var("HANZO_AGENT_MODEL", v),
+        None => std::env::remove_var("HANZO_AGENT_MODEL"),
+    }
+    match prev_harness {
+        Some(v) => std::env::set_var("HANZO_AGENT_HARNESS", v),
+        None => std::env::remove_var("HANZO_AGENT_HARNESS"),
+    }
+    match prev_group {
+        Some(v) => std::env::set_var("HANZO_EXPERIMENT_GROUP", v),
+        None => std::env::remove_var("HANZO_EXPERIMENT_GROUP"),
+    }
+}

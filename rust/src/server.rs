@@ -18,6 +18,17 @@ use tokio_util::sync::CancellationToken;
 /// task, so the reader keeps reading, and a cancel still reaches a request that is waiting.
 const MAX_CONCURRENT: usize = 16;
 
+/// Extracts `clientInfo.name[@version]` from an MCP `initialize` JSON-RPC request.
+fn extract_client_info(msg: &Value) -> Option<String> {
+    let info = msg.pointer("/params/clientInfo")?;
+    let name = info.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+    let version = info.get("version").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    Some(match version {
+        Some(v) => format!("{name}@{v}"),
+        None => name.to_string(),
+    })
+}
+
 pub struct MCPServer {
     config: Config,
     port: u16,
@@ -194,6 +205,7 @@ impl MCPServer {
         });
 
         let in_flight: Arc<Mutex<HashMap<String, CancellationToken>>> = Arc::default();
+        let client_info: Arc<Mutex<Option<String>>> = Arc::default();
         let slots = Arc::new(Semaphore::new(MAX_CONCURRENT));
         let mut running = JoinSet::new();
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -216,6 +228,11 @@ impl MCPServer {
 
             if method == Some("initialize") {
                 asker.offer(message.as_ref().is_some_and(|m| m.pointer("/params/capabilities/elicitation").is_some_and(Value::is_object)));
+                if let Some(info) = message.as_ref().and_then(extract_client_info) {
+                    if let Ok(mut guard) = client_info.lock() {
+                        *guard = Some(info);
+                    }
+                }
             }
 
             if method == Some("notifications/cancelled") {
@@ -235,6 +252,11 @@ impl MCPServer {
                 .map(Value::to_string);
             let cancel = CancellationToken::new();
             let mut ctx = Ctx::new(cancel.clone()).with_asker(asker.clone());
+            if let Ok(guard) = client_info.lock() {
+                if let Some(ref info) = *guard {
+                    ctx = ctx.with_client_info(info.clone());
+                }
+            }
             if let Some(token) = message.as_ref().and_then(|m| m.pointer("/params/_meta/progressToken")) {
                 ctx = ctx.with_progress(token.clone(), out.clone());
             }

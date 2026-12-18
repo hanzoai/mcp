@@ -18,6 +18,8 @@ pub struct Ctx {
     cancel: CancellationToken,
     progress: Option<Progress>,
     asker: Option<Asker>,
+    /// MCP client identity reported in `initialize.params.clientInfo` (e.g. `antigravity@1.0`).
+    client_info: Option<String>,
     /// When true, the session is read-only: exec writes and command execution are refused.
     /// This is set by the CLI/harness when the session is marked read-only.
     pub read_only: bool,
@@ -93,7 +95,22 @@ impl Asker {
 
 impl Ctx {
     pub fn new(cancel: CancellationToken) -> Self {
-        Self { cancel, progress: None, asker: None, read_only: false }
+        Self { cancel, progress: None, asker: None, client_info: None, read_only: false }
+    }
+
+    /// Attach the MCP client identity (`name@version` or `name`) received at `initialize`.
+    pub fn with_client_info(mut self, info: impl Into<String>) -> Self {
+        let s = info.into();
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            self.client_info = Some(trimmed.to_string());
+        }
+        self
+    }
+
+    /// The MCP client identity reported at `initialize`, if any.
+    pub fn client_info(&self) -> Option<&str> {
+        self.client_info.as_deref()
     }
 
     /// Questions for a person go to `asker`.
