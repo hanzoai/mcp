@@ -3,9 +3,9 @@ package mcp
 import (
 	"net/http"
 
-	"github.com/hanzoai/cloud"
-	"github.com/zap-proto/zip"
-	luxlog "github.com/luxfi/log"
+	"hanzo.ai/cloud"
+	"zap-proto.io/zip"
+	luxlog "lux.network/log"
 )
 
 // Mount registers Hanzo MCP's HTTP surface per HIP-0106.
@@ -31,11 +31,11 @@ func Mount(app *zip.App, deps cloud.Deps) error {
 
 	g := app.Group("/v1/mcp")
 
-	g.Get("/health", handleHealth)
-	g.Get("/tools", handleListTools)
-	g.Post("/tools/:name", handleCallTool)
-	g.Post("/search", handleSearch)
-	g.Post("/fetch", handleFetch)
+	g.Raw("GET", "/health", handleHealth)
+	g.Raw("GET", "/tools", handleListTools)
+	g.Raw("POST", "/tools/:name", handleCallTool)
+	g.Raw("POST", "/search", handleSearch)
+	g.Raw("POST", "/fetch", handleFetch)
 
 	return nil
 }

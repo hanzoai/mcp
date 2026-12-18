@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hanzoai/cloud"
+	"hanzo.ai/cloud"
 	"github.com/hanzoai/mcp/go"
-	"github.com/zap-proto/zip"
+	"zap-proto.io/zip"
 )
 
 type stubInvoker struct {
