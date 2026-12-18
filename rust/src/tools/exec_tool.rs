@@ -862,7 +862,7 @@ impl ExecToolDefinition {
                 r#"Unified process execution tool (HIP-0300).
 
 Actions:
-- exec: Execute command (the ONE primitive)
+- exec: Execute command (the ONE primitive). For version control, use the git tool, including its push action for authorized publishing.
 - wait: Wait for background process
 - ps: List processes
 - kill: Kill process
