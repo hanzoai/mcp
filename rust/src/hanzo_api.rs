@@ -221,6 +221,9 @@ impl HanzoApi {
         if !query.is_empty() {
             req = req.query(query);
         }
+        if path.starts_with("/v1/research/") {
+            return Ok(self.checked_request(req, true).await?.body);
+        }
         self.send(req).await
     }
 
@@ -275,6 +278,7 @@ impl HanzoApi {
         body: Option<Value>,
         headers: &[(&str, String)],
     ) -> Result<Answer> {
+        let research_read = method == reqwest::Method::GET && path.starts_with("/v1/research/");
         let mut req = self.client.request(method, join_url(&self.base_url, path));
         for (k, v) in headers {
             req = req.header(*k, v);
@@ -282,7 +286,19 @@ impl HanzoApi {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let resp = self.auth(req).send().await?;
+        self.checked_request(req, research_read).await
+    }
+
+    async fn checked_request(&self, req: reqwest::RequestBuilder, research_read: bool) -> Result<Answer> {
+        let retry = if research_read { req.try_clone() } else { None };
+        let mut resp = self.auth(req).send().await?;
+        if resp.status().as_u16() == 503 && !resp.headers().contains_key("retry-after") {
+            if let Some(next) = retry {
+                drop(resp);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                resp = self.auth(next).send().await?;
+            }
+        }
         let status = resp.status().as_u16();
         if status == 401 {
             return Err(SignedOut.into());
@@ -742,6 +758,29 @@ esac
         assert!(any.starts_with(NO_KEY), "{any}");
         assert!(any.contains("iam unreachable") && !any.contains("eyJ") && !any.contains('\u{1b}'), "{any}");
         assert!(named.contains("iam unreachable") && !named.contains("eyJ"), "{named}");
+    }
+
+    #[tokio::test]
+    async fn research_read_retries_once_preserving_query_and_never_replays_writes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (method, code) in [("GET",503),("GET",200),("POST",503),("GET",503),("GET",503)] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(String::from_utf8_lossy(&buf[..n]).starts_with(&format!("{method} /v1/research/runs?id=a%2Fb ")));
+                let reply = format!("HTTP/1.1 {code} Test\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let api = HanzoApi::with(base, Some("test".into()), None, None);
+        let query = [("id", "a/b".to_string())];
+        assert!(api.get("/v1/research/runs", &query).await.is_ok());
+        assert!(api.call(reqwest::Method::POST,"/v1/research/runs?id=a%2Fb",None,&[]).await.is_err());
+        assert!(api.get("/v1/research/runs", &query).await.is_err());
+        server.await.unwrap();
     }
 
     /// Revocation: the login prints a token, then the person signs out in another process. The very
