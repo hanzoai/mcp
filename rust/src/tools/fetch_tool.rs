@@ -16,6 +16,9 @@ use std::collections::HashMap;
 
 use crate::hanzo_api::HanzoApi;
 
+#[path = "fetch_download.rs"]
+mod download;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum NetAction {
@@ -62,6 +65,8 @@ pub struct FetchToolArgs {
     pub body: Option<String>,
     pub output: Option<String>,
     pub timeout: Option<u64>,
+    pub max_bytes: Option<u64>,
+    pub expected_sha256: Option<String>,
     pub query: Option<String>,
     pub depth: Option<usize>,
     pub limit: Option<usize>,
@@ -86,7 +91,9 @@ impl FetchToolDefinition {
                     "prompt": { "type": "string", "description": "Vision prompt (action=vision)" },
                     "url": { "type": "string", "description": "URL" },
                     "method": { "type": "string", "description": "HTTP method", "default": "GET" },
-                    "headers": { "type": "object", "description": "HTTP headers" },
+                    "headers": { "type": "object", "description": "HTTP headers. Downloads support one closed Range (bytes=start-end) and If-Range." },
+                    "max_bytes": { "type": "integer", "minimum": 0, "description": "Download size bound. Reject oversized responses before replacing the output." },
+                    "expected_sha256": { "type": "string", "description": "Verify downloaded bytes before saving. For a range, the digest covers that range only." },
                     "body": { "type": "string", "description": "Request body" },
                     "output": { "type": "string", "description": "Output file/dir for download/crawl" },
                     "timeout": { "type": "number", "description": "Timeout in ms", "default": 30000 },
@@ -234,32 +241,8 @@ impl FetchTool {
     }
 
     async fn download(&self, args: &FetchToolArgs) -> Result<Value> {
-        let url = args.url.as_deref().ok_or_else(|| anyhow!("url required"))?;
-        let output = args.output.as_deref().ok_or_else(|| anyhow!("output path required"))?;
-        let timeout = args.timeout.unwrap_or(60000);
-        let client = self.build_client(timeout)?;
-
-        let resp = client.get(url).send().await?;
-        if !resp.status().is_success() {
-            return Ok(json!({
-                "ok": false, "data": null,
-                "error": { "code": "HTTP_ERROR", "message": format!("{}", resp.status()) },
-                "meta": { "tool": "fetch", "action": "download" }
-            }));
-        }
-
-        let bytes = resp.bytes().await?;
-        if let Some(parent) = std::path::Path::new(output).parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(output, &bytes).await?;
-
-        Ok(json!({
-            "ok": true,
-            "data": { "url": url, "output": output, "size": bytes.len() },
-            "error": null,
-            "meta": { "tool": "fetch", "action": "download" }
-        }))
+        let client = self.build_client(args.timeout.unwrap_or(60000))?;
+        download::download(client, args).await
     }
 
     async fn open(&self, args: &FetchToolArgs) -> Result<Value> {
@@ -442,7 +425,7 @@ impl FetchTool {
                     "request": "Full HTTP request (requires url, optional method/headers/body)",
                     "fetch": "Simplified GET returning text (requires url)",
                     "head": "HEAD request for headers only (requires url)",
-                    "download": "Save URL to file (requires url, output)",
+                    "download": "Stream to a file atomically. Requires url, output. Optional Range, max_bytes, expected_sha256.",
                     "open": "Open URL in browser (requires url)",
                     "search": "Web search (requires query)",
                     "crawl": "Recursive site mirror (requires url, output)"
