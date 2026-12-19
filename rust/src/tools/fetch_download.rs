@@ -37,6 +37,16 @@ fn content_range(value: &str, lo: u64, hi: u64) -> Result<u64> {
     Ok(total)
 }
 
+fn budget_delay(bytes: u64, rate: u64, timeout_ms: u64) -> Result<std::time::Duration> {
+    ensure!(rate != 0, "max_bytes_per_second must be positive");
+    let ns = (u128::from(bytes) * 1_000_000_000).div_ceil(u128::from(rate));
+    ensure!(
+        ns <= u128::from(timeout_ms) * 1_000_000,
+        "rate limit exceeds download timeout"
+    );
+    Ok(std::time::Duration::from_nanos(ns.try_into()?))
+}
+
 pub(super) async fn download(client: Client, args: &FetchToolArgs) -> Result<Value> {
     let url = args.url.as_deref().ok_or_else(|| anyhow!("url required"))?;
     let output = args
@@ -69,6 +79,10 @@ pub(super) async fn download(client: Client, args: &FetchToolArgs) -> Result<Val
             return Err(anyhow!("download accepts only Range and If-Range headers"));
         }
     }
+    let timeout = args.timeout.unwrap_or(60_000);
+    if let Some(rate) = args.max_bytes_per_second {
+        budget_delay(requested.map_or(0, |_| limit), rate, timeout)?;
+    }
     let mut response = request.send().await?;
     if !response.status().is_success() {
         return Ok(json!({
@@ -78,6 +92,9 @@ pub(super) async fn download(client: Client, args: &FetchToolArgs) -> Result<Val
         }));
     }
     let declared = response.content_length();
+    if let (Some(bytes), Some(rate)) = (declared, args.max_bytes_per_second) {
+        budget_delay(bytes, rate, timeout)?;
+    }
     ensure!(declared.unwrap_or(0) <= limit, "response exceeds max_bytes");
     let resource_size = if let Some((lo, hi)) = requested {
         ensure!(
@@ -107,6 +124,7 @@ pub(super) async fn download(client: Client, args: &FetchToolArgs) -> Result<Val
     let mut file = tokio::fs::File::from_std(file);
     let mut hasher = Sha256::new();
     let mut size = 0u64;
+    let start = tokio::time::Instant::now();
     while let Some(chunk) = response.chunk().await? {
         size = size
             .checked_add(chunk.len() as u64)
@@ -114,6 +132,14 @@ pub(super) async fn download(client: Client, args: &FetchToolArgs) -> Result<Val
         ensure!(size <= limit, "response exceeds max_bytes");
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
+        if let Some(rate) = args.max_bytes_per_second {
+            let deadline = start
+                .checked_add(budget_delay(size, rate, timeout)?)
+                .ok_or_else(|| anyhow!("invalid download deadline"))?;
+            if deadline > tokio::time::Instant::now() {
+                tokio::time::sleep_until(deadline).await;
+            }
+        }
     }
     if requested.is_some() {
         ensure!(size == limit, "short range response");
@@ -188,6 +214,15 @@ mod tests {
         handle.await.unwrap();
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
         (result, tokio::fs::read(dest).await.unwrap())
+    }
+
+    #[test]
+    fn limits_cover_network_time_and_invalid_inputs() {
+        assert_eq!(budget_delay(12, 4, 3_000).unwrap().as_millis(), 3_000);
+        assert_eq!(budget_delay(1, 3, 900).unwrap().as_nanos(), 333333334);
+        assert!(budget_delay(12, 0, 30).is_err());
+        assert!(budget_delay(12, 4, 2999).is_err());
+        assert!(budget_delay(u64::MAX, 1, u64::MAX).is_err());
     }
 
     #[test]
