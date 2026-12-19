@@ -2,7 +2,8 @@
 
 Use the research tool for both direct run recording and queue submission.
 Set scientist on the call. Keep system and version for the subject being tested.
-For mixed batches, put scientist on each run. Omitted fields fall back to
+For mixed batches, put scientist on each run. Model and harness fall back to
+the agent_model and agent_harness fields stamped by the client. Other fields fall back to
 HANZO_SCIENTIST_<UPPERCASE_FIELD> in the MCP process, then unknown.
 Only use environment defaults for a dedicated single-scientist process.
 
@@ -12,6 +13,7 @@ Only use environment defaults for a dedicated single-scientist process.
     "agent_id": "researcher-01",
     "model": "unknown",
     "model_revision": "unknown",
+    "reasoning_effort": "unknown",
     "harness": "codex",
     "harness_revision": "unknown",
     "protocol": "agent-attribution-v1",

@@ -686,13 +686,13 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 - Voice: "Hanzo — the Open AI Cloud." Modern, crisp, developer-first. Hanzo AI is Techstars '17.
 
 ## Cross-Runtime Parity (TypeScript, Rust, Python)
-- All three runtimes (`@hanzo/mcp` v2.4.27, Rust `hanzo-mcp` v1.1.44, and Python `hanzo-mcp`) advertise the exact same **19 canonical HIP-0300 tools** in `tools/list`:
+- All three runtimes (`@hanzo/mcp` v2.4.28, Rust `hanzo-mcp` v1.1.45, and Python `hanzo-mcp`) advertise the exact same **19 canonical HIP-0300 tools** in `tools/list`:
   `fs`, `exec`, `code`, `git`, `fetch`, `workspace`, `browser`, `computer`, `ui`, `kai`, `think`, `plan`, `memory`, `tasks`, `tracker`, `coding`, `research`, `skills`, `hanzo`.
 - Unified auth across Rust (`rust/src/hanzo_api.rs`), TypeScript (`src/tools/hanzo-auth.ts`), and Python (`hanzo_mcp/tools/canonical.py`):
   `HANZO_API_KEY` -> `HANZO_USER_KEY` -> `API_KEY` / `HANZO_TOKEN` -> active CLI login (`hanzo auth token`, never `/usr/bin/hanzo`; asked on every request, never held), respecting `HANZO_API_BASE` / `HANZO_API_URL` / `HANZO_CLOUD_API` (default `https://api.hanzo.ai`), `HANZO_ORG` (`X-Org-Id`), and `LOCAL_KAI_URL`.
 - Binaries:
-  - Rust (primary native binary): `hanzo-mcp` v1.1.44 (`~/.local/bin/hanzo-mcp`, `~/.local/bin/mcp -> hanzo-mcp`)
-  - TypeScript: `@hanzo/mcp` v2.4.27 (`dist/cli.js`)
+  - Rust (primary native binary): `hanzo-mcp` v1.1.45 (`~/.local/bin/hanzo-mcp`, `~/.local/bin/mcp -> hanzo-mcp`)
+  - TypeScript: `@hanzo/mcp` v2.4.28 (`dist/cli.js`)
   - Python: `hanzo-mcp` (`python-sdk/pkg/hanzo-mcp` — delegates `serve` to native Rust `hanzo-mcp` unless `HANZO_MCP_PURE_PYTHON=1`, and provides all 19 canonical tools in pure-Python mode)
 
 

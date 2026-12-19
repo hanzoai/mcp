@@ -10,6 +10,7 @@ fn identity(raw: Option<&Value>) -> Result<Value, String> {
         "agent_id",
         "model",
         "model_revision",
+        "reasoning_effort",
         "harness",
         "harness_revision",
         "protocol",
@@ -37,6 +38,25 @@ fn identity(raw: Option<&Value>) -> Result<Value, String> {
     Ok(out)
 }
 
+fn declared_identity(raw: Option<&Value>, row: &mut Map<String, Value>) -> Result<Value, String> {
+    let mut who = raw.cloned().unwrap_or_else(|| json!({}));
+    if let Some(obj) = who.as_object_mut() {
+        for (key, source) in [("model", "agent_model"), ("harness", "agent_harness")] {
+            if let Some(value) = row.get(source).and_then(Value::as_str) {
+                obj.entry(key).or_insert_with(|| json!(value));
+            }
+        }
+    }
+    let identity = identity(Some(&who))?;
+    // Keep cloud correlation and the scientist receipt consistent on mixed batches.
+    for (field, flat) in [("model", "agent_model"), ("harness", "agent_harness")] {
+        if identity[field] != "unknown" || row.contains_key(flat) {
+            row.insert(flat.into(), identity[field].clone());
+        }
+    }
+    Ok(identity)
+}
+
 pub(super) fn prepare_job(
     input: &mut Map<String, Value>,
     kind: &str,
@@ -50,7 +70,8 @@ pub(super) fn prepare_job(
             .ok_or("hanzod.run requires memory_gb in whole GiB")?;
         input.insert("memory_gb".into(), json!(n as u64));
     }
-    let metadata = identity(who.or_else(|| input.get("scientist")))?;
+    let inline = input.remove("scientist");
+    let metadata = declared_identity(who.or(inline.as_ref()), input)?;
     input.insert("scientist".into(), metadata);
     Ok(())
 }
@@ -93,7 +114,8 @@ pub(super) fn record(
                     return Err("supply either by or scientist".into());
                 }
             } else {
-                row.insert("by".into(), Value::String(identity(declared)?.to_string()));
+                let scientist = declared_identity(declared, row)?;
+                row.insert("by".into(), Value::String(scientist.to_string()));
             }
         }
     }
@@ -117,6 +139,8 @@ pub(super) fn report(body: &Value, study: &str, benchmark: &str) -> Result<Value
     {
         let who: Value = serde_json::from_str(row["by"].as_str().unwrap_or("")).unwrap_or_default();
         let mut key = json!({});
+        // Legacy runs can be reviewed but must not be pooled with declared efforts.
+        key["reasoning_effort"] = json!(who["reasoning_effort"].as_str().unwrap_or("unknown"));
         let mut incomplete = who["schema"] != "scientist/v1";
         for field in [
             "agent_id",
@@ -203,9 +227,24 @@ mod tests {
             assert_eq!(row["system"], "zen7");
             let meta: Value = serde_json::from_str(row["by"].as_str().unwrap()).unwrap();
             assert_eq!(meta["model"], *name);
+            assert_eq!(row["agent_model"], *name);
             assert_eq!(meta["source"], "declared");
         }
         assert_eq!(record("/v1/research/runs", req.clone(), None).unwrap(), req);
+    }
+    #[test]
+    fn effort_splits_otherwise_identical_attempts() {
+        let who = json!({"agent_id":"science","model_revision":"1","harness_revision":"2","protocol":"p","trial":"t"});
+        let mut rows = Vec::new();
+        for effort in ["high", "low"] {
+            let mut actor = who.clone();
+            actor["reasoning_effort"] = json!(effort);
+            rows.push(json!({"id":effort,"study":"s","benchmark":"b","agent_model":"m","agent_harness":"h","scientist":actor}));
+        }
+        let req = record("/v1/research/runs", json!({"runs":rows}), None).unwrap();
+        let result = report(&json!({"total":2,"data":req["runs"]}), "s", "b").unwrap();
+        assert_eq!(result["groups"].as_array().unwrap().len(), 2);
+        assert_eq!(result["groups"][0]["key"]["model"], "m");
     }
     #[test]
     fn jobs_match_worker_contract() {
