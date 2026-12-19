@@ -245,6 +245,32 @@ describe('research action=compare (paired run delta comparison)', () => {
 });
 
 describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
+  test('worker resolves one .local target and never treats absent SSE data as a connection', async () => {
+    const heartbeat = {
+      execution: { workflowId: 'dev', runId: 'dev' }, type: { name: 'fleet.worker' }, taskQueue: 'fleet',
+      lastHeartbeatTime: new Date().toISOString(), input: { secret: 'must-not-leak' },
+      lastHeartbeatDetails: { busy: false, busyReason: 'stale', sse_connected: false },
+    };
+    const read = async (target: string) => parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'worker', target }));
+    for (const target of ['', 'ANY', '../dev', 'any.local']) {
+      expect((await read(target)).error.code).toBe('INVALID_ARGS');
+    }
+    expect(recorded).toHaveLength(0);
+    nextResponses = [
+      { body: heartbeat },
+      { body: { ...heartbeat, lastHeartbeatTime: '2020-01-01T00:00:00Z' } },
+      { body: { ...heartbeat, lastHeartbeatDetails: {}, details: { sse_connected: true } } },
+      { body: { ...heartbeat, execution: { workflowId: 'dev', runId: 'other' } } },
+    ];
+    const result = await read('dev.local');
+    expect(recorded[0].pathname).toBe('/v1/workflow/namespaces/fleet/activities/dev/dev');
+    expect(result.data).toMatchObject({ id: 'dev', heartbeat_fresh: true, busy: false, busy_reason: null, sse_connected: false });
+    expect(JSON.stringify(result)).not.toContain('must-not-leak');
+    expect((await read('dev')).data).toMatchObject({ heartbeat_fresh: false, busy: null, sse_connected: null });
+    expect((await read('dev')).data.sse_connected).toBeNull();
+    expect((await read('dev')).error.code).toBe('IDENTITY');
+  });
+
   test('supports ls (default), fleet, get, submit (P1-P4), cancel, and schedules/schedule', async () => {
     nextResponses = [
       // 1. default ls

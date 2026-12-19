@@ -213,6 +213,8 @@ const RESEARCH: &str = "research";
 
 const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
 
+#[path = "worker_view.rs"]
+mod worker_view;
 #[path = "workflow_wait.rs"]
 mod workflow_wait;
 const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
@@ -701,7 +703,7 @@ impl ResearchTool {
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, wait, submit, cancel, schedules, schedule). wait uses workflow events for one id, with optional run_id and timeout_seconds (1..3600). Only terminal=true carries a verified final activity."
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, worker, get, wait, submit, cancel, schedules, schedule). worker reads the latest heartbeat for target, for example node-a.local. wait uses workflow events for one id, with optional run_id and timeout_seconds (1..3600). Only terminal=true carries a verified final activity."
                     },
                     "query": { "type": "string", "description": "Question to research (action=search; alias: q)" },
                     "mode": {
@@ -1044,6 +1046,20 @@ impl ResearchTool {
                 self.call_json("queue", Method::GET, &path, None, None).await
             }
 
+            "worker" => {
+                let id = match validate_queue_target(non_empty(&args.target)) {
+                    Ok(id) if !id.eq_ignore_ascii_case("any") => id,
+                    _ => return invalid("one explicit worker target is required".into()),
+                };
+                let path = format!("/v1/workflow/namespaces/fleet/activities/{id}/{id}");
+                match self.api.call(Method::GET, &path, None, &[]).await {
+                    Ok(answer) => match worker_view::view(&id, &answer.body, chrono::Utc::now()) {
+                        Some(data) => ToolResult::ok(envelope_ok("research", "queue", data)),
+                        None => ToolResult::ok(envelope_err("research", "queue", "IDENTITY", "fleet.worker identity mismatch")),
+                    },
+                    Err(e) => upstream(e),
+                }
+            }
             // The fleet is the workers endpoint's own answer, never a paged activity list.
             "fleet" | "workers" => {
                 self.call_json("queue", Method::GET, FLEET_WORKERS_PATH, None, None).await
@@ -1305,7 +1321,7 @@ impl ResearchTool {
                 "queue",
                 "INVALID_ARGS",
                 format!(
-                    "unknown queue subaction {other:?}: must be one of: ls, fleet, get, wait, submit, cancel, schedules, schedule"
+                    "unknown queue subaction {other:?}: must be one of: ls, fleet, worker, get, wait, submit, cancel, schedules, schedule"
                 ),
             )),
         }
@@ -1900,6 +1916,28 @@ mod tests {
         for input in ["any.local", "ANY-.local.", ".local", "_.local", "../a.local", "a.b.local", ".."] {
             assert!(validate_queue_target(Some(input)).is_err(), "{input}");
         }
+    }
+
+    #[tokio::test]
+    async fn worker_reads_the_exact_short_host_and_masks_private_input() {
+        let (base, seen) = serve_paths(|_| (200, json!({
+            "execution":{"workflowId":"dev","runId":"dev"},"taskQueue":"fleet",
+            "type":{"name":"fleet.worker"},"input":{"key":"confidential"},
+            "lastHeartbeatTime":chrono::Utc::now().to_rfc3339(),
+            "lastHeartbeatDetails":{"busy":true,"busyReason":"local_session","sse_connected":false}
+        }))).await;
+        let tool = queue_tool(&base);
+        for target in ["", "ANY", "other/host", "any.local"] {
+            let v=tool.execute(json!({"action":"queue","subaction":"worker","target":target})).await.unwrap().content;
+            assert_eq!(v["error"]["code"], "INVALID_ARGS");
+        }
+        let v=tool.execute(json!({"action":"queue","subaction":"worker","target":"dev.local"})).await.unwrap().content;
+        assert_eq!(v["data"]["busy_reason"],"local_session");
+        assert_eq!(v["data"]["sse_connected"],false);
+        assert!(!v.to_string().contains("confidential"));
+        let paths=seen.lock().unwrap();
+        assert_eq!(paths.len(),1);
+        assert!(paths[0].ends_with("/v1/workflow/namespaces/fleet/activities/dev/dev"));
     }
 
     fn queue_tool(base: &str) -> ResearchTool {

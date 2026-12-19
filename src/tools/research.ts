@@ -89,6 +89,28 @@ function qs(params: Record<string, string | undefined>): string {
   return s ? `?${s}` : '';
 }
 
+// A registration may predate a restart. Only trust a fresh worker heartbeat,
+// and never expose free-form registration fields, results or credentials.
+function workerView(id: string, row: any, now: number) {
+  if (row?.execution?.workflowId !== id || row?.execution?.runId !== id ||
+      row?.type?.name !== 'fleet.worker' || row?.taskQueue !== 'fleet') return null;
+  const time = typeof row.lastHeartbeatTime === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(row.lastHeartbeatTime)
+    ? Date.parse(row.lastHeartbeatTime) : NaN;
+  const age = Number.isFinite(time) ? now - time : null;
+  const fresh = age !== null && age >= 0 && age <= 90_000;
+  const hb = fresh ? row.lastHeartbeatDetails ?? row.heartbeatDetails ?? row.details : null;
+  const field = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_.\/-]{1,80}$/.test(v) ? v : null;
+  const busy = typeof hb?.busy === 'boolean' ? hb.busy : null;
+  return {
+    id, last_heartbeat: age === null ? null : new Date(time).toISOString(),
+    age_ms: age, heartbeat_fresh: fresh, busy,
+    busy_reason: busy ? field(hb.busy_reason) ?? field(hb.busyReason) : null,
+    sse_connected: typeof hb?.sse_connected === 'boolean' ? hb.sse_connected : null,
+    version: field(hb?.version), revision: field(hb?.revision), dispatch: field(hb?.dispatch),
+  };
+}
+
 function decodeFrames(body: string): any[] {
   const out: any[] = [];
   let data = '';
@@ -373,7 +395,7 @@ export const researchTool: Tool = {
       subaction: {
         type: 'string',
         description:
-          'Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, wait, submit, cancel, schedules, schedule)',
+          'Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, worker, get, wait, submit, cancel, schedules, schedule). worker reads the latest heartbeat for target, for example node-a.local.',
       },
       query: { type: 'string', description: 'Question to research (action=search; alias: q)' },
       mode: {
@@ -639,6 +661,16 @@ export const researchTool: Tool = {
               );
             }
 
+            case 'worker': {
+              const target = validateQueueTarget(args.target);
+              if (!target.ok || target.value.toLowerCase() === 'any') {
+                return fail('queue', 'INVALID_ARGS', 'one explicit worker target is required');
+              }
+              const id = target.value;
+              const row = await jsonReq(`/v1/workflow/namespaces/fleet/activities/${id}/${id}`, key);
+              const data = workerView(id, row, Date.now());
+              return data ? envelope(data, 'queue') : fail('queue', 'IDENTITY', 'fleet.worker identity mismatch');
+            }
             case 'fleet':
             case 'workers':
               return envelope(await jsonReq(FLEET_WORKERS_PATH, key), 'queue');
@@ -772,7 +804,7 @@ export const researchTool: Tool = {
               return fail(
                 'queue',
                 'INVALID_ARGS',
-                `unknown queue subaction "${sub}": must be one of: ls, fleet, get, wait, submit, cancel, schedules, schedule`,
+                `unknown queue subaction "${sub}": must be one of: ls, fleet, worker, get, wait, submit, cancel, schedules, schedule`,
               );
           }
         }

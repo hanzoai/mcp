@@ -65,9 +65,15 @@ hanzo mcp call research <<'JSON'
 JSON
 
 hanzo mcp call research <<'JSON'
+{"action":"queue","subaction":"worker","target":"node-a.local"}
+JSON
+
+hanzo mcp call research <<'JSON'
 {"action":"queue","subaction":"wait","id":"JOB_ID","run_id":"RUN_ID","timeout_seconds":900}
 JSON
 ```
+
+The worker check reads one presence record, verifies the worker identity, and returns only recent heartbeat telemetry. A null event connection, version or busy field means the server gave no current value. The worker may still be online. A heartbeat by itself cannot verify job admission. Use `wait` for an individual workflow.
 
 For a managed host, `target: "node-a.local"` and `target: "node-a"` both select the worker registered as `node-a`. A host ending in `.local` must have a single, unambiguous label. The client preserves explicitly scoped `org.worker` identifiers and never turns `any.local` into the shared queue.
 
