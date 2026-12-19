@@ -752,7 +752,7 @@ impl ResearchTool {
                     "artifact_paths": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=queue, subaction=submit)" },
                     "status": { "type": "string", "description": "Only this state: scheduled | started | completed | failed | canceled (action=queue, subaction=ls)" },
                     "queue": { "type": "string", "description": "Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)" },
-                    "since": { "type": "string", "description": "Only jobs started within this long (30m, 2h, 7d) or after this date (action=queue, subaction=ls)" },
+                    "since": { "type": "string", "description": "For queue ls, a duration (30m, 2h, 7d) or start date. For artifacts, Unix seconds as a string." },
                     "limit": { "type": "integer", "description": "Most jobs to return, newest first (action=queue, subaction=ls; default 20)" },
                     "full": { "type": "boolean", "description": "Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)" },
                     "cursor": { "type": "string", "description": "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
@@ -1588,10 +1588,46 @@ impl MCPTool for ResearchTool {
                         Err(e) => ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM", e.to_string())),
                     })
                 } else {
-                    Ok(match self.api.get("/v1/research/artifacts", &qparams).await {
-                        Ok(b) => ToolResult::ok(envelope_ok("research", "artifacts", b)),
-                        Err(e) => ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM", e.to_string())),
-                    })
+                    // The diary uses ?run= rather than the runs endpoint's ?id=.
+                    // Never attribute unrelated rows from an unfiltered default page.
+                    let run = non_empty(&args.run_id).or_else(|| non_empty(&args.id));
+                    let project = non_empty(&args.project);
+                    let mut filter = Vec::new();
+                    if let Some(id) = run {
+                        filter.push(("run", id.to_owned()));
+                    }
+                    if let Some(id) = project {
+                        filter.push(("project", id.to_owned()));
+                    }
+                    if let Some(unix) = non_empty(&args.since) {
+                        if unix.parse::<u64>().map_or(true, |n| n > i64::MAX as u64) {
+                            return Ok(ToolResult::ok(envelope_err("research", "artifacts", "INVALID_ARGS",
+                                "artifact since expects Unix seconds")));
+                        }
+                        filter.push(("since", unix.to_owned()));
+                    }
+                    if args.limit.is_some_and(|n| n < 1) {
+                        return Ok(ToolResult::ok(envelope_err("research", "artifacts", "INVALID_ARGS",
+                            "artifact limit must be positive")));
+                    }
+                    let mut reply = match self.api.get("/v1/research/artifacts", &filter).await {
+                        Ok(reply) => reply,
+                        Err(e) => return Ok(ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM", e.to_string()))),
+                    };
+                    let Some(rows) = reply.get_mut("data").and_then(Value::as_array_mut) else {
+                        return Ok(ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM",
+                            "invalid artifact listing")));
+                    };
+                    if rows.iter().any(|row|
+                        run.is_some_and(|id| row["run_id"] != id) ||
+                        project.is_some_and(|id| row["project"] != id)) {
+                        return Ok(ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM",
+                            "artifact listing crossed requested scope")));
+                    }
+                    if let Some(limit) = args.limit {
+                        rows.truncate(limit as usize);
+                    }
+                    Ok(ToolResult::ok(envelope_ok("research", "artifacts", reply)))
                 }
             }
 
@@ -1824,6 +1860,32 @@ mod tests {
 
     fn queue_tool(base: &str) -> ResearchTool {
         ResearchTool::with_api(crate::hanzo_api::HanzoApi::with(base.to_string(), Some("sk-test".into()), None, None))
+    }
+
+    #[tokio::test]
+    async fn artifact_diary_exact_filter_and_limit() {
+        let (base, seen) = serve_paths(|_| (200, json!({"total":2,"data":[
+            {"run_id":"a/b","project":"one"},{"run_id":"a/b","project":"one"}
+        ]}))).await;
+        let reply = queue_tool(&base).execute(json!({"action":"artifacts","run_id":"a/b",
+            "project":"one","since":"123","limit":1})).await.unwrap().content;
+        assert_eq!(reply["ok"],true);
+        assert_eq!(reply["data"]["total"],2);
+        assert_eq!(reply["data"]["data"].as_array().unwrap().len(),1);
+        let path = &seen.lock().unwrap()[0];
+        assert!(path.contains("run=a%2Fb") && path.contains("project=one") && path.contains("since=123"));
+    }
+
+    #[tokio::test]
+    async fn artifact_diary_refuses_unscoped_upstream_data() {
+        let (base, _) = serve_paths(|_| (200,json!({"data":[{"run_id":"elsewhere","project":"them"}]}))).await;
+        for mut filter in [json!({"run_id":"mine"}), json!({"project":"us"}),
+                           json!({"since":"x"}),json!({"limit":-2})] {
+            filter["action"]=json!("artifacts");
+            let reply=queue_tool(&base).execute(filter).await.unwrap().content;
+            assert_eq!(reply["ok"],false);
+            assert!(!reply.to_string().contains("elsewhere"));
+        }
     }
 
     // Synthetic bytes only. A successful response can still be the wrong receipt.
