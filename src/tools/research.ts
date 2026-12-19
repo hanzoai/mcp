@@ -21,6 +21,15 @@
 
 import { Tool, ToolResult } from '../types/index.js';
 import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
+import {
+  artifactPaths,
+  entries,
+  nextCursor,
+  parseSince,
+  resolveRun,
+  select,
+  summary,
+} from './research-queue.js';
 
 const GPU_ACTIVITIES_PATH = '/v1/workflow/namespaces/gpu-jobs/activities';
 const FLEET_WORKERS_PATH = '/v1/compute/fleet/workers';
@@ -185,34 +194,75 @@ function validateQueueTarget(raw: unknown): { ok: true; value: string } | { ok: 
   return { ok: false, error: `invalid target "${target}": expected node name or "any"` };
 }
 
-function extractRunId(resp: unknown, activityId: string): string | undefined {
-  const r = resp as any;
-  const items = Array.isArray(r?.activities)
-    ? r.activities
-    : Array.isArray(r?.data?.activities)
-      ? r.data.activities
-      : Array.isArray(r)
-        ? r
-        : undefined;
-  if (!items) return undefined;
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    const matched =
-      item.activityId === activityId ||
-      item.activity_id === activityId ||
-      item.id === activityId;
-    if (matched) {
-      const runId = nonEmpty(item.runId) ?? nonEmpty(item.run_id);
-      if (runId) return runId;
+const MAX_LIST_PAGES = 50;
+const LIST_PAGE_SIZE = '200';
+
+/**
+ * Every record of a namespace, following `nextCursor` until it repeats or ends, and
+ * whether the page cap cut the listing short with a cursor still pending.
+ */
+async function listAll(path: string, key: string): Promise<{ rows: any[]; truncated: boolean }> {
+  const rows: any[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  let pending = false;
+  for (let i = 0; i < MAX_LIST_PAGES; i++) {
+    const page = await jsonReq(`${path}${qs({ pageSize: LIST_PAGE_SIZE, cursor })}`, key);
+    rows.push(...entries(page));
+    const next = nextCursor(page);
+    if (!next || seen.has(next)) {
+      pending = false;
+      break;
     }
+    seen.add(next);
+    cursor = next;
+    pending = true;
   }
-  return undefined;
+  return { rows, truncated: pending };
 }
 
-async function resolveGpuRunId(id: string, explicitRunId: string | undefined, key: string): Promise<string> {
-  if (explicitRunId) return explicitRunId;
-  const list = await jsonReq(GPU_ACTIVITIES_PATH, key);
-  return extractRunId(list, id) ?? id;
+/** The server's own page query when the caller named a `cursor` or `page_size`. */
+function rawPage(args: any): string | undefined {
+  const size = args.page_size ?? args.pageSize;
+  const q = qs({
+    cursor: nonEmpty(args.cursor),
+    pageSize: size !== undefined && size !== null ? String(size) : undefined,
+  });
+  return q === '' ? undefined : q;
+}
+
+/**
+ * Call `{activities}/{id}/{runId}{tail}`. The run id is the caller's, else the
+ * activity id; on a 404 the job is looked up by either id and the call retried.
+ */
+async function onJob(
+  id: string,
+  explicitRunId: string | undefined,
+  tail: string,
+  key: string,
+  method = 'GET',
+  body?: unknown,
+  idempotencyKey?: string,
+): Promise<unknown> {
+  const at = (wf: string, run: string) =>
+    `${GPU_ACTIVITIES_PATH}/${encodeURIComponent(wf)}/${encodeURIComponent(run)}${tail}`;
+  const run = explicitRunId ?? id;
+  try {
+    return await jsonReq(at(id, run), key, method, body, idempotencyKey);
+  } catch (e) {
+    if (explicitRunId || !String((e as Error)?.message).startsWith('404')) throw e;
+    const { rows, truncated } = await listAll(GPU_ACTIVITIES_PATH, key);
+    const hit = resolveRun(rows, id);
+    if (!hit) {
+      throw new Error(
+        truncated
+          ? `job ${id} not found in the first ${rows.length} records; the listing is truncated, so it may exist`
+          : `job ${id} not found`,
+      );
+    }
+    if (hit.workflowId === id && hit.runId === id) throw e;
+    return jsonReq(at(hit.workflowId, hit.runId), key, method, body, idempotencyKey);
+  }
 }
 
 function validateDispatchKind(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
@@ -342,7 +392,7 @@ export const researchTool: Tool = {
       experiment_id: { type: 'string', description: 'Optional experiment ID linked to a managed science dispatch job (action=dispatch)' },
       budget_micro_usd: { type: 'integer', minimum: 1, description: 'Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)' },
       timeout_seconds: { type: 'integer', minimum: 1, description: 'Maximum execution duration in seconds for managed science dispatch (action=dispatch)' },
-      target: { type: 'string', description: 'Target GPU node name or "any" (action=queue, subaction=submit -> queue:<target>.<class>)' },
+      target: { type: 'string', description: 'Target GPU node name or "any" (subaction=submit -> queue:<target>.<class>; subaction=ls filters by host)' },
       class: {
         type: 'string',
         enum: ['p1', 'p2', 'p3', 'p4'],
@@ -355,11 +405,22 @@ export const researchTool: Tool = {
       disk_gb: { type: 'number', description: 'Minimum disk space requirement in GB (action=queue, subaction=submit)' },
       max_compute_seconds: { type: 'integer', description: 'Maximum compute duration in seconds (action=queue, subaction=submit)' },
       candidate_id: { type: 'string', description: 'Optional Model Zoo candidate specimen ID linked to a GPU job' },
-      study_id: { type: 'string', description: 'Optional study ID linked to a GPU job' },
+      study_id: { type: 'string', description: 'Study ID linked to a GPU job (subaction=submit) or to filter by (subaction=ls)' },
       sync_cloud: { type: 'boolean', description: 'Whether the GPU job should sync outputs/evidence to Hanzo Cloud' },
       reason: { type: 'string', description: 'Cancellation reason (action=queue, subaction=cancel)' },
-      cursor: { type: 'string', description: 'Pagination cursor (action=queue, subaction=ls/fleet)' },
-      page_size: { type: 'integer', description: 'Pagination page size (action=queue, subaction=ls/fleet)' },
+      artifact_paths: {
+        type: 'array',
+        items: { type: 'string' },
+        maxItems: 16,
+        description: 'Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=queue, subaction=submit)',
+      },
+      status: { type: 'string', description: 'Only this state: scheduled | started | completed | failed | canceled (action=queue, subaction=ls)' },
+      queue: { type: 'string', description: 'Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)' },
+      since: { type: 'string', description: 'Only jobs started within this long (30m, 2h, 7d) or after this date (action=queue, subaction=ls)' },
+      limit: { type: 'integer', description: 'Most jobs to return, newest first (action=queue, subaction=ls; default 20)' },
+      full: { type: 'boolean', description: 'Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)' },
+      cursor: { type: 'string', description: "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
+      page_size: { type: 'integer', description: "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size ls returns the compact view (action=queue, subaction=ls)" },
       body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, queue)' },
     },
   },
@@ -524,16 +585,40 @@ export const researchTool: Tool = {
 
         case 'queue': {
           const sub = (nonEmpty(args.subaction) ?? nonEmpty(args.op) ?? 'ls').toLowerCase();
-          const pageSizeRaw = args.page_size ?? args.pageSize ?? args.limit;
-          const listQs = qs({
-            cursor: args.cursor,
-            pageSize: pageSizeRaw !== undefined && pageSizeRaw !== null ? String(pageSizeRaw) : undefined,
-          });
 
           switch (sub) {
             case 'ls':
-            case 'list':
-              return envelope(await jsonReq(`${GPU_ACTIVITIES_PATH}${listQs}`, key), 'queue');
+            case 'list': {
+              const page = rawPage(args);
+              if (page) return envelope(await jsonReq(`${GPU_ACTIVITIES_PATH}${page}`, key), 'queue');
+              const limit = args.limit === undefined ? 20 : Number(args.limit);
+              if (!Number.isInteger(limit) || limit <= 0) {
+                return fail('queue', 'INVALID_ARGS', 'limit must be a positive whole number');
+              }
+              const now = Date.now();
+              let since: number | undefined;
+              try {
+                since = nonEmpty(args.since) ? parseSince(String(args.since), now) : undefined;
+              } catch (e) {
+                return fail('queue', 'INVALID_ARGS', (e as Error).message);
+              }
+              const { rows: acts, truncated } = await listAll(GPU_ACTIVITIES_PATH, key);
+              const rows = select(
+                acts,
+                {
+                  status: nonEmpty(args.status),
+                  study: nonEmpty(args.study_id) ?? nonEmpty(args.study),
+                  queue: nonEmpty(args.queue),
+                  target: nonEmpty(args.target),
+                  since,
+                },
+                limit,
+              );
+              return envelope(
+                { fetched: acts.length, truncated, shown: rows.length, jobs: rows.map((r) => summary(r, now, false)) },
+                'queue',
+              );
+            }
 
             case 'fleet':
             case 'workers':
@@ -543,32 +628,19 @@ export const researchTool: Tool = {
             case 'status': {
               const targetId = nonEmpty(args.id);
               if (!targetId) return fail('queue', 'INVALID_ARGS', 'id required for queue get');
-              const runId = await resolveGpuRunId(
-                targetId,
-                nonEmpty(args.run_id) ?? nonEmpty(args.runId),
-                key,
-              );
-              return envelope(
-                await jsonReq(
-                  `${GPU_ACTIVITIES_PATH}/${encodeURIComponent(targetId)}/${encodeURIComponent(runId)}`,
-                  key,
-                ),
-                'queue',
-              );
+              const act = await onJob(targetId, nonEmpty(args.run_id) ?? nonEmpty(args.runId), '', key);
+              return envelope(args.full === true ? act : summary(act as any, Date.now(), false), 'queue');
             }
 
             case 'cancel': {
               const targetId = nonEmpty(args.id);
               if (!targetId) return fail('queue', 'INVALID_ARGS', 'id required for queue cancel');
-              const runId = await resolveGpuRunId(
-                targetId,
-                nonEmpty(args.run_id) ?? nonEmpty(args.runId),
-                key,
-              );
               const reason = nonEmpty(args.reason) ?? nonEmpty(args.body?.reason) ?? 'cancelled via mcp';
               return envelope(
-                await jsonReq(
-                  `${GPU_ACTIVITIES_PATH}/${encodeURIComponent(targetId)}/${encodeURIComponent(runId)}/cancel`,
+                await onJob(
+                  targetId,
+                  nonEmpty(args.run_id) ?? nonEmpty(args.runId),
+                  '/cancel',
                   key,
                   'POST',
                   { reason },
@@ -622,6 +694,11 @@ export const researchTool: Tool = {
               if (nonEmpty(args.study_id)) input.study_id = nonEmpty(args.study_id);
               if (nonEmpty(args.benchmark)) input.benchmark = nonEmpty(args.benchmark);
               if (typeof args.sync_cloud === 'boolean') input.sync_cloud = args.sync_cloud;
+              if (args.artifact_paths !== undefined) {
+                const ap = artifactPaths(args.artifact_paths);
+                if (!ap.ok) return fail('queue', 'INVALID_ARGS', ap.error);
+                if (ap.value.length) input.artifact_paths = ap.value;
+              }
               if (nonEmpty(args.project)) input.project = nonEmpty(args.project);
 
               const payload: Record<string, unknown> = {

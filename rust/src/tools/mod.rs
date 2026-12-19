@@ -29,6 +29,7 @@ pub mod tasks_tool;
 pub mod hanzo_tool;
 pub mod cloud_code;
 pub mod cloud_web;
+pub mod queue_view;
 pub mod vision_tool;
 pub mod config_tool;
 pub mod llm_tool;

@@ -245,27 +245,23 @@ describe('research action=compare (paired run delta comparison)', () => {
 });
 
 describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
-  test('supports ls (default), fleet, get (resolving runId), submit (P1-P4), cancel, and schedules/schedule', async () => {
+  test('supports ls (default), fleet, get, submit (P1-P4), cancel, and schedules/schedule', async () => {
     nextResponses = [
       // 1. default ls
-      { body: { activities: [{ activityId: 'job-1', runId: 'run-real-1' }] } },
+      { body: { activities: [] } },
       // 2. fleet
-      { body: { activities: [{ activityId: 'spark', status: 'RUNNING' }] } },
-      // 3. get -> list to resolve runId
-      { body: { activities: [{ activityId: 'job-1', runId: 'run-real-1' }] } },
-      // 4. get -> fetch by resolved runId
-      { body: { activityId: 'job-1', runId: 'run-real-1', status: 'RUNNING' } },
-      // 5. submit targeted P1
+      { body: { activities: [] } },
+      // 3. get -> the record, by id
+      { body: { execution: { workflowId: 'job-1', runId: 'job-1' }, status: 'ACTIVITY_TASK_STATE_STARTED' } },
+      // 4. submit targeted P1
       { body: { activityId: 'job-p1', taskQueue: 'queue:spark.p1' } },
-      // 6. submit any-GPU P4
+      // 5. submit any-GPU P4
       { body: { activityId: 'job-p4', taskQueue: 'queue:any.p4' } },
-      // 7. cancel -> list to resolve runId
-      { body: { activities: [{ activityId: 'job-1', runId: 'run-real-1' }] } },
-      // 8. cancel -> POST cancel
-      { body: { activityId: 'job-1', runId: 'run-real-1', status: 'CANCELED' } },
-      // 9. schedules list
+      // 6. cancel -> POST cancel
+      { body: { activityId: 'job-1', runId: 'job-1', status: 'CANCELED' } },
+      // 7. schedules list
       { body: { schedules: [{ id: 'nightly-eval' }] } },
-      // 10. schedule create
+      // 8. schedule create
       { body: { id: 'hourly-bench', cron: '0 * * * *' } },
     ];
 
@@ -274,7 +270,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
 
     const got = await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' });
     expect(got.isError).toBeFalsy();
-    expect(parseEnvelope(got).data.runId).toBe('run-real-1');
+    expect(parseEnvelope(got).data.id).toBe('job-1');
 
     const sub1 = await researchTool.handler({
       action: 'queue',
@@ -327,18 +323,16 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
       'GET /v1/compute/fleet/workers',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1',
+      'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel',
+      'POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1/cancel',
       'GET /v1/workflow/namespaces/gpu-jobs/schedules',
       'POST /v1/workflow/namespaces/gpu-jobs/schedules',
     ]);
 
-    const submitPayload = JSON.parse(recorded[4].body);
-    expect(recorded[4].headers['idempotency-key']).toBe('idem-p1');
+    const submitPayload = JSON.parse(recorded[3].body);
+    expect(recorded[3].headers['idempotency-key']).toBe('idem-p1');
     expect(submitPayload).toEqual({
       activityId: 'job-p1',
       runId: 'job-p1',
@@ -360,11 +354,11 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
       },
     });
 
-    const anyPayload = JSON.parse(recorded[5].body);
+    const anyPayload = JSON.parse(recorded[4].body);
     expect(anyPayload.taskQueue).toBe('queue:any.p4');
     expect(anyPayload.input.command).toBe('python sweep.py');
 
-    expect(JSON.parse(recorded[7].body)).toEqual({ reason: 'superseded' });
+    expect(JSON.parse(recorded[5].body)).toEqual({ reason: 'superseded' });
 
     for (const req of recorded) {
       expect(req.headers['authorization']).toBe('Bearer sk-ts-research');
@@ -389,6 +383,168 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
       expect(parseEnvelope(res).error.code).toBe('INVALID_ARGS');
     }
     expect(recorded).toHaveLength(0);
+  });
+});
+
+describe('research queue views (summary, newest first, online workers)', () => {
+  const ago = (secs: number) => new Date(Date.now() - secs * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const job = (id: string, state: string, queue: string, startAgo: number, extra: Record<string, unknown> = {}) => ({
+    attempt: 1,
+    execution: { workflowId: id, runId: id },
+    status: `ACTIVITY_TASK_STATE_${state}`,
+    taskQueue: queue,
+    startTime: ago(startAgo),
+    type: { name: 'hanzod.run' },
+    input: { command: 'SECRET-COMMAND --flag', study_id: 'st-1' },
+    ...extra,
+  });
+  const text = (r: { content: Array<{ text?: string }> }) => r.content[0].text || '';
+
+  test('ls is newest first, filtered, limited, and carries no command', async () => {
+    nextResponses = [
+      {
+        body: {
+          activities: [
+            job('a-old', 'FAILED', 'queue:host-a.p3', 86_400 * 3),
+            job('b-new', 'SCHEDULED', 'queue:host-a.p4', 600),
+          ],
+          nextCursor: 'page2',
+        },
+      },
+      { body: { activities: [job('c-mid', 'COMPLETED', 'queue:any.p3', 7200), job('d-gpu', 'COMPLETED', 'queue:org.host-b.p3', 3600)] } },
+    ];
+    const res = await researchTool.handler({ action: 'queue', subaction: 'ls' });
+    const data = parseEnvelope(res).data;
+    expect(data.jobs.map((j: any) => j.id)).toEqual(['b-new', 'd-gpu', 'c-mid', 'a-old']);
+    expect(data.fetched).toBe(4);
+    expect(data.truncated).toBe(false);
+    expect(text(res)).not.toContain('SECRET-COMMAND');
+    expect(recorded.map((r) => r.query.get('cursor'))).toEqual([null, 'page2']);
+    expect(recorded[0].query.get('pageSize')).toBe('200');
+
+    const filtered = async (extra: Record<string, unknown>) => {
+      nextResponses = [
+        {
+          body: {
+            activities: [
+              job('a-old', 'FAILED', 'queue:host-a.p3', 86_400 * 3),
+              job('b-new', 'SCHEDULED', 'queue:host-a.p4', 600),
+              job('c-mid', 'COMPLETED', 'queue:any.p3', 7200),
+              job('d-gpu', 'COMPLETED', 'queue:org.host-b.p3', 3600),
+            ],
+          },
+        },
+      ];
+      const r = await researchTool.handler({ action: 'queue', subaction: 'ls', ...extra });
+      return parseEnvelope(r).data.jobs.map((j: any) => j.id);
+    };
+    expect(await filtered({ limit: 2 })).toEqual(['b-new', 'd-gpu']);
+    expect(await filtered({ status: 'completed' })).toEqual(['d-gpu', 'c-mid']);
+    expect(await filtered({ target: 'host-b' })).toEqual(['d-gpu']);
+    expect(await filtered({ queue: 'queue:any.p3' })).toEqual(['c-mid']);
+    expect(await filtered({ since: '2h' })).toEqual(['b-new', 'd-gpu']);
+    expect(await filtered({ study_id: 'nope' })).toEqual([]);
+    expect(await filtered({ since: '2020-01-01' })).toHaveLength(4);
+    expect(await filtered({ since: '2999-01-01T00:00:00Z' })).toEqual([]);
+
+    // Only a span, a date or an RFC 3339 time: a bare number is not the year 2001.
+    for (const since of ['7', '2001', 'soon', '2026-02-30', '12/01/2026', '2026-12-01 10:00']) {
+      const r = await researchTool.handler({ action: 'queue', subaction: 'ls', since });
+      expect(parseEnvelope(r).error.code).toBe('INVALID_ARGS');
+      expect(parseEnvelope(r).error.message).toContain('since takes a span like 30m, 2h, 7d');
+    }
+
+    const bad = await researchTool.handler({ action: 'queue', subaction: 'ls', since: 'soon' });
+    expect(parseEnvelope(bad).error.code).toBe('INVALID_ARGS');
+    const zero = await researchTool.handler({ action: 'queue', subaction: 'ls', limit: 0 });
+    expect(parseEnvelope(zero).error.code).toBe('INVALID_ARGS');
+  });
+
+  test('get is a summary; full adds the command once; an unoffered job says how long it waited', async () => {
+    const rec = job('job-1', 'SCHEDULED', 'queue:host-a.p4', 720, { result: { command: 'SECRET-COMMAND --flag', exit_code: 3 } });
+    nextResponses = [{ body: rec }];
+    const brief = await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' });
+    const data = parseEnvelope(brief).data;
+    expect(text(brief)).not.toContain('SECRET-COMMAND');
+    expect(data).toMatchObject({ id: 'job-1', status: 'SCHEDULED', queue: 'queue:host-a.p4', exitCode: 3 });
+    expect(data.waiting).toMatch(/^not yet offered to a worker \(age 1[12]m\)$/);
+
+    nextResponses = [{ body: { ...rec, lastBusyReason: 'local_gpu_lock_held', deferCount: 2, notBefore: ago(-60) } }];
+    const busy = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' })).data;
+    expect(busy).toMatchObject({ lastBusyReason: 'local_gpu_lock_held', deferCount: 2 });
+    expect(busy.waiting).toBeUndefined();
+
+    nextResponses = [{ body: { ...rec, attempt: 2, failureCause: 'worker lost' } }];
+    const retry = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' })).data;
+    expect(retry.waiting).toBeUndefined();
+
+    // full is the complete raw activity: input.* and result.* both present.
+    nextResponses = [{ body: rec }];
+    const full = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1', full: true })).data;
+    expect(full.input).toEqual({ command: 'SECRET-COMMAND --flag', study_id: 'st-1' });
+    expect(full.result).toEqual({ command: 'SECRET-COMMAND --flag', exit_code: 3 });
+    expect(full.execution.runId).toBe('job-1');
+  });
+
+  test('cursor or page_size returns the server page untouched, for ls', async () => {
+    const page = { activities: [job('a', 'COMPLETED', 'queue:host-a.p3', 60)], nextCursor: 'n2' };
+    nextResponses = [{ body: page }];
+    const ls = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'ls', page_size: 5 }));
+    expect(ls.data).toEqual(page);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].query.get('pageSize')).toBe('5');
+
+    nextResponses = [{ body: page }];
+    await researchTool.handler({ action: 'queue', subaction: 'ls', cursor: 'c1' });
+    expect(recorded[1].query.get('cursor')).toBe('c1');
+    expect(recorded[1].query.get('pageSize')).toBeNull();
+  });
+
+  test('a listing cut by the page cap says truncated with the real count', async () => {
+    let i = 0;
+    const prev = recorded.length;
+    // 50 pages, each naming a new cursor: the cap ends it, not the server.
+    nextResponses = Array.from({ length: 50 }, () => ({
+      body: { activities: [job(`old-${i++}`, 'COMPLETED', 'queue:host-a.p3', 86_400)], nextCursor: `c${i}` },
+    }));
+    const data = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'ls' })).data;
+    expect(data.truncated).toBe(true);
+    expect(data.fetched).toBe(50);
+    expect(recorded.length - prev).toBe(50);
+  });
+
+  test('get falls back to the run id when the activity id 404s', async () => {
+    const rec = job('job-1', 'STARTED', 'queue:host-a.p3', 60);
+    rec.execution.runId = 'run-9';
+    nextResponses = [{ status: 404, body: { error: 'not found' } }, { body: { activities: [rec] } }, { body: rec }];
+    const res = await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' });
+    expect(res.isError).toBeFalsy();
+    expect(recorded.map((r) => r.pathname)).toEqual([
+      '/v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1',
+      '/v1/workflow/namespaces/gpu-jobs/activities',
+      '/v1/workflow/namespaces/gpu-jobs/activities/job-1/run-9',
+    ]);
+  });
+});
+
+describe('research queue submit artifact_paths', () => {
+  test('passes a checked list through and refuses the rest without a network call', async () => {
+    const submit = (extra: Record<string, unknown>) =>
+      researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 1, ...extra });
+    expect((await submit({ artifact_paths: ['out/result.json', ' logs/run.txt '] })).isError).toBeFalsy();
+    expect(JSON.parse(recorded[0].body).input.artifact_paths).toEqual(['out/result.json', 'logs/run.txt']);
+    recorded.length = 0;
+    const bad: unknown[] = [
+      ['/etc/passwd'], ['../x'], ['a/../../x'], ['a\\..\\b'], ['C:\\x'], [''], [1], 'out/a',
+      Array.from({ length: 17 }, (_, i) => `f${i}`),
+    ];
+    for (const artifact_paths of bad) {
+      const res = await submit({ artifact_paths });
+      expect(res.isError).toBe(true);
+      expect(parseEnvelope(res).error.code).toBe('INVALID_ARGS');
+    }
+    expect((await submit({ artifact_paths: Array.from({ length: 16 }, (_, i) => `f${i}`) })).isError).toBeFalsy();
+    expect(recorded).toHaveLength(1);
   });
 });
 

@@ -22,6 +22,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use super::queue_view::{self, Filter};
 use super::{envelope_err, envelope_ok, refused};
 use crate::context::Ctx;
 use crate::hanzo_api::HanzoApi;
@@ -214,6 +215,8 @@ const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
 const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
 const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
+const MAX_LIST_PAGES: usize = 50;
+const LIST_PAGE_SIZE: u64 = 200;
 
 static GPU_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -282,10 +285,16 @@ struct ResearchArgs {
     #[serde(alias = "timeoutSeconds")]
     timeout_seconds: Option<Value>,
     sync_cloud: Option<bool>,
+    artifact_paths: Option<Value>,
     reason: Option<String>,
+    status: Option<String>,
+    queue: Option<String>,
+    since: Option<String>,
+    limit: Option<i64>,
     cursor: Option<String>,
-    #[serde(alias = "pageSize", alias = "limit")]
+    #[serde(alias = "pageSize")]
     page_size: Option<u64>,
+    full: Option<bool>,
     body: Option<Value>,
 }
 
@@ -548,36 +557,6 @@ fn prepare_start_payload(kind: &str, mut payload: Value, prov: &AgentProvenance)
     }
 }
 
-fn extract_run_id(resp: &Value, activity_id: &str) -> Option<String> {
-    let items = resp
-        .get("activities")
-        .and_then(Value::as_array)
-        .or_else(|| {
-            resp.get("data")
-                .and_then(|d| d.get("activities"))
-                .and_then(Value::as_array)
-        })
-        .or_else(|| resp.as_array())?;
-
-    for item in items {
-        let matched = ["activityId", "activity_id", "id"]
-            .iter()
-            .filter_map(|k| item.get(*k).and_then(Value::as_str))
-            .any(|v| v == activity_id);
-        if matched {
-            if let Some(run_id) = ["runId", "run_id"]
-                .iter()
-                .filter_map(|k| item.get(*k).and_then(Value::as_str))
-                .map(str::trim)
-                .find(|s| !s.is_empty())
-            {
-                return Some(run_id.to_string());
-            }
-        }
-    }
-    None
-}
-
 /// Resolve the requested mode to the one this door opens. Absent, `research` and
 /// the retired `deep` all mean research; any other mode (`search`, `news`) is a
 /// different depth with a different price, so it is refused rather than silently
@@ -766,8 +745,14 @@ impl ResearchTool {
                     "study_id": { "type": "string", "description": "Optional study ID linked to a GPU job" },
                     "sync_cloud": { "type": "boolean", "description": "Whether the GPU job should sync outputs/evidence to Hanzo Cloud" },
                     "reason": { "type": "string", "description": "Cancellation reason (action=queue, subaction=cancel)" },
-                    "cursor": { "type": "string", "description": "Pagination cursor (action=queue, subaction=ls/fleet)" },
-                    "page_size": { "type": "integer", "description": "Pagination page size (action=queue, subaction=ls/fleet)" },
+                    "artifact_paths": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=queue, subaction=submit)" },
+                    "status": { "type": "string", "description": "Only this state: scheduled | started | completed | failed | canceled (action=queue, subaction=ls)" },
+                    "queue": { "type": "string", "description": "Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)" },
+                    "since": { "type": "string", "description": "Only jobs started within this long (30m, 2h, 7d) or after this date (action=queue, subaction=ls)" },
+                    "limit": { "type": "integer", "description": "Most jobs to return, newest first (action=queue, subaction=ls; default 20)" },
+                    "full": { "type": "boolean", "description": "Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)" },
+                    "cursor": { "type": "string", "description": "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
+                    "page_size": { "type": "integer", "description": "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size ls returns the compact view (action=queue, subaction=ls)" },
                     "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, queue schedules/submit)" }
                 }
             }
@@ -937,15 +922,89 @@ impl ResearchTool {
             .await
     }
 
-    async fn resolve_gpu_run_id(&self, id: &str, explicit: Option<&str>) -> Result<String> {
-        if let Some(run_id) = explicit {
-            return Ok(run_id.to_string());
+    /// Every record of a namespace, following `nextCursor` until it repeats or ends,
+    /// and whether the page cap cut the listing short with a cursor still pending.
+    async fn list_all(&self, path: &str) -> Result<(Vec<Value>, bool)> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = false;
+        for _ in 0..MAX_LIST_PAGES {
+            let mut q: Vec<(&str, String)> = vec![("pageSize", LIST_PAGE_SIZE.to_string())];
+            if let Some(c) = &cursor {
+                q.push(("cursor", c.clone()));
+            }
+            let page = self.api.call(Method::GET, &with_query(path, &q), None, &[]).await?.body;
+            out.extend(queue_view::entries(&page));
+            match queue_view::next_cursor(&page) {
+                Some(next) if seen.insert(next.clone()) => {
+                    cursor = Some(next);
+                    pending = true;
+                }
+                _ => {
+                    pending = false;
+                    break;
+                }
+            }
         }
-        let ans = self
+        Ok((out, pending))
+    }
+
+    /// The server's own page, untouched, when the caller named a `cursor` or `page_size`.
+    fn raw_page_query(args: &ResearchArgs) -> Option<Vec<(&'static str, String)>> {
+        let mut q: Vec<(&'static str, String)> = Vec::new();
+        if let Some(c) = non_empty(&args.cursor) {
+            q.push(("cursor", c.to_string()));
+        }
+        if let Some(ps) = args.page_size {
+            q.push(("pageSize", ps.to_string()));
+        }
+        (!q.is_empty()).then_some(q)
+    }
+
+    /// Call `{activities}/{id}/{runId}{tail}`. The run id is the caller's, else the
+    /// activity id; on a 404 the job is looked up by either id and the call retried.
+    async fn on_job(
+        &self,
+        method: Method,
+        id: &str,
+        explicit_run: Option<&str>,
+        tail: &str,
+        body: Option<Value>,
+        headers: &[(&str, String)],
+    ) -> Result<Value> {
+        let at = |wf: &str, run: &str| {
+            format!(
+                "{GPU_ACTIVITIES_PATH}/{}/{}{tail}",
+                encode_component(wf),
+                encode_component(run)
+            )
+        };
+        let first = self
             .api
-            .call(Method::GET, GPU_ACTIVITIES_PATH, None, &[])
-            .await?;
-        Ok(extract_run_id(&ans.body, id).unwrap_or_else(|| id.to_string()))
+            .call(method.clone(), &at(id, explicit_run.unwrap_or(id)), body.clone(), headers)
+            .await;
+        match first {
+            Ok(a) => Ok(a.body),
+            Err(e) if explicit_run.is_none() && e.to_string().starts_with("404") => {
+                let (acts, truncated) = self.list_all(GPU_ACTIVITIES_PATH).await?;
+                let (wf, run) = queue_view::resolve_run(&acts, id).ok_or_else(|| {
+                    if truncated {
+                        anyhow::anyhow!(
+                            "job {id} not found in the first {} records; the listing is truncated, so it may exist",
+                            acts.len()
+                        )
+                    } else {
+                        anyhow::anyhow!("job {id} not found")
+                    }
+                })?;
+                if wf == id && run == id {
+                    return Err(e);
+                }
+                Ok(self.api.call(method, &at(&wf, &run), body, headers).await?.body)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn execute_queue(&self, args: &ResearchArgs, prov: &AgentProvenance) -> ToolResult {
@@ -954,65 +1013,75 @@ impl ResearchTool {
             .unwrap_or_else(|| "ls".to_string());
         let idem = non_empty(&args.idempotency_key);
 
-        let mut list_q: Vec<(&str, String)> = Vec::new();
-        if let Some(c) = non_empty(&args.cursor) {
-            list_q.push(("cursor", c.to_string()));
-        }
-        if let Some(ps) = args.page_size {
-            list_q.push(("pageSize", ps.to_string()));
-        }
+        let upstream = |e: anyhow::Error| {
+            refused("research", "queue", &e)
+                .unwrap_or_else(|| ToolResult::ok(envelope_err("research", "queue", "UPSTREAM", e.to_string())))
+        };
+        let invalid = |msg: String| ToolResult::ok(envelope_err("research", "queue", "INVALID_ARGS", msg));
 
         match sub.as_str() {
-            "ls" | "list" => {
-                let path = with_query(GPU_ACTIVITIES_PATH, &list_q);
+            "ls" | "list" if Self::raw_page_query(args).is_some() => {
+                let path = with_query(GPU_ACTIVITIES_PATH, &Self::raw_page_query(args).unwrap_or_default());
                 self.call_json("queue", Method::GET, &path, None, None).await
             }
 
+            // The fleet is the workers endpoint's own answer, never a paged activity list.
             "fleet" | "workers" => {
                 self.call_json("queue", Method::GET, FLEET_WORKERS_PATH, None, None).await
             }
 
+            "ls" | "list" => {
+                let limit = args.limit.unwrap_or(20);
+                if limit <= 0 {
+                    return invalid("limit must be a positive whole number".into());
+                }
+                let now = chrono::Utc::now();
+                let since = match non_empty(&args.since).map(|s| queue_view::parse_since(s, now)) {
+                    Some(Ok(t)) => Some(t),
+                    Some(Err(msg)) => return invalid(msg),
+                    None => None,
+                };
+                let (acts, truncated) = match self.list_all(GPU_ACTIVITIES_PATH).await {
+                    Ok(a) => a,
+                    Err(e) => return upstream(e),
+                };
+                let filter = Filter {
+                    status: non_empty(&args.status).map(String::from),
+                    study: non_empty(&args.study_id).or_else(|| non_empty(&args.study)).map(String::from),
+                    queue: non_empty(&args.queue).map(String::from),
+                    target: non_empty(&args.target).map(String::from),
+                    since,
+                };
+                let rows = queue_view::select(&acts, &filter, limit as usize);
+                let jobs: Vec<Value> = rows.iter().map(|r| queue_view::summary(r, now, false)).collect();
+                ToolResult::ok(envelope_ok(
+                    "research",
+                    "queue",
+                    json!({ "fetched": acts.len(), "truncated": truncated, "shown": jobs.len(), "jobs": jobs }),
+                ))
+            }
+
             "get" | "status" => {
                 let Some(id) = non_empty(&args.id) else {
-                    return ToolResult::ok(envelope_err(
+                    return invalid("id required for queue get".into());
+                };
+                match self.on_job(Method::GET, id, non_empty(&args.run_id), "", None, &[]).await {
+                    Ok(act) => ToolResult::ok(envelope_ok(
                         "research",
                         "queue",
-                        "INVALID_ARGS",
-                        "id required for queue get",
-                    ));
-                };
-                let run_id = match self.resolve_gpu_run_id(id, non_empty(&args.run_id)).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return refused("research", "queue", &e).unwrap_or_else(|| {
-                            ToolResult::ok(envelope_err("research", "queue", "UPSTREAM", e.to_string()))
-                        });
-                    }
-                };
-                let path = format!(
-                    "{GPU_ACTIVITIES_PATH}/{}/{}",
-                    encode_component(id),
-                    encode_component(&run_id)
-                );
-                self.call_json("queue", Method::GET, &path, None, None).await
+                        if args.full == Some(true) {
+                            act
+                        } else {
+                            queue_view::summary(&act, chrono::Utc::now(), false)
+                        },
+                    )),
+                    Err(e) => upstream(e),
+                }
             }
 
             "cancel" => {
                 let Some(id) = non_empty(&args.id) else {
-                    return ToolResult::ok(envelope_err(
-                        "research",
-                        "queue",
-                        "INVALID_ARGS",
-                        "id required for queue cancel",
-                    ));
-                };
-                let run_id = match self.resolve_gpu_run_id(id, non_empty(&args.run_id)).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return refused("research", "queue", &e).unwrap_or_else(|| {
-                            ToolResult::ok(envelope_err("research", "queue", "UPSTREAM", e.to_string()))
-                        });
-                    }
+                    return invalid("id required for queue cancel".into());
                 };
                 let reason = non_empty(&args.reason)
                     .or_else(|| {
@@ -1024,19 +1093,24 @@ impl ResearchTool {
                             .filter(|s| !s.is_empty())
                     })
                     .unwrap_or("cancelled via mcp");
-                let path = format!(
-                    "{GPU_ACTIVITIES_PATH}/{}/{}/cancel",
-                    encode_component(id),
-                    encode_component(&run_id)
-                );
-                self.call_json(
-                    "queue",
-                    Method::POST,
-                    &path,
-                    Some(json!({ "reason": reason })),
-                    idem,
-                )
-                .await
+                let mut headers: Vec<(&str, String)> = Vec::new();
+                if let Some(k) = idem {
+                    headers.push(("Idempotency-Key", k.to_string()));
+                }
+                match self
+                    .on_job(
+                        Method::POST,
+                        id,
+                        non_empty(&args.run_id),
+                        "/cancel",
+                        Some(json!({ "reason": reason })),
+                        &headers,
+                    )
+                    .await
+                {
+                    Ok(body) => ToolResult::ok(envelope_ok("research", "queue", body)),
+                    Err(e) => upstream(e),
+                }
             }
 
             "submit" | "enqueue" => {
@@ -1140,6 +1214,17 @@ impl ResearchTool {
                 }
                 if let Some(v) = args.sync_cloud {
                     input.insert("sync_cloud".into(), json!(v));
+                }
+                if let Some(raw) = &args.artifact_paths {
+                    match queue_view::artifact_paths(raw) {
+                        Ok(paths) if !paths.is_empty() => {
+                            input.insert("artifact_paths".into(), json!(paths));
+                        }
+                        Ok(_) => {}
+                        Err(msg) => {
+                            return ToolResult::ok(envelope_err("research", "queue", "INVALID_ARGS", msg));
+                        }
+                    }
                 }
                 if let Some(v) = non_empty(&args.project) {
                     input.insert("project".into(), json!(v));
@@ -1706,5 +1791,95 @@ mod tests {
             .unwrap_or_default();
         assert!(!results.is_empty(), "expected web results");
         println!("web_search returned {} results", results.len());
+    }
+
+    /// A local server answering every request with `reply(path)`; it records the paths.
+    async fn serve_paths(
+        reply: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
+                log.lock().unwrap().push(path.clone());
+                let (status, body) = reply(&path);
+                let body = body.to_string();
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+            }
+        });
+        (base, seen)
+    }
+
+    fn queue_tool(base: &str) -> ResearchTool {
+        ResearchTool::with_api(crate::hanzo_api::HanzoApi::with(base.to_string(), Some("sk-test".into()), None, None))
+    }
+
+    fn record(id: &str) -> Value {
+        json!({
+            "execution": {"workflowId": id, "runId": id},
+            "status": "ACTIVITY_TASK_STATE_COMPLETED",
+            "taskQueue": "queue:host-a.p3",
+            "startTime": "2026-12-01T00:00:00Z",
+            "input": {"command": "run-it", "study_id": "st-1"},
+            "result": {"exit_code": 0},
+        })
+    }
+
+    #[tokio::test]
+    async fn a_cursor_or_page_size_returns_the_servers_raw_page_and_full_returns_the_raw_record() {
+        let (base, seen) = serve_paths(|path| {
+            if path.contains("/activities/") {
+                (200, record("job-1"))
+            } else {
+                (200, json!({"activities": [record("job-1")], "nextCursor": "n2"}))
+            }
+        })
+        .await;
+        let t = queue_tool(&base);
+        for args in [json!({"action":"queue","subaction":"ls","page_size":5}), json!({"action":"queue","subaction":"ls","cursor":"c1"})] {
+            let r = t.execute(args).await.unwrap().content;
+            assert_eq!(r["data"]["nextCursor"], "n2", "{r}");
+            assert_eq!(r["data"]["activities"][0]["input"]["command"], "run-it", "the raw page, not the summary");
+        }
+        assert!(seen.lock().unwrap()[0].contains("pageSize=5"));
+        assert!(seen.lock().unwrap()[1].contains("cursor=c1"));
+
+        let full = t.execute(json!({"action":"queue","subaction":"get","id":"job-1","full":true})).await.unwrap().content;
+        assert_eq!(full["data"]["result"]["exit_code"], 0, "{full}");
+        assert_eq!(full["data"]["input"]["study_id"], "st-1");
+        let brief = t.execute(json!({"action":"queue","subaction":"get","id":"job-1"})).await.unwrap().content;
+        assert!(brief["data"].get("input").is_none() && brief["data"].get("command").is_none(), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn a_listing_cut_by_the_page_cap_says_truncated_with_the_real_count() {
+        let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = n.clone();
+        let (base, _) = serve_paths(move |path| {
+            if path.contains("/activities/") {
+                return (404, json!({"error": "not found"}));
+            }
+            let i = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (200, json!({"activities": [record(&format!("old-{i}"))], "nextCursor": format!("c{i}")}))
+        })
+        .await;
+        let t = queue_tool(&base);
+        let r = t.execute(json!({"action":"queue","subaction":"ls","limit":3})).await.unwrap().content;
+        assert_eq!(r["data"]["truncated"], true, "{r}");
+        assert_eq!(r["data"]["fetched"], MAX_LIST_PAGES);
+        // A job that is not in a cut listing is not reported as absent.
+        let g = t.execute(json!({"action":"queue","subaction":"get","id":"recent-job"})).await.unwrap().content;
+        assert!(g["error"]["message"].as_str().unwrap().contains("truncated"), "{g}");
     }
 }
