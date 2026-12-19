@@ -211,7 +211,7 @@ mod science;
 const RESEARCH: &str = "research";
 
 const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
-const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
+const FLEET_WORKERS_PATH: &str = "/v1/fleet/workers";
 const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
 
@@ -693,7 +693,7 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
+            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/fleet machine leases and GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -705,7 +705,7 @@ impl ResearchTool {
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, submit, cancel, schedules, schedule)"
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, reserve, reservations, release, get, submit, cancel, schedules, schedule)"
                     },
                     "query": { "type": "string", "description": "Question to research (action=search; alias: q)" },
                     "mode": {
@@ -768,7 +768,7 @@ impl ResearchTool {
                     "reason": { "type": "string", "description": "Cancellation reason (action=queue, subaction=cancel)" },
                     "cursor": { "type": "string", "description": "Pagination cursor (action=queue, subaction=ls/fleet)" },
                     "page_size": { "type": "integer", "description": "Pagination page size (action=queue, subaction=ls/fleet)" },
-                    "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, queue schedules/submit)" }
+                    "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, queue reserve {targets, duration_seconds, reason}, schedules/submit with optional reservation_id)" }
                 }
             }
         })
@@ -968,6 +968,27 @@ impl ResearchTool {
                 self.call_json("queue", Method::GET, &path, None, None).await
             }
 
+            "reserve" => {
+                let Some(body) = args.body.clone().filter(Value::is_object) else {
+                    return ToolResult::ok(envelope_err("research", "queue", "INVALID_ARGS", "reserve requires body.targets and body.duration_seconds"));
+                };
+                self.call_json("queue", Method::POST, "/v1/fleet/reservations", Some(body), idem).await
+            }
+            "reservations" => {
+                let mut query = Vec::new();
+                if let Some(target) = non_empty(&args.target) {
+                    query.push(("target", target.to_owned()));
+                }
+                let path = with_query("/v1/fleet/reservations", &query);
+                self.call_json("queue", Method::GET, &path, None, None).await
+            }
+            "release" => {
+                let Some(id) = non_empty(&args.id).filter(|id| id.starts_with("res-") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) else {
+                    return ToolResult::ok(envelope_err("research", "queue", "INVALID_ARGS", "release requires a reservation id"));
+                };
+                let path = format!("/v1/fleet/reservations/{id}");
+                self.call_json("queue", Method::DELETE, &path, None, idem).await
+            }
             "fleet" | "workers" => {
                 self.call_json("queue", Method::GET, FLEET_WORKERS_PATH, None, None).await
             }
@@ -1187,7 +1208,7 @@ impl ResearchTool {
                 "queue",
                 "INVALID_ARGS",
                 format!(
-                    "unknown queue subaction {other:?}: must be one of: ls, fleet, get, submit, cancel, schedules, schedule"
+                    "unknown queue subaction {other:?}: must be one of: ls, fleet, reserve, reservations, release, get, submit, cancel, schedules, schedule"
                 ),
             )),
         }
@@ -1352,7 +1373,7 @@ impl MCPTool for ResearchTool {
         "research"
     }
     fn description(&self) -> &str {
-        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare, cross-agent correlate + /v1/workflow fleet GPU queue + /v1/ask deep cited search)"
+        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare, cross-agent correlate + /v1/fleet machine leases and GPU queue + /v1/ask deep cited search)"
     }
     fn parameters(&self) -> Value {
         Self::schema()["inputSchema"].clone()
