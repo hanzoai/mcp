@@ -1,9 +1,10 @@
-//! Single-job event barrier for the managed research queue.
+//! Event barriers for managed jobs and individual fleet workers.
 //!
 //! The stream wakes a tenant-scoped read. Event data is never treated as
 //! authority to run work, and no event payload leaves this process.
-use super::{queue_view, ResearchTool};
+use super::{queue_view, worker_view, ResearchTool};
 use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, Utc};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -11,6 +12,37 @@ use tokio::time::{timeout_at, Instant};
 
 const MAX_FRAME: usize = 256 * 1024;
 const TERMINAL: [&str; 4] = ["COMPLETED", "FAILED", "CANCELED", "TIMED_OUT"];
+
+#[derive(Clone, Copy)]
+enum Watch {
+    Job { full: bool },
+    Worker { after: Option<DateTime<Utc>> },
+}
+
+impl Watch {
+    fn namespace(self) -> &'static str {
+        match self {
+            Self::Job { .. } => "gpu-jobs",
+            Self::Worker { .. } => "fleet",
+        }
+    }
+
+    fn matches(self, kind: &str) -> bool {
+        match self {
+            Self::Job { .. } => matches!(
+                kind,
+                "activity.completed"
+                    | "activity.failed"
+                    | "activity.canceled"
+                    | "activity.timed_out"
+            ),
+            Self::Worker { .. } => matches!(
+                kind,
+                "activity.heartbeat" | "activity.scheduled" | "activity.started"
+            ),
+        }
+    }
+}
 
 #[derive(Default)]
 struct WatchFrame {
@@ -21,7 +53,7 @@ struct WatchFrame {
 }
 
 impl WatchFrame {
-    fn feed(&mut self, bytes: &[u8], id: &str, run: &str) -> Result<bool> {
+    fn feed(&mut self, bytes: &[u8], watch: Watch, id: &str, run: &str) -> Result<bool> {
         let mut wake = false;
         for b in bytes {
             self.bytes += 1;
@@ -34,16 +66,10 @@ impl WatchFrame {
                 self.line.pop();
             }
             if self.line.is_empty() {
-                if matches!(
-                    self.event.as_str(),
-                    "activity.completed"
-                        | "activity.failed"
-                        | "activity.canceled"
-                        | "activity.timed_out"
-                ) {
+                if watch.matches(&self.event) {
                     if let Ok(msg) = serde_json::from_slice::<Value>(&self.payload) {
                         wake |= msg["kind"] == self.event
-                            && msg["namespace"] == "gpu-jobs"
+                            && msg["namespace"] == watch.namespace()
                             && msg["workflow_id"] == id
                             && msg["run_id"] == run;
                     }
@@ -89,6 +115,33 @@ impl ResearchTool {
         seconds: u64,
         full: bool,
     ) -> Result<Value> {
+        self.wait_scoped(Watch::Job { full }, id, run_id, seconds)
+            .await
+    }
+
+    pub(super) async fn worker_snapshot(&self, id: &str) -> Result<Option<Value>> {
+        let path = format!("/v1/workflow/namespaces/fleet/activities/{id}/{id}");
+        let row = self.api.call(Method::GET, &path, None, &[]).await?;
+        Ok(worker_view::view(id, &row.body, chrono::Utc::now()))
+    }
+
+    pub(super) async fn wait_worker(
+        &self,
+        id: &str,
+        seconds: u64,
+        after: Option<DateTime<Utc>>,
+    ) -> Result<Value> {
+        self.wait_scoped(Watch::Worker { after }, id, Some(id), seconds)
+            .await
+    }
+
+    async fn wait_scoped(
+        &self,
+        watch: Watch,
+        id: &str,
+        run_id: Option<&str>,
+        seconds: u64,
+    ) -> Result<Value> {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         let mut tries = 0;
         let mut rapid_disconnects = 0;
@@ -102,8 +155,12 @@ impl ResearchTool {
             // race the first GET will be buffered on the socket.
             let stream = tokio::time::timeout(
                 budget.min(Duration::from_secs(8)),
-                self.api
-                    .workflow_events(budget + Duration::from_secs(1), id, pinned.as_deref()),
+                self.api.workflow_events(
+                    budget + Duration::from_secs(1),
+                    watch.namespace(),
+                    id,
+                    pinned.as_deref(),
+                ),
             )
             .await;
             let opened = Instant::now();
@@ -111,31 +168,59 @@ impl ResearchTool {
             let mut stream = Some(stream);
             let mut connected = None;
             loop {
-                let row = timeout_at(
-                    deadline,
-                    self.on_job(Method::GET, id, pinned.as_deref(), "", None, &[]),
-                )
-                .await
-                .context("deadline while reading job state")??;
                 reads += 1;
-                let w = row["execution"]["workflowId"]
-                    .as_str()
-                    .context("no workflow id")?;
-                let r = row["execution"]["runId"].as_str().context("no run id")?;
-                ensure!(
-                    w == id && !r.is_empty() && pinned.as_deref().map_or(true, |x| x == r),
-                    "workflow identity mismatch"
-                );
-                pinned = Some(r.to_owned());
-                if terminal(&row)? {
-                    let view = if full {
-                        row
-                    } else {
-                        queue_view::summary(&row, chrono::Utc::now(), false)
-                    };
-                    return Ok(json!({"terminal":true,"source":source,"reads":reads,
+                let last_heartbeat = match watch {
+                    Watch::Worker { after } => {
+                        let view = timeout_at(deadline, self.worker_snapshot(id))
+                            .await
+                            .context("deadline while reading worker state")??
+                            .context("fleet.worker identity mismatch")?;
+                        let current = view["last_heartbeat"]
+                            .as_str()
+                            .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+                        if view["heartbeat_fresh"] == true && current > after {
+                            // A snapshot alone can establish presence. A wait also
+                            // promises an authenticated workflow event subscription.
+                            if let Some(open) = stream.take() {
+                                open.context("workflow stream did not open")??;
+                            }
+                            return Ok(
+                                json!({"matched":true, "heartbeat_fresh":true, "source":source, "reads":reads,
+                                "reconnections":tries, "worker":view}),
+                            );
+                        }
+                        view["last_heartbeat"].clone()
+                    }
+                    Watch::Job { full } => {
+                        let row = timeout_at(
+                            deadline,
+                            self.on_job(Method::GET, id, pinned.as_deref(), "", None, &[]),
+                        )
+                        .await
+                        .context("deadline while reading job state")??;
+                        let w = row["execution"]["workflowId"]
+                            .as_str()
+                            .context("no workflow id")?;
+                        let r = row["execution"]["runId"].as_str().context("no run id")?;
+                        ensure!(
+                            w == id && !r.is_empty() && pinned.as_deref().map_or(true, |x| x == r),
+                            "workflow identity mismatch"
+                        );
+                        pinned = Some(r.to_owned());
+                        if terminal(&row)? {
+                            let view = if full {
+                                row
+                            } else {
+                                queue_view::summary(&row, chrono::Utc::now(), false)
+                            };
+                            return Ok(json!({"terminal":true,"source":source,"reads":reads,
                         "reconnections":tries,"activity":view}));
-                }
+                        }
+
+                        Value::Null
+                    }
+                };
+                let r = pinned.as_deref().context("no workflow run id")?;
                 if let Some(open) = stream.take() {
                     connected = Some(open.context("workflow stream did not open")??);
                 }
@@ -143,12 +228,25 @@ impl ResearchTool {
                 let lost = loop {
                     match timeout_at(deadline, feed.chunk()).await {
                         Err(_) => {
+                            if matches!(watch, Watch::Worker { .. }) {
+                                // No later authoritative read occurred. Do not
+                                // present old busy/connection fields as current.
+                                let fresh = last_heartbeat
+                                    .as_str()
+                                    .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+                                    .is_some_and(|t| worker_view::is_fresh(t, Utc::now()));
+                                return Ok(
+                                    json!({"matched":false,"heartbeat_fresh":fresh,"source":"deadline",
+                                    "reads":reads,"reconnections":tries,"id":id,
+                                    "last_heartbeat":last_heartbeat}),
+                                );
+                            }
                             return Ok(json!({"terminal":false,"source":"deadline",
-                            "reads":reads,"reconnections":tries,"id":id,"run_id":r}))
+                            "reads":reads,"reconnections":tries,"id":id,"run_id":r}));
                         }
                         Ok(Err(_)) | Ok(Ok(None)) => break true,
                         Ok(Ok(Some(b))) => {
-                            if decoder.feed(&b, id, r)? {
+                            if decoder.feed(&b, watch, id, r)? {
                                 break false;
                             }
                         }
@@ -213,14 +311,25 @@ mod tests {
             "event: activity.failed\ndata: broken\n\n".to_string(),
             ": ping\n\n".to_string(),
         ] {
-            assert!(!parser.feed(raw.as_bytes(), "job", "attempt").unwrap());
+            assert!(!parser
+                .feed(raw.as_bytes(), Watch::Job { full: false }, "job", "attempt")
+                .unwrap());
         }
         for b in &EVENT.as_bytes()[..EVENT.len() - 1] {
-            assert!(!parser.feed(&[*b], "job", "attempt").unwrap());
+            assert!(!parser
+                .feed(&[*b], Watch::Job { full: false }, "job", "attempt")
+                .unwrap());
         }
-        assert!(parser.feed(b"\n", "job", "attempt").unwrap());
         assert!(parser
-            .feed(&vec![b'a'; MAX_FRAME + 1], "job", "attempt")
+            .feed(b"\n", Watch::Job { full: false }, "job", "attempt")
+            .unwrap());
+        assert!(parser
+            .feed(
+                &vec![b'a'; MAX_FRAME + 1],
+                Watch::Job { full: false },
+                "job",
+                "attempt"
+            )
             .is_err());
     }
 
@@ -320,5 +429,124 @@ mod tests {
         assert_eq!(r["reads"], 1);
         assert_eq!(r["terminal"], false);
         assert_eq!(r["source"], "deadline");
+    }
+    const HEARTBEAT: &str = "event: activity.heartbeat\r\ndata: {\"kind\":\"activity.heartbeat\",\"namespace\":\"fleet\",\"workflow_id\":\"node-a\",\"run_id\":\"node-a\"}\r\n\r\n";
+
+    async fn worker_events(l: &TcpListener) -> TcpStream {
+        let mut sock = request(
+            l,
+            "events?namespace=fleet&view=signals&workflow_id=node-a&run_id=node-a",
+        )
+        .await;
+        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: hi\n\n").await.unwrap();
+        sock
+    }
+
+    async fn worker_row(l: &TcpListener, id: &str, age: i64) {
+        let mut sock = request(l, "namespaces/fleet/activities/node-a/node-a").await;
+        let beat = chrono::Utc::now() - chrono::Duration::seconds(age);
+        let body = json!({"execution":{"workflowId":id,"runId":id},
+            "taskQueue":"fleet","type":{"name":"fleet.worker"},"lastHeartbeatTime":beat,
+            "lastHeartbeatDetails":{"busy":true,"sse_connected":false,"token":"sensitive"}})
+        .to_string();
+        sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn worker_wakes_on_exact_heartbeat_but_reads_authoritative_state() {
+        let (m, l) = pair().await;
+        let server = tokio::spawn(async move {
+            let mut push = worker_events(&l).await;
+            push.write_all(HEARTBEAT.as_bytes()).await.unwrap();
+            worker_row(&l, "node-a", 100).await;
+            // A stale event must not grant freshness.
+            worker_row(&l, "node-a", 150).await;
+            push.write_all(HEARTBEAT.as_bytes()).await.unwrap();
+            worker_row(&l, "node-a", 1).await;
+        });
+        let r = m.wait_worker("node-a", 5, None).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(r["heartbeat_fresh"], true);
+        assert_eq!(r["worker"]["busy"], true);
+        assert_eq!(r["worker"]["sse_connected"], false);
+        assert_eq!(r["source"], "event");
+        assert_eq!(r["reads"], 3);
+        assert!(!r.to_string().contains("sensitive"));
+    }
+
+    #[tokio::test]
+    async fn stale_worker_ignores_other_signals_and_never_polls() {
+        let (m, l) = pair().await;
+        let server = tokio::spawn(async move {
+            let mut push = worker_events(&l).await;
+            worker_row(&l, "node-a", 100).await;
+            for noise in [
+                HEARTBEAT.replace("fleet", "gpu-jobs"),
+                HEARTBEAT.replace("node-a", "node-b"),
+                HEARTBEAT.replace("run_id\":\"node-a", "run_id\":\"other"),
+                HEARTBEAT.replace("heartbeat", "completed"),
+                HEARTBEAT.replace("kind\":\"activity.heartbeat", "kind\":\"activity.started"),
+                ": heartbeat\n\n".into(),
+            ] {
+                push.write_all(noise.as_bytes()).await.unwrap();
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1250), l.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let r = m.wait_worker("node-a", 1, None).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(r["heartbeat_fresh"], false);
+        assert_eq!(r["source"], "deadline");
+        assert_eq!(r["reads"], 1);
+        assert!(r["last_heartbeat"].is_string());
+        assert!(r.get("worker").is_none());
+    }
+
+    #[tokio::test]
+    async fn worker_refuses_another_identity_even_if_fresh() {
+        let (m, l) = pair().await;
+        let server = tokio::spawn(async move {
+            let _s = worker_events(&l).await;
+            worker_row(&l, "other", 0).await;
+        });
+        let e = m.wait_worker("node-a", 3, None).await.unwrap_err();
+        server.await.unwrap();
+        assert!(e.to_string().contains("identity mismatch"));
+    }
+
+    #[tokio::test]
+    async fn reconnect_catches_a_heartbeat_lost_during_a_gap() {
+        let (m, l) = pair().await;
+        let server = tokio::spawn(async move {
+            let s = worker_events(&l).await;
+            worker_row(&l, "node-a", 110).await;
+            drop(s);
+            let _s = worker_events(&l).await;
+            worker_row(&l, "node-a", 1).await;
+        });
+        let r = m.wait_worker("node-a", 4, None).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(r["source"], "reconnected");
+        assert_eq!(r["heartbeat_fresh"], true);
+        assert_eq!(r["reads"], 2);
+    }
+    #[tokio::test]
+    async fn next_heartbeat_ignores_a_fresh_snapshot_from_before_subscription() {
+        let (m, l) = pair().await;
+        let after = Utc::now() - chrono::Duration::seconds(8);
+        let server = tokio::spawn(async move {
+            let mut push = worker_events(&l).await;
+            worker_row(&l, "node-a", 15).await;
+            push.write_all(HEARTBEAT.as_bytes()).await.unwrap();
+            worker_row(&l, "node-a", 1).await;
+        });
+        let r = m.wait_worker("node-a", 4, Some(after)).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(r["matched"], true);
+        assert_eq!(r["source"], "event");
+        assert_eq!(r["reads"], 2);
     }
 }

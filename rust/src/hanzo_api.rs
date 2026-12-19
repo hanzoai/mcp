@@ -265,16 +265,18 @@ impl HanzoApi {
     pub(crate) async fn workflow_events(
         &self,
         limit: Duration,
+        namespace: &str,
         id: &str,
         run: Option<&str>,
     ) -> Result<reqwest::Response> {
+        anyhow::ensure!(matches!(namespace, "fleet" | "gpu-jobs"), "invalid event scope");
         // Ask for just the routing signal. Continue to scope events locally
         // for replicas predating the optional stream selectors.
         let req = self
             .client
             .get(join_url(&self.base_url, "/v1/workflow/events"))
             .query(&[
-                ("namespace", "gpu-jobs"),
+                ("namespace", namespace),
                 ("view", "signals"),
                 ("workflow_id", id),
                 ("run_id", run.unwrap_or_default()),

@@ -3,6 +3,10 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
+pub(super) fn is_fresh(beat: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    (0..=90_000).contains(&now.signed_duration_since(beat).num_milliseconds())
+}
+
 pub(super) fn view(id: &str, row: &Value, now: DateTime<Utc>) -> Option<Value> {
     if row["execution"]["workflowId"] != id
         || row["execution"]["runId"] != id
@@ -15,7 +19,7 @@ pub(super) fn view(id: &str, row: &Value, now: DateTime<Utc>) -> Option<Value> {
         .as_str()
         .and_then(|v| DateTime::parse_from_rfc3339(v).ok());
     let age = beat.map(|t| now.signed_duration_since(t).num_milliseconds());
-    let live = age.is_some_and(|ms| (0..=90_000).contains(&ms));
+    let live = beat.is_some_and(|t| is_fresh(t.to_utc(), now));
     let latest = ["lastHeartbeatDetails", "heartbeatDetails", "details"]
         .iter()
         .find_map(|&k| row.get(k).filter(|v| !v.is_null()));

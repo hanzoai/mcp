@@ -703,7 +703,7 @@ impl ResearchTool {
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, worker, get, wait, submit, cancel, schedules, schedule). worker reads the latest heartbeat for target, for example node-a.local. wait uses workflow events for one id, with optional run_id and timeout_seconds (1..3600). Only terminal=true carries a verified final activity."
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, worker, wait_worker, get, wait, submit, cancel, schedules, schedule). worker reads the latest heartbeat for target, for example node-a.local. wait_worker uses SSE to wait for a fresh heartbeat for one explicit target. Freshness does not grant a lease. wait uses workflow events for one id, with optional run_id and timeout_seconds (1..3600). Only terminal=true carries a verified final activity."
                     },
                     "query": { "type": "string", "description": "Question to research (action=search; alias: q)" },
                     "mode": {
@@ -749,8 +749,8 @@ impl ResearchTool {
                     "ref": { "type": "string", "description": "Git ref (branch, tag, or commit SHA) for managed science dispatch (action=dispatch)" },
                     "experiment_id": { "type": "string", "description": "Optional experiment ID linked to a managed science dispatch job (action=dispatch)" },
                     "budget_micro_usd": { "type": "integer", "minimum": 1, "description": "Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)" },
-                    "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum seconds for managed dispatch or SSE queue wait (1..3600, default 900 for wait)" },
-                    "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=queue, subaction=submit -> queue:<target>.<class>)" },
+                    "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum seconds for managed dispatch or SSE wait and wait_worker (1..3600, default 900 for waits)" },
+                    "target": { "type": "string", "description": "Explicit worker name for worker or wait_worker (node-a.local is accepted). Queue submit also accepts \"any\"." },
                     "class": {
                         "type": "string",
                         "enum": ["p1", "p2", "p3", "p4"],
@@ -769,7 +769,7 @@ impl ResearchTool {
                     "artifact_paths": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=queue, subaction=submit)" },
                     "status": { "type": "string", "description": "Only this state: scheduled | started | completed | failed | canceled (action=queue, subaction=ls)" },
                     "queue": { "type": "string", "description": "Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)" },
-                    "since": { "type": "string", "description": "For queue ls, a duration (30m, 2h, 7d) or start date. For artifacts, Unix seconds as a string." },
+                    "since": { "type": "string", "description": "For queue ls, a duration (30m, 2h, 7d) or start date. For wait_worker use now or an RFC 3339 instant to require a later heartbeat. For artifacts, Unix seconds as a string." },
                     "limit": { "type": "integer", "description": "Most jobs to return, newest first (action=queue, subaction=ls; default 20)" },
                     "full": { "type": "boolean", "description": "Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get/wait)" },
                     "cursor": { "type": "string", "description": "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
@@ -1040,23 +1040,47 @@ impl ResearchTool {
         };
         let invalid = |msg: String| ToolResult::ok(envelope_err("research", "queue", "INVALID_ARGS", msg));
 
+        let wait_seconds = || match positive_i64_field("timeout_seconds", args.timeout_seconds.as_ref()) {
+            Ok(None) => Ok(900),
+            Ok(Some(v)) if v <= 3600 => Ok(v as u64),
+            _ => Err("timeout_seconds must be in 1..=3600".to_string()),
+        };
+
         match sub.as_str() {
             "ls" | "list" if Self::raw_page_query(args).is_some() => {
                 let path = with_query(GPU_ACTIVITIES_PATH, &Self::raw_page_query(args).unwrap_or_default());
                 self.call_json("queue", Method::GET, &path, None, None).await
             }
 
-            "worker" => {
+            "worker" | "wait_worker" => {
                 let id = match validate_queue_target(non_empty(&args.target)) {
                     Ok(id) if !id.eq_ignore_ascii_case("any") => id,
                     _ => return invalid("one explicit worker target is required".into()),
                 };
-                let path = format!("/v1/workflow/namespaces/fleet/activities/{id}/{id}");
-                match self.api.call(Method::GET, &path, None, &[]).await {
-                    Ok(answer) => match worker_view::view(&id, &answer.body, chrono::Utc::now()) {
-                        Some(data) => ToolResult::ok(envelope_ok("research", "queue", data)),
-                        None => ToolResult::ok(envelope_err("research", "queue", "IDENTITY", "fleet.worker identity mismatch")),
-                    },
+                if sub == "wait_worker" {
+                    if args.id.is_some() || args.run_id.is_some() || args.full == Some(true) {
+                        return invalid("wait_worker uses target, since and timeout_seconds only".into());
+                    }
+                    let seconds = match wait_seconds() {
+                        Ok(v) => v,
+                        Err(e) => return invalid(e),
+                    };
+                    let after = match args.since.as_deref().map(str::trim) {
+                        None => None,
+                        Some("now") => Some(chrono::Utc::now()),
+                        Some(s) => match s.parse::<chrono::DateTime<chrono::Utc>>() {
+                            Ok(t) => Some(t),
+                            Err(_) => return invalid("wait_worker since requires now or an RFC 3339 timestamp".into()),
+                        },
+                    };
+                    return match self.wait_worker(&id, seconds, after).await {
+                        Ok(data) => ToolResult::ok(envelope_ok("research", "queue", data)),
+                        Err(e) => upstream(e),
+                    };
+                }
+                match self.worker_snapshot(&id).await {
+                    Ok(Some(data)) => ToolResult::ok(envelope_ok("research", "queue", data)),
+                    Ok(None) => ToolResult::ok(envelope_err("research", "queue", "IDENTITY", "fleet.worker identity mismatch")),
                     Err(e) => upstream(e),
                 }
             }
@@ -1100,10 +1124,9 @@ impl ResearchTool {
                 let Some(id) = non_empty(&args.id) else {
                     return invalid("id required for queue wait".into());
                 };
-                let seconds = match positive_i64_field("timeout_seconds", args.timeout_seconds.as_ref()) {
-                    Ok(None) => 900,
-                    Ok(Some(v)) if v <= 3600 => v as u64,
-                    _ => return invalid("timeout_seconds must be in 1..=3600".into()),
+                let seconds = match wait_seconds() {
+                    Ok(v) => v,
+                    Err(e) => return invalid(e),
                 };
                 match self.wait_job(id, non_empty(&args.run_id), seconds, args.full == Some(true)).await {
                     Ok(data) => ToolResult::ok(envelope_ok("research", "queue", data)),
@@ -1321,7 +1344,7 @@ impl ResearchTool {
                 "queue",
                 "INVALID_ARGS",
                 format!(
-                    "unknown queue subaction {other:?}: must be one of: ls, fleet, worker, get, wait, submit, cancel, schedules, schedule"
+                    "unknown queue subaction {other:?}: must be one of: ls, fleet, worker, wait_worker, get, wait, submit, cancel, schedules, schedule"
                 ),
             )),
         }
@@ -1938,6 +1961,21 @@ mod tests {
         let paths=seen.lock().unwrap();
         assert_eq!(paths.len(),1);
         assert!(paths[0].ends_with("/v1/workflow/namespaces/fleet/activities/dev/dev"));
+    }
+
+    #[tokio::test]
+    async fn worker_wait_refuses_ambiguous_selectors_before_network_io() {
+        let (base, seen) = serve_paths(|_| (500, json!({}))).await;
+        let tool = queue_tool(&base);
+        for opts in [json!({"target":"any"}),json!({"target":"."}),json!({"target":"dev","since":"2h"}),
+                     json!({"target":"dev","full":true}),json!({"target":"dev","id":"job"}),
+                     json!({"target":"dev","timeout_seconds":0}),json!({"target":"dev","timeout_seconds":3601})] {
+            let mut input = json!({"action":"queue","subaction":"wait_worker"});
+            input.as_object_mut().unwrap().extend(opts.as_object().unwrap().clone());
+            let v = tool.execute(input).await.unwrap().content;
+            assert_eq!(v["error"]["code"],"INVALID_ARGS");
+        }
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     fn queue_tool(base: &str) -> ResearchTool {

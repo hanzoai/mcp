@@ -43,3 +43,25 @@ expected trials, verify revisions, pair identical tasks and budgets, check
 digests, and retain failures and retry costs. Use blinded independent grading.
 A comparison of different model and harness pairs measures the pair. To isolate
 a model effect, run multiple models in the same harness under the same protocol.
+
+## Worker presence over SSE
+
+Use the short fleet ID or a single mDNS host label. The following Research
+call waits up to two minutes for the next authoritative heartbeat.
+
+```json
+{"action":"queue","subaction":"wait_worker","target":"node-a.local","since":"now","timeout_seconds":120}
+```
+
+Omit `since` to accept an already fresh heartbeat. An RFC 3339 timestamp
+requires a heartbeat strictly later than that timestamp. The MCP server
+opens the scoped workflow stream before reading the worker. It reads again
+after a matching event or a transport reconnect. Keepalives, other workers
+and job completions do not trigger reads. A deadline returns `matched=false`
+and the last observed timestamp. Use `matched` to test the wait condition.
+A new heartbeat may still report a busy worker. Missing fields are unknown.
+
+The subscription belongs to the caller. The worker's own subscription is a
+separate observation in `worker.sse_connected`. Neither state awards GPU
+time. Submit work through the managed queue and wait for its own receipt.
+Use `subaction=worker` for a single snapshot without subscribing.
