@@ -1084,6 +1084,96 @@ impl ResearchTool {
                 .await
             }
 
+            "priority" | "reprioritize" => {
+                let Some(id) = non_empty(&args.id) else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "queue",
+                        "INVALID_ARGS",
+                        "id required for queue priority",
+                    ));
+                };
+                let mut payload = args
+                    .body
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_else(Map::new);
+                if let Some(run_id) = non_empty(&args.run_id) {
+                    payload.entry("run".to_string()).or_insert_with(|| json!(run_id));
+                }
+                if let Some(cls) = non_empty(&args.class) {
+                    payload.entry("tier".to_string()).or_insert_with(|| json!(cls));
+                }
+                let path = format!("/v1/compute/fleet/jobs/{}/priority", encode_component(id));
+                self.call_json("queue", Method::POST, &path, Some(Value::Object(payload)), idem)
+                    .await
+            }
+
+            "pause" | "resume" | "retry" => {
+                let Some(id) = non_empty(&args.id) else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "queue",
+                        "INVALID_ARGS",
+                        format!("id required for queue {sub}"),
+                    ));
+                };
+                let run_id = non_empty(&args.run_id).unwrap_or(id);
+                let reason = args
+                    .body
+                    .as_ref()
+                    .and_then(|b| b.get("reason"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("updated via mcp");
+                let path = format!(
+                    "/v1/compute/fleet/jobs/{}/{sub}",
+                    encode_component(id)
+                );
+                self.call_json(
+                    "queue",
+                    Method::POST,
+                    &path,
+                    Some(json!({ "run": run_id, "reason": reason })),
+                    idem,
+                )
+                .await
+            }
+
+            "drain" | "pause_worker" | "resume_worker" => {
+                let Some(worker_id) = non_empty(&args.id).or_else(|| non_empty(&args.target)) else {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "queue",
+                        "INVALID_ARGS",
+                        format!("id or target required for queue {sub}"),
+                    ));
+                };
+                let verb = if sub == "resume_worker" { "resume" } else { "pause" };
+                let reason = args
+                    .body
+                    .as_ref()
+                    .and_then(|b| b.get("reason"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("updated via mcp");
+                let path = format!(
+                    "/v1/compute/fleet/workers/{}/{verb}",
+                    encode_component(worker_id)
+                );
+                self.call_json(
+                    "queue",
+                    Method::POST,
+                    &path,
+                    Some(json!({ "reason": reason })),
+                    idem,
+                )
+                .await
+            }
+
             "submit" | "enqueue" => {
                 let class = match validate_queue_class(args.class.as_deref()) {
                     Ok(c) => c,
