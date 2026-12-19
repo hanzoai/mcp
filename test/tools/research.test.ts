@@ -6,8 +6,11 @@
  *   - Invalid subaction/argument validation, auth & org header propagation, and 19-tool canonical surface
  */
 
-import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
+import * as fs from 'node:fs';
 import * as http from 'http';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { AddressInfo } from 'net';
 import { researchTool, RESEARCH_ACTIONS } from '../../src/tools/research.js';
 import { CANONICAL_TOOL_NAMES } from '../../src/tools/unified/index.js';
@@ -27,6 +30,7 @@ let nextResponses: Array<{ status?: number; body: unknown }> = [];
 let prevApiBase: string | undefined;
 let prevResearchBase: string | undefined;
 let prevKey: string | undefined;
+let prevKeyFile: string | undefined;
 let prevOrg: string | undefined;
 
 const parseEnvelope = (r: { content: Array<{ text?: string }> }) => JSON.parse(r.content[0].text || '{}');
@@ -57,9 +61,11 @@ beforeAll(async () => {
   prevApiBase = process.env.HANZO_API_BASE;
   prevResearchBase = process.env.RESEARCH_BASE;
   prevKey = process.env.HANZO_API_KEY;
+  prevKeyFile = process.env.HANZO_API_KEY_FILE;
   prevOrg = process.env.HANZO_ORG;
 
   delete process.env.RESEARCH_BASE;
+  delete process.env.HANZO_API_KEY_FILE;
   process.env.HANZO_API_BASE = `http://127.0.0.1:${addr.port}`;
   process.env.HANZO_API_KEY = 'sk-ts-research';
   delete process.env.HANZO_ORG;
@@ -69,6 +75,7 @@ afterAll(async () => {
   if (prevApiBase === undefined) delete process.env.HANZO_API_BASE; else process.env.HANZO_API_BASE = prevApiBase;
   if (prevResearchBase === undefined) delete process.env.RESEARCH_BASE; else process.env.RESEARCH_BASE = prevResearchBase;
   if (prevKey === undefined) delete process.env.HANZO_API_KEY; else process.env.HANZO_API_KEY = prevKey;
+  if (prevKeyFile === undefined) delete process.env.HANZO_API_KEY_FILE; else process.env.HANZO_API_KEY_FILE = prevKeyFile;
   if (prevOrg === undefined) delete process.env.HANZO_ORG; else process.env.HANZO_ORG = prevOrg;
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
@@ -76,6 +83,7 @@ afterAll(async () => {
 beforeEach(() => {
   recorded.length = 0;
   nextResponses = [];
+  delete process.env.HANZO_API_KEY_FILE;
   process.env.HANZO_API_KEY = 'sk-ts-research';
   delete process.env.HANZO_ORG;
 });
@@ -88,8 +96,10 @@ describe('canonical research tool surface', () => {
     expect(RESEARCH_ACTIONS).toContain('candidates');
     expect(RESEARCH_ACTIONS).toContain('compare');
     expect(RESEARCH_ACTIONS).toContain('queue');
+    expect(RESEARCH_ACTIONS).toContain('dispatch');
+    expect(RESEARCH_ACTIONS).toContain('cancel');
     expect(researchTool.inputSchema.properties.action.enum).toEqual(
-      expect.arrayContaining(['candidates', 'compare', 'queue']),
+      expect.arrayContaining(['candidates', 'compare', 'queue', 'dispatch', 'cancel']),
     );
   });
 });
@@ -312,7 +322,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
 
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/fleet/activities',
+      'GET /v1/compute/fleet/workers',
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
       'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',
@@ -386,6 +396,181 @@ describe('research auth enforcement', () => {
     const res = await researchTool.handler({ action: 'queue', subaction: 'ls' });
     expect(res.isError).toBe(true);
     expect(parseEnvelope(res).error.code).toBe('NO_API_KEY');
+    expect(recorded).toHaveLength(0);
+  });
+
+  test('rereads HANZO_API_KEY_FILE on atomic rotation and fails closed when missing or whitespace-only', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hanzo-research-cred-'));
+    try {
+      const credFile = path.join(dir, 'run-credential');
+      fs.writeFileSync(credFile, 'tok-research-1\n');
+      process.env.HANZO_API_KEY = 'sk-stale-must-not-be-used';
+      process.env.HANZO_API_KEY_FILE = credFile;
+
+      nextResponses = [
+        {
+          body: {
+            id: 'disp-rot-1',
+            scheduler_id: 'sched-1',
+            ledger_receipt_id: 'rcpt-1',
+            ledger_receipt_sha256: 'abc123',
+            status: 'queued',
+            budget_micro_usd: 500000,
+            timeout_seconds: 900,
+            deduplicated: false,
+          },
+        },
+        { body: { id: 'disp-rot-1', status: 'cancelled' } },
+      ];
+
+      const r1 = await researchTool.handler({
+        action: 'dispatch',
+        kind: 'test',
+        repo: 'hanzoai/mcp',
+        command: 'pnpm test',
+        budget_micro_usd: 500000,
+      });
+      expect(r1.isError).toBeFalsy();
+
+      const nextFile = path.join(dir, 'run-credential.next');
+      fs.writeFileSync(nextFile, 'tok-research-2\n');
+      fs.renameSync(nextFile, credFile);
+
+      const r2 = await researchTool.handler({
+        action: 'cancel',
+        id: 'disp-rot-1',
+      });
+      expect(r2.isError).toBeFalsy();
+
+      fs.writeFileSync(credFile, '   \n\t ');
+      const rWs = await researchTool.handler({
+        action: 'dispatch',
+        kind: 'test',
+        repo: 'hanzoai/mcp',
+        command: 'pnpm test',
+      });
+      expect(rWs.isError).toBe(true);
+      expect(parseEnvelope(rWs).error.code).toBe('NO_API_KEY');
+      expect(parseEnvelope(rWs).error.message).toContain('empty');
+
+      fs.unlinkSync(credFile);
+      const rMissing = await researchTool.handler({
+        action: 'dispatch',
+        kind: 'test',
+        repo: 'hanzoai/mcp',
+        command: 'pnpm test',
+      });
+      expect(rMissing.isError).toBe(true);
+      expect(parseEnvelope(rMissing).error.code).toBe('NO_API_KEY');
+      expect(parseEnvelope(rMissing).error.message).toContain('cannot read run credential file');
+
+      expect(recorded).toHaveLength(2);
+      expect(recorded[0].headers['authorization']).toBe('Bearer tok-research-1');
+      expect(recorded[1].headers['authorization']).toBe('Bearer tok-research-2');
+    } finally {
+      delete process.env.HANZO_API_KEY_FILE;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('research action=dispatch & action=cancel (managed Science dispatch)', () => {
+  test('forwards dispatch payload to POST /v1/research/dispatch and cancel to POST /v1/research/dispatch/{id}/cancel', async () => {
+    nextResponses = [
+      {
+        body: {
+          id: 'disp-101',
+          scheduler_id: 'sched-99',
+          ledger_receipt_id: 'rcpt-42',
+          ledger_receipt_sha256: 'deadbeef0123456789',
+          status: 'queued',
+          budget_micro_usd: 500000,
+          timeout_seconds: 900,
+          deduplicated: false,
+        },
+      },
+      { body: { id: 'disp-101', status: 'cancelled' } },
+      { body: { id: 'disp-102', status: 'cancelled' } },
+    ];
+
+    const dispatched = await researchTool.handler({
+      action: 'dispatch',
+      kind: 'bench',
+      repo: 'hanzoai/mcp',
+      ref: 'main',
+      command: 'cargo test -j 4',
+      study_id: 'study-p0',
+      experiment_id: 'exp-p0',
+      budget_micro_usd: 500000,
+      timeout_seconds: 900,
+      idempotency_key: 'idem-disp-101',
+    });
+    expect(dispatched.isError).toBeFalsy();
+    const dispEnv = parseEnvelope(dispatched);
+    expect(dispEnv.ok).toBe(true);
+    expect(dispEnv.meta.action).toBe('dispatch');
+    expect(dispEnv.data).toMatchObject({
+      id: 'disp-101',
+      scheduler_id: 'sched-99',
+      ledger_receipt_id: 'rcpt-42',
+      ledger_receipt_sha256: 'deadbeef0123456789',
+      deduplicated: false,
+    });
+
+    const cancelled = await researchTool.handler({
+      action: 'cancel',
+      id: 'disp-101',
+      reason: 'budget exceeded',
+    });
+    expect(cancelled.isError).toBeFalsy();
+    expect(parseEnvelope(cancelled).meta.action).toBe('cancel');
+
+    const cancelledSub = await researchTool.handler({
+      action: 'dispatch',
+      subaction: 'cancel',
+      id: 'disp-102',
+    });
+    expect(cancelledSub.isError).toBeFalsy();
+
+    expect(recorded).toHaveLength(3);
+    expect(recorded[0].method).toBe('POST');
+    expect(recorded[0].pathname).toBe('/v1/research/dispatch');
+    expect(recorded[0].headers['idempotency-key']).toBe('idem-disp-101');
+    expect(JSON.parse(recorded[0].body)).toEqual({
+      kind: 'bench',
+      repo: 'hanzoai/mcp',
+      ref: 'main',
+      command: 'cargo test -j 4',
+      study_id: 'study-p0',
+      experiment_id: 'exp-p0',
+      budget_micro_usd: 500000,
+      timeout_seconds: 900,
+      idempotency_key: 'idem-disp-101',
+    });
+
+    expect(recorded[1].method).toBe('POST');
+    expect(recorded[1].pathname).toBe('/v1/research/dispatch/disp-101/cancel');
+    expect(JSON.parse(recorded[1].body)).toEqual({ reason: 'budget exceeded' });
+
+    expect(recorded[2].method).toBe('POST');
+    expect(recorded[2].pathname).toBe('/v1/research/dispatch/disp-102/cancel');
+    expect(JSON.parse(recorded[2].body)).toEqual({});
+  });
+
+  test('rejects invalid dispatch/cancel arguments without issuing network calls', async () => {
+    for (const args of [
+      { action: 'dispatch', kind: 'invalid', command: 'echo hi' },
+      { action: 'dispatch', kind: 'test' },
+      { action: 'dispatch', kind: 'test', command: 'echo hi', budget_micro_usd: 0 },
+      { action: 'dispatch', kind: 'test', command: 'echo hi', budget_micro_usd: -10 },
+      { action: 'dispatch', kind: 'test', command: 'echo hi', timeout_seconds: 0 },
+      { action: 'cancel' },
+      { action: 'cancel', id: '../escape' },
+    ]) {
+      const res = await researchTool.handler(args);
+      expect(res.isError).toBe(true);
+      expect(parseEnvelope(res).error.code).toBe('INVALID_ARGS');
+    }
     expect(recorded).toHaveLength(0);
   });
 });

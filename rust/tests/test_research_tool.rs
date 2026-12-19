@@ -149,6 +149,7 @@ trait TestApiExt {
 impl TestApiExt for HanzoApi {
     fn from_env_override_for_test(base: &str, key: Option<&str>) -> HanzoApi {
         // Temporarily construct via env vars under the test harness lock.
+        std::env::remove_var("HANZO_API_KEY_FILE");
         std::env::set_var("HANZO_API_BASE", base);
         match key {
             Some(k) => std::env::set_var("HANZO_API_KEY", k),
@@ -254,7 +255,7 @@ async fn research_is_advertised_with_its_schema_and_preserves_19_canonical_tools
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for expected in ["candidates", "compare", "queue"] {
+    for expected in ["candidates", "compare", "queue", "dispatch", "cancel"] {
         assert!(
             actions.contains(&expected),
             "missing action {expected} in {actions:?}"
@@ -584,7 +585,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(
         seen[1].start,
-        "GET /v1/workflow/namespaces/fleet/activities HTTP/1.1"
+        "GET /v1/compute/fleet/workers HTTP/1.1"
     );
     assert_eq!(
         seen[2].start,
@@ -916,4 +917,258 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
         Some(v) => std::env::set_var("HANZO_EXPERIMENT_GROUP", v),
         None => std::env::remove_var("HANZO_EXPERIMENT_GROUP"),
     }
+}
+
+#[tokio::test]
+async fn research_dispatch_and_cancel_wire_contract() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        (
+            200,
+            json!({
+                "id": "disp-101",
+                "scheduler_id": "sched-99",
+                "ledger_receipt_id": "rcpt-42",
+                "ledger_receipt_sha256": "deadbeef0123456789",
+                "status": "queued",
+                "budget_micro_usd": 500000,
+                "timeout_seconds": 900,
+                "deduplicated": false
+            }),
+        ),
+        (
+            200,
+            json!({
+                "id": "disp-101",
+                "status": "cancelled"
+            }),
+        ),
+        (
+            200,
+            json!({
+                "id": "disp-102",
+                "status": "cancelled"
+            }),
+        ),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "sk-dispatch-token");
+
+    let dispatched = tool
+        .execute(json!({
+            "action": "dispatch",
+            "kind": "bench",
+            "repo": "hanzoai/mcp",
+            "ref": "main",
+            "command": "cargo test -j 4",
+            "study_id": "study-p0",
+            "experiment_id": "exp-p0",
+            "budget_micro_usd": 500000,
+            "timeout_seconds": 900,
+            "idempotency_key": "idem-disp-101"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(dispatched.content["ok"], true, "{}", dispatched.content);
+    assert_eq!(dispatched.content["meta"]["action"], "dispatch");
+    assert_eq!(dispatched.content["data"]["scheduler_id"], "sched-99");
+    assert_eq!(dispatched.content["data"]["ledger_receipt_id"], "rcpt-42");
+    assert_eq!(
+        dispatched.content["data"]["ledger_receipt_sha256"],
+        "deadbeef0123456789"
+    );
+    assert_eq!(dispatched.content["data"]["deduplicated"], false);
+
+    let cancelled = tool
+        .execute(json!({
+            "action": "cancel",
+            "id": "disp-101",
+            "reason": "budget exceeded"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(cancelled.content["ok"], true, "{}", cancelled.content);
+    assert_eq!(cancelled.content["meta"]["action"], "cancel");
+    assert_eq!(cancelled.content["data"]["status"], "cancelled");
+
+    let cancelled_sub = tool
+        .execute(json!({
+            "action": "dispatch",
+            "subaction": "cancel",
+            "id": "disp-102"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(cancelled_sub.content["ok"], true, "{}", cancelled_sub.content);
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].start, "POST /v1/research/dispatch HTTP/1.1");
+    assert_eq!(
+        seen[0].headers.get("idempotency-key").map(String::as_str),
+        Some("idem-disp-101")
+    );
+    assert_eq!(
+        seen[0].body,
+        json!({
+            "kind": "bench",
+            "repo": "hanzoai/mcp",
+            "ref": "main",
+            "command": "cargo test -j 4",
+            "study_id": "study-p0",
+            "experiment_id": "exp-p0",
+            "budget_micro_usd": 500000,
+            "timeout_seconds": 900,
+            "idempotency_key": "idem-disp-101"
+        })
+    );
+    assert_eq!(
+        seen[1].start,
+        "POST /v1/research/dispatch/disp-101/cancel HTTP/1.1"
+    );
+    assert_eq!(seen[1].body, json!({ "reason": "budget exceeded" }));
+    assert_eq!(
+        seen[2].start,
+        "POST /v1/research/dispatch/disp-102/cancel HTTP/1.1"
+    );
+    assert_eq!(seen[2].body, json!({}));
+
+    // Validation errors must fail locally without hitting the network.
+    let bad_tool = tool_for("http://127.0.0.1:1", "sk-dispatch-token");
+    for params in [
+        json!({ "action": "dispatch", "kind": "invalid", "command": "echo hi" }),
+        json!({ "action": "dispatch", "kind": "test" }),
+        json!({ "action": "dispatch", "kind": "test", "command": "echo hi", "budget_micro_usd": 0 }),
+        json!({ "action": "dispatch", "kind": "test", "command": "echo hi", "budget_micro_usd": -5 }),
+        json!({ "action": "dispatch", "kind": "test", "command": "echo hi", "timeout_seconds": 0 }),
+        json!({ "action": "cancel" }),
+        json!({ "action": "cancel", "id": "../escape" }),
+    ] {
+        let res = bad_tool.execute(params.clone()).await.unwrap();
+        assert_eq!(res.content["ok"], false, "for {params}");
+        assert_eq!(res.content["error"]["code"], "INVALID_ARGS", "for {params}");
+    }
+}
+
+#[tokio::test]
+async fn research_rereads_credential_file_on_rotation_and_fails_closed_when_missing() {
+    let _g = env_guard().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cred_file = dir.path().join("run-credential");
+    std::fs::write(&cred_file, "tok-research-1\n").unwrap();
+
+    let (base, served) = serve_json(vec![
+        (
+            200,
+            json!({
+                "id": "disp-rot-1",
+                "scheduler_id": "sched-1",
+                "ledger_receipt_id": "rcpt-1",
+                "ledger_receipt_sha256": "aaa111",
+                "status": "queued",
+                "budget_micro_usd": 500000,
+                "timeout_seconds": 900,
+                "deduplicated": false
+            }),
+        ),
+        (200, json!({ "id": "disp-rot-1", "status": "cancelled" })),
+    ])
+    .await;
+
+    std::env::set_var("HANZO_API_BASE", &base);
+    std::env::set_var("HANZO_API_KEY", "sk-stale-env-never-used");
+    std::env::set_var("HANZO_API_KEY_FILE", &cred_file);
+
+    let tool = ResearchTool::with_api(HanzoApi::from_env());
+
+    // Call 1 uses initial token from HANZO_API_KEY_FILE.
+    let r1 = tool
+        .execute(json!({
+            "action": "dispatch",
+            "kind": "test",
+            "repo": "hanzoai/mcp",
+            "command": "cargo test -j 4",
+            "budget_micro_usd": 500000
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r1.content["ok"], true, "{}", r1.content);
+
+    // Atomically rotate the credential file.
+    let next_file = dir.path().join("run-credential.next");
+    std::fs::write(&next_file, "tok-research-2\n").unwrap();
+    std::fs::rename(&next_file, &cred_file).unwrap();
+
+    // Call 2 uses rotated token on the SAME tool instance.
+    let r2 = tool
+        .execute(json!({
+            "action": "cancel",
+            "id": "disp-rot-1"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r2.content["ok"], true, "{}", r2.content);
+
+    // Whitespace-only credential file fails closed without hitting server or falling back.
+    std::fs::write(&cred_file, "  \n\t ").unwrap();
+    let r_ws = tool
+        .execute(json!({
+            "action": "dispatch",
+            "kind": "test",
+            "repo": "hanzoai/mcp",
+            "command": "cargo test -j 4"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r_ws.content["ok"], false, "{}", r_ws.content);
+    assert_eq!(r_ws.content["error"]["code"], "NO_API_KEY", "{}", r_ws.content);
+    assert!(
+        r_ws.content["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("empty"),
+        "{}",
+        r_ws.content
+    );
+
+    // Missing credential file fails closed without hitting server or falling back.
+    std::fs::remove_file(&cred_file).unwrap();
+    let r_missing = tool
+        .execute(json!({
+            "action": "dispatch",
+            "kind": "test",
+            "repo": "hanzoai/mcp",
+            "command": "cargo test -j 4"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r_missing.content["ok"], false, "{}", r_missing.content);
+    assert_eq!(
+        r_missing.content["error"]["code"],
+        "NO_API_KEY",
+        "{}",
+        r_missing.content
+    );
+    assert!(
+        r_missing.content["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read run credential file"),
+        "{}",
+        r_missing.content
+    );
+
+    std::env::remove_var("HANZO_API_KEY_FILE");
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        seen[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer tok-research-1")
+    );
+    assert_eq!(
+        seen[1].headers.get("authorization").map(String::as_str),
+        Some("Bearer tok-research-2")
+    );
 }
