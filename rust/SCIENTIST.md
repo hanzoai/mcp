@@ -60,6 +60,13 @@ after a matching event or a transport reconnect. Keepalives, other workers
 and job completions do not trigger reads. A deadline returns `matched=false`
 and the last observed timestamp. Use `matched` to test the wait condition.
 A new heartbeat may still report a busy worker. Missing fields are unknown.
+Only a scheduled or started worker activity with a heartbeat between zero
+and 90 seconds old can satisfy a wait. The client ignores the old timestamp
+of a closed registration even if it was just disconnected. The separate
+`registration.version` and `registration.device_link` fields describe the
+original sign-in. They can outlive a reboot. Use `version`, `revision` and
+`sse_connected` from the fresh heartbeat to check a running deployment.
+The personal device registry can be offline while the compute worker is live.
 
 The subscription belongs to the caller. The worker's own subscription is a
 separate observation in `worker.sse_connected`. Neither state awards GPU

@@ -169,7 +169,7 @@ impl ResearchTool {
             let mut connected = None;
             loop {
                 reads += 1;
-                let last_heartbeat = match watch {
+                let last_worker = match watch {
                     Watch::Worker { after } => {
                         let view = timeout_at(deadline, self.worker_snapshot(id))
                             .await
@@ -189,7 +189,7 @@ impl ResearchTool {
                                 "reconnections":tries, "worker":view}),
                             );
                         }
-                        view["last_heartbeat"].clone()
+                        view
                     }
                     Watch::Job { full } => {
                         let row = timeout_at(
@@ -231,13 +231,16 @@ impl ResearchTool {
                             if matches!(watch, Watch::Worker { .. }) {
                                 // No later authoritative read occurred. Do not
                                 // present old busy/connection fields as current.
-                                let fresh = last_heartbeat
-                                    .as_str()
-                                    .and_then(|s| s.parse::<DateTime<Utc>>().ok())
-                                    .is_some_and(|t| worker_view::is_fresh(t, Utc::now()));
+                                let last_heartbeat = &last_worker["last_heartbeat"];
+                                let fresh = last_worker["heartbeat_fresh"] == true
+                                    && last_heartbeat
+                                        .as_str()
+                                        .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+                                        .is_some_and(|t| worker_view::is_fresh(t, Utc::now()));
                                 return Ok(
                                     json!({"matched":false,"heartbeat_fresh":fresh,"source":"deadline",
                                     "reads":reads,"reconnections":tries,"id":id,
+                                    "activity_state":last_worker["activity_state"],
                                     "last_heartbeat":last_heartbeat}),
                                 );
                             }
@@ -443,10 +446,14 @@ mod tests {
     }
 
     async fn worker_row(l: &TcpListener, id: &str, age: i64) {
+        worker_row_state(l, id, age, "ACTIVITY_TASK_STATE_SCHEDULED").await;
+    }
+
+    async fn worker_row_state(l: &TcpListener, id: &str, age: i64, status: &str) {
         let mut sock = request(l, "namespaces/fleet/activities/node-a/node-a").await;
         let beat = chrono::Utc::now() - chrono::Duration::seconds(age);
         let body = json!({"execution":{"workflowId":id,"runId":id},
-            "taskQueue":"fleet","type":{"name":"fleet.worker"},"lastHeartbeatTime":beat,
+            "taskQueue":"fleet","type":{"name":"fleet.worker"},"lastHeartbeatTime":beat,"status":status,
             "lastHeartbeatDetails":{"busy":true,"sse_connected":false,"token":"sensitive"}})
         .to_string();
         sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
@@ -472,6 +479,28 @@ mod tests {
         assert_eq!(r["source"], "event");
         assert_eq!(r["reads"], 3);
         assert!(!r.to_string().contains("sensitive"));
+    }
+
+    #[tokio::test]
+    async fn closed_worker_cannot_satisfy_a_wait_or_look_fresh_at_deadline() {
+        let (m, l) = pair().await;
+        let server = tokio::spawn(async move {
+            let _push = worker_events(&l).await;
+            worker_row_state(&l, "node-a", 1, "ACTIVITY_TASK_STATE_CANCELED").await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1250), l.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let r = m.wait_worker("node-a", 1, None).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(r["heartbeat_fresh"], false);
+        assert_eq!(r["activity_state"], "closed");
+        assert_eq!(r["matched"], false);
+        assert_eq!(r["source"], "deadline");
+        assert_eq!(r["reads"], 1);
+        assert!(r.get("worker").is_none());
     }
 
     #[tokio::test]

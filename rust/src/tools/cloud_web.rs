@@ -1946,6 +1946,7 @@ mod tests {
         let (base, seen) = serve_paths(|_| (200, json!({
             "execution":{"workflowId":"dev","runId":"dev"},"taskQueue":"fleet",
             "type":{"name":"fleet.worker"},"input":{"key":"confidential"},
+            "status":"ACTIVITY_TASK_STATE_SCHEDULED",
             "lastHeartbeatTime":chrono::Utc::now().to_rfc3339(),
             "lastHeartbeatDetails":{"busy":true,"busyReason":"local_session","sse_connected":false}
         }))).await;
