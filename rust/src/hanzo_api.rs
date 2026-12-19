@@ -335,9 +335,110 @@ impl HanzoApi {
         Ok(resp)
     }
 
+    /// Upload one private, content-addressed report. The service derives the
+    /// address independently. A 2xx status alone never proves the bytes landed.
+    pub(crate) async fn write_research_artifact(
+        &self,
+        content: String,
+        kind: &str,
+        run: &str,
+        expected: Option<&str>,
+        project: Option<&str>,
+        git_sha: Option<&str>,
+    ) -> Result<Value> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use sha2::{Digest, Sha256};
+        const MAX: usize = 16 << 20;
+        if content.is_empty() || content.len() > MAX.div_ceil(3) * 4 {
+            return Err(anyhow!(
+                "expected 1 byte to 16 MiB of base64-encoded evidence"
+            ));
+        }
+        let raw = STANDARD
+            .decode(&content)
+            .map_err(|_| anyhow!("invalid artifact base64"))?;
+        if raw.is_empty() || raw.len() > MAX {
+            return Err(anyhow!("artifact size outside 1 byte to 16 MiB"));
+        }
+        let sha = format!("{:x}", Sha256::digest(&raw));
+        let size = raw.len();
+        drop(raw);
+        if let Some(h) = expected {
+            if !sha.eq_ignore_ascii_case(h.strip_prefix("sha256:").unwrap_or(h)) {
+                return Err(anyhow!("artifact bytes disagree with supplied digest"));
+            }
+        }
+        let mut body = json!({"content":content, "run_id":run, "kind":kind,
+                              "visibility":"private", "sha256":sha});
+        if let Some(rev) = git_sha {
+            if !matches!(rev.len(), 40 | 64) || !rev.bytes().all(|x| x.is_ascii_hexdigit()) {
+                return Err(anyhow!("expected a full source commit ID"));
+            }
+            body["git_sha"] = json!(rev);
+        }
+        let url = join_url(&self.base_url, "/v1/research/artifacts");
+        // Never replay a private request body to a redirect target.
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(120))
+            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let req = Self::artifact_scope(client.post(url).json(&body), project)?;
+        let mut resp = self.response(req, false).await?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("artifact write failed: {}", resp.status()));
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if chunk.len() > 65536 - buf.len() {
+                return Err(anyhow!("oversized artifact receipt"));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let answer: Value =
+            serde_json::from_slice(&buf).map_err(|_| anyhow!("invalid artifact receipt"))?;
+        let address = format!("sha256:{sha}");
+        if answer["sha256"] != sha
+            || answer["ref"] != address
+            || answer.get("content_sha256").is_some_and(|v| v != &sha)
+            || answer.get("visibility").is_some_and(|v| v != "private")
+            || answer.get("ok").is_some_and(|v| v != true)
+            || answer.get("error").is_some_and(|v| !v.is_null())
+            || answer
+                .get("project")
+                .zip(project)
+                .is_some_and(|(v, p)| v != p)
+        {
+            return Err(anyhow!(
+                "artifact receipt does not match private submission"
+            ));
+        }
+        // Don't echo arbitrary server fields: they could contain the uploaded bytes.
+        let mut verified = json!({"sha256":sha,"ref":address,"size":size,"verified":true});
+        for k in ["created", "rolled_up"] {
+            if let Some(flag) = answer[k].as_bool() {
+                verified[k] = Value::Bool(flag);
+            }
+        }
+        Ok(verified)
+    }
+
+    fn artifact_scope(
+        req: reqwest::RequestBuilder,
+        project: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder> {
+        match project {
+            Some(p) if !p.is_empty() && p.bytes().all(|c| c.is_ascii_graphic()) => {
+                Ok(req.header("X-Project-Id", p))
+            }
+            Some(_) => Err(anyhow!("artifact project must be a nonempty ID")),
+            None => Ok(req),
+        }
+    }
+
     /// The artifact route returns content-addressed bytes, including non-JSON
     /// logs. Never put an unverified body (even an HTTP error) in an error string.
-    pub(crate) async fn research_artifact(&self, sha: &str, format: &str) -> Result<Value> {
+    pub(crate) async fn research_artifact(&self, sha: &str, format: &str, project: Option<&str>) -> Result<Value> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use sha2::{Digest, Sha256};
 
@@ -352,7 +453,7 @@ impl HanzoApi {
         let expected = expected.to_ascii_lowercase();
         let path = format!("/v1/research/artifacts/{expected}");
         let req = self.client.get(join_url(&self.base_url, &path));
-        let mut resp = self.response(req, true).await?;
+        let mut resp = self.response(Self::artifact_scope(req, project)?, true).await?;
         if resp.status() != reqwest::StatusCode::OK {
             return Err(anyhow!("artifact read failed: {}", resp.status()));
         }

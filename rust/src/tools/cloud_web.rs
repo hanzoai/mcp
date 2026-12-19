@@ -263,6 +263,7 @@ struct ResearchArgs {
     sha256: Option<String>,
     artifact_format: Option<String>,
     content_b64: Option<String>,
+    git_sha: Option<String>,
     kind: Option<String>,
     idempotency_key: Option<String>,
     scientist: Option<Value>,
@@ -718,7 +719,8 @@ impl ResearchTool {
                     "run_b": { "type": "string", "description": "Second run ID for comparison (action=compare)" },
                     "sha256": { "type": "string", "description": "Content-addressed artifact SHA-256 (artifacts)" },
                     "artifact_format": { "type": "string", "enum": ["auto", "receipt", "base64"], "description": "Verify downloaded bytes first. auto returns JSON when possible or base64 otherwise. receipt returns only digest and byte size. base64 preserves exact bytes, including JSON whitespace." },
-                    "content_b64": { "type": "string", "description": "Base64-encoded artifact bytes to upload (artifacts)" },
+                    "content_b64": { "type": "string", "description": "Private report bytes in base64, up to 16 MiB decoded. The receipt must match sha256 if supplied." },
+                    "git_sha": { "type": "string", "description": "Full producing commit ID for an artifact upload" },
                     "scientist": { "type":"object", "description":"Scientist identity, separate from system under test. Use the actual model and immutable revision when available. Unknown is excluded from model comparisons.",
                        "properties": {
                          "agent_id":{"type":"string"}, "reasoning_effort":{"type":"string"}, "model":{"type":"string"}, "model_revision":{"type":"string"},
@@ -1572,19 +1574,16 @@ impl MCPTool for ResearchTool {
             }
 
             "artifacts" => {
-                if let Some(b64) = args.content_b64.filter(|s| !s.is_empty()) {
-                    let payload = json!({
-                        "content": b64,
-                        "kind": args.kind.unwrap_or_else(|| "report".into()),
-                        "run_id": args.run_id.or(args.id).unwrap_or_else(|| "standalone".into()),
-                    });
-                    Ok(match self.api.post("/v1/research/artifacts", payload).await {
+                if let Some(b64) = args.content_b64 {
+                    let run = args.run_id.as_deref().or(args.id.as_deref()).unwrap_or("standalone");
+                    Ok(match self.api.write_research_artifact(b64, args.kind.as_deref().unwrap_or("report"),
+                        run, args.sha256.as_deref(), args.project.as_deref(), args.git_sha.as_deref()).await {
                         Ok(b) => ToolResult::ok(envelope_ok("research", "artifacts", b)),
                         Err(e) => ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM", e.to_string())),
                     })
                 } else if let Some(sha) = args.sha256.filter(|s| !s.is_empty()) {
                     let format = args.artifact_format.as_deref().unwrap_or("auto");
-                    Ok(match self.api.research_artifact(&sha, format).await {
+                    Ok(match self.api.research_artifact(&sha, format, args.project.as_deref()).await {
                         Ok(b) => ToolResult::ok(envelope_ok("research", "artifacts", b)),
                         Err(e) => ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM", e.to_string())),
                     })
@@ -1825,6 +1824,135 @@ mod tests {
 
     fn queue_tool(base: &str) -> ResearchTool {
         ResearchTool::with_api(crate::hanzo_api::HanzoApi::with(base.to_string(), Some("sk-test".into()), None, None))
+    }
+
+    // Synthetic bytes only. A successful response can still be the wrong receipt.
+    async fn proof_server(
+        status: u16,
+        answer: Value,
+    ) -> (ResearchTool, tokio::task::JoinHandle<(String, Value)>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tool = queue_tool(&format!("http://{}", listener.local_addr().unwrap()));
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            while !buf.ends_with(b"\r\n\r\n") {
+                assert!(buf.len() < 8192);
+                buf.push(sock.read_u8().await.unwrap());
+            }
+            let h = String::from_utf8(buf).unwrap().to_ascii_lowercase();
+            let n = h
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap_or("0");
+            let mut payload = vec![0; n.parse().unwrap()];
+            sock.read_exact(&mut payload).await.unwrap();
+            let body = answer.to_string();
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+            (h, serde_json::from_slice(&payload).unwrap_or(Value::Null))
+        });
+        (tool, task)
+    }
+
+    #[tokio::test]
+    async fn artifact_scoped_upload_enforces_receipt_and_suppresses_echo() {
+        use sha2::{Digest, Sha256};
+        let hash = format!("{:x}", Sha256::digest(b"abc"));
+        let rev = "c".repeat(40);
+        let address = format!("sha256:{hash}");
+        let (tool, request) = proof_server(
+            201,
+            json!({"sha256":hash,"ref":address,
+            "content":"sensitive","created":false,"rolled_up":true}),
+        )
+        .await;
+        let out = tool
+            .execute(
+                json!({"action":"artifacts","content_b64":"YWJj","kind":"report",
+            "run_id":"one","project":"ours","git_sha":rev,
+            "sha256":format!("sha256:{}",hash.to_uppercase())}),
+            )
+            .await
+            .unwrap()
+            .content;
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["data"]["verified"], true);
+        assert_eq!(out["data"]["sha256"], hash);
+        assert_eq!(out["data"]["size"], 3);
+        assert_eq!(out["data"]["created"], false);
+        assert!(!out.to_string().contains("sensitive"));
+        let (header, body) = request.await.unwrap();
+        assert!(header.starts_with("post /v1/research/artifacts "));
+        assert!(header.contains("x-project-id: ours\r\n"));
+        assert_eq!(
+            body,
+            json!({"content":"YWJj","kind":"report","visibility":"private",
+            "git_sha":rev,"sha256":hash,"run_id":"one"})
+        );
+
+        let (read, request) = proof_server(404, json!({})).await;
+        let resp = read
+            .execute(json!({"action":"artifacts","sha256":hash,"project":"ours"}))
+            .await
+            .unwrap();
+        assert_eq!(resp.content["ok"], false);
+        let (header, _) = request.await.unwrap();
+        assert!(header.starts_with("get /v1/research/artifacts/"));
+        assert!(header.contains("x-project-id: ours\r\n"));
+    }
+
+    #[tokio::test]
+    async fn artifact_upload_rejects_missing_wrong_or_public_receipts() {
+        use sha2::{Digest, Sha256};
+        let h = format!("{:x}", Sha256::digest(b"abc"));
+        let a = format!("sha256:{h}");
+        for (status, body) in [
+            (200, json!({"ok":true})),
+            (200, json!({"sha256":h,"ref":"sha256:bad"})),
+            (200, json!({"sha256":h,"ref":a,"project":"somebody"})),
+            (200, json!({"sha256":h,"ref":a,"content_sha256":"bad"})),
+            (200, json!({"sha256":h,"ref":a,"visibility":"public"})),
+            (200, json!({"sha256":h,"ref":a,"ok":false})),
+            (500, json!({"sha256":h,"ref":a,"error":"sensitive"})),
+        ] {
+            let (tool, request) = proof_server(status, body).await;
+            let out = tool
+                .execute(json!({"action":"artifacts","content_b64":"YWJj","project":"ours"}))
+                .await
+                .unwrap()
+                .content;
+            assert_eq!(out["ok"], false, "{out}");
+            assert!(!out.to_string().contains("sensitive"));
+            request.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn artifact_upload_validates_before_network() {
+        let tool = queue_tool("http://127.0.0.1:1");
+        for (mut args, expected) in [
+            (json!({"content_b64":""}), "base64"),
+            (json!({"content_b64":"!!"}), "base64"),
+            (
+                json!({"content_b64":"YWJj","sha256":"0".repeat(64)}),
+                "digest",
+            ),
+            (
+                json!({"content_b64":"YWJj","project":"bad\nname"}),
+                "project",
+            ),
+            (json!({"content_b64":"YWJj","git_sha":"nonsense"}), "commit"),
+        ] {
+            args["action"] = json!("artifacts");
+            let out = tool.execute(args).await.unwrap().content;
+            assert_eq!(out["ok"], false);
+            assert!(out.to_string().contains(expected), "{out}");
+        }
     }
 
     async fn artifact_reply(status: u16, body: &[u8], len: Option<usize>) -> ResearchTool {
