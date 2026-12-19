@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{envelope_err, envelope_ok, refused};
-use crate::hanzo_api::{HanzoApi, NO_KEY};
+use crate::hanzo_api::HanzoApi;
 use crate::{MCPTool, ToolResult};
 
 const TOOL: &str = "coding";
@@ -65,6 +65,7 @@ struct Request {
     method: Method,
     path: String,
     query: Vec<(&'static str, String)>,
+    headers: Vec<(&'static str, String)>,
     body: Option<Value>,
 }
 
@@ -97,6 +98,10 @@ struct CodingArgs {
     #[serde(alias = "timeout_seconds")]
     #[serde(rename = "timeoutSeconds")]
     timeout_seconds: Option<u64>,
+    #[serde(alias = "budgetMicroUsd")]
+    budget_micro_usd: Option<Value>,
+    #[serde(alias = "idempotencyKey")]
+    idempotency_key: Option<String>,
     issue: Option<Issue>,
     project: Option<String>,
     desktop: Option<bool>,
@@ -181,6 +186,22 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             if let Some(n) = args.timeout_seconds {
                 body.insert("timeoutSeconds".into(), json!(n));
             }
+            if let Some(raw_budget) = &args.budget_micro_usd {
+                if !raw_budget.is_null() {
+                    let budget = raw_budget
+                        .as_i64()
+                        .ok_or("budget_micro_usd must be a positive integer (> 0)")?;
+                    if budget <= 0 {
+                        return Err("budget_micro_usd must be > 0".into());
+                    }
+                    body.insert("budget_micro_usd".into(), json!(budget));
+                }
+            }
+            let mut headers = Vec::new();
+            if let Some(idem) = said(&args.idempotency_key) {
+                body.insert("idempotency_key".into(), json!(idem));
+                headers.push(("Idempotency-Key", idem.to_string()));
+            }
             if let Some(Issue(i)) = args.issue.as_ref().filter(|Issue(i)| !i.trim().is_empty()) {
                 body.insert("issue".into(), json!(i));
             }
@@ -194,6 +215,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
                 method: Method::POST,
                 path: "/v1/agent/coding".into(),
                 query: vec![],
+                headers,
                 body: Some(Value::Object(body)),
             }
         }
@@ -201,6 +223,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             method: Method::GET,
             path: format!("/v1/agent/sessions/{}/progress", session_of(args)?),
             query: vec![],
+            headers: vec![],
             body: None,
         },
         "stop" => {
@@ -212,6 +235,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
                 method: Method::POST,
                 path: format!("/v1/agent/sessions/{}/stop", session_of(args)?),
                 query: vec![],
+                headers: vec![],
                 body: Some(Value::Object(body)),
             }
         }
@@ -219,6 +243,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             method: Method::GET,
             path: format!("/v1/agent/coding/{}/{}", session_of(args)?, action),
             query: vec![],
+            headers: vec![],
             body: None,
         },
         "tree" | "blob" => {
@@ -230,6 +255,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
                 method: Method::GET,
                 path: format!("/v1/agent/coding/{}/{}", session_of(args)?, action),
                 query,
+                headers: vec![],
                 body: None,
             }
         }
@@ -239,6 +265,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
                 method: Method::POST,
                 path: format!("/v1/agent/coding/{}/steer", session_of(args)?),
                 query: vec![],
+                headers: vec![],
                 body: Some(json!({ "text": text })),
             }
         }
@@ -260,6 +287,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
                 method: Method::POST,
                 path: format!("/v1/agent/coding/{}/pull", session_of(args)?),
                 query: vec![],
+                headers: vec![],
                 body: Some(Value::Object(body)),
             }
         }
@@ -272,6 +300,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
                 method: Method::POST,
                 path: format!("/v1/agent/coding/{}/extend", session_of(args)?),
                 query: vec![],
+                headers: vec![],
                 body: Some(json!({ "seconds": seconds })),
             }
         }
@@ -279,6 +308,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             method: Method::POST,
             path: format!("/v1/agent/coding/{}/merge", session_of(args)?),
             query: vec![],
+            headers: vec![],
             body: None,
         },
         "" => return Err(format!("action required: one of {}", ACTIONS.join(", "))),
@@ -323,6 +353,8 @@ impl CodingTool {
                     "model": { "type": "string", "description": "start: the model, by id from GET /v1/models. Empty takes the platform's coding model" },
                     "effort": { "type": "string", "enum": ["low", "medium", "high"], "description": "start: how hard the model reasons" },
                     "timeoutSeconds": { "type": "integer", "description": "start: bounds the whole run. Default and most is 14400 (4 hours, as long as the run's model credential lasts); at the bound the run keeps its work, and after=<session> carries on" },
+                    "budget_micro_usd": { "type": "integer", "minimum": 1, "description": "start: micro-USD spending limit enforced server-side before first inference (e.g. 500000 for $0.50); must be > 0" },
+                    "idempotency_key": { "type": "string", "description": "start: idempotency key forwarded verbatim to Cloud for deduplicated retries" },
                     "title": { "type": "string", "description": "pull: the pull request's title. Empty takes one from the run's task" },
                     "body": { "type": "string", "description": "pull: its description. Empty says who it is for, the task and the branch" },
                     "draft": { "type": "boolean", "description": "pull: open it as a draft" },
@@ -372,12 +404,12 @@ impl MCPTool for CodingTool {
                 )));
             }
         };
-        if !self.api.has_key() {
+        if let Err(msg) = self.api.require_key() {
             return Ok(ToolResult::ok(envelope_err(
                 TOOL,
                 &action,
                 "NO_API_KEY",
-                NO_KEY,
+                msg,
             )));
         }
 
@@ -397,7 +429,7 @@ impl MCPTool for CodingTool {
         Ok(
             match self
                 .api
-                .call(request.method, &path, request.body, &[])
+                .call(request.method, &path, request.body, &request.headers)
                 .await
             {
                 Ok(answer) => {
@@ -609,6 +641,55 @@ mod tests {
             assert!(got.is_err(), "{bad:?} planned {got:?}");
         }
         assert!(planned(json!({ "action": "changes", "session": "coding_01.ab:c-d" })).is_ok());
+    }
+
+    #[test]
+    fn start_forwards_budget_micro_usd_and_idempotency_key_and_rejects_non_positive() {
+        let r = planned(json!({
+            "action": "start",
+            "repo": "hanzoai/mcp",
+            "prompt": "run audit",
+            "budget_micro_usd": 500000,
+            "idempotency_key": "idem-coding-1"
+        }))
+        .unwrap();
+        assert_eq!(
+            r.body.unwrap(),
+            json!({
+                "prompt": "run audit",
+                "repo": "hanzoai/mcp",
+                "budget_micro_usd": 500000,
+                "idempotency_key": "idem-coding-1"
+            })
+        );
+        assert_eq!(
+            r.headers,
+            vec![("Idempotency-Key", "idem-coding-1".to_string())]
+        );
+
+        for bad in [json!(0), json!(-1), json!(-500000), json!(12.5), json!("500")] {
+            let err = planned(json!({
+                "action": "start",
+                "repo": "hanzoai/mcp",
+                "prompt": "run audit",
+                "budget_micro_usd": bad
+            }))
+            .unwrap_err();
+            assert!(
+                err.contains("budget_micro_usd"),
+                "expected budget_micro_usd error for {bad}, got: {err}"
+            );
+        }
+
+        let schema = CodingTool::schema();
+        assert_eq!(
+            schema["inputSchema"]["properties"]["budget_micro_usd"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            schema["inputSchema"]["properties"]["idempotency_key"]["type"],
+            "string"
+        );
     }
 
     #[test]
