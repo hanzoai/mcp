@@ -1406,7 +1406,8 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
 
 #[tokio::test]
 async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
-    let (base, served) = serve_many(vec![
+    let _guard = env_guard().await;
+    let (base, served) = serve_json(vec![
         // 1) capacity with exclude_busy=true + required_backend=cuda
         (
             200,
@@ -1435,7 +1436,7 @@ async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
         ),
     ]);
 
-    let tool = ResearchTool::with_api(api(&base));
+    let tool = tool_for(&base, "sk-research-test");
 
     let r_cap = tool
         .execute(json!({
@@ -1482,12 +1483,8 @@ async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
 
     let seen = served.await.expect("server");
     assert_eq!(seen.len(), 4);
-    assert_eq!(seen[0].method, "GET");
-    assert_eq!(seen[0].path, "/v1/compute/fleet/workers");
-    assert_eq!(seen[1].method, "GET");
-    assert_eq!(seen[1].path, "/v1/workflow/namespaces/gpu-jobs/schedules/zen7-gen-science-v1-dgx");
-    assert_eq!(seen[2].method, "GET");
-    assert_eq!(seen[2].path, "/v1/workflow/namespaces/gpu-jobs/activities");
-    assert_eq!(seen[3].method, "GET");
-    assert_eq!(seen[3].path, "/v1/workflow/namespaces/gpu-jobs/activities/job-1/run-1");
+    assert_eq!(seen[0].start, "GET /v1/compute/fleet/workers HTTP/1.1");
+    assert_eq!(seen[1].start, "GET /v1/workflow/namespaces/gpu-jobs/schedules/zen7-gen-science-v1-dgx HTTP/1.1");
+    assert_eq!(seen[2].start, "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1");
+    assert_eq!(seen[3].start, "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-1 HTTP/1.1");
 }
