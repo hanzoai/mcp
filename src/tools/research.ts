@@ -11,7 +11,7 @@
  *   search         POST /v1/ask (mode="research", Accept: text/event-stream)
  *   candidates     GET/POST /v1/research/candidates (list, frontier, create/propose, qualify, retract)
  *   compare        GET  /v1/research/compare (baseline/run_a vs candidate/run_b)
- *   queue          GET/POST /v1/workflow/namespaces/{gpu-jobs|fleet}/{activities|schedules}
+ *   queue          Fleet GPU queue & workers (/v1/fleet/workers + gpu-jobs activities/schedules)
  *   lineage        GET  /v1/research/evidence/:id/dependents | /v1/research/experiments[/:id]/versions
  *   evaluations    GET/POST /v1/research/evaluations | GET /v1/research/compare
  *   replicate      POST /v1/research/claims/:id/replicate | GET/POST /v1/research/claims
@@ -289,7 +289,7 @@ async function jsonReq(
 export const researchTool: Tool = {
   name: 'research',
   description:
-    'Hanzo Science & Research tool (/v1/research evidence, managed dispatch & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): ' +
+    'Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch & Model Zoo plane + /v1/fleet GPU queue & reservations + /v1/ask deep cited synthesis): ' +
     'studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',

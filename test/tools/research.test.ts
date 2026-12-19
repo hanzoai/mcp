@@ -101,6 +101,9 @@ describe('canonical research tool surface', () => {
     expect(researchTool.inputSchema.properties.action.enum).toEqual(
       expect.arrayContaining(['candidates', 'compare', 'queue', 'dispatch', 'cancel']),
     );
+    expect(researchTool.description).toContain('/v1/science');
+    expect(researchTool.description).toContain('/v1/fleet');
+    expect(researchTool.description).not.toContain('/v1/workflow');
   });
 });
 

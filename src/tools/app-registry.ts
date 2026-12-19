@@ -393,7 +393,7 @@ export const APP_RUNTIME_BINDINGS: Record<string, AppRuntimeBinding> = {
   jobs: {
     coverage: 'beta',
     fleet_subsystems: ['compute', 'task'],
-    fleet_op_filter: { compute: ['submitFleetJob', 'getFleetJob', 'listFleetJobs', 'cancelFleetJob', 'listFleetWorkers'] },
+    fleet_op_filter: { compute: ['submitFleetJob', 'getFleetJob', 'listFleetJobs', 'cancelFleetJob', 'listFleetWorkers', 'createFleetReservation', 'listFleetReservations', 'deleteFleetReservation'] },
     required_entitlement: 'cloud',
     honesty_note: 'Partial durable job dispatch via compute fleet jobs and task subsystem; dedicated Jobs dashboard not implemented in MCP.',
   },
@@ -682,6 +682,7 @@ const READ_PREFIXES = [
   'listCarts',
   'listOrders',
   'listFleetJobs',
+  'listFleetReservations',
   'getFleetJob',
   'listFleetWorkers',
   'graphAnswer',

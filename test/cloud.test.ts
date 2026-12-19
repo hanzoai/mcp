@@ -163,7 +163,16 @@ describe('research, fleet dispatch, billing balance, and security are on the sur
   it('exposes compute fleet job submission, polling, billing balance, and security scanning', async () => {
     const compute = cloudTools.find((t) => t.name === 'compute')!;
     expect(compute.inputSchema.properties.op.enum).toEqual(
-      expect.arrayContaining(['submitFleetJob', 'getFleetJob', 'listFleetJobs', 'cancelFleetJob', 'listFleetWorkers']),
+      expect.arrayContaining([
+        'submitFleetJob',
+        'getFleetJob',
+        'listFleetJobs',
+        'cancelFleetJob',
+        'listFleetWorkers',
+        'createFleetReservation',
+        'listFleetReservations',
+        'deleteFleetReservation',
+      ]),
     );
 
     const billing = cloudTools.find((t) => t.name === 'billing')!;
