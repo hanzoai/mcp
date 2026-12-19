@@ -317,7 +317,7 @@ impl HanzoApi {
         self.checked_request(req, research_read).await
     }
 
-    async fn checked_request(&self, req: reqwest::RequestBuilder, research_read: bool) -> Result<Answer> {
+    async fn response(&self, req: reqwest::RequestBuilder, research_read: bool) -> Result<reqwest::Response> {
         let retry = if research_read { req.try_clone() } else { None };
         let mut resp = self.auth(req)?.send().await?;
         if resp.status().as_u16() == 503 && !resp.headers().contains_key("retry-after") {
@@ -331,6 +331,64 @@ impl HanzoApi {
         if status == 401 {
             return Err(SignedOut.into());
         }
+        Ok(resp)
+    }
+
+    /// The artifact route returns content-addressed bytes, including non-JSON
+    /// logs. Never put an unverified body (even an HTTP error) in an error string.
+    pub(crate) async fn research_artifact(&self, sha: &str, format: &str) -> Result<Value> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use sha2::{Digest, Sha256};
+
+        const MAX: usize = 16 << 20; // same bound as the research diary writer
+        let expected = sha.strip_prefix("sha256:").unwrap_or(sha);
+        if expected.len() != 64 || !expected.bytes().all(|v| v.is_ascii_hexdigit()) {
+            return Err(anyhow!("expected a SHA-256 artifact digest"));
+        }
+        if !matches!(format, "auto" | "receipt" | "base64") {
+            return Err(anyhow!("artifact_format must be auto, receipt or base64"));
+        }
+        let expected = expected.to_ascii_lowercase();
+        let path = format!("/v1/research/artifacts/{expected}");
+        let req = self.client.get(join_url(&self.base_url, &path));
+        let mut resp = self.response(req, true).await?;
+        if resp.status() != reqwest::StatusCode::OK {
+            return Err(anyhow!("artifact read failed: {}", resp.status()));
+        }
+        if resp.content_length().is_some_and(|n| n > MAX as u64) {
+            return Err(anyhow!("artifact exceeds the 16 MiB limit"));
+        }
+        let mut bytes = Vec::new();
+        let mut hash = Sha256::new();
+        let mut size = 0;
+        while let Some(chunk) = resp.chunk().await? {
+            if chunk.len() > MAX - size {
+                return Err(anyhow!("artifact exceeds the 16 MiB limit"));
+            }
+            hash.update(&chunk);
+            size += chunk.len();
+            if format != "receipt" {
+                bytes.extend_from_slice(&chunk);
+            }
+        }
+        if format!("{:x}", hash.finalize()) != expected {
+            return Err(anyhow!("artifact SHA-256 mismatch"));
+        }
+        if format == "auto" {
+            if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                return Ok(value);
+            }
+        }
+        let mut result = json!({"sha256":expected,"size":size});
+        if format != "receipt" {
+            result["content_b64"] = Value::String(STANDARD.encode(bytes));
+        }
+        Ok(result)
+    }
+
+    async fn checked_request(&self, req: reqwest::RequestBuilder, research_read: bool) -> Result<Answer> {
+        let resp = self.response(req, research_read).await?;
+        let status = resp.status().as_u16();
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         let parsed = serde_json::from_str::<Value>(&text).ok();

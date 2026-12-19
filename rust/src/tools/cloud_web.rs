@@ -261,6 +261,7 @@ struct ResearchArgs {
     a: Option<String>,
     b: Option<String>,
     sha256: Option<String>,
+    artifact_format: Option<String>,
     content_b64: Option<String>,
     kind: Option<String>,
     idempotency_key: Option<String>,
@@ -716,6 +717,7 @@ impl ResearchTool {
                     "run_a": { "type": "string", "description": "First run ID for comparison (action=compare)" },
                     "run_b": { "type": "string", "description": "Second run ID for comparison (action=compare)" },
                     "sha256": { "type": "string", "description": "Content-addressed artifact SHA-256 (artifacts)" },
+                    "artifact_format": { "type": "string", "enum": ["auto", "receipt", "base64"], "description": "Verify downloaded bytes first. auto returns JSON when possible or base64 otherwise. receipt returns only digest and byte size. base64 preserves exact bytes, including JSON whitespace." },
                     "content_b64": { "type": "string", "description": "Base64-encoded artifact bytes to upload (artifacts)" },
                     "scientist": { "type":"object", "description":"Scientist identity, separate from system under test. Use the actual model and immutable revision when available. Unknown is excluded from model comparisons.",
                        "properties": {
@@ -1581,8 +1583,8 @@ impl MCPTool for ResearchTool {
                         Err(e) => ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM", e.to_string())),
                     })
                 } else if let Some(sha) = args.sha256.filter(|s| !s.is_empty()) {
-                    let path = format!("/v1/research/artifacts/{sha}");
-                    Ok(match self.api.get(&path, &[]).await {
+                    let format = args.artifact_format.as_deref().unwrap_or("auto");
+                    Ok(match self.api.research_artifact(&sha, format).await {
                         Ok(b) => ToolResult::ok(envelope_ok("research", "artifacts", b)),
                         Err(e) => ToolResult::ok(envelope_err("research", "artifacts", "UPSTREAM", e.to_string())),
                     })
@@ -1823,6 +1825,85 @@ mod tests {
 
     fn queue_tool(base: &str) -> ResearchTool {
         ResearchTool::with_api(crate::hanzo_api::HanzoApi::with(base.to_string(), Some("sk-test".into()), None, None))
+    }
+
+    async fn artifact_reply(status: u16, body: &[u8], len: Option<usize>) -> ResearchTool {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let t = queue_tool(&format!("http://{}", listener.local_addr().unwrap()));
+        let body = body.to_vec();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                assert!(header.len() < 8192);
+                header.push(sock.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(header).unwrap();
+            assert!(request.starts_with("GET /v1/research/artifacts/"));
+            assert!(request.to_ascii_lowercase().contains("authorization: bearer sk-test"));
+            let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                len.unwrap_or(body.len()));
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+        });
+        t
+    }
+
+    #[tokio::test]
+    async fn artifact_binary_and_line_oriented_bytes_roundtrip() {
+        use sha2::{Digest, Sha256};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        for bytes in [b"{\"a\":1}\n{\"b\":2}\n".as_slice(), b"\0\xff\x01", b"execution.log\n"] {
+            let tool = artifact_reply(200, bytes, None).await;
+            let sha = format!("{:x}", Sha256::digest(bytes));
+            let answer = tool.execute(json!({"action":"artifacts","sha256":format!("sha256:{sha}")}))
+                .await.unwrap().content;
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(answer["data"]["sha256"], sha);
+            assert_eq!(answer["data"]["size"], bytes.len());
+            assert_eq!(answer["data"]["content_b64"], STANDARD.encode(bytes));
+        }
+    }
+
+    #[tokio::test]
+    async fn artifact_preserves_json_compatibility_and_offers_receipt_or_exact_bytes() {
+        use sha2::{Digest, Sha256};
+        let bytes = b"{ \"status\": \"error\", \"item\": 17 }\n";
+        let sha = format!("{:X}", Sha256::digest(bytes));
+        for mode in ["auto", "base64", "receipt"] {
+            let tool = artifact_reply(200, bytes, None).await;
+            let answer = tool.execute(json!({"action":"artifacts","sha256":sha,"artifact_format":mode}))
+                .await.unwrap().content;
+            assert_eq!(answer["ok"], true, "{answer}");
+            let d = &answer["data"];
+            if mode == "auto" {
+                assert_eq!(d["item"], 17);
+            } else {
+                assert_eq!(d["sha256"], sha.to_ascii_lowercase());
+                assert_eq!(d["size"], bytes.len());
+                assert_eq!(d.get("content_b64").is_some(), mode == "base64");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn artifact_validation_rejects_paths_errors_and_wrong_bytes_without_disclosure() {
+        let sha = "0".repeat(64);
+        let (base, seen) = serve_paths(|_| (404, json!({}))).await;
+        let t = queue_tool(&base);
+        for args in [json!({"sha256":"../../models"}), json!({"sha256":sha,"artifact_format":"raw"})] {
+            let mut arg = args;
+            arg["action"] = json!("artifacts");
+            assert_eq!(t.execute(arg).await.unwrap().content["ok"], false);
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        for (status, len) in [(200,None),(206,None),(401,None),(404,None),(200,Some(16*1024*1024+1))] {
+            let tool = artifact_reply(status, b"do-not-leak", len).await;
+            let answer = tool.execute(json!({"action":"artifacts","sha256":sha})).await.unwrap().content;
+            assert_eq!(answer["ok"], false);
+            assert!(!answer.to_string().contains("do-not-leak"));
+        }
     }
 
     fn record(id: &str) -> Value {
