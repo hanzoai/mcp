@@ -416,7 +416,10 @@ impl ExecTool {
                     &env_vars,
                     300,
                 );
-                return Err(anyhow!("{why}; approval_request_id: {}", req.request_id));
+                return Err(anyhow!(
+                    "{why}; approval_request_id: {}; next_action: use a native MCP tool when available (e.g. research action=queue subaction=capacity|schedules|job for read-only Science queries), or have the host operator approve this in-memory request within 300s / allowlist safe read-only prefixes via HANZO_EXEC_APPROVE_PATTERNS",
+                    req.request_id
+                ));
             }
             return Err(anyhow!(why));
         }
