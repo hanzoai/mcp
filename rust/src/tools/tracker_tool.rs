@@ -1,13 +1,16 @@
 //! Hanzo Cloud Tracker work-item tools (HIP-0300).
 //!
-//! Work items — the Hanzo Cloud /v1/tracker surface as MCP tools.
-//! This is how an agent reports on its own work. Hanzo has exactly ONE work-item
-//! primitive — the cloud tracker Issue — and these tools are a thin, named projection of it:
+//! TrackerTool accepts an explicit Hanzo Team workspace slug. It uses the Team
+//! account RPC and the selected workspace's ZAP socket. No selection is inferred.
+//! Requests without a workspace retain the legacy org endpoints below.
 //!
 //!   tracker_boards  GET   /v1/tracker/projects                    the org's boards
 //!   tracker_issues  GET   /v1/tracker/projects/{key}/issues       ?status&kind&source&repo
 //!   tracker_create  POST  /v1/tracker/projects/{key}/issues       open a work item
 //!   tracker_update  PATCH /v1/tracker/projects/{key}/issues/{num} move / assign / link
+
+#[path = "tracker_team.rs"]
+mod team;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -282,7 +285,7 @@ impl MCPTool for TrackerCreateTool {
         }
 
         let path = issues_path(key);
-        let res = self.api.post(&path, Value::Object(body)).await;
+        let res = self.api.call(reqwest::Method::POST, &path, Some(Value::Object(body)), &[]).await.map(|response| response.body);
         respond("tracker_create", "create", res)
     }
 }
@@ -391,7 +394,7 @@ impl MCPTool for TrackerUpdateTool {
         }
 
         let path = format!("{}/{}", issues_path(key), number);
-        let res = self.api.patch(&path, Value::Object(body)).await;
+        let res = self.api.call(reqwest::Method::PATCH, &path, Some(Value::Object(body)), &[]).await.map(|response| response.body);
         respond("tracker_update", "update", res)
     }
 }
@@ -420,15 +423,15 @@ impl TrackerTool {
     pub fn schema() -> Value {
         json!({
             "name": "tracker",
-            "description": "Hanzo Cloud work-item tracker (/v1/tracker): boards (list org boards), issues (list/filter board issues), create (open a work item; defaults source=agent and links session:<id>), update (move status, assign, or relink).",
+            "description": "Workspace boards in Hanzo Team. Call workspaces, then supply its exact workspace slug. Team create and update require an active private board, key and extRef or session. Update also requires the matching number. Use title, description, priority, status. Without a workspace the legacy org tracker is used.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["boards", "issues", "create", "update"],
-                        "description": "Tracker action: boards | issues | create | update"
+                        "enum": ["workspaces", "boards", "issues", "create", "update"]
                     },
+                    "workspace": { "type": "string", "description": "Exact Hanzo Team workspace URL slug returned by workspaces" },
                     "key": { "type": "string", "description": "Board key, e.g. ENG (required for issues, create, update)" },
                     "number": { "type": "number", "description": "Issue number within the board, e.g. 14 for ENG-14 (required for update)" },
                     "title": { "type": "string", "description": "Work item title (required for create)" },
@@ -462,7 +465,7 @@ impl MCPTool for TrackerTool {
     }
 
     fn description(&self) -> &str {
-        "Hanzo Cloud work-item tracker (/v1/tracker): boards, issues, create, update"
+        "Hanzo Team workspace and Hanzo Cloud work-item tracker"
     }
 
     fn parameters(&self) -> Value {
@@ -471,6 +474,17 @@ impl MCPTool for TrackerTool {
 
     async fn execute(&self, params: Value) -> Result<ToolResult> {
         let action = params.get("action").and_then(Value::as_str).unwrap_or("").to_string();
+        if action == "workspaces" || params.get("workspace").is_some() {
+            let api = &self.boards.api;
+            if let Some(err) = require_key(api, "tracker", "team") {
+                return err;
+            }
+            let reply = team::run(api, &action, &params).await;
+            return Ok(ToolResult::ok(match reply {
+                Ok(value) => envelope_ok("tracker", &action, value),
+                Err(e) => envelope_err("tracker", &action, "TEAM", e.to_string()),
+            }));
+        }
         let mut out = match action.as_str() {
             "boards" => self.boards.execute(params).await?,
             "issues" => self.issues.execute(params).await?,
@@ -481,7 +495,7 @@ impl MCPTool for TrackerTool {
                     "tracker",
                     &action,
                     "INVALID_ARGS",
-                    "action must be one of: boards, issues, create, update",
+                    "action must be one of: workspaces, boards, issues, create, update",
                 )))
             }
         };

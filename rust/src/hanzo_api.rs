@@ -249,8 +249,9 @@ impl HanzoApi {
         if !query.is_empty() {
             req = req.query(query);
         }
-        if path.starts_with("/v1/research/") {
-            return Ok(self.checked_request(req, true).await?.body);
+        let research_read = path.starts_with("/v1/research/");
+        if research_read || path.starts_with("/v1/tracker/") {
+            return Ok(self.checked_request(req, research_read).await?.body);
         }
         self.send(req).await
     }
@@ -882,6 +883,24 @@ esac
         assert!(any.starts_with(NO_KEY), "{any}");
         assert!(any.contains("iam unreachable") && !any.contains("eyJ") && !any.contains('\u{1b}'), "{any}");
         assert!(named.contains("iam unreachable") && !named.contains("eyJ"), "{named}");
+    }
+
+    #[tokio::test]
+    async fn tracker_legacy_404_is_an_error_even_if_body_is_not_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"GET /v1/tracker/projects "));
+            sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found").await.unwrap();
+        });
+        let api = HanzoApi::with(base, Some("test".into()), None, None);
+        let err = api.get("/v1/tracker/projects", &[]).await.unwrap_err();
+        assert!(err.to_string().contains("404"));
+        server.await.unwrap();
     }
 
     #[tokio::test]

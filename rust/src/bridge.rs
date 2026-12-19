@@ -299,7 +299,7 @@ async fn run_local_tool(
 
 /// Unified plain TCP / rustls TLS stream so `bridge` supports both `wss://` (cloud)
 /// and `ws://` (local dev / unit tests) with zero OpenSSL dependency.
-enum WsStream {
+pub(crate) enum WsStream {
     Plain(TcpStream),
     Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 }
@@ -360,7 +360,7 @@ fn tls_connector() -> TlsConnector {
     TlsConnector::from(Arc::new(cfg))
 }
 
-async fn dial_ws(
+pub(crate) async fn dial_ws(
     url_str: &str,
     token: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<WsStream>> {
