@@ -20,12 +20,15 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
-import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoToken, SignedOut } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
 
 const GPU_ACTIVITIES_PATH = '/v1/workflow/namespaces/gpu-jobs/activities';
 const FLEET_WORKERS_PATH = '/v1/compute/fleet/workers';
 const GPU_SCHEDULES_PATH = '/v1/workflow/namespaces/gpu-jobs/schedules';
+const RESEARCH_DISPATCH_PATH = '/v1/research/dispatch';
 const VALID_GPU_CLASSES = new Set(['p1', 'p2', 'p3', 'p4']);
+const VALID_DISPATCH_KINDS = new Set(['build', 'test', 'train', 'bench']);
+const SAFE_DISPATCH_ID_RE = /^[A-Za-z0-9._:-]+$/;
 let gpuJobSeq = 1;
 
 export const SCIENCE_RESEARCH_ACTIONS = [
@@ -47,6 +50,8 @@ export const RESEARCH_ACTIONS = [
   'search',
   'compare',
   'queue',
+  'dispatch',
+  'cancel',
   ...SCIENCE_RESEARCH_ACTIONS,
 ] as const;
 
@@ -61,10 +66,6 @@ function apiBase(): string {
     process.env.API_URL ||
     'https://api.hanzo.ai';
   return raw.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
-}
-
-function token(): string {
-  return resolveHanzoToken();
 }
 
 function qs(params: Record<string, string | undefined>): string {
@@ -214,6 +215,46 @@ async function resolveGpuRunId(id: string, explicitRunId: string | undefined, ke
   return extractRunId(list, id) ?? id;
 }
 
+function validateDispatchKind(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  const normalized = (nonEmpty(raw) ?? '').toLowerCase();
+  if (!normalized) {
+    return { ok: false, error: 'kind required for dispatch: one of build, test, train, bench' };
+  }
+  if (VALID_DISPATCH_KINDS.has(normalized)) {
+    return { ok: true, value: normalized };
+  }
+  return { ok: false, error: `kind must be one of: build, test, train, bench (got "${normalized}")` };
+}
+
+function validateDispatchId(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  const id = nonEmpty(raw);
+  if (!id) {
+    return { ok: false, error: 'id required for dispatch cancel' };
+  }
+  if (!SAFE_DISPATCH_ID_RE.test(id) || /^\.+$/.test(id)) {
+    return { ok: false, error: `invalid dispatch id "${id}"` };
+  }
+  return { ok: true, value: id };
+}
+
+function validatePositiveInt(
+  name: string,
+  raw: unknown,
+): { ok: true; value?: number } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+    return { ok: false, error: `${name} must be a positive integer (> 0)` };
+  }
+  return { ok: true, value: raw };
+}
+
+class RunCredentialError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RunCredentialError';
+  }
+}
+
 async function jsonReq(
   path: string,
   key: string,
@@ -221,10 +262,16 @@ async function jsonReq(
   body?: unknown,
   idempotencyKey?: string,
 ): Promise<unknown> {
+  let bearer = key;
+  if (process.env.HANZO_API_KEY_FILE !== undefined) {
+    const fresh = requireHanzoToken();
+    if (!fresh.ok) throw new RunCredentialError(fresh.error);
+    bearer = fresh.token;
+  }
   const headers: Record<string, string> = applyHanzoOrgHeader({
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    Authorization: `Bearer ${key}`,
+    Authorization: `Bearer ${bearer}`,
   });
   if (idempotencyKey && method !== 'GET') {
     headers['Idempotency-Key'] = idempotencyKey;
@@ -242,8 +289,8 @@ async function jsonReq(
 export const researchTool: Tool = {
   name: 'research',
   description:
-    'Hanzo Science & Research tool (/v1/research evidence & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): ' +
-    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue, lineage, evaluations, replicate, evidence, release_status.',
+    'Hanzo Science & Research tool (/v1/research evidence, managed dispatch & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): ' +
+    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -252,7 +299,7 @@ export const researchTool: Tool = {
         enum: [...ACTIONS],
         default: 'search',
         description:
-          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | queue | candidates | lineage | evaluations | replicate | evidence | release_status',
+          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | queue | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
       },
       subaction: {
         type: 'string',
@@ -287,9 +334,14 @@ export const researchTool: Tool = {
       content_b64: { type: 'string', description: 'Base64-encoded artifact bytes to upload (artifacts)' },
       kind: {
         type: 'string',
-        description: 'Target kind for start/artifacts/lineage/release_status/queue submit (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard, gpu.run)',
+        description: 'Target kind for start/artifacts/lineage/release_status/queue submit/dispatch (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard, gpu.run; or build, test, train, bench for action=dispatch)',
       },
-      idempotency_key: { type: 'string', description: 'Idempotency key header for mutating Research API requests' },
+      idempotency_key: { type: 'string', description: 'Idempotency key header (and body field for action=dispatch) for mutating Research API requests' },
+      repo: { type: 'string', description: 'Repository slug or path for managed science dispatch (action=dispatch)' },
+      ref: { type: 'string', description: 'Git ref (branch, tag, or commit SHA) for managed science dispatch (action=dispatch)' },
+      experiment_id: { type: 'string', description: 'Optional experiment ID linked to a managed science dispatch job (action=dispatch)' },
+      budget_micro_usd: { type: 'integer', minimum: 1, description: 'Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)' },
+      timeout_seconds: { type: 'integer', minimum: 1, description: 'Maximum execution duration in seconds for managed science dispatch (action=dispatch)' },
       target: { type: 'string', description: 'Target GPU node name or "any" (action=queue, subaction=submit -> queue:<target>.<class>)' },
       class: {
         type: 'string',
@@ -313,10 +365,11 @@ export const researchTool: Tool = {
   },
   handler: async (args: any = {}): Promise<ToolResult> => {
     const action = String(args.action || 'search').trim().toLowerCase();
-    const key = token();
-    if (!key) {
-      return fail(action, 'NO_API_KEY', NO_KEY);
+    const auth = requireHanzoToken();
+    if (!auth.ok) {
+      return fail(action, 'NO_API_KEY', auth.error);
     }
+    const key = auth.token;
 
     const idempotencyKey = typeof args.idempotency_key === 'string' && args.idempotency_key.trim()
       ? args.idempotency_key.trim()
@@ -604,6 +657,95 @@ export const researchTool: Tool = {
           }
         }
 
+        case 'dispatch': {
+          const sub = (nonEmpty(args.subaction) ?? nonEmpty(args.op) ?? '').toLowerCase();
+          if (sub === 'cancel') {
+            const idCheck = validateDispatchId(args.id ?? args.run_id);
+            if (!idCheck.ok) return fail('dispatch', 'INVALID_ARGS', idCheck.error);
+            const reason = nonEmpty(args.reason) ?? nonEmpty(args.body?.reason);
+            const payload = reason ? { reason } : {};
+            return envelope(
+              await jsonReq(
+                `${RESEARCH_DISPATCH_PATH}/${encodeURIComponent(idCheck.value)}/cancel`,
+                key,
+                'POST',
+                payload,
+                idempotencyKey,
+              ),
+              'dispatch',
+            );
+          }
+          if (sub && sub !== 'submit' && sub !== 'run') {
+            return fail('dispatch', 'INVALID_ARGS', `unknown dispatch subaction "${sub}": must be one of: submit, cancel`);
+          }
+
+          const kindCheck = validateDispatchKind(args.kind ?? args.body?.kind);
+          if (!kindCheck.ok) return fail('dispatch', 'INVALID_ARGS', kindCheck.error);
+
+          const command = nonEmpty(args.command) ?? nonEmpty(args.body?.command);
+          if (!command) return fail('dispatch', 'INVALID_ARGS', 'command required for dispatch');
+
+          const rawBudget =
+            args.budget_micro_usd !== undefined
+              ? args.budget_micro_usd
+              : args.budgetMicroUsd !== undefined
+                ? args.budgetMicroUsd
+                : args.body?.budget_micro_usd;
+          const budgetCheck = validatePositiveInt('budget_micro_usd', rawBudget);
+          if (!budgetCheck.ok) return fail('dispatch', 'INVALID_ARGS', budgetCheck.error);
+
+          const rawTimeout =
+            args.timeout_seconds !== undefined
+              ? args.timeout_seconds
+              : args.timeoutSeconds !== undefined
+                ? args.timeoutSeconds
+                : args.body?.timeout_seconds;
+          const timeoutCheck = validatePositiveInt('timeout_seconds', rawTimeout);
+          if (!timeoutCheck.ok) return fail('dispatch', 'INVALID_ARGS', timeoutCheck.error);
+
+          const repo = nonEmpty(args.repo) ?? nonEmpty(args.body?.repo);
+          const gitRef = nonEmpty(args.ref) ?? nonEmpty(args.git_ref) ?? nonEmpty(args.body?.ref);
+          const studyId = nonEmpty(args.study_id) ?? nonEmpty(args.study) ?? nonEmpty(args.body?.study_id);
+          const experimentId = nonEmpty(args.experiment_id) ?? nonEmpty(args.body?.experiment_id);
+          const dispatchIdem = idempotencyKey ?? nonEmpty(args.body?.idempotency_key);
+
+          const payload: Record<string, unknown> =
+            args.body && typeof args.body === 'object' && !Array.isArray(args.body)
+              ? { ...args.body }
+              : {};
+          payload.kind = kindCheck.value;
+          payload.command = command;
+          if (repo) payload.repo = repo;
+          if (gitRef) payload.ref = gitRef;
+          if (studyId) payload.study_id = studyId;
+          if (experimentId) payload.experiment_id = experimentId;
+          if (budgetCheck.value !== undefined) payload.budget_micro_usd = budgetCheck.value;
+          if (timeoutCheck.value !== undefined) payload.timeout_seconds = timeoutCheck.value;
+          if (dispatchIdem) payload.idempotency_key = dispatchIdem;
+
+          return envelope(
+            await jsonReq(RESEARCH_DISPATCH_PATH, key, 'POST', payload, dispatchIdem),
+            'dispatch',
+          );
+        }
+
+        case 'cancel': {
+          const idCheck = validateDispatchId(args.id ?? args.run_id);
+          if (!idCheck.ok) return fail('cancel', 'INVALID_ARGS', idCheck.error);
+          const reason = nonEmpty(args.reason) ?? nonEmpty(args.body?.reason);
+          const payload = reason ? { reason } : {};
+          return envelope(
+            await jsonReq(
+              `${RESEARCH_DISPATCH_PATH}/${encodeURIComponent(idCheck.value)}/cancel`,
+              key,
+              'POST',
+              payload,
+              idempotencyKey,
+            ),
+            'cancel',
+          );
+        }
+
         case 'lineage': {
           const targetId = String(args.id ?? '').trim();
           const kind = String(args.kind ?? 'evidence').trim().toLowerCase();
@@ -719,7 +861,8 @@ export const researchTool: Tool = {
           return fail(action, 'INVALID_ARGS', `action must be one of: ${ACTIONS.join(', ')}`);
       }
     } catch (e: any) {
-      return fail(action, e instanceof SignedOut ? 'SIGNED_OUT' : 'UPSTREAM', e?.message || String(e));
+      const code = e instanceof SignedOut ? 'SIGNED_OUT' : e instanceof RunCredentialError ? 'NO_API_KEY' : 'UPSTREAM';
+      return fail(action, code, e?.message || String(e));
     }
   },
 };

@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globa
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { hanzoFetch, liveHanzoIdentities, resolveHanzoToken, SignedOut, SIGNED_OUT_TEXT } from '../../src/tools/hanzo-auth.js';
+import { hanzoFetch, liveHanzoIdentities, requireHanzoToken, resolveHanzoToken, SignedOut, SIGNED_OUT_TEXT } from '../../src/tools/hanzo-auth.js';
 import { hanzoTool } from '../../src/tools/unified/hanzo.js';
 import { trackerBoardsTool } from '../../src/tools/tracker.js';
 
@@ -71,13 +71,23 @@ esac
     const file = path.join(dir, 'run-credential');
     process.env.HANZO_API_KEY_FILE = file;
     expect(resolveHanzoToken()).toBe('');
+    expect(requireHanzoToken()).toEqual({ ok: false, error: 'cannot read run credential file' });
+    fs.writeFileSync(file, '');
+    expect(resolveHanzoToken()).toBe('');
+    expect(requireHanzoToken()).toEqual({ ok: false, error: 'run credential file is empty' });
+    fs.writeFileSync(file, '   \n\t  ');
+    expect(resolveHanzoToken()).toBe('');
+    expect(requireHanzoToken()).toEqual({ ok: false, error: 'run credential file is empty' });
     fs.writeFileSync(file, 'first');
     expect(resolveHanzoToken()).toBe('first');
+    expect(requireHanzoToken()).toEqual({ ok: true, token: 'first' });
     fs.writeFileSync(file + '.next', 'second\n');
     fs.renameSync(file + '.next', file);
     expect(resolveHanzoToken()).toBe('second');
+    expect(requireHanzoToken()).toEqual({ ok: true, token: 'second' });
     fs.unlinkSync(file);
     expect(resolveHanzoToken()).toBe('');
+    expect(requireHanzoToken()).toEqual({ ok: false, error: 'cannot read run credential file' });
     expect(asked()).toEqual([]);
   });
 

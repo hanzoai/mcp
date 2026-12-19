@@ -16,7 +16,7 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
-import { hanzoFetch, NO_KEY, resolveHanzoApiBase, resolveHanzoToken, SignedOut } from './hanzo-auth.js';
+import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, resolveHanzoApiBase, SignedOut } from './hanzo-auth.js';
 import { refusal } from './refusal.js';
 
 const ACTIONS = [
@@ -37,10 +37,6 @@ const SESSION_RE = /^[A-Za-z0-9._:-]+$/;
 
 function apiBase(): string {
   return resolveHanzoApiBase();
-}
-
-function token(): string {
-  return resolveHanzoToken();
 }
 
 function sessionOf(args: any): string {
@@ -138,6 +134,15 @@ export const codingTool: Tool = {
         type: 'number',
         description: 'Maximum run duration in seconds (start)',
       },
+      budget_micro_usd: {
+        type: 'integer',
+        minimum: 1,
+        description: 'Micro-USD spending limit enforced server-side before first inference (start, e.g. 500000 for $0.50); must be > 0',
+      },
+      idempotency_key: {
+        type: 'string',
+        description: 'Idempotency key forwarded verbatim to Cloud for deduplicated retries (start)',
+      },
       issue: {
         type: ['string', 'number'],
         description: 'Issue reference (#464 or owner/name#464)',
@@ -162,15 +167,17 @@ export const codingTool: Tool = {
     if (!ACTIONS.includes(action as any)) {
       return fail(action, 'INVALID_ARGS', `action must be one of: ${ACTIONS.join(', ')}`);
     }
-    const key = token();
-    if (!key) {
-      return fail(action, 'NO_API_KEY', NO_KEY);
+    const auth = requireHanzoToken();
+    if (!auth.ok) {
+      return fail(action, 'NO_API_KEY', auth.error);
     }
+    const key = auth.token;
 
     try {
       let method = 'GET';
       let urlPath = '';
       let body: Record<string, unknown> | undefined;
+      const extraHeaders: Record<string, string> = {};
 
       switch (action) {
         case 'start': {
@@ -189,6 +196,19 @@ export const codingTool: Tool = {
           }
           if (args.timeoutSeconds !== undefined || args.timeout_seconds !== undefined) {
             body.timeoutSeconds = args.timeoutSeconds ?? args.timeout_seconds;
+          }
+          const rawBudget = args.budget_micro_usd !== undefined ? args.budget_micro_usd : args.budgetMicroUsd;
+          if (rawBudget !== undefined && rawBudget !== null) {
+            if (typeof rawBudget !== 'number' || !Number.isInteger(rawBudget) || rawBudget <= 0) {
+              return fail('start', 'INVALID_ARGS', 'budget_micro_usd must be a positive integer (> 0)');
+            }
+            body.budget_micro_usd = rawBudget;
+          }
+          const rawIdem = args.idempotency_key !== undefined ? args.idempotency_key : args.idempotencyKey;
+          if (typeof rawIdem === 'string' && rawIdem.trim()) {
+            const idem = rawIdem.trim();
+            body.idempotency_key = idem;
+            extraHeaders['Idempotency-Key'] = idem;
           }
           if (args.issue !== undefined && args.issue !== null && args.issue !== '') {
             body.issue = String(args.issue);
@@ -270,11 +290,12 @@ export const codingTool: Tool = {
 
       const resp = await hanzoFetch(`${apiBase()}${urlPath}`, {
         method,
-        headers: {
+        headers: applyHanzoOrgHeader({
           'Content-Type': 'application/json',
           Accept: 'application/json',
           Authorization: `Bearer ${key}`,
-        },
+          ...extraHeaders,
+        }),
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
       const raw = await resp.text();

@@ -227,6 +227,17 @@ impl HanzoApi {
         self.key().is_some()
     }
 
+    /// Resolve the current bearer token or return the explicit auth error for callers.
+    /// When `HANZO_API_KEY_FILE` is configured, surfaces its exact fail-closed error
+    /// rather than suggesting interactive login or env fallback.
+    pub fn require_key(&self) -> Result<String, String> {
+        match self.credential(None) {
+            Ok(cred) => Ok(cred.token),
+            Err(msg) if self.key_file.is_some() => Err(msg),
+            Err(_) => Err(NO_KEY.to_string()),
+        }
+    }
+
     /// The resolved base URL (no trailing slash).
     pub fn base_url(&self) -> &str {
         &self.base_url
@@ -267,7 +278,7 @@ impl HanzoApi {
             .post(join_url(&self.base_url, path))
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .json(&body);
-        let resp = self.auth(req).send().await?;
+        let resp = self.auth(req)?.send().await?;
         let status = resp.status();
         if status.as_u16() == 401 {
             return Err(SignedOut.into());
@@ -299,7 +310,7 @@ impl HanzoApi {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let resp = self.auth(req).send().await?;
+        let resp = self.auth(req)?.send().await?;
         let status = resp.status().as_u16();
         if status == 401 {
             return Err(SignedOut.into());
@@ -322,7 +333,7 @@ impl HanzoApi {
         // A transport error (DNS/refused/timeout) becomes Err so callers may
         // fall back to a local path; a 401 is `SignedOut`; any other HTTP error
         // body is still JSON we pass on.
-        let resp = self.auth(req).send().await?;
+        let resp = self.auth(req)?.send().await?;
         let status = resp.status().as_u16();
         if status == 401 {
             return Err(SignedOut.into());
@@ -333,15 +344,28 @@ impl HanzoApi {
     }
 
     /// Attach the bearer key (and optional `HANZO_ORG` header). The one place credentials meet a request.
-    fn auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = match self.key() {
-            Some(key) => req.bearer_auth(key),
-            None => req,
+    /// When `HANZO_API_KEY_FILE` is configured, rereads the file and fails closed if missing or empty
+    /// so no unauthenticated request ever leaves the process.
+    fn auth(&self, req: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder> {
+        let req = if self.key_file.is_some() {
+            let cred = self.credential(None).map_err(|e| anyhow!(e))?;
+            req.bearer_auth(cred.token)
+        } else {
+            match self.key() {
+                Some(key) => req.bearer_auth(key),
+                None => req,
+            }
         };
-        match std::env::var("HANZO_ORG").ok().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()) {
-            Some(org) => req.header("X-Org-Id", org),
-            None => req,
-        }
+        Ok(
+            match std::env::var("HANZO_ORG")
+                .ok()
+                .map(|o| o.trim().to_string())
+                .filter(|o| !o.is_empty())
+            {
+                Some(org) => req.header("X-Org-Id", org),
+                None => req,
+            },
+        )
     }
 }
 
@@ -739,7 +763,13 @@ esac
         let file = dir.path().join("credential");
         let mut api = HanzoApi::with("https://example.test".into(), Some("stale".into()), None, None);
         api.key_file = Some(file.clone());
-        assert!(api.resolve(None, None).is_err());
+        assert_eq!(api.resolve(None, None).unwrap_err(), "cannot read run credential file");
+        assert_eq!(api.require_key().unwrap_err(), "cannot read run credential file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(api.resolve(None, None).unwrap_err(), "run credential file is empty");
+        std::fs::write(&file, "   \n\t  ").unwrap();
+        assert_eq!(api.resolve(None, None).unwrap_err(), "run credential file is empty");
+        assert_eq!(api.require_key().unwrap_err(), "run credential file is empty");
         std::fs::write(&file, "first").unwrap();
         assert_eq!(api.resolve(None, None).unwrap().token, "first");
         let next = dir.path().join("next");
@@ -748,7 +778,8 @@ esac
         assert_eq!(api.resolve(None, None).unwrap().token, "second");
         assert!(api.resolve(None, Some("hanzo/z")).is_err());
         std::fs::remove_file(&file).unwrap();
-        assert!(api.resolve(None, None).is_err());
+        assert_eq!(api.resolve(None, None).unwrap_err(), "cannot read run credential file");
+        assert_eq!(api.require_key().unwrap_err(), "cannot read run credential file");
     }
 
     /// A login that is not signed in is `signed out — sign in`; any other failure says why, in the CLI's

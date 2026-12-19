@@ -99,6 +99,32 @@ export function resolveHanzoToken(): string {
   return envHanzoKey() || runCli(['auth', 'token']) || '';
 }
 
+/**
+ * Resolve the current bearer token or return the explicit fail-closed auth error.
+ * When `HANZO_API_KEY_FILE` is set, rereads the file on every call and surfaces the exact
+ * run-credential error (missing/empty) without ever falling back to `HANZO_API_KEY` or CLI login.
+ */
+export function requireHanzoToken(): { ok: true; token: string } | { ok: false; error: string } {
+  if (process.env.HANZO_API_KEY_FILE !== undefined) {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(process.env.HANZO_API_KEY_FILE, 'utf8');
+    } catch {
+      return { ok: false, error: 'cannot read run credential file' };
+    }
+    const token = raw.trim();
+    if (!token) {
+      return { ok: false, error: 'run credential file is empty' };
+    }
+    return { ok: true, token };
+  }
+  const token = resolveHanzoToken();
+  if (!token) {
+    return { ok: false, error: NO_KEY };
+  }
+  return { ok: true, token };
+}
+
 /** fetch for a request that carries the Hanzo bearer: a 401 throws `SignedOut`. */
 export async function hanzoFetch(input: string | URL, init?: RequestInit): Promise<Response> {
   const res = await fetch(input, init);

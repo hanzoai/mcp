@@ -211,6 +211,7 @@ const RESEARCH: &str = "research";
 const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
 const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
 const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
+const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
 
 static GPU_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -268,6 +269,15 @@ struct ResearchArgs {
     max_compute_seconds: Option<i64>,
     candidate_id: Option<String>,
     study_id: Option<String>,
+    // Managed science dispatch parameters (action=dispatch / action=cancel)
+    repo: Option<String>,
+    #[serde(rename = "ref", alias = "git_ref")]
+    git_ref: Option<String>,
+    experiment_id: Option<String>,
+    #[serde(alias = "budgetMicroUsd")]
+    budget_micro_usd: Option<Value>,
+    #[serde(alias = "timeoutSeconds")]
+    timeout_seconds: Option<Value>,
     sync_cloud: Option<bool>,
     reason: Option<String>,
     cursor: Option<String>,
@@ -300,6 +310,48 @@ fn with_query(path: &str, query: &[(&str, String)]) -> String {
         .map(|(k, v)| format!("{k}={}", encode_component(v)))
         .collect();
     format!("{path}?{}", qs.join("&"))
+}
+
+fn validate_dispatch_kind(raw: Option<&str>) -> std::result::Result<&'static str, String> {
+    match raw.map(str::trim).unwrap_or("").to_lowercase().as_str() {
+        "build" => Ok("build"),
+        "test" => Ok("test"),
+        "train" => Ok("train"),
+        "bench" => Ok("bench"),
+        "" => Err("kind required for dispatch: one of build, test, train, bench".into()),
+        other => Err(format!(
+            "kind must be one of: build, test, train, bench (got {other:?})"
+        )),
+    }
+}
+
+fn validate_dispatch_id(raw: Option<&str>) -> std::result::Result<&str, String> {
+    let id = raw.map(str::trim).filter(|s| !s.is_empty()).ok_or("id required for dispatch cancel")?;
+    let clean = id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        && !id.chars().all(|c| c == '.');
+    if clean {
+        Ok(id)
+    } else {
+        Err(format!("invalid dispatch id {id:?}"))
+    }
+}
+
+fn positive_i64_field(name: &str, raw: Option<&Value>) -> std::result::Result<Option<i64>, String> {
+    let Some(v) = raw else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let n = v
+        .as_i64()
+        .ok_or_else(|| format!("{name} must be a positive integer (> 0)"))?;
+    if n <= 0 {
+        return Err(format!("{name} must be > 0"));
+    }
+    Ok(Some(n))
 }
 
 fn validate_queue_class(raw: Option<&str>) -> std::result::Result<&'static str, String> {
@@ -638,15 +690,15 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, correlate, queue, and search.",
+            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["studies", "runs", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "queue"],
+                        "enum": ["studies", "runs", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "queue", "dispatch", "cancel"],
                         "default": "search",
-                        "description": "Research action: studies | runs | start | status | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue"
+                        "description": "Research action: studies | runs | start | status | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue | dispatch | cancel"
                     },
                     "subaction": {
                         "type": "string",
@@ -683,8 +735,13 @@ impl ResearchTool {
                     "run_b": { "type": "string", "description": "Second run ID for comparison (action=compare)" },
                     "sha256": { "type": "string", "description": "Content-addressed artifact SHA-256 (artifacts)" },
                     "content_b64": { "type": "string", "description": "Base64-encoded artifact bytes to upload (artifacts)" },
-                    "kind": { "type": "string", "description": "Target kind for start/artifacts/queue submit (study, experiment, run, snapshot, report, gpu.run)" },
-                    "idempotency_key": { "type": "string", "description": "Optional Idempotency-Key header for mutating requests" },
+                    "kind": { "type": "string", "description": "Target kind for start/artifacts/queue submit/dispatch (study, experiment, run, snapshot, report, gpu.run; or build, test, train, bench for action=dispatch)" },
+                    "idempotency_key": { "type": "string", "description": "Optional Idempotency-Key header (and body field for action=dispatch) for mutating requests" },
+                    "repo": { "type": "string", "description": "Repository slug or path for managed science dispatch (action=dispatch)" },
+                    "ref": { "type": "string", "description": "Git ref (branch, tag, or commit SHA) for managed science dispatch (action=dispatch)" },
+                    "experiment_id": { "type": "string", "description": "Optional experiment ID linked to a managed science dispatch job (action=dispatch)" },
+                    "budget_micro_usd": { "type": "integer", "minimum": 1, "description": "Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)" },
+                    "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum execution duration in seconds for managed science dispatch (action=dispatch)" },
                     "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=queue, subaction=submit -> queue:<target>.<class>)" },
                     "class": {
                         "type": "string",
@@ -1121,6 +1178,152 @@ impl ResearchTool {
             )),
         }
     }
+
+    async fn execute_dispatch(&self, args: &ResearchArgs) -> ToolResult {
+        if let Some(sub) = non_empty(&args.subaction) {
+            if sub.eq_ignore_ascii_case("cancel") {
+                return self.execute_dispatch_cancel(args, "dispatch").await;
+            }
+            if !sub.eq_ignore_ascii_case("submit") && !sub.eq_ignore_ascii_case("run") {
+                return ToolResult::ok(envelope_err(
+                    "research",
+                    "dispatch",
+                    "INVALID_ARGS",
+                    format!("unknown dispatch subaction {sub:?}: must be one of: submit, cancel"),
+                ));
+            }
+        }
+
+        let body_str = |key: &str| -> Option<&str> {
+            args.body
+                .as_ref()
+                .and_then(|b| b.get(key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+
+        let kind = match validate_dispatch_kind(non_empty(&args.kind).or_else(|| body_str("kind"))) {
+            Ok(k) => k,
+            Err(msg) => {
+                return ToolResult::ok(envelope_err("research", "dispatch", "INVALID_ARGS", msg));
+            }
+        };
+        let Some(command) = non_empty(&args.command).or_else(|| body_str("command")) else {
+            return ToolResult::ok(envelope_err(
+                "research",
+                "dispatch",
+                "INVALID_ARGS",
+                "command required for dispatch",
+            ));
+        };
+
+        let raw_budget = args
+            .budget_micro_usd
+            .as_ref()
+            .or_else(|| args.body.as_ref().and_then(|b| b.get("budget_micro_usd")));
+        let budget_micro_usd = match positive_i64_field("budget_micro_usd", raw_budget) {
+            Ok(v) => v,
+            Err(msg) => {
+                return ToolResult::ok(envelope_err("research", "dispatch", "INVALID_ARGS", msg));
+            }
+        };
+
+        let raw_timeout = args
+            .timeout_seconds
+            .as_ref()
+            .or_else(|| args.body.as_ref().and_then(|b| b.get("timeout_seconds")));
+        let timeout_seconds = match positive_i64_field("timeout_seconds", raw_timeout) {
+            Ok(v) => v,
+            Err(msg) => {
+                return ToolResult::ok(envelope_err("research", "dispatch", "INVALID_ARGS", msg));
+            }
+        };
+
+        let repo = non_empty(&args.repo).or_else(|| body_str("repo"));
+        let git_ref = non_empty(&args.git_ref).or_else(|| body_str("ref"));
+        let study_id = non_empty(&args.study_id)
+            .or_else(|| non_empty(&args.study))
+            .or_else(|| body_str("study_id"));
+        let experiment_id = non_empty(&args.experiment_id).or_else(|| body_str("experiment_id"));
+        let idem = non_empty(&args.idempotency_key).or_else(|| body_str("idempotency_key"));
+
+        let mut payload = args
+            .body
+            .as_ref()
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_else(Map::new);
+        payload.insert("kind".into(), json!(kind));
+        payload.insert("command".into(), json!(command));
+        if let Some(v) = repo {
+            payload.insert("repo".into(), json!(v));
+        }
+        if let Some(v) = git_ref {
+            payload.insert("ref".into(), json!(v));
+        }
+        if let Some(v) = study_id {
+            payload.insert("study_id".into(), json!(v));
+        }
+        if let Some(v) = experiment_id {
+            payload.insert("experiment_id".into(), json!(v));
+        }
+        if let Some(v) = budget_micro_usd {
+            payload.insert("budget_micro_usd".into(), json!(v));
+        }
+        if let Some(v) = timeout_seconds {
+            payload.insert("timeout_seconds".into(), json!(v));
+        }
+        if let Some(v) = idem {
+            payload.insert("idempotency_key".into(), json!(v));
+        }
+
+        self.call_json(
+            "dispatch",
+            Method::POST,
+            RESEARCH_DISPATCH_PATH,
+            Some(Value::Object(payload)),
+            idem,
+        )
+        .await
+    }
+
+    async fn execute_dispatch_cancel(&self, args: &ResearchArgs, action_label: &str) -> ToolResult {
+        let id = match validate_dispatch_id(non_empty(&args.id).or_else(|| non_empty(&args.run_id)))
+        {
+            Ok(id) => id,
+            Err(msg) => {
+                return ToolResult::ok(envelope_err(
+                    "research",
+                    action_label,
+                    "INVALID_ARGS",
+                    msg,
+                ));
+            }
+        };
+
+        let mut body = Map::new();
+        let reason = non_empty(&args.reason).or_else(|| {
+            args.body
+                .as_ref()
+                .and_then(|b| b.get("reason"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+        if let Some(r) = reason {
+            body.insert("reason".into(), json!(r));
+        }
+        let path = format!("{RESEARCH_DISPATCH_PATH}/{}/cancel", encode_component(id));
+        self.call_json(
+            action_label,
+            Method::POST,
+            &path,
+            Some(Value::Object(body)),
+            non_empty(&args.idempotency_key),
+        )
+        .await
+    }
 }
 
 impl Default for ResearchTool {
@@ -1153,12 +1356,12 @@ impl MCPTool for ResearchTool {
             .unwrap_or("search")
             .to_lowercase();
 
-        if !self.api.has_key() {
+        if let Err(msg) = self.api.require_key() {
             return Ok(ToolResult::ok(envelope_err(
                 "research",
                 &action,
                 "NO_API_KEY",
-                crate::hanzo_api::NO_KEY,
+                msg,
             )));
         }
 
@@ -1280,6 +1483,10 @@ impl MCPTool for ResearchTool {
 
             "queue" => Ok(self.execute_queue(&args, &prov).await),
 
+            "dispatch" => Ok(self.execute_dispatch(&args).await),
+
+            "cancel" => Ok(self.execute_dispatch_cancel(&args, "cancel").await),
+
             "search" => {
                 let query = match args.query.filter(|q| !q.trim().is_empty()) {
                     Some(q) => q,
@@ -1306,7 +1513,7 @@ impl MCPTool for ResearchTool {
                 "research",
                 &action,
                 "INVALID_ARGS",
-                "action must be one of: studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, queue",
+                "action must be one of: studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, queue, dispatch, cancel",
             ))),
         }
     }
