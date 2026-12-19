@@ -584,7 +584,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(
         seen[1].start,
-        "GET /v1/workflow/namespaces/fleet/activities HTTP/1.1"
+        "GET /v1/compute/fleet/workers HTTP/1.1"
     );
     assert_eq!(
         seen[2].start,

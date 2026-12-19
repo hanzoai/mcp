@@ -209,7 +209,7 @@ impl MCPTool for WebReadTool {
 const RESEARCH: &str = "research";
 
 const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
-const FLEET_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/fleet/activities";
+const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
 const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
 
 static GPU_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -904,8 +904,7 @@ impl ResearchTool {
             }
 
             "fleet" | "workers" => {
-                let path = with_query(FLEET_ACTIVITIES_PATH, &list_q);
-                self.call_json("queue", Method::GET, &path, None, None).await
+                self.call_json("queue", Method::GET, FLEET_WORKERS_PATH, None, None).await
             }
 
             "get" | "status" => {

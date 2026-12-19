@@ -3,7 +3,8 @@
 //! One value owns credentials, base URL, and the HTTP client so every
 //! cloud-backed tool composes over the same seam (HIP-0300).
 //!
-//! Auth, in this order: a `pk-`/`sk-` bearer key from `HANZO_API_KEY` (explicit);
+//! Auth, in this order: the runner-owned `HANZO_API_KEY_FILE`, if configured;
+//! otherwise a bearer key from `HANZO_API_KEY` (explicit);
 //! else the person's `hanzo` login, the short-lived token `hanzo auth token`
 //! prints. The CLI owns the credential store, its refresh and its refresh lock;
 //! this module holds no token, so a sign-out anywhere is a sign-out here on the
@@ -118,6 +119,8 @@ pub struct HanzoApi {
     base_url: String,
     /// `HANZO_API_KEY`.
     env_key: Option<String>,
+    /// Cloud runner credential, atomically replaced on renewal.
+    key_file: Option<PathBuf>,
     /// The `hanzo` CLI whose login answers.
     login: Option<PathBuf>,
     client: reqwest::Client,
@@ -135,7 +138,9 @@ impl HanzoApi {
             .ok()
             .and_then(|e| e.canonicalize().ok().or(Some(e)))
             .and_then(|e| e.parent().map(Path::to_path_buf));
-        Self::with(base_url, env_key, dirs::home_dir().as_deref(), beside.as_deref())
+        let mut api = Self::with(base_url, env_key, dirs::home_dir().as_deref(), beside.as_deref());
+        api.key_file = std::env::var_os("HANZO_API_KEY_FILE").map(PathBuf::from);
+        api
     }
 
     /// The same, from what `from_env` reads: the environment's key, the home
@@ -146,7 +151,7 @@ impl HanzoApi {
             .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        Self { base_url, env_key, login: hanzo_cli(beside, home), client }
+        Self { base_url, env_key, key_file: None, login: hanzo_cli(beside, home), client }
     }
 
     /// The credential a request carries, with how it was found. `who` names a
@@ -161,6 +166,18 @@ impl HanzoApi {
     fn resolve(&self, using: Option<&str>, who: Option<&str>) -> Result<Credential, String> {
         fn named(s: Option<&str>) -> Option<&str> {
             s.map(str::trim).filter(|s| !s.is_empty())
+        }
+        if let Some(file) = &self.key_file {
+            if named(who).or(named(using)).is_some() {
+                return Err("run credential cannot select a different login identity".into());
+            }
+            let token = std::fs::read_to_string(file)
+                .map_err(|_| "cannot read run credential file".to_string())?;
+            let token = token.trim();
+            if token.is_empty() {
+                return Err("run credential file is empty".into());
+            }
+            return Ok(Credential { source: Source::Env, token: token.to_owned(), named: None });
         }
         if let Some(id) = named(who).or(named(using)) {
             if !identity_ok(id) {
@@ -714,6 +731,24 @@ esac
         let c = api(Some("sk-env"), home.path(), bin.path()).resolve(None, None).unwrap();
         assert_eq!((c.source, c.token.as_str()), (Source::Env, "sk-env"));
         assert_eq!(asked(bin.path()).len(), before);
+    }
+
+    #[test]
+    fn run_credential_rotation_never_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("credential");
+        let mut api = HanzoApi::with("https://example.test".into(), Some("stale".into()), None, None);
+        api.key_file = Some(file.clone());
+        assert!(api.resolve(None, None).is_err());
+        std::fs::write(&file, "first").unwrap();
+        assert_eq!(api.resolve(None, None).unwrap().token, "first");
+        let next = dir.path().join("next");
+        std::fs::write(&next, "second\n").unwrap();
+        std::fs::rename(next, &file).unwrap();
+        assert_eq!(api.resolve(None, None).unwrap().token, "second");
+        assert!(api.resolve(None, Some("hanzo/z")).is_err());
+        std::fs::remove_file(&file).unwrap();
+        assert!(api.resolve(None, None).is_err());
     }
 
     /// A login that is not signed in is `signed out — sign in`; any other failure says why, in the CLI's

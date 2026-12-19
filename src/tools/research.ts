@@ -23,7 +23,7 @@ import { Tool, ToolResult } from '../types/index.js';
 import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoToken, SignedOut } from './hanzo-auth.js';
 
 const GPU_ACTIVITIES_PATH = '/v1/workflow/namespaces/gpu-jobs/activities';
-const FLEET_ACTIVITIES_PATH = '/v1/workflow/namespaces/fleet/activities';
+const FLEET_WORKERS_PATH = '/v1/compute/fleet/workers';
 const GPU_SCHEDULES_PATH = '/v1/workflow/namespaces/gpu-jobs/schedules';
 const VALID_GPU_CLASSES = new Set(['p1', 'p2', 'p3', 'p4']);
 let gpuJobSeq = 1;
@@ -484,7 +484,7 @@ export const researchTool: Tool = {
 
             case 'fleet':
             case 'workers':
-              return envelope(await jsonReq(`${FLEET_ACTIVITIES_PATH}${listQs}`, key), 'queue');
+              return envelope(await jsonReq(FLEET_WORKERS_PATH, key), 'queue');
 
             case 'get':
             case 'status': {

@@ -6,7 +6,7 @@ import { hanzoFetch, liveHanzoIdentities, resolveHanzoToken, SignedOut, SIGNED_O
 import { hanzoTool } from '../../src/tools/unified/hanzo.js';
 import { trackerBoardsTool } from '../../src/tools/tracker.js';
 
-const KEYS = ['HANZO_API_KEY', 'HANZO_USER_KEY', 'API_KEY', 'API_TOKEN', 'HANZO_TOKEN', 'HANZO_BIN', 'HANZO_AUTH_CLI', 'HOME', 'API_URL'];
+const KEYS = ['HANZO_API_KEY_FILE', 'HANZO_API_KEY', 'HANZO_USER_KEY', 'API_KEY', 'API_TOKEN', 'HANZO_TOKEN', 'HANZO_BIN', 'HANZO_AUTH_CLI', 'HOME', 'API_URL'];
 
 const jwt = (claims: Record<string, unknown>): string =>
   [{ alg: 'RS256' }, claims, 'sig'].map((p) => (typeof p === 'string' ? p : Buffer.from(JSON.stringify(p)).toString('base64url'))).join('.');
@@ -63,6 +63,22 @@ esac
     process.env.HANZO_API_KEY = 'sk-env';
     expect(resolveHanzoToken()).toBe('sk-env');
     expect(asked()).toEqual(['auth token', 'auth token']);
+  });
+
+  test('runner file refreshes credentials and never falls back to inherited or login credentials', () => {
+    cli('login-token');
+    process.env.HANZO_API_KEY = 'stale-env';
+    const file = path.join(dir, 'run-credential');
+    process.env.HANZO_API_KEY_FILE = file;
+    expect(resolveHanzoToken()).toBe('');
+    fs.writeFileSync(file, 'first');
+    expect(resolveHanzoToken()).toBe('first');
+    fs.writeFileSync(file + '.next', 'second\n');
+    fs.renameSync(file + '.next', file);
+    expect(resolveHanzoToken()).toBe('second');
+    fs.unlinkSync(file);
+    expect(resolveHanzoToken()).toBe('');
+    expect(asked()).toEqual([]);
   });
 
   test('revocation: a sign-out in another process is signed out on the very next call, and no stale token is sent', async () => {

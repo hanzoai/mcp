@@ -312,7 +312,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
 
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/fleet/activities',
+      'GET /v1/compute/fleet/workers',
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
       'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',

@@ -2,6 +2,7 @@
  * Unified Hanzo Cloud credential & endpoint resolution for @hanzo/mcp.
  *
  * Mirrors `rust/src/hanzo_api.rs` 1-to-1:
+ *   0. Runner-owned HANZO_API_KEY_FILE: read on every call; no fallback if missing.
  *   1. Explicit env keys: HANZO_API_KEY, HANZO_USER_KEY, API_KEY, API_TOKEN, HANZO_TOKEN
  *   2. Active CLI login (`~/.local/bin/hanzo auth token`; never `/usr/bin/hanzo`). The CLI owns the
  *      credential store, its refresh and its refresh lock; no token is held here, so a sign-out in
@@ -75,6 +76,13 @@ function runCli(args: string[]): string | null {
 
 /** The key the environment names, or ''. */
 export function envHanzoKey(): string {
+  if (process.env.HANZO_API_KEY_FILE !== undefined) {
+    try {
+      return fs.readFileSync(process.env.HANZO_API_KEY_FILE, 'utf8').trim();
+    } catch {
+      return '';
+    }
+  }
   return (
     process.env.HANZO_API_KEY ||
     process.env.HANZO_USER_KEY ||
@@ -87,6 +95,7 @@ export function envHanzoKey(): string {
 
 /** The env key, else what `hanzo auth token` prints now; '' when neither (signed out, or no CLI). */
 export function resolveHanzoToken(): string {
+  if (process.env.HANZO_API_KEY_FILE !== undefined) return envHanzoKey();
   return envHanzoKey() || runCli(['auth', 'token']) || '';
 }
 
