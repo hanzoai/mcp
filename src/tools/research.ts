@@ -287,7 +287,7 @@ export const researchTool: Tool = {
       content_b64: { type: 'string', description: 'Base64-encoded artifact bytes to upload (artifacts)' },
       kind: {
         type: 'string',
-        description: 'Target kind for start/artifacts/lineage/release_status/queue submit (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard, gpu.run)',
+        description: 'Target kind for start/artifacts/lineage/release_status/queue submit (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard; queue submit activity type, default hanzod.run)',
       },
       idempotency_key: { type: 'string', description: 'Idempotency key header for mutating Research API requests' },
       target: { type: 'string', description: 'Target GPU node name or "any" (action=queue, subaction=submit -> queue:<target>.<class>)' },
@@ -548,7 +548,7 @@ export const researchTool: Tool = {
               const activityId = nonEmpty(args.id) ?? nextGpuJobId();
               const runId = nonEmpty(args.run_id) ?? nonEmpty(args.runId) ?? activityId;
               const taskQueue = `queue:${tgt.value}.${cls.value}`;
-              const activityType = nonEmpty(args.kind) ?? 'gpu.run';
+              const activityType = nonEmpty(args.kind) ?? 'hanzod.run';
 
               const input: Record<string, unknown> =
                 args.body && typeof args.body === 'object' && !Array.isArray(args.body)
@@ -559,6 +559,10 @@ export const researchTool: Tool = {
               input.target = tgt.value;
               if (nonEmpty(args.required_backend)) input.required_backend = nonEmpty(args.required_backend);
               if (args.memory_gb !== undefined) input.memory_gb = args.memory_gb;
+              // The worker runs hanzod.run only with a whole-GiB memory_gb; refuse here, not after claim.
+              if (activityType === 'hanzod.run' && !(Number.isInteger(input.memory_gb) && (input.memory_gb as number) > 0)) {
+                return fail('queue', 'INVALID_ARGS', 'memory_gb (whole GiB, > 0) is required for hanzod.run queue submit');
+              }
               if (args.disk_gb !== undefined) input.disk_gb = args.disk_gb;
               if (args.max_compute_seconds !== undefined) input.max_compute_seconds = args.max_compute_seconds;
               if (nonEmpty(args.candidate_id)) input.candidate_id = nonEmpty(args.candidate_id);

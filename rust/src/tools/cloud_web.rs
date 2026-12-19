@@ -683,7 +683,7 @@ impl ResearchTool {
                     "run_b": { "type": "string", "description": "Second run ID for comparison (action=compare)" },
                     "sha256": { "type": "string", "description": "Content-addressed artifact SHA-256 (artifacts)" },
                     "content_b64": { "type": "string", "description": "Base64-encoded artifact bytes to upload (artifacts)" },
-                    "kind": { "type": "string", "description": "Target kind for start/artifacts/queue submit (study, experiment, run, snapshot, report, gpu.run)" },
+                    "kind": { "type": "string", "description": "Target kind for start/artifacts/queue submit activity type, default hanzod.run (study, experiment, run, snapshot, report)" },
                     "idempotency_key": { "type": "string", "description": "Optional Idempotency-Key header for mutating requests" },
                     "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=queue, subaction=submit -> queue:<target>.<class>)" },
                     "class": {
@@ -1042,7 +1042,7 @@ impl ResearchTool {
                     .map(str::to_string)
                     .unwrap_or_else(|| activity_id.clone());
                 let task_queue = format!("queue:{target}.{class}");
-                let activity_type = non_empty(&args.kind).unwrap_or("gpu.run");
+                let activity_type = non_empty(&args.kind).unwrap_or("hanzod.run");
 
                 let mut input = args
                     .body
@@ -1058,6 +1058,19 @@ impl ResearchTool {
                 }
                 if let Some(v) = args.memory_gb {
                     input.insert("memory_gb".into(), json!(v));
+                }
+                // The worker runs hanzod.run only with a whole-GiB memory_gb; refuse here, not after claim.
+                let whole_gib = input
+                    .get("memory_gb")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|m| m.is_finite() && m > 0.0 && m.fract() == 0.0);
+                if activity_type == "hanzod.run" && !whole_gib {
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "queue",
+                        "INVALID_ARGS",
+                        "memory_gb (whole GiB, > 0) is required for hanzod.run queue submit",
+                    ));
                 }
                 if let Some(v) = args.disk_gb {
                     input.insert("disk_gb".into(), json!(v));

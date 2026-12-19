@@ -539,7 +539,8 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
             "subaction": "submit",
             "id": "job-p3",
             "class": "p3",
-            "command": "python train.py"
+            "command": "python train.py",
+            "memory_gb": 8
         }))
         .await
         .unwrap();
@@ -606,7 +607,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     assert_eq!(seen[4].body["activityId"], "job-p1");
     assert_eq!(seen[4].body["runId"], "job-p1");
     assert_eq!(seen[4].body["taskQueue"], "queue:spark.p1");
-    assert_eq!(seen[4].body["activityType"]["name"], "gpu.run");
+    assert_eq!(seen[4].body["activityType"]["name"], "hanzod.run");
     assert_eq!(seen[4].body["startToCloseTimeout"], "3600s");
     assert_eq!(
         seen[4].body["input"]["command"],
@@ -629,6 +630,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(seen[5].body["taskQueue"], "queue:any.p3");
     assert_eq!(seen[5].body["input"]["command"], "python train.py");
+    assert_eq!(seen[5].body["activityType"]["name"], "hanzod.run");
 
     assert_eq!(
         seen[6].start,
@@ -702,6 +704,18 @@ async fn research_rejects_invalid_subactions_and_missing_required_args() {
         ),
         (
             json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "target": "../bad" }),
+            "queue",
+        ),
+        (
+            json!({ "action": "queue", "subaction": "submit", "command": "echo hi" }),
+            "queue",
+        ),
+        (
+            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "memory_gb": 1.5 }),
+            "queue",
+        ),
+        (
+            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "kind": "hanzod.run" }),
             "queue",
         ),
     ];
@@ -863,6 +877,7 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
                 "target": "any",
                 "class": "p2",
                 "command": "python eval.py",
+                "memory_gb": 8,
                 "benchmark": "swe_bench_verified"
             }),
             &ctx,
