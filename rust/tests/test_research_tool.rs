@@ -444,22 +444,24 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
         // 1. default ls
         (
             200,
-            json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
+            json!({ "activities": [{ "execution": { "workflowId": "job-1", "runId": "run-real-1" }, "status": "ACTIVITY_TASK_STATE_RUNNING" }] }),
         ),
         // 2. fleet
         (
             200,
             json!({ "activities": [{ "activityId": "spark", "status": "RUNNING" }] }),
         ),
+        // Try (id, id) first. Resolve the actual run through the paginated list on 404.
+        (404, json!({"error":"not found"})),
         // 3. get: list activities to resolve runId
         (
             200,
-            json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
+            json!({ "activities": [{ "execution": { "workflowId": "job-1", "runId": "run-real-1" }, "status": "ACTIVITY_TASK_STATE_RUNNING" }] }),
         ),
         // 4. get: fetch activity by resolved runId
         (
             200,
-            json!({ "activityId": "job-1", "runId": "run-real-1", "status": "RUNNING" }),
+            json!({ "execution": { "workflowId": "job-1", "runId": "run-real-1" }, "status": "ACTIVITY_TASK_STATE_RUNNING", "input": { "command": "private" } }),
         ),
         // 5. submit targeted P1 job
         (
@@ -471,10 +473,11 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
             200,
             json!({ "activityId": "job-p3", "runId": "job-p3", "taskQueue": "queue:any.p3" }),
         ),
+        (404, json!({"error":"not found"})),
         // 7. cancel: list activities to resolve runId
         (
             200,
-            json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
+            json!({ "activities": [{ "execution": { "workflowId": "job-1", "runId": "run-real-1" }, "status": "ACTIVITY_TASK_STATE_RUNNING" }] }),
         ),
         // 8. cancel: POST cancel
         (
@@ -509,6 +512,8 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
         .unwrap();
     assert_eq!(got.content["ok"], true);
     assert_eq!(got.content["data"]["runId"], "run-real-1");
+    assert_eq!(got.content["data"]["id"], "job-1");
+    assert!(!got.content.to_string().contains("private"));
 
     // 5. submit targeted P1 with full hardware + research metadata
     let sub1 = tool
@@ -516,7 +521,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
             "action": "queue",
             "subaction": "submit",
             "id": "job-p1",
-            "target": "spark",
+            "target": "Spark.local.",
             "class": "p1",
             "command": "uv run eval.py --suite gpqa",
             "required_backend": "cuda",
@@ -578,11 +583,15 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
         .unwrap();
     assert_eq!(sched_create.content["ok"], true);
 
-    let seen = served.await.expect("server");
-    assert_eq!(seen.len(), 10);
+    let mut seen = served.await.expect("server");
+    assert_eq!(seen.len(), 12);
+    let cancel = seen.remove(7);
+    assert_eq!(cancel.start, "POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1/cancel HTTP/1.1");
+    assert_eq!(cancel.body, json!({ "reason": "superseded" }));
+    assert_eq!(seen.remove(2).start, "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1 HTTP/1.1");
     assert_eq!(
         seen[0].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=200 HTTP/1.1"
     );
     assert_eq!(
         seen[1].start,
@@ -590,7 +599,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(
         seen[2].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=200 HTTP/1.1"
     );
     assert_eq!(
         seen[3].start,
@@ -635,7 +644,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
 
     assert_eq!(
         seen[6].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=200 HTTP/1.1"
     );
     assert_eq!(
         seen[7].start,

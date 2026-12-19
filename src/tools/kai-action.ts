@@ -141,6 +141,14 @@ export const kaiActionSchema = {
         "type": "string",
         "description": "tool_select: What the agent is about to do"
       },
+      "selector": {
+        "type": "string", "enum": ["lexical", "local_kai"],
+        "description": "tool_select uses lexical ranking by default. local_kai asks only the loopback native engine for one recommendation, without fallback."
+      },
+      "selection_kind": {
+        "type": "string", "enum": ["tool", "file"],
+        "description": "For file selection pass authorized paths as tools[].name with optional summaries. Never reads or executes a candidate."
+      },
       "tools": {
         "type": "array",
         "items": { "type": "object" },
@@ -265,6 +273,11 @@ export const kaiActionTool: Tool = {
   inputSchema: kaiActionSchema.inputSchema as Tool['inputSchema'],
   handler: async (args) => {
     const action = args?.action || 'run';
+    if (action === 'tool_select' && args.selector !== undefined && args.selector !== 'lexical') {
+      return fail(args.selector === 'local_kai'
+        ? 'local_kai requires the native Rust hanzo-mcp runtime'
+        : 'unknown selector');
+    }
     if (SUITE_HANDLERS[action]) {
       return SUITE_HANDLERS[action].handler(args);
     }

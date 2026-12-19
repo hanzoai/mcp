@@ -527,6 +527,25 @@ describe('research queue views (summary, newest first, online workers)', () => {
   });
 });
 
+describe('research queue target resolution', () => {
+  test('mDNS names route to one worker and cannot widen to any', async () => {
+    const submit = (target: string) => researchTool.handler({
+      action: 'queue', subaction: 'submit', command: 'echo hi', class: 'p4', memory_gb: 1, target,
+    });
+    recorded.length = 0;
+    for (const [name, host] of [['evo.local', 'evo'], ['Node_A.LOCAL.', 'node-a'], ['lab.node', 'lab.node']]) {
+      expect((await submit(name)).isError).toBeFalsy();
+      const job = JSON.parse(recorded.pop()!.body);
+      expect(job.taskQueue).toBe('queue:' + host + '.p4');
+      expect(job.input.target).toBe(host);
+    }
+    for (const name of ['any.local', 'ANY-.local.', '.local', '_.local', '../a.local', 'a.b.local', '..']) {
+      expect((await submit(name)).isError).toBe(true);
+    }
+    expect(recorded).toHaveLength(0);
+  });
+});
+
 describe('research queue submit artifact_paths', () => {
   test('passes a checked list through and refuses the rest without a network call', async () => {
     const submit = (extra: Record<string, unknown>) =>

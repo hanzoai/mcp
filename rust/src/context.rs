@@ -23,6 +23,8 @@ pub struct Ctx {
     /// When true, the session is read-only: exec writes and command execution are refused.
     /// This is set by the CLI/harness when the session is marked read-only.
     pub read_only: bool,
+    /// A one-shot client has no process registry after its answer.
+    pub(crate) one_shot: bool,
 }
 
 /// The client's `progressToken` and the line writer its notifications go to.
@@ -95,7 +97,7 @@ impl Asker {
 
 impl Ctx {
     pub fn new(cancel: CancellationToken) -> Self {
-        Self { cancel, progress: None, asker: None, client_info: None, read_only: false }
+        Self { cancel, progress: None, asker: None, client_info: None, read_only: false, one_shot: false }
     }
 
     /// Attach the MCP client identity (`name@version` or `name`) received at `initialize`.

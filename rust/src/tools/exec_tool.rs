@@ -15,7 +15,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 
@@ -71,7 +70,7 @@ pub struct ProcessInfo {
 
 /// Process manager singleton
 pub struct ProcessManager {
-    processes: Arc<RwLock<HashMap<String, ProcessInfo>>>,
+    processes: Arc<RwLock<HashMap<String, tokio::sync::watch::Sender<ProcessInfo>>>>,
     counter: Arc<RwLock<u64>>,
 }
 
@@ -90,24 +89,40 @@ impl ProcessManager {
     }
 
     async fn register(&self, info: ProcessInfo) {
-        let mut procs = self.processes.write().await;
-        procs.insert(info.proc_id.clone(), info);
+        let id = info.proc_id.clone();
+        self.processes.write().await.insert(id, tokio::sync::watch::channel(info).0);
     }
 
     async fn update(&self, proc_id: &str, exit_code: i32) {
-        let mut procs = self.processes.write().await;
-        if let Some(info) = procs.get_mut(proc_id) {
-            info.running = false;
-            info.exit_code = Some(exit_code);
+        if let Some(state) = self.processes.read().await.get(proc_id) {
+            state.send_modify(|info| {
+                info.running = false;
+                info.exit_code = Some(exit_code);
+            });
         }
     }
 
     pub async fn list(&self) -> HashMap<String, ProcessInfo> {
-        self.processes.read().await.clone()
+        self.processes.read().await.iter()
+            .map(|(id, state)| (id.clone(), state.borrow().clone()))
+            .collect()
     }
 
     pub async fn get(&self, proc_id: &str) -> Option<ProcessInfo> {
-        self.processes.read().await.get(proc_id).cloned()
+        self.processes.read().await.get(proc_id).map(|state| state.borrow().clone())
+    }
+
+    // Subscribe and inspect the latest state in the same channel. An exit
+    // before, during or after subscription is visible to every waiter.
+    async fn wait_for_exit(&self, id: &str, limit: Duration) -> Result<Option<ProcessInfo>> {
+        let mut rx = self.processes.read().await.get(id)
+            .ok_or_else(|| anyhow!("Process not found: {id}"))?.subscribe();
+        let result = tokio::time::timeout(limit, rx.wait_for(|p| !p.running)).await;
+        match result {
+            Ok(Ok(done)) => Ok(Some(done.clone())),
+            Ok(Err(_)) => Err(anyhow!("Process disappeared: {id}")),
+            Err(_) => Ok(None),
+        }
     }
 }
 
@@ -324,7 +339,7 @@ impl ExecTool {
         }
 
         let cwd = args.workdir.or(args.cwd);
-        let timeout = args.timeout.unwrap_or(AUTO_BACKGROUND_TIMEOUT);
+        let timeout = args.timeout.unwrap_or(if ctx.one_shot { 3600 } else { AUTO_BACKGROUND_TIMEOUT });
         let shell_override = args.shell.clone();
         let shell = args.shell.unwrap_or_else(|| self.shell.clone());
 
@@ -539,7 +554,19 @@ impl ExecTool {
             }))
         });
 
-        let answer = tokio::time::timeout(Duration::from_secs(timeout), exited).await;
+        let mut exited = exited;
+        let answer = tokio::time::timeout(Duration::from_secs(timeout), &mut exited).await;
+        if ctx.one_shot && answer.is_err() {
+            // A process handle cannot be reused across CLI invocations. Reap our own
+            // process group, including children still writing to the inherited pipes.
+            let _ = returned.send(());
+            if let Some(pid) = pid {
+                kill_tree(pid);
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(5), exited).await;
+            let _ = std::fs::remove_file(&log);
+            return Err(anyhow!("Command timed out after {timeout}s"));
+        }
         let _ = returned.send(());
         if matches!(answer, Ok(Ok(_))) {
             // The caller has the output inline; only a backgrounded run keeps a log.
@@ -574,52 +601,22 @@ impl ExecTool {
         let max_timeout_ms = 3_600_000u64; // 1 hour
         let default_timeout_ms = 600_000u64; // 10 minutes
         let timeout_ms = args.timeout_ms.unwrap_or(default_timeout_ms).min(max_timeout_ms);
-        let timeout_sec = timeout_ms as f64 / 1000.0;
-
-        let info = self.manager.get(&proc_id).await
-            .ok_or_else(|| anyhow!("Process not found: {}", proc_id))?;
-
-        // If already completed, return immediately
-        if !info.running {
-            return Ok(json!({
-                "proc_id": proc_id,
-                "exit_code": info.exit_code,
-                "output": "",
-                "status": "completed"
-            }));
-        }
-
-        // Poll until complete or timeout
         let start = Instant::now();
-        let poll_interval = Duration::from_millis(500);
-
-        loop {
-            if start.elapsed().as_secs_f64() >= timeout_sec {
-                return Ok(json!({
-                    "proc_id": proc_id,
-                    "exit_code": null,
-                    "output": "",
-                    "status": "timeout",
-                    "message": format!("Timed out after {}ms", timeout_ms)
-                }));
-            }
-
-            if let Some(info) = self.manager.get(&proc_id).await {
-                if !info.running {
-                    return Ok(json!({
-                        "proc_id": proc_id,
-                        "exit_code": info.exit_code,
-                        "output": "",
-                        "status": "completed",
-                        "duration_ms": start.elapsed().as_millis() as u64
-                    }));
-                }
-            } else {
-                return Err(anyhow!("Process disappeared: {}", proc_id));
-            }
-
-            tokio::time::sleep(poll_interval).await;
-        }
+        let result = self.manager.wait_for_exit(&proc_id, Duration::from_millis(timeout_ms)).await?;
+        Ok(match result {
+            Some(done) => json!({
+                "proc_id": proc_id,
+                "exit_code": done.exit_code,
+                "output": "",
+                "status": "completed",
+                "duration_ms": start.elapsed().as_millis() as u64
+            }),
+            None => json!({
+                "proc_id": proc_id,
+                "status": "timeout",
+                "message": format!("Timed out after {}ms", timeout_ms)
+            }),
+        })
     }
 
     async fn ps(&self, args: ExecToolArgs) -> Result<Value> {
@@ -917,6 +914,22 @@ Ask-level commands are put to the person at the client, who sees the exact comma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn completion_is_visible_to_early_late_and_concurrent_waiters() {
+        let manager = ProcessManager::new();
+        manager.register(ProcessInfo {
+            proc_id: "test".into(), pid: None, command: "test".into(),
+            running: true, exit_code: None, started: String::new(), log_file: None,
+        }).await;
+        assert!(manager.wait_for_exit("test", Duration::ZERO).await.unwrap().is_none());
+        let wait = || manager.wait_for_exit("test", Duration::from_secs(2));
+        let (a,b,_) = tokio::join!(wait(),wait(),manager.update("test", 17));
+        for result in [a,b,wait().await] {
+            assert_eq!(result.unwrap().unwrap().exit_code,Some(17));
+        }
+    }
+
     use tokio_util::sync::CancellationToken;
 
     fn command(cmd: &str, timeout: Option<u64>) -> ExecToolArgs {

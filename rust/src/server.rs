@@ -162,6 +162,31 @@ impl MCPServer {
         })
     }
 
+    /// Run a one-shot client through the very same tools/call handler as stdio.
+    /// There is no interactive approver attached to this request.
+    pub async fn call_once(&self, name: &str, args: Value) -> anyhow::Result<Value> {
+        anyhow::ensure!(args.is_object(), "arguments must be a JSON object");
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        });
+        let mut ctx =
+            Ctx::default().with_client_info(concat!("hanzo-mcp-cli@", env!("CARGO_PKG_VERSION")));
+        ctx.one_shot = true;
+        let response = self
+            .handler
+            .handle_request(&request.to_string(), ctx)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("no response to tools/call"))?;
+        let mut response: Value = serde_json::from_str(&response)?;
+        anyhow::ensure!(
+            response["result"].is_object(),
+            "tools/call failed: {}",
+            response["error"]
+        );
+        Ok(response["result"].take())
+    }
+
     /// Record an allowed filesystem root the server may operate under.
     pub fn allow_root(&mut self, root: PathBuf) {
         // The roots are also where a command may write without being asked about it.

@@ -55,6 +55,7 @@ export function summary(a: Json, now: number, full: boolean): Json {
   const result = a?.result ?? {};
   const first = (...keys: string[]) => keys.map((k) => result[k]).find((v) => v !== undefined && v !== null);
   put('id', idOf(a));
+  put('runId', a?.execution?.runId);
   put('status', status);
   put('type', a?.type?.name);
   put('queue', a?.taskQueue);
@@ -121,7 +122,7 @@ function normStatus(s: string): string {
   return bare === 'CANCELLED' ? 'CANCELED' : bare;
 }
 
-function slug(raw: string): string {
+export function slug(raw: string): string {
   const head = raw.trim().split('.')[0] ?? '';
   const out = head
     .replace(/[^A-Za-z0-9_-]/g, '')

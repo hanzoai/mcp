@@ -212,6 +212,9 @@ mod science;
 const RESEARCH: &str = "research";
 
 const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
+
+#[path = "workflow_wait.rs"]
+mod workflow_wait;
 const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
 const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
@@ -385,8 +388,20 @@ fn validate_queue_target(raw: Option<&str>) -> std::result::Result<String, Strin
     if t.is_empty() {
         return Ok("any".to_string());
     }
-    if t.chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    // The worker advertises a hostname without the mDNS suffix. Keep
+    // explicit org.worker names intact. A named host must never become "any".
+    let normalized = t.strip_suffix('.').unwrap_or(t).to_ascii_lowercase();
+    if let Some(label) = normalized.strip_suffix(".local") {
+        let host = queue_view::slug(label);
+        if label.len() > 63 || host == "any" || !label.chars().any(|c| c.is_ascii_alphanumeric())
+            || !label.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Err("expected one unambiguous host label before .local".into());
+        }
+        return Ok(host);
+    }
+    if t.split('.').all(|part| !part.is_empty())
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     {
         Ok(t.to_string())
     } else {
@@ -686,7 +701,7 @@ impl ResearchTool {
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, submit, cancel, schedules, schedule)"
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, wait, submit, cancel, schedules, schedule). wait uses workflow events for one id, with optional run_id and timeout_seconds (1..3600). Only terminal=true carries a verified final activity."
                     },
                     "query": { "type": "string", "description": "Question to research (action=search; alias: q)" },
                     "mode": {
@@ -696,7 +711,7 @@ impl ResearchTool {
                         "description": "Answer mode for action=search (research or retired deep)"
                     },
                     "id": { "type": "string", "description": "Study, experiment, run, candidate, or GPU job activity ID" },
-                    "run_id": { "type": "string", "description": "Optional workflow runId override (status, artifacts, queue get/cancel/submit)" },
+                    "run_id": { "type": "string", "description": "Optional workflow runId override (status, artifacts, queue get/wait/cancel/submit)" },
                     "benchmark": { "type": "string", "description": "Benchmark ID (filter runs/ledger/candidates/correlate or tag queue submit)" },
                     "system": { "type": "string", "description": "Filter runs/candidates by system under test" },
                     "study": { "type": "string", "description": "Filter runs/correlate by study ID" },
@@ -732,7 +747,7 @@ impl ResearchTool {
                     "ref": { "type": "string", "description": "Git ref (branch, tag, or commit SHA) for managed science dispatch (action=dispatch)" },
                     "experiment_id": { "type": "string", "description": "Optional experiment ID linked to a managed science dispatch job (action=dispatch)" },
                     "budget_micro_usd": { "type": "integer", "minimum": 1, "description": "Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)" },
-                    "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum execution duration in seconds for managed science dispatch (action=dispatch)" },
+                    "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum seconds for managed dispatch or SSE queue wait (1..3600, default 900 for wait)" },
                     "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=queue, subaction=submit -> queue:<target>.<class>)" },
                     "class": {
                         "type": "string",
@@ -754,7 +769,7 @@ impl ResearchTool {
                     "queue": { "type": "string", "description": "Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)" },
                     "since": { "type": "string", "description": "For queue ls, a duration (30m, 2h, 7d) or start date. For artifacts, Unix seconds as a string." },
                     "limit": { "type": "integer", "description": "Most jobs to return, newest first (action=queue, subaction=ls; default 20)" },
-                    "full": { "type": "boolean", "description": "Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)" },
+                    "full": { "type": "boolean", "description": "Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get/wait)" },
                     "cursor": { "type": "string", "description": "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
                     "page_size": { "type": "integer", "description": "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size ls returns the compact view (action=queue, subaction=ls)" },
                     "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, queue schedules/submit)" }
@@ -1065,6 +1080,20 @@ impl ResearchTool {
                 ))
             }
 
+            "wait" => {
+                let Some(id) = non_empty(&args.id) else {
+                    return invalid("id required for queue wait".into());
+                };
+                let seconds = match positive_i64_field("timeout_seconds", args.timeout_seconds.as_ref()) {
+                    Ok(None) => 900,
+                    Ok(Some(v)) if v <= 3600 => v as u64,
+                    _ => return invalid("timeout_seconds must be in 1..=3600".into()),
+                };
+                match self.wait_job(id, non_empty(&args.run_id), seconds, args.full == Some(true)).await {
+                    Ok(data) => ToolResult::ok(envelope_ok("research", "queue", data)),
+                    Err(e) => upstream(e),
+                }
+            }
             "get" | "status" => {
                 let Some(id) = non_empty(&args.id) else {
                     return invalid("id required for queue get".into());
@@ -1276,7 +1305,7 @@ impl ResearchTool {
                 "queue",
                 "INVALID_ARGS",
                 format!(
-                    "unknown queue subaction {other:?}: must be one of: ls, fleet, get, submit, cancel, schedules, schedule"
+                    "unknown queue subaction {other:?}: must be one of: ls, fleet, get, wait, submit, cancel, schedules, schedule"
                 ),
             )),
         }
@@ -1856,6 +1885,21 @@ mod tests {
             }
         });
         (base, seen)
+    }
+
+    #[test]
+    fn mdns_targets_follow_the_worker_queue_identity() {
+        for (input, expected) in [
+            (" evo.local ", "evo"),
+            ("Node_A.LOCAL.", "node-a"),
+            ("lab.node", "lab.node"),
+            ("eov", "eov"),
+        ] {
+            assert_eq!(validate_queue_target(Some(input)).unwrap(), expected);
+        }
+        for input in ["any.local", "ANY-.local.", ".local", "_.local", "../a.local", "a.b.local", ".."] {
+            assert!(validate_queue_target(Some(input)).is_err(), "{input}");
+        }
     }
 
     fn queue_tool(base: &str) -> ResearchTool {

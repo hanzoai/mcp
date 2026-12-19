@@ -204,6 +204,33 @@ pub fn inspect_clients(home: &Path) -> Vec<ClientRegistration> {
     clients
 }
 
+const BAD_LAUNCH: &str = "invalid Hanzo launcher";
+fn launcher_issue(command: Option<&str>, args: &[String]) -> Option<&'static str> {
+    let basename = Path::new(command.unwrap_or("")).file_stem()?.to_str()?;
+    let arg = |i| args.get(i).map(String::as_str);
+    if basename == "hanzo" && arg(0) != Some("mcp") {
+        return Some("invalid Hanzo launcher, expected hanzo mcp");
+    }
+    if !matches!(basename, "hanzo" | "hanzo-mcp") {
+        return None;
+    }
+    if args.iter().enumerate().any(|(i, v)| {
+        ((v == "-t" || v == "--transport") && arg(i + 1) != Some("stdio"))
+            || (v.starts_with("--transport=") && v != "--transport=stdio")
+    }) {
+        return Some("invalid Hanzo launcher, client needs stdio");
+    }
+    let start = usize::from(basename == "hanzo");
+    match arg(start) {
+        // Several deployed CLIs pass this word unchanged to an older server.
+        Some("stdio") => Some("invalid Hanzo launcher on older binaries, use --transport stdio"),
+        Some(s) if !s.starts_with('-') && !matches!(s, "share") => {
+            Some("invalid Hanzo launcher, use --transport stdio")
+        }
+        _ => None,
+    }
+}
+
 fn inspect_toml_client(client: &str, path: PathBuf) -> ClientRegistration {
     let path_str = path.display().to_string();
     let Ok(raw) = std::fs::read_to_string(&path) else {
@@ -262,8 +289,11 @@ fn inspect_toml_client(client: &str, path: PathBuf) -> ClientRegistration {
         .as_deref()
         .is_some_and(|c| c.starts_with('/') && !Path::new(c).exists());
     let (computer_ok, note) = args_allow_computer(command.as_deref(), &args);
+    let issue = launcher_issue(command.as_deref(), &args);
     let detail = if !enabled {
         "configured but disabled".into()
+    } else if let Some(issue) = issue {
+        issue.into()
     } else if missing_bin {
         "configured binary does not exist".into()
     } else if let Some(msg) = note {
@@ -271,7 +301,7 @@ fn inspect_toml_client(client: &str, path: PathBuf) -> ClientRegistration {
     } else {
         "configured".into()
     };
-    let registered = enabled && !missing_bin;
+    let registered = enabled && !missing_bin && issue.is_none();
     ClientRegistration {
         client: client.into(),
         config_path: path_str,
@@ -472,7 +502,13 @@ pub async fn run_doctor(fix: bool) -> Result<DoctorReport> {
         }
     }
 
-    let healthy = zap_diag.reachable && bad_hosts == 0 && ext_probe.connected;
+    let mut healthy = zap_diag.reachable && bad_hosts == 0 && ext_probe.connected;
+    for c in &clients {
+        if c.detail.starts_with(BAD_LAUNCH) || c.detail == "configured binary does not exist" {
+            healthy = false;
+            recommendations.push(format!("{} needs a repaired launcher. Run hanzo mcp install {}", c.client, c.client));
+        }
+    }
     Ok(DoctorReport {
         healthy,
         version: env!("CARGO_PKG_VERSION").into(),
@@ -775,44 +811,142 @@ pub fn install_codex_in(home: &Path, exe: &Path, dry_run: bool) -> Result<Value>
 }
 
 fn install_toml_client_in(client: &str, path: PathBuf, exe: &Path, dry_run: bool) -> Result<Value> {
-    let mut doc: toml::Table = if path.exists() {
-        let raw = std::fs::read_to_string(&path)?;
-        toml::from_str(&raw).map_err(|e| anyhow!("failed to parse {}: {e}", path.display()))?
-    } else {
-        toml::Table::new()
+    // Repair the launcher without reserializing unrelated client settings or
+    // replacing local consent, tool filters and environment overrides.
+    use toml_edit::{value, Array, DocumentMut, Item, Table};
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
     };
-
+    let mut doc: DocumentMut = raw
+        .parse()
+        .map_err(|e| anyhow!("failed to parse {}: {e}", path.display()))?;
     let servers = doc
-        .entry("mcp_servers".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| anyhow!("`mcp_servers` in {} is not a table", path.display()))?;
-
-    let mut hanzo = toml::Table::new();
-    hanzo.insert("command".into(), toml::Value::String(exe.display().to_string()));
-    hanzo.insert(
-        "args".into(),
-        toml::Value::Array(vec![
-            toml::Value::String("--transport".into()),
-            toml::Value::String("stdio".into()),
-        ]),
-    );
-    hanzo.insert("enabled".into(), toml::Value::Boolean(true));
-    hanzo.insert("startup_timeout_sec".into(), toml::Value::Integer(30));
-    hanzo.insert("tool_timeout_sec".into(), toml::Value::Integer(120));
-
-    let mut env = toml::Table::new();
-    env.insert("BROWSER_BACKEND".into(), toml::Value::String("extension".into()));
-    hanzo.insert("env".into(), toml::Value::Table(env));
-
-    servers.insert("hanzo".into(), toml::Value::Table(hanzo));
-
-    let rendered = toml::to_string_pretty(&doc)?;
-    if !dry_run {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        .entry("mcp_servers")
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| anyhow!("mcp_servers is not a table"))?;
+    let hanzo = servers
+        .entry("hanzo")
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| anyhow!("mcp_servers.hanzo is not a table"))?;
+    if hanzo.get("url").is_some() {
+        anyhow::bail!(
+            "{} has an explicit remote Hanzo server, keeping its URL",
+            path.display()
+        );
+    }
+    let new_registration = hanzo.is_empty();
+    let old_command = hanzo
+        .get("command")
+        .and_then(Item::as_str)
+        .unwrap_or_default();
+    let mut args: Vec<String> = match hanzo.get("args") {
+        None => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or_else(|| anyhow!("Hanzo args must be an array"))?
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow!("expected string argument"))
+            })
+            .collect::<Result<_>>()?,
+    };
+    let base = Path::new(old_command)
+        .file_stem()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
+    if base == "hanzo" && args.first().is_some_and(|v| v == "mcp") {
+        args.remove(0);
+    }
+    if matches!(base, "npx" | "uvx") {
+        if let Some(i) = args
+            .iter()
+            .position(|v| v.contains("hanzo-mcp") || v.contains("@hanzo/mcp"))
+        {
+            args.drain(..=i);
         }
-        std::fs::write(&path, &rendered)?;
+    }
+    if args.first().is_some_and(|v| v == "stdio") {
+        args.remove(0);
+    }
+    if args
+        .first()
+        .is_some_and(|v| v == "--transport" || v == "-t")
+        && args.get(1).is_some_and(|v| v == "stdio")
+    {
+        args.drain(..2);
+    }
+    if args.first().is_some_and(|v| v == "--transport=stdio") {
+        args.remove(0);
+    }
+    if args
+        .iter()
+        .any(|s| s == "-t" || s == "--transport" || s.starts_with("--transport="))
+    {
+        anyhow::bail!("unexpected Hanzo transport, keeping existing settings");
+    }
+    if args.first().is_some_and(|v| !v.starts_with('-')) {
+        anyhow::bail!("unexpected Hanzo command, keeping existing settings");
+    }
+    args.splice(0..0, ["--transport".to_string(), "stdio".to_string()]);
+    let argv: Array = args.iter().map(String::as_str).collect();
+    hanzo.insert("command", value(exe.display().to_string()));
+    hanzo.insert("args", value(argv));
+    if hanzo.get("enabled").is_none() {
+        hanzo.insert("enabled", value(true));
+    }
+    if hanzo.get("startup_timeout_sec").is_none() && hanzo.get("startup_timeout_ms").is_none() {
+        hanzo.insert("startup_timeout_sec", value(30_i64));
+    }
+    // An SSE queue wait may run for an hour. Keep explicit user timeouts.
+    if hanzo.get("tool_timeout_sec").is_none() {
+        hanzo.insert("tool_timeout_sec", value(3660_i64));
+    }
+    if new_registration {
+        let env = hanzo
+            .entry("env")
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow!("expected a table for mcp_servers.hanzo.env"))?;
+        if env.get("BROWSER_BACKEND").is_none() {
+            env.insert("BROWSER_BACKEND", value("extension"));
+        }
+    }
+    let backend = hanzo
+        .get("env")
+        .and_then(|env| env.get("BROWSER_BACKEND"))
+        .and_then(Item::as_str)
+        .map(str::to_owned);
+    let rendered = doc.to_string();
+    if !dry_run && rendered != raw {
+        use std::io::Write;
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow!("no directory for client config"))?;
+        std::fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(rendered.as_bytes())?;
+        temp.as_file().sync_all()?;
+        let target = if path.is_symlink() {
+            path.canonicalize()?
+        } else {
+            path.clone()
+        };
+        // A simultaneous editor's changes always take priority.
+        match std::fs::read_to_string(&path) {
+            Ok(current) if current == raw => {
+                temp.persist(target)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && raw.is_empty() => {
+                temp.persist_noclobber(target)?;
+            }
+            _ => anyhow::bail!("{} changed while installing", path.display()),
+        }
     }
 
     Ok(json!({
@@ -820,8 +954,8 @@ fn install_toml_client_in(client: &str, path: PathBuf, exe: &Path, dry_run: bool
         "client": client,
         "config_path": path.display().to_string(),
         "command": exe.display().to_string(),
-        "args": ["--transport", "stdio"],
-        "browser_backend": "extension",
+        "args": args,
+        "browser_backend": backend,
         "dry_run": dry_run,
     }))
 }
@@ -875,6 +1009,43 @@ fn install_json_client_in(client: &str, path: PathBuf, exe: &Path, dry_run: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_repair_preserves_filters_comments_and_explicit_consent() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".codex/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = r#"# preserve unrelated client state
+[custom]
+alpha = 73
+[mcp_servers.hanzo]
+command = "hanzo"
+args = ["mcp", "stdio", "--tools", "research"]
+tool_timeout_sec = 900
+enabled_tools = ["research"]
+[mcp_servers.hanzo.env]
+HANZO_ORG = "example"
+"#;
+        std::fs::write(&path, raw).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let issue = inspect_toml_client("codex", path.clone());
+        assert!(!issue.registered && issue.detail.starts_with(BAD_LAUNCH));
+        install_codex_in(home.path(), &exe, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        install_codex_in(home.path(), &exe, false).unwrap();
+        let once = std::fs::read_to_string(&path).unwrap();
+        assert!(once.starts_with("# preserve unrelated client state"));
+        let doc: toml::Value = toml::from_str(&once).unwrap();
+        let h = &doc["mcp_servers"]["hanzo"];
+        assert_eq!(h["args"][0].as_str(), Some("--transport"));
+        assert_eq!(h["args"][3].as_str(), Some("research"));
+        assert_eq!(h["tool_timeout_sec"].as_integer(), Some(900));
+        assert_eq!(h["enabled_tools"][0].as_str(), Some("research"));
+        assert_eq!(h["env"]["HANZO_ORG"].as_str(), Some("example"));
+        install_codex_in(home.path(), &exe, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), once);
+        assert!(inspect_toml_client("codex", path).registered);
+    }
 
     #[test]
     fn install_codex_creates_and_preserves_other_sections() {

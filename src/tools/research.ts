@@ -28,8 +28,11 @@ import {
   parseSince,
   resolveRun,
   select,
+  slug,
   summary,
 } from './research-queue.js';
+
+import { waitForWorkflow } from './research-wait.js';
 
 const GPU_ACTIVITIES_PATH = '/v1/workflow/namespaces/gpu-jobs/activities';
 const FLEET_WORKERS_PATH = '/v1/compute/fleet/workers';
@@ -188,7 +191,17 @@ function validateQueueClass(raw: unknown): { ok: true; value: string } | { ok: f
 
 function validateQueueTarget(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
   const target = nonEmpty(raw) ?? 'any';
-  if (/^[A-Za-z0-9._-]+$/.test(target)) {
+  // The worker advertises a short host even when reached by mDNS.
+  const mdns = target.toLowerCase().replace(/\.$/, '');
+  if (mdns.endsWith('.local')) {
+    const label = mdns.slice(0, -6);
+    const host = slug(label);
+    if (host === 'any' || !/^[a-z0-9_-]{1,63}$/.test(label) || !/[a-z0-9]/.test(label)) {
+      return { ok: false, error: 'expected one unambiguous host label before .local' };
+    }
+    return { ok: true, value: host };
+  }
+  if (/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(target)) {
     return { ok: true, value: target };
   }
   return { ok: false, error: `invalid target "${target}": expected node name or "any"` };
@@ -305,28 +318,34 @@ class RunCredentialError extends Error {
   }
 }
 
-async function jsonReq(
-  path: string,
-  key: string,
-  method = 'GET',
-  body?: unknown,
-  idempotencyKey?: string,
-): Promise<unknown> {
+function cloudHeaders(key: string, accept = 'application/json'): Record<string, string> {
   let bearer = key;
   if (process.env.HANZO_API_KEY_FILE !== undefined) {
     const fresh = requireHanzoToken();
     if (!fresh.ok) throw new RunCredentialError(fresh.error);
     bearer = fresh.token;
   }
-  const headers: Record<string, string> = applyHanzoOrgHeader({
+  return applyHanzoOrgHeader({
     'Content-Type': 'application/json',
-    Accept: 'application/json',
+    Accept: accept,
     Authorization: `Bearer ${bearer}`,
   });
+}
+
+async function jsonReq(
+  path: string,
+  key: string,
+  method = 'GET',
+  body?: unknown,
+  idempotencyKey?: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const headers = cloudHeaders(key);
   if (idempotencyKey && method !== 'GET') {
     headers['Idempotency-Key'] = idempotencyKey;
   }
   const r = await hanzoFetch(`${apiBase()}${path}`, {
+    signal,
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -354,7 +373,7 @@ export const researchTool: Tool = {
       subaction: {
         type: 'string',
         description:
-          'Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, submit, cancel, schedules, schedule)',
+          'Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, wait, submit, cancel, schedules, schedule)',
       },
       query: { type: 'string', description: 'Question to research (action=search; alias: q)' },
       mode: {
@@ -364,7 +383,7 @@ export const researchTool: Tool = {
         description: 'Answer mode for action=search (research or retired deep)',
       },
       id: { type: 'string', description: 'Study, experiment, run, candidate, claim, evidence, or GPU job activity ID' },
-      run_id: { type: 'string', description: 'Optional workflow runId override (status, artifacts, queue get/cancel/submit)' },
+      run_id: { type: 'string', description: 'Optional workflow runId override (status, artifacts, queue get/wait/cancel/submit)' },
       op: {
         type: 'string',
         enum: ['list', 'frontier', 'create', 'propose', 'qualify', 'retract', 'compare'],
@@ -391,7 +410,7 @@ export const researchTool: Tool = {
       ref: { type: 'string', description: 'Git ref (branch, tag, or commit SHA) for managed science dispatch (action=dispatch)' },
       experiment_id: { type: 'string', description: 'Optional experiment ID linked to a managed science dispatch job (action=dispatch)' },
       budget_micro_usd: { type: 'integer', minimum: 1, description: 'Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)' },
-      timeout_seconds: { type: 'integer', minimum: 1, description: 'Maximum execution duration in seconds for managed science dispatch (action=dispatch)' },
+      timeout_seconds: { type: 'integer', minimum: 1, description: 'Maximum seconds for managed dispatch or SSE queue wait (1..3600, default 900 for wait)' },
       target: { type: 'string', description: 'Target GPU node name or "any" (subaction=submit -> queue:<target>.<class>; subaction=ls filters by host)' },
       class: {
         type: 'string',
@@ -418,7 +437,7 @@ export const researchTool: Tool = {
       queue: { type: 'string', description: 'Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)' },
       since: { type: 'string', description: 'Only jobs started within this long (30m, 2h, 7d) or after this date (action=queue, subaction=ls)' },
       limit: { type: 'integer', description: 'Most jobs to return, newest first (action=queue, subaction=ls; default 20)' },
-      full: { type: 'boolean', description: 'Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)' },
+      full: { type: 'boolean', description: 'Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get/wait)' },
       cursor: { type: 'string', description: "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
       page_size: { type: 'integer', description: "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size ls returns the compact view (action=queue, subaction=ls)" },
       body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, queue)' },
@@ -624,6 +643,26 @@ export const researchTool: Tool = {
             case 'workers':
               return envelope(await jsonReq(FLEET_WORKERS_PATH, key), 'queue');
 
+            case 'wait': {
+              const id = nonEmpty(args.id);
+              const run = nonEmpty(args.run_id) ?? nonEmpty(args.runId);
+              if (!id || /^\.+$/.test(id) || (run && /^\.+$/.test(run))) {
+                return fail('queue', 'INVALID_ARGS', 'valid id required for queue wait');
+              }
+              const timeout = validatePositiveInt('timeout_seconds', args.timeout_seconds);
+              if (!timeout.ok || (timeout.value ?? 0) > 3600) {
+                return fail('queue', 'INVALID_ARGS', 'timeout_seconds must be in 1..=3600');
+              }
+              const value = await waitForWorkflow(id, run, timeout.value ?? 900, args.full === true,
+                (query, signal) => hanzoFetch(`${apiBase()}/v1/workflow/events?${query}`, {
+                  headers: { ...cloudHeaders(key, 'text/event-stream'), 'Cache-Control': 'no-cache' },
+                  redirect: 'error', signal,
+                }),
+                (rid, signal) => jsonReq(`${GPU_ACTIVITIES_PATH}/${encodeURIComponent(id)}/${encodeURIComponent(rid)}`,
+                  key, 'GET', undefined, undefined, signal));
+              return envelope(value, 'queue');
+            }
+
             case 'get':
             case 'status': {
               const targetId = nonEmpty(args.id);
@@ -733,7 +772,7 @@ export const researchTool: Tool = {
               return fail(
                 'queue',
                 'INVALID_ARGS',
-                `unknown queue subaction "${sub}": must be one of: ls, fleet, get, submit, cancel, schedules, schedule`,
+                `unknown queue subaction "${sub}": must be one of: ls, fleet, get, wait, submit, cancel, schedules, schedule`,
               );
           }
         }

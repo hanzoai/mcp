@@ -53,6 +53,23 @@ impl std::fmt::Display for SignedOut {
 
 impl std::error::Error for SignedOut {}
 
+/// Lets adapters that must redact upstream replies report the real HTTP
+/// status without parsing an untrusted message or exposing its contents.
+#[derive(Debug)]
+pub(crate) struct HttpFailure {
+    pub(crate) status: u16,
+    pub(crate) retry_after: bool,
+    detail: String,
+}
+
+impl std::fmt::Display for HttpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.status, self.detail)
+    }
+}
+
+impl std::error::Error for HttpFailure {}
+
 /// What a call says when it names a login and there is no `hanzo` CLI to ask.
 const NO_CLI: &str = "no `hanzo` CLI beside this binary or at ~/.local/bin/hanzo: install it from hanzo.sh";
 
@@ -241,6 +258,54 @@ impl HanzoApi {
     /// The resolved base URL (no trailing slash).
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Open the tenant's workflow stream. Callers use events only to invalidate
+    /// a scoped read. Do not relay the organization feed to an MCP caller.
+    pub(crate) async fn workflow_events(
+        &self,
+        limit: Duration,
+        id: &str,
+        run: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        // Ask for just the routing signal. Continue to scope events locally
+        // for replicas predating the optional stream selectors.
+        let req = self
+            .client
+            .get(join_url(&self.base_url, "/v1/workflow/events"))
+            .query(&[
+                ("namespace", "gpu-jobs"),
+                ("view", "signals"),
+                ("workflow_id", id),
+                ("run_id", run.unwrap_or_default()),
+            ])
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .timeout(limit);
+        let response = self.auth(req)?.send().await?;
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "workflow event stream returned {}",
+                response.status()
+            ));
+        }
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if !mime
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case("text/event-stream")
+        {
+            return Err(anyhow!(
+                "workflow event stream unavailable (expected text/event-stream)"
+            ));
+        }
+        Ok(response)
     }
 
     /// GET `path` with query params, returning the parsed JSON body.
@@ -499,7 +564,11 @@ impl HanzoApi {
         }
         let refused = parsed.as_ref().is_some_and(refused);
         if !(200..300).contains(&status) || refused {
-            return Err(anyhow!("{}: {}", status, reason(parsed.as_ref(), &text)));
+            return Err(HttpFailure {
+                status,
+                retry_after: headers.contains_key(reqwest::header::RETRY_AFTER),
+                detail: reason(parsed.as_ref(), &text).to_string(),
+            }.into());
         }
         let body = parsed.ok_or_else(|| anyhow!("{}: not JSON: {}", status, text.chars().take(200).collect::<String>()))?;
         Ok(Answer { body, headers })

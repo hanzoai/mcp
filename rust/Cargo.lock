@@ -1335,6 +1335,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util 0.7.16",
  "toml 0.8.23",
+ "toml_edit",
  "tree-sitter",
  "tree-sitter-c",
  "tree-sitter-cpp",

@@ -21,12 +21,43 @@ fn rpc_result(reply: Value) -> Result<Value> {
         .ok_or_else(|| anyhow!("Missing Team RPC result"))
 }
 
+fn account_error(error: &anyhow::Error) -> anyhow::Error {
+    use crate::hanzo_api::{HttpFailure, SignedOut};
+    if error.is::<SignedOut>() {
+        return SignedOut.into();
+    }
+    if let Some(e) = error.downcast_ref::<HttpFailure>() {
+        return match e.status {
+            403 => anyhow!("Team denied access to this workspace (HTTP 403)"),
+            429 => anyhow!("Team account rate limited (HTTP 429)"),
+            500..=599 => anyhow!("Team account service unavailable (HTTP {})", e.status),
+            200..=299 => anyhow!("Team refused the account request"),
+            _ => anyhow!("Team account request failed (HTTP {})", e.status),
+        };
+    }
+    if error.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_timeout()) {
+        return anyhow!("Team account service timed out");
+    }
+    anyhow!("Team account request failed before confirmation")
+}
+
+fn retry_read(method: &str, status: u16, retry_after: bool) -> bool {
+    method == "getUserWorkspaces" && matches!(status, 502..=504) && !retry_after
+}
+
 async fn account(api: &HanzoApi, method: &str, params: Value) -> Result<Value> {
     let req = json!({"method": method, "params": params});
-    let res = api
-        .call(reqwest::Method::POST, "/v1/team/account", Some(req), &[])
-        .await
-        .map_err(|_| anyhow!("Team account unavailable. Check the active Hanzo login"))?;
+    let send = || api.call(reqwest::Method::POST, "/v1/team/account", Some(req.clone()), &[]);
+    let res = match send().await {
+        Err(e) if e.downcast_ref::<crate::hanzo_api::HttpFailure>()
+            .is_some_and(|h| retry_read(method, h.status, h.retry_after)) =>
+        {
+            // Never replay credential issuance, transactions or an ambiguous timeout.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            send().await
+        }
+        other => other,
+    }.map_err(|e| account_error(&e))?;
     rpc_result(res.body)
 }
 
@@ -471,7 +502,15 @@ async fn tracker(plane: &mut Plane, action: &str, args: &Value, account: &str) -
     let p = one_project(&projects, &key)?;
     let space = field(p, "_id")?;
     let cols = plane.find(STATUS, json!({"space":space})).await?;
-    let all = plane.find(ISSUE, json!({"space":space})).await?;
+    // Reads by external reference are also used to reconcile an interrupted
+    // write. Writes still check the entire board for duplicate issue numbers.
+    let mut query = json!({"space":space});
+    if action == "issues" {
+        if let Some(key) = args.get("extRef").and_then(Value::as_str) {
+            query["extRef"] = json!(key);
+        }
+    }
+    let all = plane.find(ISSUE, query).await?;
     if matches!(action, "create" | "update") {
         let by = format!("hanzo:{}", account.trim_start_matches("hanzo:"));
         let change = prepare(action, args, &by, p, &cols, &all)?;
@@ -540,6 +579,20 @@ pub(super) async fn run(api: &HanzoApi, action: &str, args: &Value) -> Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_failures_do_not_leak_credentials_or_invent_login_errors() {
+        assert_eq!(account_error(&crate::hanzo_api::SignedOut.into()).to_string(),
+                   crate::hanzo_api::SIGNED_OUT_TEXT);
+        let e = account_error(&anyhow!("503: secret-workspace-token")).to_string();
+        assert!(!e.contains("secret") && !e.contains("login"));
+        assert!(retry_read("getUserWorkspaces", 503, false));
+        for status in [401, 403, 429, 500, 502, 503, 504] {
+            assert!(!retry_read("selectWorkspace", status, false));
+            assert!(!retry_read("tx", status, false));
+            assert!(!retry_read("getUserWorkspaces", status, true));
+        }
+    }
+
     #[test]
     fn team_writes_require_private_unique_issue_and_conditional_create() {
         let p =

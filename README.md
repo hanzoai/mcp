@@ -50,8 +50,28 @@ claude mcp list
 ### 2. Codex
 
 ```bash
-codex mcp add hanzo -- npx -y hanzo mcp
+hanzo mcp install codex --dry-run
+hanzo mcp install codex
+hanzo mcp doctor
 ```
+
+The installer pins the local `hanzo-mcp` executable with `--transport stdio`. It preserves existing tool filters, environment variables, explicit timeouts and disabled registrations. Reopen the client to discover new tools if it caches registrations. The native server also accepts the legacy `hanzo mcp stdio` launch command.
+
+For one request from a terminal, pass one JSON object on stdin. The response is the same MCP result that a connected client receives. The call cannot approve a privileged request. For long-lived commands and interactive approvals use the stdio server.
+
+```bash
+hanzo mcp call research <<'JSON'
+{"action":"queue","subaction":"fleet"}
+JSON
+
+hanzo mcp call research <<'JSON'
+{"action":"queue","subaction":"wait","id":"JOB_ID","run_id":"RUN_ID","timeout_seconds":900}
+JSON
+```
+
+For a managed host, `target: "node-a.local"` and `target: "node-a"` both select the worker registered as `node-a`. A host ending in `.local` must have a single, unambiguous label. The client preserves explicitly scoped `org.worker` identifiers and never turns `any.local` into the shared queue.
+
+Use the `id` and `runId` from a queue summary. A wait subscribes to workflow events before reading state. It reads again on a matching terminal signal or after reconnecting. On `terminal: false` the wait expired and the job may still be running. Resume with the same identifiers. A terminal state can indicate failure or cancellation. Check the state and the associated Research evidence before reporting success. The default wait is 900 seconds and the maximum is 3600 seconds. Set a shorter wait if the host has a shorter tool timeout.
 
 ### 3. Hanzo Dev (`hanzo dev`)
 

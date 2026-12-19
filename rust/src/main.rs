@@ -1,3 +1,4 @@
+mod call;
 mod share;
 
 use anyhow::Result;
@@ -20,7 +21,7 @@ enum Transport {
 #[clap(
     name = "hanzo-mcp",
     version = env!("CARGO_PKG_VERSION"),
-    about = "Hanzo MCP Server — 13 HIP-0300 tools over MCP (JSON-RPC)"
+    about = "Hanzo MCP Server — HIP-0300 tools over MCP (JSON-RPC)"
 )]
 struct Args {
     /// Path to configuration file
@@ -59,6 +60,10 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Call one MCP tool with a JSON object on stdin. Print the MCP result on stdout.
+    Call { tool: String },
+    /// Backwards-compatible spelling for --transport stdio.
+    Stdio,
     /// Serve a single explicitly shared browser page over stdio for a private MCP tunnel.
     Share {
         #[clap(long)]
@@ -251,7 +256,13 @@ async fn main() -> Result<()> {
     if hanzo_mcp::native::invoked() {
         return hanzo_mcp::native::relay(std::io::stdin(), std::io::stdout());
     }
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if matches!(args.command, Some(Cmd::Stdio)) {
+        if args.transport != Transport::Stdio {
+            anyhow::bail!("stdio conflicts with the selected transport");
+        }
+        args.command = None;
+    }
     if args.sudo && (args.transport != Transport::Stdio || args.command.is_some()) {
         anyhow::bail!("--sudo works only over stdio, with a person at the client to approve each command");
     }
@@ -326,6 +337,13 @@ async fn main() -> Result<()> {
             once,
         };
         return hanzo_mcp::bridge::run_bridge(server.registry(), opts).await;
+    }
+
+    if let Some(Cmd::Call { tool }) = args.command.as_ref() {
+        if args.transport != Transport::Stdio {
+            anyhow::bail!("call reads one JSON object from stdin and does not serve HTTP");
+        }
+        return call::run(tool, &args).await;
     }
 
     // On stdio, logs must never pollute the JSON-RPC stream on stdout.

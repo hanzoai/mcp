@@ -62,6 +62,7 @@ pub fn summary(a: &Value, now: DateTime<Utc>, full: bool) -> Value {
             .find_map(|k| result.get(*k).filter(|v| !v.is_null()))
     };
     put("id", Some(json!(id_of(a))));
+    put("runId", a["execution"]["runId"].as_str().map(|s| json!(s)));
     put("status", Some(json!(status)));
     put("type", a["type"]["name"].as_str().map(|s| json!(s)));
     put("queue", a["taskQueue"].as_str().map(|s| json!(s)));
@@ -164,7 +165,7 @@ fn norm_status(s: &str) -> String {
     }
 }
 
-fn slug(raw: &str) -> String {
+pub(super) fn slug(raw: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
     for ch in raw.trim().chars() {
