@@ -586,7 +586,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(
         seen[1].start,
-        "GET /v1/compute/fleet/workers HTTP/1.1"
+        "GET /v1/fleet/workers HTTP/1.1"
     );
     assert_eq!(
         seen[2].start,
@@ -1186,4 +1186,26 @@ async fn research_rereads_credential_file_on_rotation_and_fails_closed_when_miss
         seen[1].headers.get("authorization").map(String::as_str),
         Some("Bearer tok-research-2")
     );
+}
+
+#[tokio::test]
+async fn research_queue_reservation_lifecycle() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        (201, json!({"id": "res-123"})),
+        (200, json!({"reservations": []})),
+        (200, json!({"status": "released"})),
+    ]).await;
+    let tool = tool_for(&base, "sk-gpu-token");
+    for args in [
+        json!({"action":"queue","subaction":"reserve","body":{"targets":["dgx","evo"],"duration_seconds":900}}),
+        json!({"action":"queue","subaction":"reservations"}),
+        json!({"action":"queue","subaction":"release","id":"res-123"}),
+    ] {
+        assert_eq!(tool.execute(args).await.unwrap().content["ok"], true);
+    }
+    let seen = served.await.expect("server");
+    assert_eq!(seen[0].start, "POST /v1/fleet/reservations HTTP/1.1");
+    assert_eq!(seen[1].start, "GET /v1/fleet/reservations HTTP/1.1");
+    assert_eq!(seen[2].start, "DELETE /v1/fleet/reservations/res-123 HTTP/1.1");
 }
