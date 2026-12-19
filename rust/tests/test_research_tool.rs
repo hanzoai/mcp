@@ -444,17 +444,18 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
         // 1. default ls
         (
             200,
-            json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
+            json!({ "activities": [{ "execution": {"workflowId": "job-1", "runId": "run-real-1"} }] }),
         ),
         // 2. fleet
         (
             200,
             json!({ "activities": [{ "activityId": "spark", "status": "RUNNING" }] }),
         ),
+        (404,json!({"error":"not found"})),
         // 3. get: list activities to resolve runId
         (
             200,
-            json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
+            json!({ "activities": [{ "execution": {"workflowId": "job-1", "runId": "run-real-1"} }] }),
         ),
         // 4. get: fetch activity by resolved runId
         (
@@ -471,10 +472,11 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
             200,
             json!({ "activityId": "job-p3", "runId": "job-p3", "taskQueue": "queue:any.p3" }),
         ),
+        (404,json!({"error":"not found"})),
         // 7. cancel: list activities to resolve runId
         (
             200,
-            json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
+            json!({ "activities": [{ "execution": {"workflowId": "job-1", "runId": "run-real-1"} }] }),
         ),
         // 8. cancel: POST cancel
         (
@@ -504,7 +506,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
 
     // 3+4. get (resolves runId from list)
     let got = tool
-        .execute(json!({ "action": "queue", "subaction": "get", "id": "job-1" }))
+        .execute(json!({ "action": "queue", "subaction": "get", "id": "job-1","full":true }))
         .await
         .unwrap();
     assert_eq!(got.content["ok"], true);
@@ -579,79 +581,81 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     assert_eq!(sched_create.content["ok"], true);
 
     let seen = served.await.expect("server");
-    assert_eq!(seen.len(), 10);
+    assert_eq!(seen.len(), 12);
+    assert_eq!(seen[2].start,"GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1 HTTP/1.1");
+    assert_eq!(seen[7].start,"POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1/cancel HTTP/1.1");
     assert_eq!(
         seen[0].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=200 HTTP/1.1"
     );
     assert_eq!(
         seen[1].start,
-        "GET /v1/compute/fleet/workers HTTP/1.1"
-    );
-    assert_eq!(
-        seen[2].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/fleet/workers HTTP/1.1"
     );
     assert_eq!(
         seen[3].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1 HTTP/1.1"
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=200 HTTP/1.1"
     );
-
     assert_eq!(
         seen[4].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1 HTTP/1.1"
     );
-    assert_eq!(
-        seen[4].headers.get("idempotency-key").map(String::as_str),
-        Some("idem-p1")
-    );
-    assert_eq!(seen[4].body["activityId"], "job-p1");
-    assert_eq!(seen[4].body["runId"], "job-p1");
-    assert_eq!(seen[4].body["taskQueue"], "queue:spark.p1");
-    assert_eq!(seen[4].body["activityType"]["name"], "hanzod.run");
-    assert_eq!(seen[4].body["startToCloseTimeout"], "3600s");
-    assert_eq!(
-        seen[4].body["input"]["command"],
-        "uv run eval.py --suite gpqa"
-    );
-    assert_eq!(seen[4].body["input"]["class"], "p1");
-    assert_eq!(seen[4].body["input"]["target"], "spark");
-    assert_eq!(seen[4].body["input"]["required_backend"], "cuda");
-    assert_eq!(seen[4].body["input"]["memory_gb"], 96.0);
-    assert_eq!(seen[4].body["input"]["disk_gb"], 200.0);
-    assert_eq!(seen[4].body["input"]["max_compute_seconds"], 3600);
-    assert_eq!(seen[4].body["input"]["candidate_id"], "cand-42");
-    assert_eq!(seen[4].body["input"]["study_id"], "study-7");
-    assert_eq!(seen[4].body["input"]["benchmark"], "gpqa");
-    assert_eq!(seen[4].body["input"]["sync_cloud"], true);
 
     assert_eq!(
         seen[5].start,
         "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
-    assert_eq!(seen[5].body["taskQueue"], "queue:any.p3");
-    assert_eq!(seen[5].body["input"]["command"], "python train.py");
+    assert_eq!(
+        seen[5].headers.get("idempotency-key").map(String::as_str),
+        Some("idem-p1")
+    );
+    assert_eq!(seen[5].body["activityId"], "job-p1");
+    assert_eq!(seen[5].body["runId"], "job-p1");
+    assert_eq!(seen[5].body["taskQueue"], "queue:spark.p1");
     assert_eq!(seen[5].body["activityType"]["name"], "hanzod.run");
+    assert_eq!(seen[5].body["startToCloseTimeout"], "3600s");
+    assert_eq!(
+        seen[5].body["input"]["command"],
+        "uv run eval.py --suite gpqa"
+    );
+    assert_eq!(seen[5].body["input"]["class"], "p1");
+    assert_eq!(seen[5].body["input"]["target"], "spark");
+    assert_eq!(seen[5].body["input"]["required_backend"], "cuda");
+    assert_eq!(seen[5].body["input"]["memory_gb"], 96.0);
+    assert_eq!(seen[5].body["input"]["disk_gb"], 200.0);
+    assert_eq!(seen[5].body["input"]["max_compute_seconds"], 3600);
+    assert_eq!(seen[5].body["input"]["candidate_id"], "cand-42");
+    assert_eq!(seen[5].body["input"]["study_id"], "study-7");
+    assert_eq!(seen[5].body["input"]["benchmark"], "gpqa");
+    assert_eq!(seen[5].body["input"]["sync_cloud"], true);
 
     assert_eq!(
         seen[6].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
-    assert_eq!(
-        seen[7].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel HTTP/1.1"
-    );
-    assert_eq!(seen[7].body, json!({ "reason": "superseded" }));
+    assert_eq!(seen[6].body["taskQueue"], "queue:any.p3");
+    assert_eq!(seen[6].body["input"]["command"], "python train.py");
+    assert_eq!(seen[6].body["activityType"]["name"], "hanzod.run");
 
     assert_eq!(
         seen[8].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=200 HTTP/1.1"
     );
     assert_eq!(
         seen[9].start,
+        "POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel HTTP/1.1"
+    );
+    assert_eq!(seen[9].body, json!({ "reason": "superseded" }));
+
+    assert_eq!(
+        seen[10].start,
+        "GET /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
+    );
+    assert_eq!(
+        seen[11].start,
         "POST /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
     );
-    assert_eq!(seen[9].body["id"], "hourly-bench");
+    assert_eq!(seen[11].body["id"], "hourly-bench");
 
     for req in &seen {
         assert_eq!(
@@ -1186,4 +1190,26 @@ async fn research_rereads_credential_file_on_rotation_and_fails_closed_when_miss
         seen[1].headers.get("authorization").map(String::as_str),
         Some("Bearer tok-research-2")
     );
+}
+
+#[tokio::test]
+async fn research_queue_reservation_lifecycle() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        (201, json!({"id": "res-123"})),
+        (200, json!({"reservations": []})),
+        (200, json!({"status": "released"})),
+    ]).await;
+    let tool = tool_for(&base, "sk-gpu-token");
+    for args in [
+        json!({"action":"queue","subaction":"reserve","body":{"targets":["dgx","evo"],"duration_seconds":900}}),
+        json!({"action":"queue","subaction":"reservations"}),
+        json!({"action":"queue","subaction":"release","id":"res-123"}),
+    ] {
+        assert_eq!(tool.execute(args).await.unwrap().content["ok"], true);
+    }
+    let seen = served.await.expect("server");
+    assert_eq!(seen[0].start, "POST /v1/fleet/reservations HTTP/1.1");
+    assert_eq!(seen[1].start, "GET /v1/fleet/reservations HTTP/1.1");
+    assert_eq!(seen[2].start, "DELETE /v1/fleet/reservations/res-123 HTTP/1.1");
 }
