@@ -1403,4 +1403,91 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
         "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(seen[4].start, "GET /v1/research/evidence?limit=1 HTTP/1.1");
+
+#[tokio::test]
+async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
+    let (base, served) = serve_many(vec![
+        // 1) capacity with exclude_busy=true + required_backend=cuda
+        (
+            200,
+            json!({
+                "workers": [
+                    { "id": "dgx", "busy": false, "backends": ["CUDA", "CPU"] },
+                    { "id": "dgx-busy", "busy": true, "backends": ["CUDA", "CPU"] },
+                    { "id": "ra", "busy": false, "backends": ["METAL", "CPU"] }
+                ]
+            }),
+        ),
+        // 2) schedule describe by id
+        (
+            200,
+            json!({
+                "scheduleId": "zen7-gen-science-v1-dgx",
+                "state": { "paused": false }
+            }),
+        ),
+        // 3) jobs alias -> list GPU activities
+        (200, json!({ "activities": [{ "id": "job-1" }] })),
+        // 4) job alias -> get GPU activity by id + run_id
+        (
+            200,
+            json!({ "id": "job-1", "status": "ACTIVITY_TASK_STATE_COMPLETED" }),
+        ),
+    ]);
+
+    let tool = ResearchTool::with_api(api(&base));
+
+    let r_cap = tool
+        .execute(json!({
+            "action": "queue",
+            "subaction": "capacity",
+            "exclude_busy": true,
+            "required_backend": "cuda"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r_cap.content["ok"], true, "{}", r_cap.content);
+    let workers = r_cap.content["data"]["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 1, "expected only idle CUDA worker: {workers:?}");
+    assert_eq!(workers[0]["id"], "dgx");
+
+    let r_sched = tool
+        .execute(json!({
+            "action": "queue",
+            "subaction": "schedule",
+            "id": "zen7-gen-science-v1-dgx"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r_sched.content["ok"], true, "{}", r_sched.content);
+    assert_eq!(r_sched.content["data"]["scheduleId"], "zen7-gen-science-v1-dgx");
+
+    let r_jobs = tool
+        .execute(json!({ "action": "queue", "subaction": "jobs" }))
+        .await
+        .unwrap();
+    assert_eq!(r_jobs.content["ok"], true, "{}", r_jobs.content);
+
+    let r_job = tool
+        .execute(json!({
+            "action": "queue",
+            "subaction": "job",
+            "id": "job-1",
+            "run_id": "run-1"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r_job.content["ok"], true, "{}", r_job.content);
+    assert_eq!(r_job.content["data"]["status"], "ACTIVITY_TASK_STATE_COMPLETED");
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[0].path, "/v1/compute/fleet/workers");
+    assert_eq!(seen[1].method, "GET");
+    assert_eq!(seen[1].path, "/v1/workflow/namespaces/gpu-jobs/schedules/zen7-gen-science-v1-dgx");
+    assert_eq!(seen[2].method, "GET");
+    assert_eq!(seen[2].path, "/v1/workflow/namespaces/gpu-jobs/activities");
+    assert_eq!(seen[3].method, "GET");
+    assert_eq!(seen[3].path, "/v1/workflow/namespaces/gpu-jobs/activities/job-1/run-1");
 }

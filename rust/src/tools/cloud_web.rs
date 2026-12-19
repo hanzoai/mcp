@@ -267,6 +267,8 @@ struct ResearchArgs {
     class: Option<String>,
     command: Option<String>,
     required_backend: Option<String>,
+    #[serde(alias = "excludeBusy")]
+    exclude_busy: Option<bool>,
     memory_gb: Option<f64>,
     disk_gb: Option<f64>,
     max_compute_seconds: Option<i64>,
@@ -775,6 +777,43 @@ fn fold(events: &[Value]) -> Result<Value, String> {
     }))
 }
 
+fn filter_fleet_workers(body: Value, exclude_busy: bool, required_backend: Option<&str>) -> Value {
+    let matches_worker = |w: &Value| -> bool {
+        if exclude_busy && w.get("busy").and_then(Value::as_bool).unwrap_or(false) {
+            return false;
+        }
+        if let Some(req) = required_backend {
+            let has_backend = w
+                .get("backends")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter().any(|b| {
+                        b.as_str()
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case(req))
+                    })
+                })
+                .unwrap_or(false);
+            if !has_backend {
+                return false;
+            }
+        }
+        true
+    };
+    match body {
+        Value::Array(items) => Value::Array(items.into_iter().filter(matches_worker).collect()),
+        Value::Object(mut obj) => {
+            for key in ["workers", "machines", "items", "data"] {
+                if let Some(Value::Array(items)) = obj.get_mut(key) {
+                    items.retain(|w| matches_worker(w));
+                    return Value::Object(obj);
+                }
+            }
+            Value::Object(obj)
+        }
+        other => other,
+    }
+}
+
 pub struct ResearchTool {
     api: HanzoApi,
 }
@@ -805,7 +844,7 @@ impl ResearchTool {
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or jobs/queue (ls [default], fleet, get, submit, cancel, schedules, schedule)"
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or jobs/queue (ls/jobs [default], fleet/capacity, get/job, submit, priority, pause, resume, retry, cancel, drain, resume_worker, schedules, schedule [pass id to describe one])"
                     },
                     "query": { "type": "string", "description": "Question to research (action=search; alias: q)" },
                     "mode": {
@@ -858,8 +897,9 @@ impl ResearchTool {
                         "description": "GPU queue priority class (action=queue, subaction=submit)"
                     },
                     "command": { "type": "string", "description": "Command to execute on the GPU worker (action=queue, subaction=submit)" },
-                    "required_backend": { "type": "string", "description": "Required compute backend (e.g. cuda, rocm, metal, mlx) for queue submit" },
+                    "required_backend": { "type": "string", "description": "Required compute backend (e.g. cuda, rocm, metal, mlx) for queue submit or capacity/fleet filtering" },
                     "memory_gb": { "type": "integer", "minimum":1, "description": "Required whole GiB for hanzod.run" },
+                    "exclude_busy": { "type": "boolean", "description": "Filter out currently busy workers when checking capacity (action=queue, subaction=capacity|fleet)" },
                     "disk_gb": { "type": "number", "description": "Minimum disk space requirement in GB (action=queue, subaction=submit)" },
                     "max_compute_seconds": { "type": "integer", "description": "Maximum compute duration in seconds (action=queue, subaction=submit)" },
                     "candidate_id": { "type": "string", "description": "Optional Model Zoo candidate specimen ID linked to a GPU job" },
@@ -1145,7 +1185,7 @@ impl ResearchTool {
         }
 
         match sub.as_str() {
-            "ls" | "list" => {
+            "ls" | "list" | "jobs" => {
                 let path = with_query(GPU_ACTIVITIES_PATH, &list_q);
                 match self.api.call(Method::GET, &path, None, &[]).await {
                     Ok(answer) => ToolResult::ok(envelope_ok(
@@ -1159,11 +1199,24 @@ impl ResearchTool {
                 }
             }
 
-            "fleet" | "workers" => {
-                self.call_json(action_label, Method::GET, FLEET_WORKERS_PATH, None, None).await
+            "fleet" | "workers" | "capacity" => {
+                let exclude_busy = args.exclude_busy.unwrap_or(false);
+                let req_backend = non_empty(&args.required_backend).map(|b| b.to_ascii_uppercase());
+                if !exclude_busy && req_backend.is_none() {
+                    return self.call_json(action_label, Method::GET, FLEET_WORKERS_PATH, None, None).await;
+                }
+                match self.api.call(Method::GET, FLEET_WORKERS_PATH, None, &[]).await {
+                    Ok(answer) => {
+                        let filtered = filter_fleet_workers(answer.body, exclude_busy, req_backend.as_deref());
+                        ToolResult::ok(envelope_ok("research", action_label, filtered))
+                    }
+                    Err(e) => refused("research", action_label, &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", action_label, "UPSTREAM", e.to_string()))
+                    }),
+                }
             }
 
-            "get" | "status" => {
+            "get" | "status" | "job" => {
                 let Some(id) = non_empty(&args.id) else {
                     return ToolResult::ok(envelope_err(
                         "research",
@@ -1367,6 +1420,9 @@ impl ResearchTool {
                 if let Some(payload) = args.body.clone() {
                     self.call_json(action_label, Method::POST, GPU_SCHEDULES_PATH, Some(payload), idem)
                         .await
+                } else if let Some(id) = non_empty(&args.id) {
+                    let path = format!("{GPU_SCHEDULES_PATH}/{}", encode_component(id));
+                    self.call_json("queue", Method::GET, &path, None, None).await
                 } else {
                     self.call_json(action_label, Method::GET, GPU_SCHEDULES_PATH, None, None)
                         .await
@@ -1378,7 +1434,7 @@ impl ResearchTool {
                 action_label,
                 "INVALID_ARGS",
                 format!(
-                    "unknown queue subaction {other:?}: must be one of: ls, fleet, get, submit, cancel, schedules, schedule"
+                    "unknown queue subaction {other:?}: must be one of: ls, jobs, fleet, capacity, get, job, submit, cancel, schedules, schedule"
                 ),
             )),
         }
