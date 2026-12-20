@@ -157,7 +157,7 @@ pub async fn kms_set_secret(api: &HanzoApi, path: &str, key: &str, value: &str, 
 
 pub async fn kms_list_secret_groups(api: &HanzoApi, env: &str) -> Vec<Value> {
     let mut by_path: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Ok(out) = run_hanzo_kms(&["list", "--env", env, "-o", "json"], &[]) {
+    if let Ok(out) = run_hanzo_kms(&["list", "--env", env, "--json"], &[]) {
         if let Ok(v) = serde_json::from_str::<Value>(&out) {
             let items = v
                 .get("secrets")

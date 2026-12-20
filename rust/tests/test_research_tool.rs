@@ -255,12 +255,13 @@ async fn research_is_advertised_with_its_schema_and_preserves_19_canonical_tools
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for expected in ["jobs", "candidates", "compare", "queue", "dispatch", "cancel"] {
+    for expected in ["machines", "jobs", "schedule", "candidates", "compare", "dispatch", "cancel"] {
         assert!(
             actions.contains(&expected),
             "missing action {expected} in {actions:?}"
         );
     }
+    assert!(!actions.contains(&"queue"), "one verb for the job queue: {actions:?}");
     assert_eq!(
         def["inputSchema"]["properties"]["limit"]["type"],
         "integer"
@@ -391,7 +392,7 @@ async fn research_candidates_lifecycle_list_frontier_create_qualify_retract() {
 }
 
 #[tokio::test]
-async fn research_compare_supports_baseline_candidate_and_run_a_run_b() {
+async fn research_compare_takes_baseline_and_candidate() {
     let _g = env_guard().await;
     let (base, served) = serve_json(vec![
         (
@@ -423,12 +424,17 @@ async fn research_compare_supports_baseline_candidate_and_run_a_run_b() {
     let r2 = tool
         .execute(json!({
             "action": "compare",
-            "run_a": "run-alpha",
-            "run_b": "run-beta"
+            "baseline": "run-alpha",
+            "candidate": "run-beta"
         }))
         .await
         .unwrap();
     assert_eq!(r2.content["ok"], true);
+    let r3 = tool
+        .execute(json!({ "action": "compare", "run_a": "run-alpha", "run_b": "run-beta" }))
+        .await
+        .unwrap();
+    assert_eq!(r3.content["error"]["code"], "INVALID_ARGS", "run_a/run_b are not parameters: {}", r3.content);
 
     let seen = served.await.expect("server");
     assert_eq!(
@@ -446,82 +452,75 @@ async fn research_compare_supports_baseline_candidate_and_run_a_run_b() {
 }
 
 #[tokio::test]
-async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
+async fn research_jobs_machines_and_schedule_are_one_verb_each() {
     let _g = env_guard().await;
     let (base, served) = serve_json(vec![
-        // 1. default ls
+        // 1. jobs (default list)
         (
             200,
             json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
         ),
-        // 2. fleet
+        // 2. machines
         (
             200,
-            json!({ "activities": [{ "activityId": "spark", "status": "RUNNING" }] }),
+            json!({ "workers": [{ "id": "spark", "status": "RUNNING" }, { "id": "evo", "status": "RUNNING" }] }),
         ),
-        // 3. get: list activities to resolve runId
-        (
-            200,
-            json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
-        ),
-        // 4. get: fetch activity by resolved runId
-        (
-            200,
-            json!({ "activityId": "job-1", "runId": "run-real-1", "status": "RUNNING" }),
-        ),
-        // 5. submit targeted P1 job
+        // 3. submit targeted P1 job
         (
             200,
             json!({ "activityId": "job-p1", "runId": "job-p1", "taskQueue": "queue:spark.p1" }),
         ),
-        // 6. submit any-GPU P3 job
+        // 4. submit any-GPU P3 job
         (
             200,
             json!({ "activityId": "job-p3", "runId": "job-p3", "taskQueue": "queue:any.p3" }),
         ),
-        // 7. cancel: list activities to resolve runId
+        // 5. cancel: list activities to resolve runId
         (
             200,
             json!({ "activities": [{ "activityId": "job-1", "runId": "run-real-1" }] }),
         ),
-        // 8. cancel: POST cancel
+        // 6. cancel: POST cancel
         (
             200,
             json!({ "activityId": "job-1", "runId": "run-real-1", "status": "CANCELED" }),
         ),
-        // 9. list schedules
+        // 7. schedule (default list)
         (200, json!({ "schedules": [{ "id": "nightly-eval" }] })),
-        // 10. create schedule
+        // 8. schedule create
         (200, json!({ "id": "hourly-bench", "cron": "0 * * * *" })),
+        // 9. schedule describe
+        (200, json!({ "id": "hourly-bench" })),
+        // 10. schedule pause
+        (200, json!({})),
+        // 11. schedule resume
+        (200, json!({})),
+        // 12. schedule delete
+        (200, json!({})),
     ])
     .await;
 
     let tool = tool_for(&base, "sk-gpu-token");
 
-    // 1. default subaction -> ls
-    let ls = tool.execute(json!({ "action": "queue" })).await.unwrap();
+    // 1. default subaction -> list, `{namespace, count, data}`
+    let ls = tool.execute(json!({ "action": "jobs" })).await.unwrap();
     assert_eq!(ls.content["ok"], true);
-    assert_eq!(ls.content["meta"]["action"], "queue");
+    assert_eq!(ls.content["meta"]["action"], "jobs");
+    assert_eq!(ls.content["data"]["namespace"], "gpu-jobs");
+    assert_eq!(ls.content["data"]["count"], 1);
+    assert_eq!(ls.content["data"]["data"][0]["activityId"], "job-1");
 
-    // 2. fleet
-    let fleet = tool
-        .execute(json!({ "action": "queue", "subaction": "fleet" }))
-        .await
-        .unwrap();
-    assert_eq!(fleet.content["ok"], true);
+    // 2. machines, `{count, data}`
+    let machines = tool.execute(json!({ "action": "machines" })).await.unwrap();
+    assert_eq!(machines.content["ok"], true);
+    assert_eq!(machines.content["meta"]["action"], "machines");
+    assert_eq!(machines.content["data"]["count"], 2);
+    assert_eq!(machines.content["data"]["data"][1]["id"], "evo");
 
-    // 3+4. get (resolves runId from list)
-    let got = tool
-        .execute(json!({ "action": "queue", "subaction": "get", "id": "job-1" }))
-        .await
-        .unwrap();
-    assert_eq!(got.content["ok"], true);
-    assert_eq!(got.content["data"]["runId"], "run-real-1");
-
-    // 5. submit targeted P1 with full hardware + research metadata
+    // 3. submit targeted P1 with full hardware + research metadata
     let sub1 = tool
         .execute(json!({
-            "action": "queue",
+            "action": "jobs",
             "subaction": "submit",
             "id": "job-p1",
             "target": "spark",
@@ -541,10 +540,10 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
         .unwrap();
     assert_eq!(sub1.content["ok"], true);
 
-    // 6. submit any-GPU P3
+    // 4. submit any-GPU P3
     let sub2 = tool
         .execute(json!({
-            "action": "queue",
+            "action": "jobs",
             "subaction": "submit",
             "id": "job-p3",
             "class": "p3",
@@ -555,10 +554,10 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
         .unwrap();
     assert_eq!(sub2.content["ok"], true);
 
-    // 7+8. cancel (resolves runId cleanly)
+    // 5+6. cancel (resolves runId cleanly)
     let cancelled = tool
         .execute(json!({
-            "action": "queue",
+            "action": "jobs",
             "subaction": "cancel",
             "id": "job-1",
             "reason": "superseded"
@@ -568,26 +567,33 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     assert_eq!(cancelled.content["ok"], true);
     assert_eq!(cancelled.content["data"]["status"], "CANCELED");
 
-    // 9. schedules list
-    let sched_ls = tool
-        .execute(json!({ "action": "queue", "subaction": "schedules" }))
-        .await
-        .unwrap();
+    // 7. schedule lists by default
+    let sched_ls = tool.execute(json!({ "action": "schedule" })).await.unwrap();
     assert_eq!(sched_ls.content["ok"], true);
+    assert_eq!(sched_ls.content["meta"]["action"], "schedule");
 
-    // 10. schedule create
+    // 8. schedule create
     let sched_create = tool
         .execute(json!({
-            "action": "queue",
-            "subaction": "schedule",
+            "action": "schedule",
+            "subaction": "create",
             "body": { "id": "hourly-bench", "cron": "0 * * * *", "taskQueue": "queue:any.p4" }
         }))
         .await
         .unwrap();
     assert_eq!(sched_create.content["ok"], true);
 
+    // 9-12. one schedule: describe, pause, resume, delete
+    for sub in ["describe", "pause", "resume", "delete"] {
+        let r = tool
+            .execute(json!({ "action": "schedule", "subaction": sub, "id": "hourly-bench", "reason": "maintenance" }))
+            .await
+            .unwrap();
+        assert_eq!(r.content["ok"], true, "schedule {sub}: {}", r.content);
+    }
+
     let seen = served.await.expect("server");
-    assert_eq!(seen.len(), 10);
+    assert_eq!(seen.len(), 12);
     assert_eq!(
         seen[0].start,
         "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
@@ -598,68 +604,76 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(
         seen[2].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
-        seen[3].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1 HTTP/1.1"
+        seen[2].headers.get("idempotency-key").map(String::as_str),
+        Some("idem-p1")
     );
+    assert_eq!(seen[2].body["activityId"], "job-p1");
+    assert_eq!(seen[2].body["runId"], "job-p1");
+    assert_eq!(seen[2].body["taskQueue"], "queue:spark.p1");
+    assert_eq!(seen[2].body["activityType"]["name"], "hanzod.run");
+    assert_eq!(seen[2].body["startToCloseTimeout"], "3600s");
+    assert_eq!(
+        seen[2].body["input"]["command"],
+        "uv run eval.py --suite gpqa"
+    );
+    assert_eq!(seen[2].body["input"]["class"], "p1");
+    assert_eq!(seen[2].body["input"]["target"], "spark");
+    assert_eq!(seen[2].body["input"]["required_backend"], "cuda");
+    assert_eq!(seen[2].body["input"]["memory_gb"], 96.0);
+    assert_eq!(seen[2].body["input"]["disk_gb"], 200.0);
+    assert_eq!(seen[2].body["input"]["max_compute_seconds"], 3600);
+    assert_eq!(seen[2].body["input"]["candidate_id"], "cand-42");
+    assert_eq!(seen[2].body["input"]["study_id"], "study-7");
+    assert_eq!(seen[2].body["input"]["benchmark"], "gpqa");
+    assert_eq!(seen[2].body["input"]["sync_cloud"], true);
+
+    assert_eq!(
+        seen[3].start,
+        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+    );
+    assert_eq!(seen[3].body["taskQueue"], "queue:any.p3");
+    assert_eq!(seen[3].body["input"]["command"], "python train.py");
+    assert_eq!(seen[3].body["activityType"]["name"], "hanzod.run");
 
     assert_eq!(
         seen[4].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
-    );
-    assert_eq!(
-        seen[4].headers.get("idempotency-key").map(String::as_str),
-        Some("idem-p1")
-    );
-    assert_eq!(seen[4].body["activityId"], "job-p1");
-    assert_eq!(seen[4].body["runId"], "job-p1");
-    assert_eq!(seen[4].body["taskQueue"], "queue:spark.p1");
-    assert_eq!(seen[4].body["activityType"]["name"], "hanzod.run");
-    assert_eq!(seen[4].body["startToCloseTimeout"], "3600s");
-    assert_eq!(
-        seen[4].body["input"]["command"],
-        "uv run eval.py --suite gpqa"
-    );
-    assert_eq!(seen[4].body["input"]["class"], "p1");
-    assert_eq!(seen[4].body["input"]["target"], "spark");
-    assert_eq!(seen[4].body["input"]["required_backend"], "cuda");
-    assert_eq!(seen[4].body["input"]["memory_gb"], 96.0);
-    assert_eq!(seen[4].body["input"]["disk_gb"], 200.0);
-    assert_eq!(seen[4].body["input"]["max_compute_seconds"], 3600);
-    assert_eq!(seen[4].body["input"]["candidate_id"], "cand-42");
-    assert_eq!(seen[4].body["input"]["study_id"], "study-7");
-    assert_eq!(seen[4].body["input"]["benchmark"], "gpqa");
-    assert_eq!(seen[4].body["input"]["sync_cloud"], true);
-
-    assert_eq!(
-        seen[5].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
-    );
-    assert_eq!(seen[5].body["taskQueue"], "queue:any.p3");
-    assert_eq!(seen[5].body["input"]["command"], "python train.py");
-    assert_eq!(seen[5].body["activityType"]["name"], "hanzod.run");
-
-    assert_eq!(
-        seen[6].start,
         "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
-        seen[7].start,
+        seen[5].start,
         "POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel HTTP/1.1"
     );
-    assert_eq!(seen[7].body, json!({ "reason": "superseded" }));
+    assert_eq!(seen[5].body, json!({ "reason": "superseded" }));
 
     assert_eq!(
-        seen[8].start,
+        seen[6].start,
         "GET /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
     );
     assert_eq!(
-        seen[9].start,
+        seen[7].start,
         "POST /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
     );
-    assert_eq!(seen[9].body["id"], "hourly-bench");
+    assert_eq!(seen[7].body["id"], "hourly-bench");
+    assert_eq!(
+        seen[8].start,
+        "GET /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench HTTP/1.1"
+    );
+    assert_eq!(
+        seen[9].start,
+        "POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/pause HTTP/1.1"
+    );
+    assert_eq!(seen[9].body, json!({ "note": "maintenance" }));
+    assert_eq!(
+        seen[10].start,
+        "POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/unpause HTTP/1.1"
+    );
+    assert_eq!(
+        seen[11].start,
+        "DELETE /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench HTTP/1.1"
+    );
 
     for req in &seen {
         assert_eq!(
@@ -696,36 +710,44 @@ async fn research_rejects_invalid_subactions_and_missing_required_args() {
             json!({ "action": "compare", "baseline": "only-one" }),
             "compare",
         ),
-        (json!({ "action": "queue", "subaction": "nope" }), "queue"),
-        (json!({ "action": "queue", "subaction": "get" }), "queue"),
-        (json!({ "action": "queue", "subaction": "cancel" }), "queue"),
+        (json!({ "action": "jobs", "subaction": "nope" }), "jobs"),
+        (json!({ "action": "jobs", "subaction": "ls" }), "jobs"),
+        (json!({ "action": "jobs", "subaction": "get", "id": "job-1" }), "jobs"),
+        (json!({ "action": "queue" }), "queue"),
+        (json!({ "action": "leaderboard" }), "leaderboard"),
+        (json!({ "action": "dispatch", "subaction": "cancel", "id": "x" }), "dispatch"),
+        (json!({ "action": "schedule", "subaction": "nope" }), "schedule"),
+        (json!({ "action": "schedule", "subaction": "describe" }), "schedule"),
+        (json!({ "action": "schedule", "subaction": "create" }), "schedule"),
+        (json!({ "action": "jobs", "subaction": "get" }), "jobs"),
+        (json!({ "action": "jobs", "subaction": "cancel" }), "jobs"),
         (
-            json!({ "action": "queue", "subaction": "submit", "class": "p9", "command": "echo hi" }),
-            "queue",
+            json!({ "action": "jobs", "subaction": "submit", "class": "p9", "command": "echo hi" }),
+            "jobs",
         ),
         (
-            json!({ "action": "queue", "subaction": "submit", "class": "p1" }),
-            "queue",
+            json!({ "action": "jobs", "subaction": "submit", "class": "p1" }),
+            "jobs",
         ),
         (
-            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "max_compute_seconds": 0 }),
-            "queue",
+            json!({ "action": "jobs", "subaction": "submit", "command": "echo hi", "max_compute_seconds": 0 }),
+            "jobs",
         ),
         (
-            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "target": "../bad" }),
-            "queue",
+            json!({ "action": "jobs", "subaction": "submit", "command": "echo hi", "target": "../bad" }),
+            "jobs",
         ),
         (
-            json!({ "action": "queue", "subaction": "submit", "command": "echo hi" }),
-            "queue",
+            json!({ "action": "jobs", "subaction": "submit", "command": "echo hi" }),
+            "jobs",
         ),
         (
-            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "memory_gb": 1.5 }),
-            "queue",
+            json!({ "action": "jobs", "subaction": "submit", "command": "echo hi", "memory_gb": 1.5 }),
+            "jobs",
         ),
         (
-            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "kind": "hanzod.run" }),
-            "queue",
+            json!({ "action": "jobs", "subaction": "submit", "command": "echo hi", "kind": "hanzod.run" }),
+            "jobs",
         ),
     ];
 
@@ -738,6 +760,21 @@ async fn research_rejects_invalid_subactions_and_missing_required_args() {
             "for {params}"
         );
     }
+}
+
+#[tokio::test]
+async fn research_names_the_verb_for_a_word_that_is_none() {
+    let _g = env_guard().await;
+    let tool = tool_for("http://127.0.0.1:1", "sk-verbs");
+    for (action, hint) in [("queue", "use `jobs`"), ("fleet", "use `machines`"), ("get", "use `status`"), ("leaderboard", "use `correlate`")] {
+        let res = tool.execute(json!({ "action": action })).await.unwrap();
+        let said = res.content["error"]["message"].as_str().unwrap_or_default();
+        assert!(!said.contains('\n'), "{said}");
+        assert!(said.starts_with(&format!("research: no verb `{action}`; {hint}. Verbs: studies, runs, machines, jobs, schedule")), "{said}");
+    }
+    let res = tool.execute(json!({ "action": "frobnicate" })).await.unwrap();
+    let said = res.content["error"]["message"].as_str().unwrap_or_default();
+    assert!(said.starts_with("research: no verb `frobnicate`. Verbs: studies"), "{said}");
 }
 
 #[tokio::test]
@@ -760,7 +797,7 @@ async fn research_reports_no_api_key_when_unauthenticated() {
     let _keep_tmp = Arc::new(tmp);
     let tool = ResearchTool::with_api(api);
     let res = tool
-        .execute(json!({ "action": "queue", "subaction": "ls" }))
+        .execute(json!({ "action": "jobs" }))
         .await
         .unwrap();
 
@@ -877,11 +914,11 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
     assert_eq!(res.content["ok"], true, "correlate envelope: {}", res.content);
     assert_eq!(res.content["data"]["groups"][0]["agent_model"], "antigravity");
 
-    // 4. action=queue subaction=submit stamps provenance into GPU job input.
+    // 4. action=jobs subaction=submit stamps provenance into GPU job input.
     let res = tool
         .execute_with(
             json!({
-                "action": "queue",
+                "action": "jobs",
                 "subaction": "submit",
                 "target": "any",
                 "class": "p2",
@@ -893,7 +930,7 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
         )
         .await
         .unwrap();
-    assert_eq!(res.content["ok"], true, "queue submit envelope: {}", res.content);
+    assert_eq!(res.content["ok"], true, "jobs submit envelope: {}", res.content);
 
     let seen = server.await.unwrap();
     assert_eq!(seen.len(), 4);
@@ -966,13 +1003,6 @@ async fn research_dispatch_and_cancel_wire_contract() {
                 "status": "cancelled"
             }),
         ),
-        (
-            200,
-            json!({
-                "id": "disp-102",
-                "status": "cancelled"
-            }),
-        ),
     ])
     .await;
 
@@ -1015,18 +1045,26 @@ async fn research_dispatch_and_cancel_wire_contract() {
     assert_eq!(cancelled.content["meta"]["action"], "cancel");
     assert_eq!(cancelled.content["data"]["status"], "cancelled");
 
+    // `cancel` is the one way: a dispatch with a subaction is refused and sends nothing.
     let cancelled_sub = tool
         .execute(json!({
             "action": "dispatch",
             "subaction": "cancel",
-            "id": "disp-102"
+            "id": "disp-102",
+            "kind": "bench",
+            "command": "echo hi"
         }))
         .await
         .unwrap();
-    assert_eq!(cancelled_sub.content["ok"], true, "{}", cancelled_sub.content);
+    assert_eq!(cancelled_sub.content["error"]["code"], "INVALID_ARGS", "{}", cancelled_sub.content);
+    assert!(
+        cancelled_sub.content["error"]["message"].as_str().unwrap().contains("use the `cancel` action"),
+        "{}",
+        cancelled_sub.content
+    );
 
     let seen = served.await.expect("server");
-    assert_eq!(seen.len(), 3);
+    assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].start, "POST /v1/research/dispatch HTTP/1.1");
     assert_eq!(
         seen[0].headers.get("idempotency-key").map(String::as_str),
@@ -1051,11 +1089,6 @@ async fn research_dispatch_and_cancel_wire_contract() {
         "POST /v1/research/dispatch/disp-101/cancel HTTP/1.1"
     );
     assert_eq!(seen[1].body, json!({ "reason": "budget exceeded" }));
-    assert_eq!(
-        seen[2].start,
-        "POST /v1/research/dispatch/disp-102/cancel HTTP/1.1"
-    );
-    assert_eq!(seen[2].body, json!({}));
 
     // Validation errors must fail locally without hitting the network.
     let bad_tool = tool_for("http://127.0.0.1:1", "sk-dispatch-token");
@@ -1241,8 +1274,8 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
         .unwrap();
     assert_eq!(r_run.content["ok"], true, "{}", r_run.content);
     assert_eq!(r_run.content["data"]["kind"], "run");
-    assert_eq!(r_run.content["data"]["total"], 1);
-    assert_eq!(r_run.content["data"]["data"][0]["id"], "run-1");
+    assert_eq!(r_run.content["data"]["id"], "run-1");
+    assert_eq!(r_run.content["data"]["data"]["id"], "run-1");
 
     // 2. Study fallback
     let r_study = tool
@@ -1251,7 +1284,7 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
         .unwrap();
     assert_eq!(r_study.content["ok"], true, "{}", r_study.content);
     assert_eq!(r_study.content["data"]["kind"], "study");
-    assert_eq!(r_study.content["data"]["data"][0]["id"], "study-7");
+    assert_eq!(r_study.content["data"]["data"]["id"], "study-7");
 
     // 3. Job fallback
     let r_job = tool
@@ -1260,9 +1293,10 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
         .unwrap();
     assert_eq!(r_job.content["ok"], true, "{}", r_job.content);
     assert_eq!(r_job.content["data"]["kind"], "job");
-    assert_eq!(r_job.content["data"]["activityId"], "job-9");
-    assert_eq!(r_job.content["data"]["runId"], "wf-run-9");
-    assert_eq!(r_job.content["data"]["status"], "RUNNING");
+    assert_eq!(r_job.content["data"]["id"], "job-9");
+    assert_eq!(r_job.content["data"]["data"]["activityId"], "job-9");
+    assert_eq!(r_job.content["data"]["data"]["runId"], "wf-run-9");
+    assert_eq!(r_job.content["data"]["data"]["status"], "RUNNING");
 
     // 4. Not found across all three
     let r_miss = tool
@@ -1373,7 +1407,8 @@ async fn research_status_unwraps_upstream_and_resolves_science_studies() {
         .unwrap();
     assert_eq!(r_run.content["ok"], true, "{}", r_run.content);
     assert_eq!(r_run.content["data"]["kind"], "run");
-    assert_eq!(r_run.content["data"]["upstream"]["data"][0]["id"], "run-up-1");
+    assert_eq!(r_run.content["data"]["id"], "run-up-1");
+    assert_eq!(r_run.content["data"]["data"]["id"], "run-up-1");
 
     let r_sci = tool
         .execute(json!({ "action": "status", "id": "kai2-routing-jev116-dev-v1" }))
@@ -1461,16 +1496,14 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
         .unwrap();
     assert_eq!(jobs.content["ok"], true, "{}", jobs.content);
     assert_eq!(jobs.content["meta"]["action"], "jobs");
-    assert_eq!(
-        jobs.content["data"]["activities"].as_array().unwrap().len(),
-        2
-    );
+    assert_eq!(jobs.content["data"]["data"].as_array().unwrap().len(), 2);
+    assert_eq!(jobs.content["data"]["count"], 2);
 
     // jobs with no subaction and no limit lists all jobs
     let jobs_default = tool.execute(json!({ "action": "jobs" })).await.unwrap();
     assert_eq!(jobs_default.content["ok"], true, "{}", jobs_default.content);
     assert_eq!(
-        jobs_default.content["data"]["activities"]
+        jobs_default.content["data"]["data"]
             .as_array()
             .unwrap()
             .len(),

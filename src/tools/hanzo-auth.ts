@@ -132,7 +132,7 @@ export async function hanzoFetch(input: string | URL, init?: RequestInit): Promi
   return res;
 }
 
-/** One identity the CLI files, as `hanzo auth list -o json` prints it. */
+/** One identity the CLI files, as `hanzo auth list --json` prints it. */
 export interface HanzoIdentity {
   key: string;
   owner: string;
@@ -144,7 +144,7 @@ export interface HanzoIdentity {
 
 /** The identities the CLI holds a usable credential for, or null when the CLI cannot be asked. */
 export function liveHanzoIdentities(): HanzoIdentity[] | null {
-  const out = runCli(['auth', 'list', '-o', 'json']);
+  const out = runCli(['auth', 'list', '--json']);
   if (out === null) return null;
   try {
     const rows = JSON.parse(out);

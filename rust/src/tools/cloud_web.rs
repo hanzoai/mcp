@@ -217,10 +217,43 @@ const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
 
 static GPU_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// The `research` verbs, in the names `hanzo science` and `hanzo-research` use for the same operations.
+const RESEARCH_VERBS: &[&str] = &[
+    "studies", "runs", "machines", "jobs", "schedule", "scientists", "start", "status", "ledger", "artifacts",
+    "search", "candidates", "compare", "correlate", "dispatch", "cancel",
+];
+
+/// Words another surface or an older release spelled for a `research` operation.
+const RESEARCH_MEANT: &[(&str, &str)] = &[
+    ("queue", "use `jobs`"),
+    ("fleet", "use `machines`"),
+    ("workers", "use `machines`"),
+    ("get", "use `status`"),
+    ("show", "use `status`"),
+    ("run", "use `runs`"),
+    ("study", "use `studies`"),
+    ("list", "use `runs`, `studies` or `jobs`"),
+    ("leaderboard", "use `correlate`"),
+    ("compare_agents", "use `correlate`"),
+    ("create", "use `start`"),
+];
+
+const JOBS_VERBS: &[&str] = &["list", "cancel", "submit"];
+const JOBS_MEANT: &[(&str, &str)] = &[
+    ("ls", "use `list`"),
+    ("get", "use `status` (the action)"),
+    ("status", "use `status` (the action)"),
+    ("fleet", "use the `machines` action"),
+    ("workers", "use the `machines` action"),
+    ("enqueue", "use `submit`"),
+    ("schedules", "use the `schedule` action"),
+    ("schedule", "use the `schedule` action"),
+];
+const SCHEDULE_VERBS: &[&str] = &["list", "create", "describe", "trigger", "pause", "resume", "delete"];
+
 #[derive(Debug, Default, Deserialize)]
 struct ResearchArgs {
     action: Option<String>,
-    #[serde(alias = "op")]
     subaction: Option<String>,
     #[serde(alias = "q")]
     query: Option<String>,
@@ -253,16 +286,12 @@ struct ResearchArgs {
     frontier: Option<bool>,
     baseline: Option<String>,
     candidate: Option<String>,
-    run_a: Option<String>,
-    run_b: Option<String>,
-    a: Option<String>,
-    b: Option<String>,
     sha256: Option<String>,
     content_b64: Option<String>,
     kind: Option<String>,
     idempotency_key: Option<String>,
     scientist: Option<Value>,
-    // Unified fleet GPU queue parameters (action=queue)
+    // Unified fleet GPU queue parameters (action=jobs)
     target: Option<String>,
     class: Option<String>,
     command: Option<String>,
@@ -284,8 +313,6 @@ struct ResearchArgs {
     sync_cloud: Option<bool>,
     reason: Option<String>,
     cursor: Option<String>,
-    #[serde(alias = "pageSize")]
-    page_size: Option<u64>,
     limit: Option<usize>,
     body: Option<Value>,
 }
@@ -380,21 +407,54 @@ fn has_matching_record(body: &Value, expected_id: &str) -> bool {
     }
 }
 
-fn tag_status_kind(mut body: Value, kind: &'static str) -> Value {
-    match &mut body {
+/// The record `id` names inside an answer: the matching row of a list, the object a `data` or
+/// `upstream` key holds, else the answer as it came.
+fn record_of(body: &Value, id: &str) -> Value {
+    const KEYS: &[&str] = &["data", "runs", "studies", "activities", "jobs", "items"];
+    match body {
+        Value::Array(rows) => rows
+            .iter()
+            .find(|r| item_matches_id(r, id))
+            .cloned()
+            .unwrap_or_else(|| body.clone()),
         Value::Object(obj) => {
-            obj.insert("kind".into(), json!(kind));
-            body
+            for k in std::iter::once("upstream").chain(KEYS.iter().copied()) {
+                if let Some(v) = obj.get(k).filter(|v| has_matching_record(v, id)) {
+                    return record_of(v, id);
+                }
+            }
+            body.clone()
         }
-        _ => json!({ "kind": kind, "data": body }),
+        _ => body.clone(),
     }
+}
+
+/// `{kind, id, data}`: what `hanzo science status` and `hanzo-research status` answer.
+fn tag_status_kind(body: Value, kind: &'static str, id: &str) -> Value {
+    json!({ "kind": kind, "id": id, "data": record_of(&body, id) })
+}
+
+/// `{count, data}` for a list answer, as `hanzo science machines` prints it; `extra` keys lead.
+fn counted(body: &Value, keys: &[&str], extra: Value) -> Value {
+    let rows: Vec<Value> = match body {
+        Value::Array(rows) => rows.clone(),
+        Value::Object(obj) => keys
+            .iter()
+            .find_map(|k| obj.get(*k).and_then(Value::as_array).cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut out = extra.as_object().cloned().unwrap_or_default();
+    out.insert("count".into(), json!(rows.len()));
+    out.insert("data".into(), Value::Array(rows));
+    Value::Object(out)
 }
 
 fn apply_limit(mut body: Value, limit: Option<usize>) -> Value {
     let Some(lim) = limit else {
         return body;
     };
-    const KEYS: &[&str] = &["runs", "studies", "activities", "jobs", "evidence", "items", "data"];
+    const KEYS: &[&str] = &["runs", "studies", "activities", "jobs", "workers", "evidence", "items", "data"];
     match &mut body {
         Value::Array(arr) => arr.truncate(lim),
         Value::Object(obj) => {
@@ -804,21 +864,21 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, jobs, start, status (resolves run -> study -> job), ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
+            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, machines, jobs, schedule, start, status (resolves run -> study -> job), ledger, artifacts, candidates, compare, correlate, dispatch, cancel, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["studies", "runs", "jobs", "scientists", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "queue", "dispatch", "cancel"],
+                        "enum": ["studies", "runs", "machines", "jobs", "schedule", "scientists", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "dispatch", "cancel"],
                         "default": "search",
-                        "description": "Research action: studies | runs | jobs (defaults to listing GPU jobs; aliases queue subactions) | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status (resolves run -> study -> job by id) | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue | dispatch | cancel"
+                        "description": "Research action: studies | runs | machines (linked compute) | jobs (the GPU job queue: list, cancel, submit) | schedule (recurring jobs) | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status (resolves run -> study -> job by id) | ledger (the cloud evidence) | artifacts | search | candidates | compare | correlate | dispatch (a managed Science job) | cancel (a dispatched job)"
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract) or jobs/queue (ls [default], fleet, get, submit, cancel, schedules, schedule)"
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list [default], cancel, submit) or schedule (list [default], create, describe, trigger, pause, resume, delete)"
                     },
-                    "query": { "type": "string", "description": "Question to research (action=search; alias: q)" },
+                    "query": { "type": "string", "description": "Question to research (action=search)" },
                     "mode": {
                         "type": "string",
                         "enum": ["research", "deep"],
@@ -826,8 +886,8 @@ impl ResearchTool {
                         "description": "Answer mode for action=search (research or retired deep)"
                     },
                     "id": { "type": "string", "description": "Study, experiment, run, candidate, or GPU job activity ID" },
-                    "run_id": { "type": "string", "description": "Optional workflow runId override (status, artifacts, queue get/cancel/submit)" },
-                    "benchmark": { "type": "string", "description": "Benchmark ID (filter runs/ledger/candidates/correlate or tag queue submit)" },
+                    "run_id": { "type": "string", "description": "Optional workflow runId override (status, artifacts, jobs cancel/submit)" },
+                    "benchmark": { "type": "string", "description": "Benchmark ID (filter runs/ledger/candidates/correlate or tag jobs submit)" },
                     "system": { "type": "string", "description": "Filter runs/candidates by system under test" },
                     "study": { "type": "string", "description": "Filter runs/correlate by study ID" },
                     "completion": { "type": "string", "enum": ["complete", "partial", "inconsistent", "unknown"] },
@@ -843,10 +903,8 @@ impl ResearchTool {
                     "source": { "type": "string", "enum": ["all", "runs", "experiments"], "description": "Record source for action=correlate (default: all)" },
                     "family": { "type": "string", "description": "Model Zoo family filter (action=candidates)" },
                     "frontier": { "type": "boolean", "description": "Shorthand for subaction=frontier (action=candidates)" },
-                    "baseline": { "type": "string", "description": "Baseline run ID for paired delta comparison (action=compare; alias: run_a)" },
-                    "candidate": { "type": "string", "description": "Candidate run ID for paired delta comparison (action=compare; alias: run_b)" },
-                    "run_a": { "type": "string", "description": "First run ID for comparison (action=compare)" },
-                    "run_b": { "type": "string", "description": "Second run ID for comparison (action=compare)" },
+                    "baseline": { "type": "string", "description": "Baseline run ID for paired delta comparison (action=compare)" },
+                    "candidate": { "type": "string", "description": "Candidate run ID for paired delta comparison (action=compare)" },
                     "sha256": { "type": "string", "description": "Content-addressed artifact SHA-256 (artifacts)" },
                     "content_b64": { "type": "string", "description": "Base64-encoded artifact bytes to upload (artifacts)" },
                     "scientist": { "type":"object", "description":"Scientist identity, separate from system under test. Use the actual model and immutable revision when available. Unknown is excluded from model comparisons.",
@@ -854,33 +912,32 @@ impl ResearchTool {
                          "agent_id":{"type":"string"}, "reasoning_effort":{"type":"string"}, "model":{"type":"string"}, "model_revision":{"type":"string"},
                          "harness":{"type":"string"}, "harness_revision":{"type":"string"}, "protocol":{"type":"string"}, "trial":{"type":"string"}
                        }, "additionalProperties":false },
-                    "kind": { "type": "string", "description": "Target kind for start/artifacts/queue submit/dispatch (study, experiment, run, snapshot, report, hanzod.run; or build, test, train, bench for action=dispatch)" },
+                    "kind": { "type": "string", "description": "Target kind for start/artifacts/jobs submit/dispatch (study, experiment, run, snapshot, report, hanzod.run; or build, test, train, bench for action=dispatch)" },
                     "idempotency_key": { "type": "string", "description": "Optional Idempotency-Key header (and body field for action=dispatch) for mutating requests" },
                     "repo": { "type": "string", "description": "Repository slug or path for managed science dispatch (action=dispatch)" },
                     "ref": { "type": "string", "description": "Git ref (branch, tag, or commit SHA) for managed science dispatch (action=dispatch)" },
                     "experiment_id": { "type": "string", "description": "Optional experiment ID linked to a managed science dispatch job (action=dispatch)" },
                     "budget_micro_usd": { "type": "integer", "minimum": 1, "description": "Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)" },
                     "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum execution duration in seconds for managed science dispatch (action=dispatch)" },
-                    "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=queue, subaction=submit -> queue:<target>.<class>)" },
+                    "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=jobs, subaction=submit -> queue:<target>.<class>)" },
                     "class": {
                         "type": "string",
                         "enum": ["p1", "p2", "p3", "p4"],
                         "default": "p2",
-                        "description": "GPU queue priority class (action=queue, subaction=submit)"
+                        "description": "GPU queue priority class (action=jobs, subaction=submit)"
                     },
-                    "command": { "type": "string", "description": "Command to execute on the GPU worker (action=queue, subaction=submit)" },
-                    "required_backend": { "type": "string", "description": "Required compute backend (e.g. cuda, rocm, metal, mlx) for queue submit" },
+                    "command": { "type": "string", "description": "Command to execute on the GPU worker (action=jobs, subaction=submit)" },
+                    "required_backend": { "type": "string", "description": "Required compute backend (e.g. cuda, rocm, metal, mlx) for jobs submit" },
                     "memory_gb": { "type": "integer", "minimum":1, "description": "Required whole GiB for hanzod.run" },
-                    "disk_gb": { "type": "number", "description": "Minimum disk space requirement in GB (action=queue, subaction=submit)" },
-                    "max_compute_seconds": { "type": "integer", "description": "Maximum compute duration in seconds (action=queue, subaction=submit)" },
+                    "disk_gb": { "type": "number", "description": "Minimum disk space requirement in GB (action=jobs, subaction=submit)" },
+                    "max_compute_seconds": { "type": "integer", "description": "Maximum compute duration in seconds (action=jobs, subaction=submit)" },
                     "candidate_id": { "type": "string", "description": "Optional Model Zoo candidate specimen ID linked to a GPU job" },
                     "study_id": { "type": "string", "description": "Optional study ID linked to a GPU job" },
                     "sync_cloud": { "type": "boolean", "description": "Whether the GPU job should sync outputs/evidence to Hanzo Cloud" },
-                    "reason": { "type": "string", "description": "Cancellation reason (action=queue, subaction=cancel)" },
-                    "cursor": { "type": "string", "description": "Pagination cursor (action=jobs/queue, subaction=ls/fleet)" },
-                    "page_size": { "type": "integer", "description": "Pagination page size (action=jobs/queue, subaction=ls/fleet)" },
-                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of items to return (runs, studies, jobs/queue, ledger)" },
-                    "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, queue schedules/submit)" }
+                    "reason": { "type": "string", "description": "Cancellation reason (action=jobs, subaction=cancel)" },
+                    "cursor": { "type": "string", "description": "Pagination cursor (action=jobs, subaction=list)" },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of items to return (runs, studies, machines, jobs, ledger)" },
+                    "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, jobs submit, schedule create)" }
                 }
             }
         })
@@ -1024,19 +1081,15 @@ impl ResearchTool {
     }
 
     async fn execute_compare(&self, args: &ResearchArgs) -> ToolResult {
-        let a = non_empty(&args.baseline)
-            .or_else(|| non_empty(&args.run_a))
-            .or_else(|| non_empty(&args.a));
-        let b = non_empty(&args.candidate)
-            .or_else(|| non_empty(&args.run_b))
-            .or_else(|| non_empty(&args.b));
+        let a = non_empty(&args.baseline);
+        let b = non_empty(&args.candidate);
 
         let (Some(a), Some(b)) = (a, b) else {
             return ToolResult::ok(envelope_err(
                 "research",
                 "compare",
                 "INVALID_ARGS",
-                "baseline/run_a and candidate/run_b required for compare",
+                "baseline and candidate required for compare",
             ));
         };
 
@@ -1065,7 +1118,7 @@ impl ResearchTool {
         // 1. Run lookup (/v1/research/runs?id=<id>; unwraps `upstream` if present)
         match self.api.get("/v1/research/runs", &q).await {
             Ok(b) if has_matching_record(&b, id) => {
-                return ToolResult::ok(envelope_ok("research", "status", tag_status_kind(b, "run")));
+                return ToolResult::ok(envelope_ok("research", "status", tag_status_kind(b, "run", id)));
             }
             Ok(_) => {}
             Err(e) if is_not_found_err(&e) => {}
@@ -1079,7 +1132,7 @@ impl ResearchTool {
         // 2a. Study lookup (Research plane: /v1/research/studies?id=<id>)
         match self.api.get("/v1/research/studies", &q).await {
             Ok(b) if has_matching_record(&b, id) => {
-                return ToolResult::ok(envelope_ok("research", "status", tag_status_kind(b, "study")));
+                return ToolResult::ok(envelope_ok("research", "status", tag_status_kind(b, "study", id)));
             }
             Ok(_) => {}
             Err(e) if is_not_found_err(&e) => {}
@@ -1104,7 +1157,7 @@ impl ResearchTool {
                 return ToolResult::ok(envelope_ok(
                     "research",
                     "status",
-                    tag_status_kind(ans.body, "study"),
+                    tag_status_kind(ans.body, "study", id),
                 ));
             }
             Ok(_) => {}
@@ -1137,7 +1190,7 @@ impl ResearchTool {
                 return ToolResult::ok(envelope_ok(
                     "research",
                     "status",
-                    tag_status_kind(ans.body, "job"),
+                    tag_status_kind(ans.body, "job", id),
                 ));
             }
             Ok(_) => {}
@@ -1168,84 +1221,51 @@ impl ResearchTool {
         Ok(extract_run_id(&ans.body, id).unwrap_or_else(|| id.to_string()))
     }
 
-    async fn execute_queue(
-        &self,
-        args: &ResearchArgs,
-        prov: &AgentProvenance,
-        action_label: &str,
-    ) -> ToolResult {
+    /// `jobs`: the Science job queue. `list` (the default), `cancel`, `submit`.
+    async fn execute_jobs(&self, args: &ResearchArgs, prov: &AgentProvenance) -> ToolResult {
+        const A: &str = "jobs";
         let sub = non_empty(&args.subaction)
             .map(str::to_lowercase)
-            .unwrap_or_else(|| "ls".to_string());
+            .unwrap_or_else(|| "list".to_string());
         let idem = non_empty(&args.idempotency_key);
-        let effective_limit = args.limit.or_else(|| args.page_size.map(|n| n as usize));
 
         let mut list_q: Vec<(&str, String)> = Vec::new();
         if let Some(c) = non_empty(&args.cursor) {
             list_q.push(("cursor", c.to_string()));
         }
-        if let Some(ps) = args.page_size.or_else(|| args.limit.map(|l| l as u64)) {
-            list_q.push(("pageSize", ps.to_string()));
+        if let Some(n) = args.limit {
+            list_q.push(("pageSize", n.to_string()));
         }
 
         match sub.as_str() {
-            "ls" | "list" => {
+            "list" => {
                 let path = with_query(GPU_ACTIVITIES_PATH, &list_q);
                 match self.api.call(Method::GET, &path, None, &[]).await {
-                    Ok(answer) => ToolResult::ok(envelope_ok(
-                        "research",
-                        action_label,
-                        apply_limit(answer.body, effective_limit),
-                    )),
-                    Err(e) => refused("research", action_label, &e).unwrap_or_else(|| {
-                        ToolResult::ok(envelope_err("research", action_label, "UPSTREAM", e.to_string()))
+                    Ok(answer) => {
+                        let body = apply_limit(answer.body, args.limit);
+                        let rows = counted(&body, &["activities", "data", "jobs"], json!({ "namespace": "gpu-jobs" }));
+                        ToolResult::ok(envelope_ok("research", A, rows))
+                    }
+                    Err(e) => refused("research", A, &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", A, "UPSTREAM", e.to_string()))
                     }),
                 }
-            }
-
-            "fleet" | "workers" => {
-                self.call_json(action_label, Method::GET, FLEET_WORKERS_PATH, None, None).await
-            }
-
-            "get" | "status" => {
-                let Some(id) = non_empty(&args.id) else {
-                    return ToolResult::ok(envelope_err(
-                        "research",
-                        action_label,
-                        "INVALID_ARGS",
-                        "id required for queue get",
-                    ));
-                };
-                let run_id = match self.resolve_gpu_run_id(id, non_empty(&args.run_id)).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return refused("research", action_label, &e).unwrap_or_else(|| {
-                            ToolResult::ok(envelope_err("research", action_label, "UPSTREAM", e.to_string()))
-                        });
-                    }
-                };
-                let path = format!(
-                    "{GPU_ACTIVITIES_PATH}/{}/{}",
-                    encode_component(id),
-                    encode_component(&run_id)
-                );
-                self.call_json(action_label, Method::GET, &path, None, None).await
             }
 
             "cancel" => {
                 let Some(id) = non_empty(&args.id) else {
                     return ToolResult::ok(envelope_err(
                         "research",
-                        action_label,
+                        A,
                         "INVALID_ARGS",
-                        "id required for queue cancel",
+                        "id required for jobs cancel",
                     ));
                 };
                 let run_id = match self.resolve_gpu_run_id(id, non_empty(&args.run_id)).await {
                     Ok(r) => r,
                     Err(e) => {
-                        return refused("research", action_label, &e).unwrap_or_else(|| {
-                            ToolResult::ok(envelope_err("research", action_label, "UPSTREAM", e.to_string()))
+                        return refused("research", A, &e).unwrap_or_else(|| {
+                            ToolResult::ok(envelope_err("research", A, "UPSTREAM", e.to_string()))
                         });
                     }
                 };
@@ -1265,7 +1285,7 @@ impl ResearchTool {
                     encode_component(&run_id)
                 );
                 self.call_json(
-                    action_label,
+                    A,
                     Method::POST,
                     &path,
                     Some(json!({ "reason": reason })),
@@ -1274,17 +1294,17 @@ impl ResearchTool {
                 .await
             }
 
-            "submit" | "enqueue" => {
+            "submit" => {
                 let class = match validate_queue_class(args.class.as_deref()) {
                     Ok(c) => c,
                     Err(msg) => {
-                        return ToolResult::ok(envelope_err("research", action_label, "INVALID_ARGS", msg));
+                        return ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", msg));
                     }
                 };
                 let target = match validate_queue_target(args.target.as_deref()) {
                     Ok(t) => t,
                     Err(msg) => {
-                        return ToolResult::ok(envelope_err("research", action_label, "INVALID_ARGS", msg));
+                        return ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", msg));
                     }
                 };
                 let command = non_empty(&args.command).or_else(|| {
@@ -1298,16 +1318,16 @@ impl ResearchTool {
                 let Some(command) = command else {
                     return ToolResult::ok(envelope_err(
                         "research",
-                        action_label,
+                        A,
                         "INVALID_ARGS",
-                        "command required for queue submit",
+                        "command required for jobs submit",
                     ));
                 };
                 if let Some(secs) = args.max_compute_seconds {
                     if secs <= 0 {
                         return ToolResult::ok(envelope_err(
                             "research",
-                            action_label,
+                            A,
                             "INVALID_ARGS",
                             "max_compute_seconds must be > 0",
                         ));
@@ -1317,7 +1337,7 @@ impl ResearchTool {
                     if mem <= 0.0 || !mem.is_finite() {
                         return ToolResult::ok(envelope_err(
                             "research",
-                            action_label,
+                            A,
                             "INVALID_ARGS",
                             "memory_gb must be > 0",
                         ));
@@ -1327,7 +1347,7 @@ impl ResearchTool {
                     if disk <= 0.0 || !disk.is_finite() {
                         return ToolResult::ok(envelope_err(
                             "research",
-                            action_label,
+                            A,
                             "INVALID_ARGS",
                             "disk_gb must be > 0",
                         ));
@@ -1385,7 +1405,7 @@ impl ResearchTool {
                     input.insert("system".into(), json!(system));
                 }
                 if let Err(e) = science::prepare_job(&mut input, activity_type, args.scientist.as_ref()) {
-                    return ToolResult::ok(envelope_err("research", action_label, "INVALID_ARGS", e));
+                    return ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", e));
                 }
                 let mut payload = Map::new();
                 payload.insert("activityId".into(), json!(activity_id));
@@ -1398,7 +1418,7 @@ impl ResearchTool {
                 }
 
                 self.call_json(
-                    action_label,
+                    A,
                     Method::POST,
                     GPU_ACTIVITIES_PATH,
                     Some(Value::Object(payload)),
@@ -1407,40 +1427,81 @@ impl ResearchTool {
                 .await
             }
 
-            "schedules" | "schedule" => {
-                if let Some(payload) = args.body.clone() {
-                    self.call_json(action_label, Method::POST, GPU_SCHEDULES_PATH, Some(payload), idem)
-                        .await
-                } else {
-                    self.call_json(action_label, Method::GET, GPU_SCHEDULES_PATH, None, None)
-                        .await
-                }
-            }
-
             other => ToolResult::ok(envelope_err(
                 "research",
-                action_label,
+                A,
                 "INVALID_ARGS",
-                format!(
-                    "unknown queue subaction {other:?}: must be one of: ls, fleet, get, submit, cancel, schedules, schedule"
-                ),
+                super::no_verb("jobs", other, JOBS_VERBS, JOBS_MEANT),
             )),
+        }
+    }
+
+    /// `machines`: the linked compute machines, `{count, data}` as `hanzo science machines` prints them.
+    async fn execute_machines(&self, args: &ResearchArgs) -> ToolResult {
+        match self.api.call(Method::GET, FLEET_WORKERS_PATH, None, &[]).await {
+            Ok(answer) => {
+                let body = apply_limit(answer.body, args.limit);
+                let rows = counted(&body, &["workers", "data", "machines"], json!({}));
+                ToolResult::ok(envelope_ok("research", "machines", rows))
+            }
+            Err(e) => refused("research", "machines", &e).unwrap_or_else(|| {
+                ToolResult::ok(envelope_err("research", "machines", "UPSTREAM", e.to_string()))
+            }),
+        }
+    }
+
+    /// `schedule`: recurring jobs in the Science queue. `list` (the default), `create`, `describe`,
+    /// `trigger`, `pause`, `resume`, `delete`; the verbs `hanzo-research schedule` has.
+    async fn execute_schedule(&self, args: &ResearchArgs) -> ToolResult {
+        const A: &str = "schedule";
+        let sub = non_empty(&args.subaction)
+            .map(str::to_lowercase)
+            .unwrap_or_else(|| "list".to_string());
+        let idem = non_empty(&args.idempotency_key);
+        let refuse = |msg: String| ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", msg));
+        match sub.as_str() {
+            "list" => self.call_json(A, Method::GET, GPU_SCHEDULES_PATH, None, None).await,
+            "create" => match args.body.clone().filter(Value::is_object) {
+                Some(payload) => self.call_json(A, Method::POST, GPU_SCHEDULES_PATH, Some(payload), idem).await,
+                None => refuse("body object required for schedule create".to_string()),
+            },
+            "describe" | "trigger" | "pause" | "resume" | "delete" => {
+                let Some(id) = non_empty(&args.id) else {
+                    return refuse(format!("id required for schedule {sub}"));
+                };
+                let path = format!("{GPU_SCHEDULES_PATH}/{}", encode_component(id));
+                match sub.as_str() {
+                    "describe" => self.call_json(A, Method::GET, &path, None, None).await,
+                    "delete" => self.call_json(A, Method::DELETE, &path, None, idem).await,
+                    "resume" => {
+                        let path = format!("{path}/unpause");
+                        self.call_json(A, Method::POST, &path, Some(json!({})), idem).await
+                    }
+                    "pause" => {
+                        let path = format!("{path}/pause");
+                        let note = non_empty(&args.reason).unwrap_or_default();
+                        self.call_json(A, Method::POST, &path, Some(json!({ "note": note })), idem).await
+                    }
+                    _ => {
+                        let path = format!("{path}/trigger");
+                        let request_id = idem.map(str::to_string).unwrap_or_else(next_gpu_job_id);
+                        self.call_json(A, Method::POST, &path, Some(json!({ "requestId": request_id })), idem).await
+                    }
+                }
+            }
+            other => refuse(super::no_verb("schedule", other, SCHEDULE_VERBS, &[])),
         }
     }
 
     async fn execute_dispatch(&self, args: &ResearchArgs) -> ToolResult {
         if let Some(sub) = non_empty(&args.subaction) {
-            if sub.eq_ignore_ascii_case("cancel") {
-                return self.execute_dispatch_cancel(args, "dispatch").await;
-            }
-            if !sub.eq_ignore_ascii_case("submit") && !sub.eq_ignore_ascii_case("run") {
-                return ToolResult::ok(envelope_err(
-                    "research",
-                    "dispatch",
-                    "INVALID_ARGS",
-                    format!("unknown dispatch subaction {sub:?}: must be one of: submit, cancel"),
-                ));
-            }
+            let hint = if sub.eq_ignore_ascii_case("cancel") { "; use the `cancel` action" } else { "" };
+            return ToolResult::ok(envelope_err(
+                "research",
+                "dispatch",
+                "INVALID_ARGS",
+                format!("dispatch: no verb `{sub}`{hint}. Dispatch takes no subaction"),
+            ));
         }
 
         let body_str = |key: &str| -> Option<&str> {
@@ -1537,14 +1598,15 @@ impl ResearchTool {
         .await
     }
 
-    async fn execute_dispatch_cancel(&self, args: &ResearchArgs, action_label: &str) -> ToolResult {
+    async fn execute_dispatch_cancel(&self, args: &ResearchArgs) -> ToolResult {
+        const A: &str = "cancel";
         let id = match validate_dispatch_id(non_empty(&args.id).or_else(|| non_empty(&args.run_id)))
         {
             Ok(id) => id,
             Err(msg) => {
                 return ToolResult::ok(envelope_err(
                     "research",
-                    action_label,
+                    A,
                     "INVALID_ARGS",
                     msg,
                 ));
@@ -1565,7 +1627,7 @@ impl ResearchTool {
         }
         let path = format!("{RESEARCH_DISPATCH_PATH}/{}/cancel", encode_component(id));
         self.call_json(
-            action_label,
+            A,
             Method::POST,
             &path,
             Some(Value::Object(body)),
@@ -1773,15 +1835,17 @@ impl MCPTool for ResearchTool {
 
             "compare" => Ok(self.execute_compare(&args).await),
 
-            "correlate" | "compare_agents" | "leaderboard" => Ok(self.execute_correlate(&args).await),
+            "correlate" => Ok(self.execute_correlate(&args).await),
 
-            "queue" => Ok(self.execute_queue(&args, &prov, "queue").await),
+            "machines" => Ok(self.execute_machines(&args).await),
 
-            "jobs" => Ok(self.execute_queue(&args, &prov, "jobs").await),
+            "jobs" => Ok(self.execute_jobs(&args, &prov).await),
+
+            "schedule" => Ok(self.execute_schedule(&args).await),
 
             "dispatch" => Ok(self.execute_dispatch(&args).await),
 
-            "cancel" => Ok(self.execute_dispatch_cancel(&args, "cancel").await),
+            "cancel" => Ok(self.execute_dispatch_cancel(&args).await),
 
             "search" => {
                 let query = match args.query.filter(|q| !q.trim().is_empty()) {
@@ -1809,7 +1873,7 @@ impl MCPTool for ResearchTool {
                 "research",
                 &action,
                 "INVALID_ARGS",
-                "action must be one of: studies, runs, jobs, scientists, start, status, ledger, artifacts, search, candidates, compare, correlate, queue, dispatch, cancel",
+                super::no_verb("research", &action, RESEARCH_VERBS, RESEARCH_MEANT),
             ))),
         }
     }

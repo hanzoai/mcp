@@ -206,10 +206,10 @@ impl HanzoApi {
     }
 
     /// The CLI's identities that hold a usable credential: the rows of
-    /// `hanzo auth list -o json` with `live: true`.
+    /// `hanzo auth list --json` with `live: true`.
     pub fn identities(&self) -> Result<Vec<Value>, String> {
-        let out = run_cli(self.login.as_deref().ok_or(NO_CLI)?, &["auth", "list", "-o", "json"])?;
-        let rows: Vec<Value> = serde_json::from_str(&out).map_err(|e| format!("`hanzo auth list -o json` did not print JSON: {e}"))?;
+        let out = run_cli(self.login.as_deref().ok_or(NO_CLI)?, &["auth", "list", "--json"])?;
+        let rows: Vec<Value> = serde_json::from_str(&out).map_err(|e| format!("`hanzo auth list --json` did not print JSON: {e}"))?;
         Ok(rows.into_iter().filter(|r| r["live"] == true).collect())
     }
 
@@ -700,7 +700,7 @@ mod tests {
 case "$*" in
   "auth token") echo tok-active ;;
   "auth token --as "*) case "$4" in nobody) echo "no stored identity for nobody (see hanzo auth list)" >&2; exit 1 ;; *) echo "tok-$4" ;; esac ;;
-  "auth list -o json") echo '[{{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false}},{{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true}},{{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}}]' ;;
+  "auth list --json") echo '[{{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false}},{{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true}},{{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}}]' ;;
   "auth switch "*) echo "Switched to $3" ;;
   *) echo "unknown" >&2; exit 2 ;;
 esac
@@ -1034,7 +1034,7 @@ echo tok-fresh
         api.resolve(None, None).unwrap();
         assert_eq!(api.switch("hanzo/a").unwrap(), "Switched to hanzo/a");
         api.resolve(None, None).unwrap();
-        assert_eq!(asked(bin.path()), ["auth list -o json", "auth token", "auth switch hanzo/a", "auth token"], "asked again after a switch");
+        assert_eq!(asked(bin.path()), ["auth list --json", "auth token", "auth switch hanzo/a", "auth token"], "asked again after a switch");
         assert!(api.switch("--help").unwrap_err().contains("not an identity"));
     }
 

@@ -27,6 +27,22 @@ use std::collections::HashMap;
 use super::{envelope_err, envelope_ok};
 use crate::hanzo_api::{self, Credential, HanzoApi, Source};
 
+/// The `auth` verbs, in `hanzo auth`'s names: `whoami`, `list` and `switch` are the CLI's own, and
+/// `use` is this process's. Signing in and out and printing a token stay with the CLI.
+const AUTH_VERBS: &[&str] = &["whoami", "list", "switch", "use"];
+
+/// Words the CLI or an older release spelled for an auth operation, and what to do instead.
+const AUTH_MEANT: &[(&str, &str)] = &[
+    ("show", "use `whoami`"),
+    ("status", "use `whoami`"),
+    ("me", "use `whoami`"),
+    ("ls", "use `list`"),
+    ("login", "the hanzo CLI signs in: run `hanzo auth login`"),
+    ("logout", "the hanzo CLI signs out: run `hanzo auth logout`"),
+    ("refresh", "the hanzo CLI refreshes: run `hanzo auth token`"),
+    ("token", "a token never reaches an agent; the hanzo CLI prints it: `hanzo auth token`"),
+];
+
 /// `auth` is answered locally from credential state; every other name comes from
 /// the generated catalog, so this list cannot describe an API that has moved.
 fn services() -> Vec<&'static str> {
@@ -126,7 +142,7 @@ impl HanzoToolDefinition {
     pub fn schema() -> Value {
         json!({
             "name": "hanzo",
-            "description": "Hanzo platform router: api, auth, billing, commerce, iam, ingress, kms, mpc, paas, team. Call with no service to list; with service and no action to list its actions. auth: whoami, status, show, list, use (this process), switch (the CLI, everywhere).",
+            "description": "Hanzo platform router: api, auth, billing, commerce, iam, ingress, kms, mpc, paas, team. Call with no service to list; with service and no action to list its actions. auth: whoami, list, switch (the CLI, everywhere), use (this process).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -357,17 +373,10 @@ impl HanzoTool {
     fn auth(&self, action: &str, args: &HanzoToolArgs) -> Value {
         let named = args.identity.as_deref().map(str::trim).filter(|i| !i.is_empty());
         match action {
-            "status" | "whoami" | "show" => envelope_ok("hanzo", action, self.whoami(args.who.as_deref())),
+            "whoami" => envelope_ok("hanzo", action, self.whoami(args.who.as_deref())),
+            // The rows `hanzo auth list --json` prints, less the identities signed out.
             "list" => match self.api.identities() {
-                Ok(rows) => envelope_ok(
-                    "hanzo",
-                    action,
-                    json!({
-                        "identities": rows,
-                        "active": rows.iter().find(|r| r["active"] == true).map(|r| r["key"].clone()),
-                        "using": hanzo_api::using(),
-                    }),
-                ),
+                Ok(rows) => envelope_ok("hanzo", action, json!(rows)),
                 Err(why) => envelope_err("hanzo", action, "NOT_AUTHENTICATED", why),
             },
             "use" => {
@@ -407,16 +416,11 @@ impl HanzoTool {
                     Err(why) => envelope_err("hanzo", action, "NOT_AUTHENTICATED", why),
                 }
             }
-            "logout" | "refresh" => envelope_ok(
-                "hanzo",
-                action,
-                json!({ "message": "Manage credentials with the `hanzo` CLI (`hanzo auth login` / `hanzo auth logout`)." }),
-            ),
             _ => envelope_err(
                 "hanzo",
                 action,
                 "UNKNOWN_ACTION",
-                "auth actions: whoami, status, show, list, use, switch, logout, refresh",
+                super::no_verb("auth", action, AUTH_VERBS, AUTH_MEANT),
             ),
         }
     }
@@ -522,7 +526,7 @@ pub(crate) async fn fleet(
 /// day the catalog is regenerated.
 fn actions_for(service: &str) -> Vec<&'static str> {
     match service {
-        "auth" => vec!["whoami", "status", "show", "list", "use", "switch", "logout", "refresh"],
+        "auth" => AUTH_VERBS.to_vec(),
         "vault" => vec!["status", "list", "seal", "sync_lastpass", "totp", "browser_login"],
         "connectors" | "connection" => vec!["list", "request", "view", "act", "configure"],
         "broker" => crate::broker::ACTIONS.to_vec(),
@@ -549,15 +553,6 @@ fn org_ok(org: &str) -> bool {
 
 fn need(action: &str, required: &str) -> Value {
     envelope_err("hanzo", action, "INVALID_ARGS", format!("Required: {}", required))
-}
-
-fn unknown(action: &str, available: &[&str]) -> Value {
-    envelope_err(
-        "hanzo",
-        action,
-        "UNKNOWN_ACTION",
-        format!("Unknown action: {}. Available: {}", action, available.join(", ")),
-    )
 }
 
 #[cfg(test)]
@@ -620,12 +615,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_auth_status_is_local() {
+    async fn test_auth_whoami_is_local() {
         let tool = HanzoTool::new();
         let result = tool
             .execute(HanzoToolArgs {
                 resource: Some("auth".to_string()),
-                action: Some("status".to_string()),
+                action: Some("whoami".to_string()),
                 ..Default::default()
             })
             .await
@@ -635,28 +630,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_auth_show_alias_is_advertised_and_local() {
-        assert!(actions_for("auth").contains(&"show"));
-        let desc = HanzoToolDefinition::schema()["description"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(desc.contains("show"), "schema description missing show: {desc}");
-        assert!(desc.contains("status"), "schema description missing status: {desc}");
-        assert!(desc.contains("whoami"), "schema description missing whoami: {desc}");
+    async fn auth_names_its_verbs_and_answers_locally() {
+        assert_eq!(actions_for("auth"), AUTH_VERBS);
+        let desc = HanzoToolDefinition::schema()["description"].as_str().unwrap().to_string();
+        for verb in AUTH_VERBS {
+            assert!(desc.contains(verb), "schema description missing {verb}: {desc}");
+        }
 
-        let tool = HanzoTool::new();
-        let show = tool
+        let who = HanzoTool::new()
             .execute(HanzoToolArgs {
                 resource: Some("auth".to_string()),
-                action: Some("show".to_string()),
+                action: Some("whoami".to_string()),
                 ..Default::default()
             })
             .await
             .unwrap();
-        assert_eq!(show["ok"], true);
-        assert_eq!(show["meta"]["action"], "show");
-        assert!(show["data"]["authenticated"].is_boolean());
+        assert_eq!(who["ok"], true);
+        assert_eq!(who["meta"]["action"], "whoami");
+        assert!(who["data"]["authenticated"].is_boolean());
     }
 
 
@@ -684,7 +675,7 @@ case "$*" in
   "auth token --as hanzo/a") echo {a} ;;
   "auth token --as hanzo/z") echo {z} ;;
   "auth token --as "*) echo "no stored identity for $4" >&2; exit 1 ;;
-  "auth list -o json") echo '[{{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false}},{{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true}},{{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}}]' ;;
+  "auth list --json") echo '[{{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false}},{{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true}},{{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}}]' ;;
   "auth switch hanzo/"[az]) echo "Switched to $3" ;;
   *) echo "unknown" >&2; exit 2 ;;
 esac
@@ -839,12 +830,8 @@ esac
         cli(bin.path());
 
         let r = auth(&tool("http://127.0.0.1:1", None, home.path(), bin.path()), "whoami", None).await;
-        let show = auth(&tool("http://127.0.0.1:1", None, home.path(), bin.path()), "show", None).await;
-        let status = auth(&tool("http://127.0.0.1:1", None, home.path(), bin.path()), "status", None).await;
-        assert_eq!(show["ok"], true);
-        assert_eq!(show["meta"]["action"], "show");
-        assert_eq!(show["data"], r["data"], "auth show must match whoami");
-        assert_eq!(show["data"], status["data"], "auth show must match status");
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["meta"]["action"], "whoami");
         let d = &r["data"];
         assert_eq!((d["source"].as_str(), d["identity"].as_str(), d["email"].as_str(), d["name"].as_str(), d["org"].as_str()), (Some("login"), Some("hanzo/z"), Some("z@hanzo.ai"), Some("Z"), Some("hanzo")));
         assert_eq!(d["orgs"], json!([{"org": "hanzo", "role": "admin"}, {"org": "lux", "role": "member"}]));
@@ -879,9 +866,9 @@ esac
 
         // Only the identities the CLI holds a usable credential for; admin/a is indexed, signed out.
         let r = auth(&t, "list", None).await;
-        assert_eq!(r["data"]["active"], "hanzo/z");
-        let keys: Vec<&str> = r["data"]["identities"].as_array().unwrap().iter().filter_map(|i| i["key"].as_str()).collect();
+        let keys: Vec<&str> = r["data"].as_array().unwrap().iter().filter_map(|i| i["key"].as_str()).collect();
         assert_eq!(keys, ["hanzo/a", "hanzo/z"]);
+        assert_eq!(r["data"][1]["active"], true, "the rows are the CLI's, unchanged");
 
         let r = auth(&t, "use", Some("hanzo/a")).await;
         assert_eq!((r["data"]["identity"].as_str(), r["data"]["name"].as_str(), r["data"]["using"].as_str()), (Some("hanzo/a"), Some("A"), Some("hanzo/a")));
@@ -906,6 +893,23 @@ esac
         let r = auth(&t, "use", None).await;
         assert!(r["data"]["using"].is_null());
         assert!(hanzo_api::using().is_none());
+    }
+
+    /// A word that is no verb is refused in one line that names the verb to use and lists the verbs.
+    #[tokio::test]
+    async fn an_unknown_auth_verb_names_the_right_one() {
+        let t = HanzoTool::new();
+        for (word, hint) in [("show", "use `whoami`"), ("status", "use `whoami`"), ("logout", "run `hanzo auth logout`")] {
+            let r = auth(&t, word, None).await;
+            assert_eq!(r["error"]["code"], "UNKNOWN_ACTION", "{r}");
+            let said = r["error"]["message"].as_str().unwrap();
+            assert!(!said.contains('\n'), "{said}");
+            assert!(said.starts_with(&format!("auth: no verb `{word}`; ")) && said.contains(&format!("{hint}. Verbs: ")), "{said}");
+            assert!(said.ends_with("Verbs: whoami, list, switch, use"), "{said}");
+        }
+        let said = auth(&t, "frobnicate", None).await["error"]["message"].as_str().unwrap().to_string();
+        assert_eq!(said, "auth: no verb `frobnicate`. Verbs: whoami, list, switch, use");
+        assert_eq!(actions_for("auth"), AUTH_VERBS);
     }
 
     #[test]

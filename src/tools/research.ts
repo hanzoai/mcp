@@ -10,8 +10,10 @@
  *   artifacts      GET/POST /v1/research/artifacts
  *   search         POST /v1/ask (mode="research", Accept: text/event-stream)
  *   candidates     GET/POST /v1/research/candidates (list, frontier, create/propose, qualify, retract)
- *   compare        GET  /v1/research/compare (baseline/run_a vs candidate/run_b)
- *   queue          GET/POST /v1/workflow/namespaces/{gpu-jobs|fleet}/{activities|schedules}
+ *   compare        GET  /v1/research/compare (baseline vs candidate)
+ *   machines       GET  /v1/compute/fleet/workers
+ *   jobs           GET/POST /v1/workflow/namespaces/gpu-jobs/activities (list, cancel, submit)
+ *   schedule       GET/POST/DELETE /v1/workflow/namespaces/gpu-jobs/schedules (list, create, describe, trigger, pause, resume, delete)
  *   lineage        GET  /v1/research/evidence/:id/dependents | /v1/research/experiments[/:id]/versions
  *   evaluations    GET/POST /v1/research/evaluations | GET /v1/research/compare
  *   replicate      POST /v1/research/claims/:id/replicate | GET/POST /v1/research/claims
@@ -31,6 +33,53 @@ const VALID_DISPATCH_KINDS = new Set(['build', 'test', 'train', 'bench']);
 const SAFE_DISPATCH_ID_RE = /^[A-Za-z0-9._:-]+$/;
 let gpuJobSeq = 1;
 
+const JOBS_VERBS = ['list', 'cancel', 'submit'];
+const SCHEDULE_VERBS = ['list', 'create', 'describe', 'trigger', 'pause', 'resume', 'delete'];
+
+/** Words another surface or an older release spelled for an operation, and what to do instead. */
+const RESEARCH_MEANT: Record<string, string> = {
+  queue: 'use `jobs`',
+  fleet: 'use `machines`',
+  workers: 'use `machines`',
+  get: 'use `status`',
+  show: 'use `status`',
+  run: 'use `runs`',
+  study: 'use `studies`',
+  list: 'use `runs`, `studies` or `jobs`',
+  leaderboard: 'use `correlate`',
+  compare_agents: 'use `correlate`',
+  create: 'use `start`',
+};
+const JOBS_MEANT: Record<string, string> = {
+  ls: 'use `list`',
+  get: 'use `status` (the action)',
+  status: 'use `status` (the action)',
+  fleet: 'use the `machines` action',
+  workers: 'use the `machines` action',
+  enqueue: 'use `submit`',
+  schedules: 'use the `schedule` action',
+  schedule: 'use the `schedule` action',
+};
+
+/** The one-line refusal of a word that is no verb: the verb it was meant to be, then every verb. */
+function noVerb(group: string, word: string, verbs: readonly string[], meant: Record<string, string>): string {
+  const hint = meant[word] ? `; ${meant[word]}` : '';
+  return `${group}: no verb \`${word}\`${hint}. Verbs: ${verbs.join(', ')}`;
+}
+
+/** The rows of a list answer: the array itself, or the first of `keys` an object holds. */
+function rowsOf(body: any, keys: string[]): any[] {
+  if (Array.isArray(body)) return body;
+  if (body && typeof body === 'object') {
+    for (const k of keys) if (Array.isArray(body[k])) return body[k];
+  }
+  return [];
+}
+
+function listLimit(limit: unknown): number {
+  return typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? limit : Number.MAX_SAFE_INTEGER;
+}
+
 export const SCIENCE_RESEARCH_ACTIONS = [
   'candidates',
   'lineage',
@@ -49,7 +98,9 @@ export const RESEARCH_ACTIONS = [
   'artifacts',
   'search',
   'compare',
-  'queue',
+  'machines',
+  'jobs',
+  'schedule',
   'dispatch',
   'cancel',
   ...SCIENCE_RESEARCH_ACTIONS,
@@ -290,7 +341,7 @@ export const researchTool: Tool = {
   name: 'research',
   description:
     'Hanzo Science & Research tool (/v1/research evidence, managed dispatch & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): ' +
-    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
+    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -299,12 +350,12 @@ export const researchTool: Tool = {
         enum: [...ACTIONS],
         default: 'search',
         description:
-          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | queue | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
+          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | machines | jobs (list, cancel, submit) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
       },
       subaction: {
         type: 'string',
         description:
-          'Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, submit, cancel, schedules, schedule)',
+          'Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list, cancel, submit) or schedule (list, create, describe, trigger, pause, resume, delete)',
       },
       query: { type: 'string', description: 'Question to research (action=search; alias: q)' },
       mode: {
@@ -314,7 +365,7 @@ export const researchTool: Tool = {
         description: 'Answer mode for action=search (research or retired deep)',
       },
       id: { type: 'string', description: 'Study, experiment, run, candidate, claim, evidence, or GPU job activity ID' },
-      run_id: { type: 'string', description: 'Optional workflow runId override (status, artifacts, queue get/cancel/submit)' },
+      run_id: { type: 'string', description: 'Optional workflow runId override (status, artifacts, jobs cancel/submit)' },
       op: {
         type: 'string',
         enum: ['list', 'frontier', 'create', 'propose', 'qualify', 'retract', 'compare'],
@@ -322,11 +373,11 @@ export const researchTool: Tool = {
       },
       family: { type: 'string', description: 'Model Zoo family filter (action=candidates)' },
       frontier: { type: 'boolean', description: 'Return frontier candidates (action=candidates)' },
-      baseline: { type: 'string', description: 'Baseline run ID for paired delta comparison (action=compare; alias: run_a)' },
-      candidate: { type: 'string', description: 'Candidate run ID for paired delta comparison (action=compare; alias: run_b)' },
-      run_a: { type: 'string', description: 'First run ID for comparison (action=compare/evaluations)' },
-      run_b: { type: 'string', description: 'Second run ID for comparison (action=compare/evaluations)' },
-      benchmark: { type: 'string', description: 'Benchmark ID (filter runs/ledger/candidates/evaluations or tag queue submit)' },
+      baseline: { type: 'string', description: 'Baseline run ID for paired delta comparison (action=compare)' },
+      candidate: { type: 'string', description: 'Candidate run ID for paired delta comparison (action=compare)' },
+      run_a: { type: 'string', description: 'First run ID for comparison (action=evaluations)' },
+      run_b: { type: 'string', description: 'Second run ID for comparison (action=evaluations)' },
+      benchmark: { type: 'string', description: 'Benchmark ID (filter runs/ledger/candidates/evaluations or tag jobs submit)' },
       system: { type: 'string', description: 'Filter runs/candidates by system under test' },
       completion: { type: 'string', enum: ['complete', 'partial', 'inconsistent', 'unknown'] },
       project: { type: 'string', description: 'Project sub-scope' },
@@ -334,7 +385,7 @@ export const researchTool: Tool = {
       content_b64: { type: 'string', description: 'Base64-encoded artifact bytes to upload (artifacts)' },
       kind: {
         type: 'string',
-        description: 'Target kind for start/artifacts/lineage/release_status/queue submit/dispatch (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard; queue submit activity type, default hanzod.run; or build, test, train, bench for action=dispatch)',
+        description: 'Target kind for start/artifacts/lineage/release_status/jobs submit/dispatch (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard; jobs submit activity type, default hanzod.run; or build, test, train, bench for action=dispatch)',
       },
       idempotency_key: { type: 'string', description: 'Idempotency key header (and body field for action=dispatch) for mutating Research API requests' },
       repo: { type: 'string', description: 'Repository slug or path for managed science dispatch (action=dispatch)' },
@@ -342,25 +393,25 @@ export const researchTool: Tool = {
       experiment_id: { type: 'string', description: 'Optional experiment ID linked to a managed science dispatch job (action=dispatch)' },
       budget_micro_usd: { type: 'integer', minimum: 1, description: 'Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)' },
       timeout_seconds: { type: 'integer', minimum: 1, description: 'Maximum execution duration in seconds for managed science dispatch (action=dispatch)' },
-      target: { type: 'string', description: 'Target GPU node name or "any" (action=queue, subaction=submit -> queue:<target>.<class>)' },
+      target: { type: 'string', description: 'Target GPU node name or "any" (action=jobs, subaction=submit -> queue:<target>.<class>)' },
       class: {
         type: 'string',
         enum: ['p1', 'p2', 'p3', 'p4'],
         default: 'p2',
-        description: 'GPU queue priority class (action=queue, subaction=submit)',
+        description: 'GPU queue priority class (action=jobs, subaction=submit)',
       },
-      command: { type: 'string', description: 'Command to execute on the GPU worker (action=queue, subaction=submit)' },
-      required_backend: { type: 'string', description: 'Required compute backend (e.g. cuda, rocm, metal, mlx) for queue submit' },
-      memory_gb: { type: 'number', description: 'Minimum memory requirement in GB (action=queue, subaction=submit)' },
-      disk_gb: { type: 'number', description: 'Minimum disk space requirement in GB (action=queue, subaction=submit)' },
-      max_compute_seconds: { type: 'integer', description: 'Maximum compute duration in seconds (action=queue, subaction=submit)' },
+      command: { type: 'string', description: 'Command to execute on the GPU worker (action=jobs, subaction=submit)' },
+      required_backend: { type: 'string', description: 'Required compute backend (e.g. cuda, rocm, metal, mlx) for jobs submit' },
+      memory_gb: { type: 'number', description: 'Minimum memory requirement in GB (action=jobs, subaction=submit)' },
+      disk_gb: { type: 'number', description: 'Minimum disk space requirement in GB (action=jobs, subaction=submit)' },
+      max_compute_seconds: { type: 'integer', description: 'Maximum compute duration in seconds (action=jobs, subaction=submit)' },
       candidate_id: { type: 'string', description: 'Optional Model Zoo candidate specimen ID linked to a GPU job' },
       study_id: { type: 'string', description: 'Optional study ID linked to a GPU job' },
       sync_cloud: { type: 'boolean', description: 'Whether the GPU job should sync outputs/evidence to Hanzo Cloud' },
-      reason: { type: 'string', description: 'Cancellation reason (action=queue, subaction=cancel)' },
-      cursor: { type: 'string', description: 'Pagination cursor (action=queue, subaction=ls/fleet)' },
-      page_size: { type: 'integer', description: 'Pagination page size (action=queue, subaction=ls/fleet)' },
-      body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, queue)' },
+      reason: { type: 'string', description: 'Cancellation reason (action=jobs, subaction=cancel)' },
+      cursor: { type: 'string', description: 'Pagination cursor (action=jobs, subaction=list)' },
+      limit: { type: 'integer', minimum: 1, description: 'Maximum number of items to return (action=jobs, subaction=list)' },
+      body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, jobs submit, schedule create)' },
     },
   },
   handler: async (args: any = {}): Promise<ToolResult> => {
@@ -511,10 +562,10 @@ export const researchTool: Tool = {
         }
 
         case 'compare': {
-          const a = nonEmpty(args.baseline) ?? nonEmpty(args.run_a) ?? nonEmpty(args.a);
-          const b = nonEmpty(args.candidate) ?? nonEmpty(args.run_b) ?? nonEmpty(args.b);
+          const a = nonEmpty(args.baseline);
+          const b = nonEmpty(args.candidate);
           if (!a || !b) {
-            return fail('compare', 'INVALID_ARGS', 'baseline/run_a and candidate/run_b required for compare');
+            return fail('compare', 'INVALID_ARGS', 'baseline and candidate required for compare');
           }
           return envelope(
             await jsonReq(`/v1/research/compare${qs({ a, b, project: args.project })}`, key),
@@ -522,44 +573,29 @@ export const researchTool: Tool = {
           );
         }
 
-        case 'queue': {
-          const sub = (nonEmpty(args.subaction) ?? nonEmpty(args.op) ?? 'ls').toLowerCase();
-          const pageSizeRaw = args.page_size ?? args.pageSize ?? args.limit;
-          const listQs = qs({
-            cursor: args.cursor,
-            pageSize: pageSizeRaw !== undefined && pageSizeRaw !== null ? String(pageSizeRaw) : undefined,
-          });
+        case 'machines': {
+          const raw = await jsonReq(FLEET_WORKERS_PATH, key);
+          const data = rowsOf(raw, ['workers', 'data', 'machines']).slice(0, listLimit(args.limit));
+          return envelope({ count: data.length, data }, 'machines');
+        }
+
+        case 'jobs': {
+          const sub = (nonEmpty(args.subaction) ?? 'list').toLowerCase();
 
           switch (sub) {
-            case 'ls':
-            case 'list':
-              return envelope(await jsonReq(`${GPU_ACTIVITIES_PATH}${listQs}`, key), 'queue');
-
-            case 'fleet':
-            case 'workers':
-              return envelope(await jsonReq(FLEET_WORKERS_PATH, key), 'queue');
-
-            case 'get':
-            case 'status': {
-              const targetId = nonEmpty(args.id);
-              if (!targetId) return fail('queue', 'INVALID_ARGS', 'id required for queue get');
-              const runId = await resolveGpuRunId(
-                targetId,
-                nonEmpty(args.run_id) ?? nonEmpty(args.runId),
-                key,
-              );
-              return envelope(
-                await jsonReq(
-                  `${GPU_ACTIVITIES_PATH}/${encodeURIComponent(targetId)}/${encodeURIComponent(runId)}`,
-                  key,
-                ),
-                'queue',
-              );
+            case 'list': {
+              const listQs = qs({
+                cursor: args.cursor,
+                pageSize: args.limit !== undefined && args.limit !== null ? String(args.limit) : undefined,
+              });
+              const raw = await jsonReq(`${GPU_ACTIVITIES_PATH}${listQs}`, key);
+              const data = rowsOf(raw, ['activities', 'data', 'jobs']).slice(0, listLimit(args.limit));
+              return envelope({ namespace: 'gpu-jobs', count: data.length, data }, 'jobs');
             }
 
             case 'cancel': {
               const targetId = nonEmpty(args.id);
-              if (!targetId) return fail('queue', 'INVALID_ARGS', 'id required for queue cancel');
+              if (!targetId) return fail('jobs', 'INVALID_ARGS', 'id required for jobs cancel');
               const runId = await resolveGpuRunId(
                 targetId,
                 nonEmpty(args.run_id) ?? nonEmpty(args.runId),
@@ -574,28 +610,27 @@ export const researchTool: Tool = {
                   { reason },
                   idempotencyKey,
                 ),
-                'queue',
+                'jobs',
               );
             }
 
-            case 'submit':
-            case 'enqueue': {
+            case 'submit': {
               const cls = validateQueueClass(args.class);
-              if (!cls.ok) return fail('queue', 'INVALID_ARGS', cls.error);
+              if (!cls.ok) return fail('jobs', 'INVALID_ARGS', cls.error);
               const tgt = validateQueueTarget(args.target);
-              if (!tgt.ok) return fail('queue', 'INVALID_ARGS', tgt.error);
+              if (!tgt.ok) return fail('jobs', 'INVALID_ARGS', tgt.error);
 
               const command = nonEmpty(args.command) ?? nonEmpty(args.body?.command);
-              if (!command) return fail('queue', 'INVALID_ARGS', 'command required for queue submit');
+              if (!command) return fail('jobs', 'INVALID_ARGS', 'command required for jobs submit');
 
               if (args.max_compute_seconds !== undefined && (typeof args.max_compute_seconds !== 'number' || !Number.isFinite(args.max_compute_seconds) || args.max_compute_seconds <= 0)) {
-                return fail('queue', 'INVALID_ARGS', 'max_compute_seconds must be > 0');
+                return fail('jobs', 'INVALID_ARGS', 'max_compute_seconds must be > 0');
               }
               if (args.memory_gb !== undefined && (typeof args.memory_gb !== 'number' || !Number.isFinite(args.memory_gb) || args.memory_gb <= 0)) {
-                return fail('queue', 'INVALID_ARGS', 'memory_gb must be > 0');
+                return fail('jobs', 'INVALID_ARGS', 'memory_gb must be > 0');
               }
               if (args.disk_gb !== undefined && (typeof args.disk_gb !== 'number' || !Number.isFinite(args.disk_gb) || args.disk_gb <= 0)) {
-                return fail('queue', 'INVALID_ARGS', 'disk_gb must be > 0');
+                return fail('jobs', 'INVALID_ARGS', 'disk_gb must be > 0');
               }
 
               const activityId = nonEmpty(args.id) ?? nextGpuJobId();
@@ -614,7 +649,7 @@ export const researchTool: Tool = {
               if (args.memory_gb !== undefined) input.memory_gb = args.memory_gb;
               // The worker runs hanzod.run only with a whole-GiB memory_gb; refuse here, not after claim.
               if (activityType === 'hanzod.run' && !(Number.isInteger(input.memory_gb) && (input.memory_gb as number) > 0)) {
-                return fail('queue', 'INVALID_ARGS', 'memory_gb (whole GiB, > 0) is required for hanzod.run queue submit');
+                return fail('jobs', 'INVALID_ARGS', 'memory_gb (whole GiB, > 0) is required for hanzod.run jobs submit');
               }
               if (args.disk_gb !== undefined) input.disk_gb = args.disk_gb;
               if (args.max_compute_seconds !== undefined) input.max_compute_seconds = args.max_compute_seconds;
@@ -637,50 +672,52 @@ export const researchTool: Tool = {
 
               return envelope(
                 await jsonReq(GPU_ACTIVITIES_PATH, key, 'POST', payload, idempotencyKey),
-                'queue',
+                'jobs',
               );
             }
 
-            case 'schedules':
-            case 'schedule': {
-              if (args.body) {
-                return envelope(
-                  await jsonReq(GPU_SCHEDULES_PATH, key, 'POST', args.body, idempotencyKey),
-                  'queue',
-                );
-              }
-              return envelope(await jsonReq(GPU_SCHEDULES_PATH, key), 'queue');
-            }
-
             default:
-              return fail(
-                'queue',
-                'INVALID_ARGS',
-                `unknown queue subaction "${sub}": must be one of: ls, fleet, get, submit, cancel, schedules, schedule`,
+              return fail('jobs', 'INVALID_ARGS', noVerb('jobs', sub, JOBS_VERBS, JOBS_MEANT));
+          }
+        }
+
+        case 'schedule': {
+          const sub = (nonEmpty(args.subaction) ?? 'list').toLowerCase();
+          if (sub === 'list') return envelope(await jsonReq(GPU_SCHEDULES_PATH, key), 'schedule');
+          if (sub === 'create') {
+            if (!args.body || typeof args.body !== 'object' || Array.isArray(args.body)) {
+              return fail('schedule', 'INVALID_ARGS', 'body object required for schedule create');
+            }
+            return envelope(await jsonReq(GPU_SCHEDULES_PATH, key, 'POST', args.body, idempotencyKey), 'schedule');
+          }
+          if (!SCHEDULE_VERBS.includes(sub)) {
+            return fail('schedule', 'INVALID_ARGS', noVerb('schedule', sub, SCHEDULE_VERBS, {}));
+          }
+          const scheduleId = nonEmpty(args.id);
+          if (!scheduleId) return fail('schedule', 'INVALID_ARGS', `id required for schedule ${sub}`);
+          const path = `${GPU_SCHEDULES_PATH}/${encodeURIComponent(scheduleId)}`;
+          switch (sub) {
+            case 'describe':
+              return envelope(await jsonReq(path, key), 'schedule');
+            case 'delete':
+              return envelope(await jsonReq(path, key, 'DELETE', undefined, idempotencyKey), 'schedule');
+            case 'resume':
+              return envelope(await jsonReq(`${path}/unpause`, key, 'POST', {}, idempotencyKey), 'schedule');
+            case 'pause':
+              return envelope(await jsonReq(`${path}/pause`, key, 'POST', { note: nonEmpty(args.reason) ?? '' }, idempotencyKey), 'schedule');
+            default:
+              return envelope(
+                await jsonReq(`${path}/trigger`, key, 'POST', { requestId: idempotencyKey ?? nextGpuJobId() }, idempotencyKey),
+                'schedule',
               );
           }
         }
 
         case 'dispatch': {
-          const sub = (nonEmpty(args.subaction) ?? nonEmpty(args.op) ?? '').toLowerCase();
-          if (sub === 'cancel') {
-            const idCheck = validateDispatchId(args.id ?? args.run_id);
-            if (!idCheck.ok) return fail('dispatch', 'INVALID_ARGS', idCheck.error);
-            const reason = nonEmpty(args.reason) ?? nonEmpty(args.body?.reason);
-            const payload = reason ? { reason } : {};
-            return envelope(
-              await jsonReq(
-                `${RESEARCH_DISPATCH_PATH}/${encodeURIComponent(idCheck.value)}/cancel`,
-                key,
-                'POST',
-                payload,
-                idempotencyKey,
-              ),
-              'dispatch',
-            );
-          }
-          if (sub && sub !== 'submit' && sub !== 'run') {
-            return fail('dispatch', 'INVALID_ARGS', `unknown dispatch subaction "${sub}": must be one of: submit, cancel`);
+          const sub = nonEmpty(args.subaction);
+          if (sub) {
+            const hint = sub.toLowerCase() === 'cancel' ? '; use the `cancel` action' : '';
+            return fail('dispatch', 'INVALID_ARGS', `dispatch: no verb \`${sub}\`${hint}. Dispatch takes no subaction`);
           }
 
           const kindCheck = validateDispatchKind(args.kind ?? args.body?.kind);
@@ -862,7 +899,7 @@ export const researchTool: Tool = {
         }
 
         default:
-          return fail(action, 'INVALID_ARGS', `action must be one of: ${ACTIONS.join(', ')}`);
+          return fail(action, 'INVALID_ARGS', noVerb('research', action, ACTIONS, RESEARCH_MEANT));
       }
     } catch (e: any) {
       const code = e instanceof SignedOut ? 'SIGNED_OUT' : e instanceof RunCredentialError ? 'NO_API_KEY' : 'UPSTREAM';

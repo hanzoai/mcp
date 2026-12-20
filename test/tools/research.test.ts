@@ -1,8 +1,8 @@
 /**
  * Unit tests for canonical `research` tool (#17):
  *   - Model Zoo `candidates` (list, frontier, create, qualify, retract + project/family filters)
- *   - Paired run `compare` (baseline/candidate & run_a/run_b)
- *   - Unified fleet GPU `queue` (ls, fleet, get with runId resolution, submit P1-P4, cancel, schedules/schedule)
+ *   - Paired run `compare` (baseline/candidate)
+ *   - Unified fleet GPU `machines`, `jobs` (list, cancel with runId resolution, submit P1-P4) and `schedule`
  *   - Invalid subaction/argument validation, auth & org header propagation, and 19-tool canonical surface
  */
 
@@ -90,16 +90,19 @@ beforeEach(() => {
 
 
 describe('canonical research tool surface', () => {
-  test('preserves exact 19 canonical tools and exposes candidates, compare, queue actions', () => {
+  test('preserves exact 19 canonical tools and exposes candidates, compare, jobs actions', () => {
     expect(CANONICAL_TOOL_NAMES).toHaveLength(19);
     expect(CANONICAL_TOOL_NAMES).toContain('research');
     expect(RESEARCH_ACTIONS).toContain('candidates');
     expect(RESEARCH_ACTIONS).toContain('compare');
-    expect(RESEARCH_ACTIONS).toContain('queue');
+    expect(RESEARCH_ACTIONS).toContain('machines');
+    expect(RESEARCH_ACTIONS).toContain('jobs');
+    expect(RESEARCH_ACTIONS).toContain('schedule');
+    expect(RESEARCH_ACTIONS).not.toContain('queue');
     expect(RESEARCH_ACTIONS).toContain('dispatch');
     expect(RESEARCH_ACTIONS).toContain('cancel');
     expect(researchTool.inputSchema.properties.action.enum).toEqual(
-      expect.arrayContaining(['candidates', 'compare', 'queue', 'dispatch', 'cancel']),
+      expect.arrayContaining(['candidates', 'compare', 'machines', 'jobs', 'schedule', 'dispatch', 'cancel']),
     );
   });
 });
@@ -198,7 +201,7 @@ describe('research action=candidates (Model Zoo lineage & frontier)', () => {
 });
 
 describe('research action=compare (paired run delta comparison)', () => {
-  test('accepts baseline/candidate and run_a/run_b with optional project', async () => {
+  test('takes baseline and candidate with optional project', async () => {
     nextResponses = [
       { body: { comparable: true, deltas: [{ metric: 'acc', delta: 0.05 }] } },
       { body: { comparable: true, deltas: [] } },
@@ -215,8 +218,8 @@ describe('research action=compare (paired run delta comparison)', () => {
 
     const r2 = await researchTool.handler({
       action: 'compare',
-      run_a: 'run-a',
-      run_b: 'run-b',
+      baseline: 'run-a',
+      candidate: 'run-b',
     });
     expect(r2.isError).toBeFalsy();
 
@@ -241,40 +244,44 @@ describe('research action=compare (paired run delta comparison)', () => {
   });
 });
 
-describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
-  test('supports ls (default), fleet, get (resolving runId), submit (P1-P4), cancel, and schedules/schedule', async () => {
+describe('research actions machines, jobs and schedule (unified fleet GPU queue & scheduler)', () => {
+  test('machines, jobs (list by default, submit P1-P4, cancel resolving runId) and schedule', async () => {
     nextResponses = [
-      // 1. default ls
+      // 1. jobs (default list)
       { body: { activities: [{ activityId: 'job-1', runId: 'run-real-1' }] } },
-      // 2. fleet
-      { body: { activities: [{ activityId: 'spark', status: 'RUNNING' }] } },
-      // 3. get -> list to resolve runId
-      { body: { activities: [{ activityId: 'job-1', runId: 'run-real-1' }] } },
-      // 4. get -> fetch by resolved runId
-      { body: { activityId: 'job-1', runId: 'run-real-1', status: 'RUNNING' } },
-      // 5. submit targeted P1
+      // 2. machines
+      { body: { workers: [{ id: 'spark', status: 'RUNNING' }, { id: 'evo', status: 'RUNNING' }] } },
+      // 3. submit targeted P1
       { body: { activityId: 'job-p1', taskQueue: 'queue:spark.p1' } },
-      // 6. submit any-GPU P4
+      // 4. submit any-GPU P4
       { body: { activityId: 'job-p4', taskQueue: 'queue:any.p4' } },
-      // 7. cancel -> list to resolve runId
+      // 5. cancel -> list to resolve runId
       { body: { activities: [{ activityId: 'job-1', runId: 'run-real-1' }] } },
-      // 8. cancel -> POST cancel
+      // 6. cancel -> POST cancel
       { body: { activityId: 'job-1', runId: 'run-real-1', status: 'CANCELED' } },
-      // 9. schedules list
+      // 7. schedule (default list)
       { body: { schedules: [{ id: 'nightly-eval' }] } },
-      // 10. schedule create
+      // 8. schedule create
       { body: { id: 'hourly-bench', cron: '0 * * * *' } },
+      // 9-12. one schedule: describe, pause, resume, delete
+      { body: { id: 'hourly-bench' } },
+      { body: {} },
+      { body: {} },
+      { body: {} },
     ];
 
-    expect((await researchTool.handler({ action: 'queue' })).isError).toBeFalsy();
-    expect((await researchTool.handler({ action: 'queue', subaction: 'fleet' })).isError).toBeFalsy();
-
-    const got = await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' });
-    expect(got.isError).toBeFalsy();
-    expect(parseEnvelope(got).data.runId).toBe('run-real-1');
+    const listed = parseEnvelope(await researchTool.handler({ action: 'jobs' }));
+    expect(listed.data).toEqual({
+      namespace: 'gpu-jobs',
+      count: 1,
+      data: [{ activityId: 'job-1', runId: 'run-real-1' }],
+    });
+    const machines = parseEnvelope(await researchTool.handler({ action: 'machines' }));
+    expect(machines.data.count).toBe(2);
+    expect(machines.data.data[1].id).toBe('evo');
 
     const sub1 = await researchTool.handler({
-      action: 'queue',
+      action: 'jobs',
       subaction: 'submit',
       id: 'job-p1',
       target: 'spark',
@@ -293,7 +300,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     expect(sub1.isError).toBeFalsy();
 
     const sub2 = await researchTool.handler({
-      action: 'queue',
+      action: 'jobs',
       subaction: 'submit',
       id: 'job-p4',
       class: 'p4',
@@ -303,39 +310,45 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     expect(sub2.isError).toBeFalsy();
 
     const cancelRes = await researchTool.handler({
-      action: 'queue',
+      action: 'jobs',
       subaction: 'cancel',
       id: 'job-1',
       reason: 'superseded',
     });
     expect(cancelRes.isError).toBeFalsy();
 
-    expect((await researchTool.handler({ action: 'queue', subaction: 'schedules' })).isError).toBeFalsy();
+    expect((await researchTool.handler({ action: 'schedule' })).isError).toBeFalsy();
     expect(
       (
         await researchTool.handler({
-          action: 'queue',
-          subaction: 'schedule',
+          action: 'schedule',
+          subaction: 'create',
           body: { id: 'hourly-bench', cron: '0 * * * *', taskQueue: 'queue:any.p4' },
         })
       ).isError,
     ).toBeFalsy();
+    for (const subaction of ['describe', 'pause', 'resume', 'delete']) {
+      const res = await researchTool.handler({ action: 'schedule', subaction, id: 'hourly-bench', reason: 'maintenance' });
+      expect(res.isError).toBeFalsy();
+    }
 
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
       'GET /v1/compute/fleet/workers',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
       'POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel',
       'GET /v1/workflow/namespaces/gpu-jobs/schedules',
       'POST /v1/workflow/namespaces/gpu-jobs/schedules',
+      'GET /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench',
+      'POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/pause',
+      'POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/unpause',
+      'DELETE /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench',
     ]);
 
-    const submitPayload = JSON.parse(recorded[4].body);
-    expect(recorded[4].headers['idempotency-key']).toBe('idem-p1');
+    const submitPayload = JSON.parse(recorded[2].body);
+    expect(recorded[2].headers['idempotency-key']).toBe('idem-p1');
     expect(submitPayload).toEqual({
       activityId: 'job-p1',
       runId: 'job-p1',
@@ -357,29 +370,35 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
       },
     });
 
-    const anyPayload = JSON.parse(recorded[5].body);
+    const anyPayload = JSON.parse(recorded[3].body);
     expect(anyPayload.taskQueue).toBe('queue:any.p4');
     expect(anyPayload.input.command).toBe('python sweep.py');
 
-    expect(JSON.parse(recorded[7].body)).toEqual({ reason: 'superseded' });
+    expect(JSON.parse(recorded[5].body)).toEqual({ reason: 'superseded' });
+    expect(JSON.parse(recorded[9].body)).toEqual({ note: 'maintenance' });
 
     for (const req of recorded) {
       expect(req.headers['authorization']).toBe('Bearer sk-ts-research');
     }
   });
 
-  test('rejects invalid queue subactions and invalid submit arguments without network calls', async () => {
+  test('rejects invalid jobs and schedule subactions, retired words and invalid submit arguments without network calls', async () => {
     for (const args of [
-      { action: 'queue', subaction: 'bogus' },
-      { action: 'queue', subaction: 'get' },
-      { action: 'queue', subaction: 'cancel' },
-      { action: 'queue', subaction: 'submit', class: 'p9', command: 'echo hi' },
-      { action: 'queue', subaction: 'submit', class: 'p1' },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', max_compute_seconds: 0 },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', target: '../bad' },
-      { action: 'queue', subaction: 'submit', command: 'echo hi' },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 1.5 },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', kind: 'hanzod.run' },
+      { action: 'queue' },
+      { action: 'jobs', subaction: 'bogus' },
+      { action: 'jobs', subaction: 'get', id: 'job-1' },
+      { action: 'jobs', subaction: 'ls' },
+      { action: 'jobs', subaction: 'cancel' },
+      { action: 'schedule', subaction: 'bogus' },
+      { action: 'schedule', subaction: 'describe' },
+      { action: 'dispatch', subaction: 'cancel', id: 'x', kind: 'bench', command: 'echo hi' },
+      { action: 'jobs', subaction: 'submit', class: 'p9', command: 'echo hi' },
+      { action: 'jobs', subaction: 'submit', class: 'p1' },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', max_compute_seconds: 0 },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', target: '../bad' },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi' },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', memory_gb: 1.5 },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', kind: 'hanzod.run' },
     ]) {
       const res = await researchTool.handler(args);
       expect(res.isError).toBe(true);
@@ -389,12 +408,12 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
   });
 });
 
-describe('research queue submit activity type', () => {
+describe('research jobs submit activity type', () => {
   test('defaults to hanzod.run and keeps an explicit kind without requiring memory_gb', async () => {
     process.env.HANZO_API_KEY = 'sk-ts-research';
     recorded.length = 0;
-    expect((await researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 4 })).isError).toBeFalsy();
-    expect((await researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', kind: 'echo' })).isError).toBeFalsy();
+    expect((await researchTool.handler({ action: 'jobs', subaction: 'submit', command: 'echo hi', memory_gb: 4 })).isError).toBeFalsy();
+    expect((await researchTool.handler({ action: 'jobs', subaction: 'submit', command: 'echo hi', kind: 'echo' })).isError).toBeFalsy();
     expect(JSON.parse(recorded[0].body).activityType).toEqual({ name: 'hanzod.run' });
     expect(JSON.parse(recorded[1].body).activityType).toEqual({ name: 'echo' });
   });
@@ -408,7 +427,7 @@ describe('research auth enforcement', () => {
     delete process.env.API_TOKEN;
     delete process.env.HANZO_TOKEN;
 
-    const res = await researchTool.handler({ action: 'queue', subaction: 'ls' });
+    const res = await researchTool.handler({ action: 'jobs' });
     expect(res.isError).toBe(true);
     expect(parseEnvelope(res).error.code).toBe('NO_API_KEY');
     expect(recorded).toHaveLength(0);
@@ -505,7 +524,6 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
         },
       },
       { body: { id: 'disp-101', status: 'cancelled' } },
-      { body: { id: 'disp-102', status: 'cancelled' } },
     ];
 
     const dispatched = await researchTool.handler({
@@ -540,14 +558,18 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
     expect(cancelled.isError).toBeFalsy();
     expect(parseEnvelope(cancelled).meta.action).toBe('cancel');
 
+    // `cancel` is the one way: a dispatch with a subaction is refused and sends nothing.
     const cancelledSub = await researchTool.handler({
       action: 'dispatch',
       subaction: 'cancel',
       id: 'disp-102',
+      kind: 'bench',
+      command: 'echo hi',
     });
-    expect(cancelledSub.isError).toBeFalsy();
+    expect(cancelledSub.isError).toBe(true);
+    expect(parseEnvelope(cancelledSub).error.message).toContain('use the `cancel` action');
 
-    expect(recorded).toHaveLength(3);
+    expect(recorded).toHaveLength(2);
     expect(recorded[0].method).toBe('POST');
     expect(recorded[0].pathname).toBe('/v1/research/dispatch');
     expect(recorded[0].headers['idempotency-key']).toBe('idem-disp-101');
@@ -566,10 +588,6 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
     expect(recorded[1].method).toBe('POST');
     expect(recorded[1].pathname).toBe('/v1/research/dispatch/disp-101/cancel');
     expect(JSON.parse(recorded[1].body)).toEqual({ reason: 'budget exceeded' });
-
-    expect(recorded[2].method).toBe('POST');
-    expect(recorded[2].pathname).toBe('/v1/research/dispatch/disp-102/cancel');
-    expect(JSON.parse(recorded[2].body)).toEqual({});
   });
 
   test('rejects invalid dispatch/cancel arguments without issuing network calls', async () => {
