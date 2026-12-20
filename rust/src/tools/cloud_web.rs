@@ -330,46 +330,53 @@ fn is_not_found_err(e: &anyhow::Error) -> bool {
         || lower.contains("not_found")
 }
 
-fn has_records(body: &Value) -> bool {
+fn item_matches_id(item: &Value, expected_id: &str) -> bool {
+    if ["id", "activityId", "activity_id", "runId", "run_id"]
+        .iter()
+        .filter_map(|k| item.get(*k).and_then(Value::as_str))
+        .any(|v| v == expected_id)
+    {
+        return true;
+    }
+    item.get("execution")
+        .and_then(|e| {
+            ["workflowId", "runId"]
+                .iter()
+                .filter_map(|k| e.get(*k).and_then(Value::as_str))
+                .find(|v| *v == expected_id)
+        })
+        .is_some()
+}
+
+fn has_matching_record(body: &Value, expected_id: &str) -> bool {
     const LIST_KEYS: &[&str] = &["data", "runs", "studies", "activities", "jobs", "items"];
     match body {
         Value::Null => false,
-        Value::Array(arr) => !arr.is_empty(),
+        Value::Array(arr) => arr.iter().any(|item| item_matches_id(item, expected_id)),
         Value::Object(obj) => {
-            if obj.is_empty() {
-                return false;
+            if let Some(up) = obj.get("upstream") {
+                if has_matching_record(up, expected_id) {
+                    return true;
+                }
             }
-            let mut saw_container = false;
             for k in LIST_KEYS {
                 if let Some(v) = obj.get(*k) {
                     match v {
                         Value::Array(arr) => {
-                            saw_container = true;
-                            if !arr.is_empty() {
+                            return arr.iter().any(|item| item_matches_id(item, expected_id));
+                        }
+                        Value::Object(_) => {
+                            if has_matching_record(v, expected_id) {
                                 return true;
                             }
                         }
-                        Value::Null => {
-                            saw_container = true;
-                        }
-                        Value::Object(inner) => {
-                            saw_container = true;
-                            if !inner.is_empty() && has_records(v) {
-                                return true;
-                            }
-                        }
-                        _ => return true,
+                        _ => {}
                     }
                 }
             }
-            if saw_container {
-                return false;
-            }
-            !(obj.get("total").and_then(Value::as_u64) == Some(0)
-                && obj.get("id").is_none()
-                && obj.get("activityId").is_none())
+            item_matches_id(body, expected_id)
         }
-        _ => true,
+        _ => false,
     }
 }
 
@@ -391,20 +398,24 @@ fn apply_limit(mut body: Value, limit: Option<usize>) -> Value {
     match &mut body {
         Value::Array(arr) => arr.truncate(lim),
         Value::Object(obj) => {
-            let mut truncated = false;
-            for k in KEYS {
-                if let Some(Value::Array(arr)) = obj.get_mut(*k) {
-                    arr.truncate(lim);
-                    truncated = true;
-                    break;
+            if let Some(up) = obj.get_mut("upstream") {
+                *up = apply_limit(std::mem::replace(up, Value::Null), Some(lim));
+            } else {
+                let mut truncated = false;
+                for k in KEYS {
+                    if let Some(Value::Array(arr)) = obj.get_mut(*k) {
+                        arr.truncate(lim);
+                        truncated = true;
+                        break;
+                    }
                 }
-            }
-            if !truncated {
-                if let Some(Value::Object(inner)) = obj.get_mut("data") {
-                    for k in ["runs", "studies", "activities", "jobs", "evidence", "items"] {
-                        if let Some(Value::Array(arr)) = inner.get_mut(k) {
-                            arr.truncate(lim);
-                            break;
+                if !truncated {
+                    if let Some(Value::Object(inner)) = obj.get_mut("data") {
+                        for k in ["runs", "studies", "activities", "jobs", "evidence", "items"] {
+                            if let Some(Value::Array(arr)) = inner.get_mut(k) {
+                                arr.truncate(lim);
+                                break;
+                            }
                         }
                     }
                 }
@@ -1039,7 +1050,11 @@ impl ResearchTool {
     }
 
     async fn execute_status(&self, args: &ResearchArgs) -> ToolResult {
-        let Some(id) = non_empty(&args.id).or_else(|| non_empty(&args.run_id)) else {
+        let Some(id) = non_empty(&args.id)
+            .or_else(|| non_empty(&args.run_id))
+            .or_else(|| non_empty(&args.study_id))
+            .or_else(|| non_empty(&args.study))
+        else {
             return ToolResult::ok(envelope_err("research", "status", "INVALID_ARGS", "id required"));
         };
         let mut q = vec![("id", id.to_string())];
@@ -1047,8 +1062,9 @@ impl ResearchTool {
             q.push(("project", p.to_string()));
         }
 
+        // 1. Run lookup (/v1/research/runs?id=<id>; unwraps `upstream` if present)
         match self.api.get("/v1/research/runs", &q).await {
-            Ok(b) if has_records(&b) => {
+            Ok(b) if has_matching_record(&b, id) => {
                 return ToolResult::ok(envelope_ok("research", "status", tag_status_kind(b, "run")));
             }
             Ok(_) => {}
@@ -1060,8 +1076,9 @@ impl ResearchTool {
             }
         }
 
+        // 2a. Study lookup (Research plane: /v1/research/studies?id=<id>)
         match self.api.get("/v1/research/studies", &q).await {
-            Ok(b) if has_records(&b) => {
+            Ok(b) if has_matching_record(&b, id) => {
                 return ToolResult::ok(envelope_ok("research", "status", tag_status_kind(b, "study")));
             }
             Ok(_) => {}
@@ -1073,6 +1090,33 @@ impl ResearchTool {
             }
         }
 
+        // 2b. Study lookup (Science plane: /v1/science/studies/{id})
+        let mut science_q: Vec<(&str, String)> = Vec::new();
+        if let Some(p) = non_empty(&args.project) {
+            science_q.push(("project", p.to_string()));
+        }
+        let science_study_path = with_query(
+            &format!("/v1/science/studies/{}", encode_component(id)),
+            &science_q,
+        );
+        match self.api.call(Method::GET, &science_study_path, None, &[]).await {
+            Ok(ans) if has_matching_record(&ans.body, id) => {
+                return ToolResult::ok(envelope_ok(
+                    "research",
+                    "status",
+                    tag_status_kind(ans.body, "study"),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if is_not_found_err(&e) => {}
+            Err(e) => {
+                return refused("research", "status", &e).unwrap_or_else(|| {
+                    ToolResult::ok(envelope_err("research", "status", "UPSTREAM", e.to_string()))
+                });
+            }
+        }
+
+        // 3. GPU job lookup
         let explicit_run_id = non_empty(&args.id).and_then(|_| non_empty(&args.run_id));
         let run_id = match self.resolve_gpu_run_id(id, explicit_run_id).await {
             Ok(r) => r,
@@ -1089,7 +1133,7 @@ impl ResearchTool {
             encode_component(&run_id)
         );
         match self.api.call(Method::GET, &job_path, None, &[]).await {
-            Ok(ans) if has_records(&ans.body) => {
+            Ok(ans) if has_matching_record(&ans.body, id) => {
                 return ToolResult::ok(envelope_ok(
                     "research",
                     "status",

@@ -1211,9 +1211,10 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
             200,
             json!({ "data": [{ "id": "study-7", "title": "Parity Study" }] }),
         ),
-        // Case 3: run 404, study empty -> falls back to job list + describe
+        // Case 3: run 404, research study empty, science study 404 -> falls back to job list + describe
         (404, json!({ "error": "not found" })),
         (200, json!({ "data": [] })),
+        (404, json!({ "detail": "study not found", "status": 404 })),
         (
             200,
             json!({ "activities": [{ "activityId": "job-9", "runId": "wf-run-9" }] }),
@@ -1222,9 +1223,10 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
             200,
             json!({ "activityId": "job-9", "runId": "wf-run-9", "status": "RUNNING" }),
         ),
-        // Case 4: all three miss -> NOT_FOUND
+        // Case 4: all miss -> NOT_FOUND
         (404, json!({ "error": "not found" })),
         (404, json!({ "error": "not found" })),
+        (404, json!({ "detail": "study not found", "status": 404 })),
         (200, json!({ "activities": [] })),
         (404, json!({ "error": "not found" })),
     ])
@@ -1271,7 +1273,7 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
     assert_eq!(r_miss.content["error"]["code"], "NOT_FOUND");
 
     let seen = served.await.expect("server");
-    assert_eq!(seen.len(), 11);
+    assert_eq!(seen.len(), 13);
     assert_eq!(
         seen[0].start,
         "GET /v1/research/runs?id=run-1&project=zen HTTP/1.1"
@@ -1285,28 +1287,128 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
     assert_eq!(seen[4].start, "GET /v1/research/studies?id=job-9 HTTP/1.1");
     assert_eq!(
         seen[5].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/science/studies/job-9 HTTP/1.1"
     );
     assert_eq!(
         seen[6].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-9/wf-run-9 HTTP/1.1"
-    );
-    assert_eq!(
-        seen[7].start,
-        "GET /v1/research/runs?id=missing-id HTTP/1.1"
-    );
-    assert_eq!(
-        seen[8].start,
-        "GET /v1/research/studies?id=missing-id HTTP/1.1"
-    );
-    assert_eq!(
-        seen[9].start,
         "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
+        seen[7].start,
+        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-9/wf-run-9 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[8].start,
+        "GET /v1/research/runs?id=missing-id HTTP/1.1"
+    );
+    assert_eq!(
+        seen[9].start,
+        "GET /v1/research/studies?id=missing-id HTTP/1.1"
+    );
+    assert_eq!(
         seen[10].start,
+        "GET /v1/science/studies/missing-id HTTP/1.1"
+    );
+    assert_eq!(
+        seen[11].start,
+        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+    );
+    assert_eq!(
+        seen[12].start,
         "GET /v1/workflow/namespaces/gpu-jobs/activities/missing-id/missing-id HTTP/1.1"
     );
+}
+
+#[tokio::test]
+async fn research_status_unwraps_upstream_and_resolves_science_studies() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        // 1. Wrapped `upstream` envelope from /v1/science/runs proxy
+        (
+            200,
+            json!({
+                "source": "/v1/research/runs",
+                "upstream": {
+                    "data": [{ "id": "run-up-1", "benchmark": "gpqa" }],
+                    "total": 1
+                }
+            }),
+        ),
+        // 2. Science study ID: runs returns unrelated item (HTTP 200), research studies empty -> falls back to /v1/science/studies/{id}
+        (
+            200,
+            json!({
+                "source": "/v1/research/runs",
+                "upstream": { "data": [{ "id": "other-run" }], "total": 1 }
+            }),
+        ),
+        (200, json!({ "data": [], "total": 0 })),
+        (
+            200,
+            json!({
+                "id": "kai2-routing-jev116-dev-v1",
+                "programId": "kai",
+                "mode": "exploratory"
+            }),
+        ),
+        // 3. `runs` with `limit` truncates wrapped `upstream.data`
+        (
+            200,
+            json!({
+                "source": "/v1/research/runs",
+                "upstream": {
+                    "data": [{ "id": "r1" }, { "id": "r2" }, { "id": "r3" }],
+                    "total": 3
+                }
+            }),
+        ),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "sk-science-status");
+
+    let r_run = tool
+        .execute(json!({ "action": "status", "id": "run-up-1" }))
+        .await
+        .unwrap();
+    assert_eq!(r_run.content["ok"], true, "{}", r_run.content);
+    assert_eq!(r_run.content["data"]["kind"], "run");
+    assert_eq!(r_run.content["data"]["upstream"]["data"][0]["id"], "run-up-1");
+
+    let r_sci = tool
+        .execute(json!({ "action": "status", "id": "kai2-routing-jev116-dev-v1" }))
+        .await
+        .unwrap();
+    assert_eq!(r_sci.content["ok"], true, "{}", r_sci.content);
+    assert_eq!(r_sci.content["data"]["kind"], "study");
+    assert_eq!(r_sci.content["data"]["id"], "kai2-routing-jev116-dev-v1");
+
+    let r_lim = tool
+        .execute(json!({ "action": "runs", "limit": 2 }))
+        .await
+        .unwrap();
+    assert_eq!(r_lim.content["ok"], true, "{}", r_lim.content);
+    assert_eq!(
+        r_lim.content["data"]["upstream"]["data"].as_array().unwrap().len(),
+        2
+    );
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 5);
+    assert_eq!(seen[0].start, "GET /v1/research/runs?id=run-up-1 HTTP/1.1");
+    assert_eq!(
+        seen[1].start,
+        "GET /v1/research/runs?id=kai2-routing-jev116-dev-v1 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[2].start,
+        "GET /v1/research/studies?id=kai2-routing-jev116-dev-v1 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[3].start,
+        "GET /v1/science/studies/kai2-routing-jev116-dev-v1 HTTP/1.1"
+    );
+    assert_eq!(seen[4].start, "GET /v1/research/runs?limit=2 HTTP/1.1");
 }
 
 #[tokio::test]
