@@ -134,6 +134,8 @@ and names the cover: act on the cover, then snapshot again.
 selector takes a ref (@e2) or a CSS selector (including >>> for shadow roots).
 Parameters outside the core schema go in args, e.g. browser(action="select", selector="@e4", args={"value": "Weekly"})."#;
 
+const TAB_HINT: &str = "For tab management use action=\"new_tab\" (url), action=\"select_tab\" (tab_id), or action=\"close_tab\" (tab_id).";
+
 const DESCRIPTION: &str = r#"Drive the user's browser through the Hanzo Browser Extension over native ZAP.
 
 Loop: snapshot, act on a ref, snapshot again when the page changes.
@@ -144,9 +146,10 @@ Loop: snapshot, act on a ref, snapshot again when the page changes.
 selector takes a ref (@e2) or a CSS selector (including >>> for shadow roots). A stale ref,
 or a click on an element under a banner or modal, is refused with what to do next.
 
+Tab management: tabs (list open tabs), new_tab (url), select_tab (tab_id), close_tab (tab_id).
 Supports WebMCP (webmcp_list, webmcp_call) and LastPass vault automation
 (lastpass_status, lastpass_accounts, lastpass_open_icon, lastpass_fill).
-action="help" lists everything else (hover, select, check, scroll, back, tabs,
+action="help" lists everything else (hover, select, check, scroll, back,
 cookies …); their parameters go in args."#;
 
 /// The action named `name`.
@@ -381,12 +384,28 @@ pub struct BrowserToolArgs {
     pub password_selector: Option<String>,
     /// Parameters of non-core actions, as `help` names them.
     pub args: Option<Map<String, Value>>,
+    /// Any unrecognized top-level keys so callers get an explicit error instead of silent drops.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl BrowserToolArgs {
     /// Fold `args` into the typed fields. A key the schema types, or one no
     /// action reads, is refused rather than ignored.
     fn merged(mut self) -> std::result::Result<Self, String> {
+        let extra_hint = if self.action == "tabs" {
+            format!(" `tabs` only lists open tabs; {TAB_HINT}")
+        } else {
+            format!(" {TAB_HINT}")
+        };
+        let top_unknown = std::mem::take(&mut self.extra);
+        if !top_unknown.is_empty() {
+            let mut keys: Vec<String> = top_unknown.keys().cloned().collect();
+            keys.sort();
+            return Err(format!(
+                "Unknown args {keys:?}. Typed parameters go outside args; action=\"help\" names each action's args.{extra_hint}"
+            ));
+        }
         let Some(mut extra) = self.args.take() else { return Ok(self) };
         // `webmcp_call` accepts nested `args` inside `args` (tool parameters).
         let nested_webmcp_args = extra.remove("args");
@@ -397,7 +416,7 @@ impl BrowserToolArgs {
         if !unknown.is_empty() {
             unknown.sort();
             return Err(format!(
-                "Unknown args {unknown:?}. Typed parameters go outside args; action=\"help\" names each action's args."
+                "Unknown args {unknown:?}. Typed parameters go outside args; action=\"help\" names each action's args.{extra_hint}"
             ));
         }
         obj.extend(extra);
@@ -631,6 +650,22 @@ fn answer(action: &str, method: &str, provider: &str, text: String) -> Value {
     json!({ "success": true, "source": "extension", "transport": "native-zap", "provider": provider, "result": text })
 }
 
+fn unexpected_tabs_args(a: &BrowserToolArgs) -> Vec<String> {
+    let Ok(Value::Object(map)) = serde_json::to_value(a) else {
+        return Vec::new();
+    };
+    let mut bad: Vec<String> = map
+        .into_iter()
+        .filter(|(k, v)| {
+            !matches!(k.as_str(), "action" | "target_browser" | "client_id")
+                && !matches!(v, Value::Null | Value::Bool(false))
+        })
+        .map(|(k, _)| k)
+        .collect();
+    bad.sort();
+    bad
+}
+
 /// Browser tool — controls the user's connected browser through the Hanzo
 /// Browser Extension over native ZAP.
 pub struct BrowserTool;
@@ -656,9 +691,22 @@ impl BrowserTool {
         let name = if a.action.is_empty() { "status".to_string() } else { a.action.clone() };
         let Some(spec) = op(&name) else {
             return Ok(json!({
-                "error": format!("Unknown action {name:?}. Core: {}. action=\"help\" lists the rest.", core().join(", "))
+                "error": format!(
+                    "Unknown action {name:?}. Core: {}. Tabs: new_tab, select_tab, close_tab. action=\"help\" lists the rest.",
+                    core().join(", ")
+                )
             }));
         };
+        if name == "tabs" {
+            let unexpected = unexpected_tabs_args(&a);
+            if !unexpected.is_empty() {
+                return Ok(json!({
+                    "error": format!(
+                        "Unexpected args {unexpected:?} for action=\"tabs\" (tabs only lists open tabs). {TAB_HINT}"
+                    )
+                }));
+            }
+        }
         match name.as_str() {
             "help" => return Ok(Value::String(help(a.topic.as_deref()))),
             "browsers" => {
@@ -911,9 +959,9 @@ impl BrowserToolDefinition {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": {"type": "string", "description": format!("{}; help lists the rest", core().join(", "))},
+                    "action": {"type": "string", "description": format!("{}, new_tab, select_tab, close_tab; help lists the rest", core().join(", "))},
                     "selector": {"type": "string", "description": "Element: a snapshot ref (@e2) or a CSS selector (including >>>)"},
-                    "url": {"type": "string", "description": "navigate / lastpass_*: the URL"},
+                    "url": {"type": "string", "description": "navigate / new_tab / lastpass_*: the URL"},
                     "text": {"type": "string", "description": "fill/type: the text; wait: text to appear"},
                     "key": {"type": "string", "description": "press: Enter, Tab, Escape, ArrowDown, Control+a"},
                     "code": {"type": "string", "description": "evaluate: JavaScript"},
@@ -924,7 +972,7 @@ impl BrowserToolDefinition {
                     "filter": {"type": "string", "description": "read: only sections that mention this"},
                     "annotate": {"type": "boolean", "description": "screenshot: box every ref, label [N] = @eN"},
                     "timeout": {"type": "integer", "description": "wait: milliseconds"},
-                    "tab_id": {"type": "string", "description": "Tab from tabs; default the active tab"},
+                    "tab_id": {"type": "string", "description": "Tab from tabs (used by select_tab, close_tab, or any action); default the active tab"},
                     "target_browser": {"type": "string", "description": "chrome | firefox, when several are connected"},
                     "topic": {"type": "string", "description": "help: one topic"},
                     "args": {"type": "object", "description": "Parameters of non-core actions (webmcp_*, lastpass_*, etc.), as help names them"}
@@ -1054,5 +1102,80 @@ mod tests {
         assert_eq!(extract_b64(&nested).as_deref(), Some(b.as_str()));
         assert_eq!(extract_b64(&b).as_deref(), Some(b.as_str()));
         assert_eq!(extract_b64("short"), None);
+    }
+
+    #[tokio::test]
+    async fn tab_management_hints_surface_in_schema_and_errors() {
+        let def = BrowserToolDefinition::new();
+        for action in ["new_tab", "select_tab", "close_tab"] {
+            assert!(def.description.contains(action), "schema description missing {action}: {}", def.description);
+            let action_desc = def.input_schema["properties"]["action"]["description"].as_str().unwrap();
+            assert!(action_desc.contains(action), "action property description missing {action}: {action_desc}");
+        }
+
+        let tool = BrowserTool::new();
+
+        // Unknown action error names tab management actions.
+        let unknown_act: Value = serde_json::from_str(
+            &tool
+                .execute(serde_json::from_value(json!({"action": "open_tab"})).unwrap())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let err = unknown_act["error"].as_str().unwrap();
+        assert!(err.starts_with("Unknown action \"open_tab\". Core:"));
+        for action in ["new_tab", "select_tab", "close_tab"] {
+            assert!(err.contains(action), "unknown action error missing {action}: {err}");
+        }
+
+        // Unknown top-level arg on action="tabs" hints tab management actions.
+        let unknown_top: Value = serde_json::from_str(
+            &tool
+                .execute(serde_json::from_value(json!({"action": "tabs", "op": "new"})).unwrap())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let err = unknown_top["error"].as_str().unwrap();
+        assert!(err.starts_with("Unknown args"), "{err}");
+        assert!(err.contains("only lists open tabs"), "{err}");
+        for action in ["new_tab", "select_tab", "close_tab"] {
+            assert!(err.contains(action), "unknown top-level arg error missing {action}: {err}");
+        }
+
+        // Unknown nested args on action="tabs" hints tab management actions.
+        let unknown_nested: Value = serde_json::from_str(
+            &tool
+                .execute(serde_json::from_value(json!({"action": "tabs", "args": {"close": "12"}})).unwrap())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let err = unknown_nested["error"].as_str().unwrap();
+        assert!(err.starts_with("Unknown args"), "{err}");
+        for action in ["new_tab", "select_tab", "close_tab"] {
+            assert!(err.contains(action), "unknown nested arg error missing {action}: {err}");
+        }
+
+        // Unexpected typed arg (e.g. url / tab_id) on action="tabs" hints tab management actions.
+        for bad in [
+            json!({"action": "tabs", "url": "https://example.com"}),
+            json!({"action": "tabs", "tab_id": "12"}),
+            json!({"action": "tabs", "args": {"value": "close"}}),
+        ] {
+            let resp: Value = serde_json::from_str(
+                &tool
+                    .execute(serde_json::from_value(bad.clone()).unwrap())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            let err = resp["error"].as_str().unwrap();
+            assert!(err.contains("Unexpected args"), "for {bad}: {err}");
+            for action in ["new_tab", "select_tab", "close_tab"] {
+                assert!(err.contains(action), "for {bad}, missing {action}: {err}");
+            }
+        }
     }
 }

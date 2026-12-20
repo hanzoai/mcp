@@ -1187,3 +1187,195 @@ async fn research_rereads_credential_file_on_rotation_and_fails_closed_when_miss
         Some("Bearer tok-research-2")
     );
 }
+
+#[tokio::test]
+async fn research_status_falls_back_from_run_to_study_to_workflow_and_fleet_job() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        // Case 1: found directly on /v1/research/runs
+        (200, json!({ "runs": [{ "id": "run-1", "status": "complete" }] })),
+        // Case 2: empty runs -> found on /v1/research/studies
+        (200, json!({ "runs": [], "total": 0 })),
+        (200, json!({ "studies": [{ "id": "study-1", "title": "Ablation" }] })),
+        // Case 3: 404 runs -> 404 studies -> found on workflow gpu-jobs activity
+        (404, json!({ "error": "not found" })),
+        (404, json!({ "error": "not found" })),
+        (
+            200,
+            json!({ "activityId": "job-wf-1", "runId": "job-wf-1", "status": "RUNNING" }),
+        ),
+        // Case 4: empty runs -> empty studies -> 404 workflow -> found on fleet jobs
+        (200, json!({ "data": [], "total": 0 })),
+        (200, json!({ "studies": [] })),
+        (404, json!({ "error": "activity not found" })),
+        (200, json!({ "id": "job-fleet-1", "state": "queued" })),
+        // Case 5: not found anywhere -> NOT_FOUND
+        (404, json!({ "error": "not found" })),
+        (200, json!({ "studies": [] })),
+        (404, json!({ "error": "not found" })),
+        (404, json!({ "error": "not found" })),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "sk-status-token");
+
+    let r1 = tool
+        .execute(json!({ "action": "status", "id": "run-1" }))
+        .await
+        .unwrap();
+    assert_eq!(r1.content["ok"], true, "{}", r1.content);
+    assert_eq!(r1.content["data"]["runs"][0]["id"], "run-1");
+
+    let r2 = tool
+        .execute(json!({ "action": "status", "id": "study-1", "project": "zen" }))
+        .await
+        .unwrap();
+    assert_eq!(r2.content["ok"], true, "{}", r2.content);
+    assert_eq!(r2.content["data"]["studies"][0]["id"], "study-1");
+
+    let r3 = tool
+        .execute(json!({ "action": "status", "id": "job-wf-1" }))
+        .await
+        .unwrap();
+    assert_eq!(r3.content["ok"], true, "{}", r3.content);
+    assert_eq!(r3.content["data"]["activityId"], "job-wf-1");
+
+    let r4 = tool
+        .execute(json!({ "action": "status", "id": "job-fleet-1" }))
+        .await
+        .unwrap();
+    assert_eq!(r4.content["ok"], true, "{}", r4.content);
+    assert_eq!(r4.content["data"]["id"], "job-fleet-1");
+
+    let r5 = tool
+        .execute(json!({ "action": "status", "id": "missing-id" }))
+        .await
+        .unwrap();
+    assert_eq!(r5.content["ok"], false, "{}", r5.content);
+    assert_eq!(r5.content["error"]["code"], "NOT_FOUND", "{}", r5.content);
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 14);
+    assert_eq!(seen[0].start, "GET /v1/research/runs?id=run-1 HTTP/1.1");
+    assert_eq!(
+        seen[1].start,
+        "GET /v1/research/runs?id=study-1&project=zen HTTP/1.1"
+    );
+    assert_eq!(
+        seen[2].start,
+        "GET /v1/research/studies?id=study-1&project=zen HTTP/1.1"
+    );
+    assert_eq!(seen[3].start, "GET /v1/research/runs?id=job-wf-1 HTTP/1.1");
+    assert_eq!(
+        seen[4].start,
+        "GET /v1/research/studies?id=job-wf-1 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[5].start,
+        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-wf-1/job-wf-1 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[9].start,
+        "GET /v1/compute/fleet/jobs/job-fleet-1 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[13].start,
+        "GET /v1/compute/fleet/jobs/missing-id HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn research_limit_schema_and_honored_on_runs_studies_and_queue_jobs() {
+    let _g = env_guard().await;
+
+    let schema = ResearchTool::schema();
+    assert_eq!(
+        schema["inputSchema"]["properties"]["limit"]["type"],
+        "integer"
+    );
+    assert_eq!(schema["inputSchema"]["properties"]["limit"]["minimum"], 1);
+
+    let (base, served) = serve_json(vec![
+        (
+            200,
+            json!({ "runs": [{ "id": "r1" }, { "id": "r2" }, { "id": "r3" }], "total": 3 }),
+        ),
+        (
+            200,
+            json!({ "studies": [{ "id": "s1" }, { "id": "s2" }], "total": 2 }),
+        ),
+        (
+            200,
+            json!({ "activities": [{ "activityId": "j1" }, { "activityId": "j2" }, { "activityId": "j3" }] }),
+        ),
+        (
+            200,
+            json!({ "activities": [{ "activityId": "j1" }, { "activityId": "j2" }] }),
+        ),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "sk-limit-token");
+
+    let runs = tool
+        .execute(json!({ "action": "runs", "limit": 2 }))
+        .await
+        .unwrap();
+    assert_eq!(runs.content["ok"], true, "{}", runs.content);
+    assert_eq!(runs.content["data"]["runs"].as_array().unwrap().len(), 2);
+
+    let studies = tool
+        .execute(json!({ "action": "studies", "limit": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(studies.content["ok"], true, "{}", studies.content);
+    assert_eq!(
+        studies.content["data"]["studies"].as_array().unwrap().len(),
+        1
+    );
+
+    let queue_ls = tool
+        .execute(json!({ "action": "queue", "subaction": "ls", "limit": 2 }))
+        .await
+        .unwrap();
+    assert_eq!(queue_ls.content["ok"], true, "{}", queue_ls.content);
+    assert_eq!(
+        queue_ls.content["data"]["activities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let jobs = tool
+        .execute(json!({ "action": "jobs", "limit": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(jobs.content["ok"], true, "{}", jobs.content);
+    assert_eq!(
+        jobs.content["data"]["activities"].as_array().unwrap().len(),
+        1
+    );
+
+    // limit=0 must fail locally with INVALID_ARGS without hitting network.
+    let bad_tool = tool_for("http://127.0.0.1:1", "sk-limit-token");
+    let zero = bad_tool
+        .execute(json!({ "action": "runs", "limit": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(zero.content["ok"], false, "{}", zero.content);
+    assert_eq!(zero.content["error"]["code"], "INVALID_ARGS", "{}", zero.content);
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0].start, "GET /v1/research/runs?limit=2 HTTP/1.1");
+    assert_eq!(seen[1].start, "GET /v1/research/studies?limit=1 HTTP/1.1");
+    assert_eq!(
+        seen[2].start,
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=2 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[3].start,
+        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=1 HTTP/1.1"
+    );
+}

@@ -212,6 +212,7 @@ const RESEARCH: &str = "research";
 
 const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
 const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
+const FLEET_JOBS_PATH: &str = "/v1/compute/fleet/jobs";
 const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
 
@@ -284,8 +285,9 @@ struct ResearchArgs {
     sync_cloud: Option<bool>,
     reason: Option<String>,
     cursor: Option<String>,
-    #[serde(alias = "pageSize", alias = "limit")]
+    #[serde(alias = "pageSize")]
     page_size: Option<u64>,
+    limit: Option<usize>,
     body: Option<Value>,
 }
 
@@ -313,6 +315,90 @@ fn with_query(path: &str, query: &[(&str, String)]) -> String {
         .map(|(k, v)| format!("{k}={}", encode_component(v)))
         .collect();
     format!("{path}?{}", qs.join("&"))
+}
+
+fn is_not_found_err(e: &anyhow::Error) -> bool {
+    let msg = e.to_string();
+    let lower = msg.to_ascii_lowercase();
+    msg.starts_with("404:") || lower.contains("not found") || lower.contains("not_found")
+}
+
+fn has_status_match(body: &Value, keys: &[&str]) -> bool {
+    match body {
+        Value::Null => false,
+        Value::Array(arr) => !arr.is_empty(),
+        Value::Object(obj) => {
+            if obj.is_empty() {
+                return false;
+            }
+            let mut saw_collection = false;
+            for k in keys {
+                if let Some(v) = obj.get(*k) {
+                    match v {
+                        Value::Array(arr) => {
+                            saw_collection = true;
+                            if !arr.is_empty() {
+                                return true;
+                            }
+                        }
+                        Value::Null => {
+                            saw_collection = true;
+                        }
+                        Value::Object(_) if *k == "data" => {
+                            saw_collection = true;
+                            if has_status_match(v, keys) {
+                                return true;
+                            }
+                        }
+                        Value::Object(inner) => {
+                            if !inner.is_empty() {
+                                return true;
+                            }
+                            saw_collection = true;
+                        }
+                        _ => return true,
+                    }
+                }
+            }
+            if saw_collection {
+                return false;
+            }
+            !(obj.get("total").and_then(Value::as_u64) == Some(0) && obj.get("id").is_none())
+        }
+        _ => true,
+    }
+}
+
+fn apply_limit(mut body: Value, limit: Option<usize>) -> Value {
+    let Some(lim) = limit else {
+        return body;
+    };
+    const KEYS: &[&str] = &["runs", "studies", "activities", "jobs", "items", "data"];
+    match &mut body {
+        Value::Array(arr) => arr.truncate(lim),
+        Value::Object(obj) => {
+            let mut truncated = false;
+            for key in KEYS {
+                if let Some(Value::Array(arr)) = obj.get_mut(*key) {
+                    arr.truncate(lim);
+                    truncated = true;
+                    break;
+                }
+            }
+            if !truncated {
+                if let Some(Value::Object(inner)) = obj.get_mut("data") {
+                    for key in &["runs", "studies", "activities", "jobs", "items"] {
+                        if let Some(Value::Array(arr)) = inner.get_mut(*key) {
+                            arr.truncate(lim);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    body
 }
 
 fn validate_dispatch_kind(raw: Option<&str>) -> std::result::Result<&'static str, String> {
@@ -701,7 +787,7 @@ impl ResearchTool {
                         "type": "string",
                         "enum": ["studies", "runs", "scientists", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "queue", "dispatch", "cancel"],
                         "default": "search",
-                        "description": "Research action: studies | runs | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue | dispatch | cancel"
+                        "description": "Research action: studies | runs | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status (resolves run -> study -> job) | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue (alias: jobs) | dispatch | cancel"
                     },
                     "subaction": {
                         "type": "string",
@@ -768,6 +854,7 @@ impl ResearchTool {
                     "reason": { "type": "string", "description": "Cancellation reason (action=queue, subaction=cancel)" },
                     "cursor": { "type": "string", "description": "Pagination cursor (action=queue, subaction=ls/fleet)" },
                     "page_size": { "type": "integer", "description": "Pagination page size (action=queue, subaction=ls/fleet)" },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of results to return (runs, studies, jobs/queue ls)" },
                     "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, queue schedules/submit)" }
                 }
             }
@@ -958,14 +1045,23 @@ impl ResearchTool {
         if let Some(c) = non_empty(&args.cursor) {
             list_q.push(("cursor", c.to_string()));
         }
-        if let Some(ps) = args.page_size {
+        if let Some(ps) = args.page_size.or_else(|| args.limit.map(|l| l as u64)) {
             list_q.push(("pageSize", ps.to_string()));
         }
 
         match sub.as_str() {
-            "ls" | "list" => {
+            "ls" | "list" | "jobs" => {
                 let path = with_query(GPU_ACTIVITIES_PATH, &list_q);
-                self.call_json("queue", Method::GET, &path, None, None).await
+                match self.api.call(Method::GET, &path, None, &[]).await {
+                    Ok(a) => ToolResult::ok(envelope_ok(
+                        "research",
+                        "queue",
+                        apply_limit(a.body, args.limit),
+                    )),
+                    Err(e) => refused("research", "queue", &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", "queue", "UPSTREAM", e.to_string()))
+                    }),
+                }
             }
 
             "fleet" | "workers" => {
@@ -1193,6 +1289,69 @@ impl ResearchTool {
         }
     }
 
+    async fn execute_status(&self, args: &ResearchArgs) -> ToolResult {
+        let Some(id) = non_empty(&args.id).or_else(|| non_empty(&args.run_id)) else {
+            return ToolResult::ok(envelope_err(
+                "research",
+                "status",
+                "INVALID_ARGS",
+                "id required",
+            ));
+        };
+        let wf_run_id = non_empty(&args.run_id).unwrap_or(id);
+
+        let mut q = vec![("id", id.to_string())];
+        if let Some(p) = non_empty(&args.project) {
+            q.push(("project", p.to_string()));
+        }
+
+        let runs_path = with_query("/v1/research/runs", &q);
+        let studies_path = with_query("/v1/research/studies", &q);
+        let wf_path = format!(
+            "{GPU_ACTIVITIES_PATH}/{}/{}",
+            encode_component(id),
+            encode_component(wf_run_id)
+        );
+        let fleet_job_path = format!("{FLEET_JOBS_PATH}/{}", encode_component(id));
+
+        let probes: [(&str, &[&str]); 4] = [
+            (&runs_path, &["runs", "data", "items"]),
+            (&studies_path, &["studies", "data", "items"]),
+            (&wf_path, &["activities", "data", "items"]),
+            (&fleet_job_path, &["jobs", "data", "items"]),
+        ];
+
+        for (path, keys) in probes {
+            match self.api.call(Method::GET, path, None, &[]).await {
+                Ok(ans) if has_status_match(&ans.body, keys) => {
+                    return ToolResult::ok(envelope_ok("research", "status", ans.body));
+                }
+                Ok(_) => continue,
+                Err(e) => {
+                    if let Some(r) = refused("research", "status", &e) {
+                        return r;
+                    }
+                    if is_not_found_err(&e) {
+                        continue;
+                    }
+                    return ToolResult::ok(envelope_err(
+                        "research",
+                        "status",
+                        "UPSTREAM",
+                        e.to_string(),
+                    ));
+                }
+            }
+        }
+
+        ToolResult::ok(envelope_err(
+            "research",
+            "status",
+            "NOT_FOUND",
+            format!("no run, study, or job found for id {id:?}"),
+        ))
+    }
+
     async fn execute_dispatch(&self, args: &ResearchArgs) -> ToolResult {
         if let Some(sub) = non_empty(&args.subaction) {
             if sub.eq_ignore_ascii_case("cancel") {
@@ -1382,6 +1541,15 @@ impl MCPTool for ResearchTool {
             )));
         }
 
+        if args.limit == Some(0) {
+            return Ok(ToolResult::ok(envelope_err(
+                "research",
+                &action,
+                "INVALID_ARGS",
+                "limit must be > 0",
+            )));
+        }
+
         let prov = resolve_provenance(&args, ctx);
 
         let mut qparams: Vec<(&str, String)> = Vec::new();
@@ -1415,12 +1583,24 @@ impl MCPTool for ResearchTool {
         if let Some(v) = non_empty(&args.experiment_group) {
             qparams.push(("experiment_group", v.to_string()));
         }
+        if let Some(lim) = args.limit {
+            qparams.push(("limit", lim.to_string()));
+        }
 
         match action.as_str() {
-            "studies" => Ok(match self.api.get("/v1/research/studies", &qparams).await {
-                Ok(b) => ToolResult::ok(envelope_ok("research", "studies", b)),
-                Err(e) => ToolResult::ok(envelope_err("research", "studies", "UPSTREAM", e.to_string())),
-            }),
+            "studies" => {
+                let path = with_query("/v1/research/studies", &qparams);
+                Ok(match self.api.call(Method::GET, &path, None, &[]).await {
+                    Ok(a) => ToolResult::ok(envelope_ok(
+                        "research",
+                        "studies",
+                        apply_limit(a.body, args.limit),
+                    )),
+                    Err(e) => refused("research", "studies", &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", "studies", "UPSTREAM", e.to_string()))
+                    }),
+                })
+            }
 
             "scientists" => {
                 let (Some(study),Some(benchmark)) = (non_empty(&args.study_id),non_empty(&args.benchmark)) else {
@@ -1438,22 +1618,20 @@ impl MCPTool for ResearchTool {
                 })
             }
             "runs" => {
-                let path=with_query("/v1/research/runs",&qparams);
-                Ok(self.call_json("runs", Method::GET, &path, None, None).await)
-            },
-
-            "status" => {
-                let target_id = args.id.or(args.run_id);
-                let Some(id) = target_id.filter(|s| !s.trim().is_empty()) else {
-                    return Ok(ToolResult::ok(envelope_err("research", "status", "INVALID_ARGS", "id required")));
-                };
-                let mut q = vec![("id", id)];
-                if let Some(p) = args.project { q.push(("project", p)); }
-                Ok(match self.api.get("/v1/research/runs", &q).await {
-                    Ok(b) => ToolResult::ok(envelope_ok("research", "status", b)),
-                    Err(e) => ToolResult::ok(envelope_err("research", "status", "UPSTREAM", e.to_string())),
+                let path = with_query("/v1/research/runs", &qparams);
+                Ok(match self.api.call(Method::GET, &path, None, &[]).await {
+                    Ok(a) => ToolResult::ok(envelope_ok(
+                        "research",
+                        "runs",
+                        apply_limit(a.body, args.limit),
+                    )),
+                    Err(e) => refused("research", "runs", &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", "runs", "UPSTREAM", e.to_string()))
+                    }),
                 })
             }
+
+            "status" => Ok(self.execute_status(&args).await),
 
             "start" => {
                 let kind = args.kind.as_deref().unwrap_or("run");
@@ -1515,7 +1693,7 @@ impl MCPTool for ResearchTool {
 
             "correlate" | "compare_agents" | "leaderboard" => Ok(self.execute_correlate(&args).await),
 
-            "queue" => Ok(self.execute_queue(&args, &prov).await),
+            "queue" | "jobs" => Ok(self.execute_queue(&args, &prov).await),
 
             "dispatch" => Ok(self.execute_dispatch(&args).await),
 
