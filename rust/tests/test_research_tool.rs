@@ -1434,7 +1434,8 @@ async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
             200,
             json!({ "id": "job-1", "status": "ACTIVITY_TASK_STATE_COMPLETED" }),
         ),
-    ]);
+    ])
+    .await;
 
     let tool = tool_for(&base, "sk-research-test");
 
