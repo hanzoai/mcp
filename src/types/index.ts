@@ -23,6 +23,7 @@ export const READ_ONLY = new Set([
   'kai_decide', 'kai_choice', 'kai_score', 'kai_noul', 'kai_agent_step', 'kai_tool_select',
   'kai_next_action', 'kai_command_guard', 'kai_injection_screen', 'kai_extract', 'kai_log_triage',
   'kai_recover', 'kai_compact', 'llm', 'think', 'code_search', 'code_context', 'code_ask',
+  'catalog_search', 'catalog_load', 'whoami',
 ]);
 
 /** A tool as MCP lists it: its name, description and schema, and whether it only reads. */

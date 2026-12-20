@@ -7,6 +7,14 @@
 
 import { Tool } from '../types/index.js';
 import { registerTool, getAllRegisteredTools } from './tool-registry.js';
+import {
+  createCodeModeTools,
+  measureToolSchemaFootprint,
+  CODE_MODE_TOOL_NAMES,
+  type CodeModeOptions,
+  type CodeModeAuthDecision,
+  type CodeModeToolName,
+} from './code-mode.js';
 
 // HIP-0300 unified tools
 import {
@@ -186,10 +194,22 @@ export { registerTool, getAllRegisteredTools } from './tool-registry.js';
 // Community tools (opt-in)
 export { cryptuonCommunityTools } from './community/cryptuon/index.js';
 
+// Compact 4-tool Code Mode MCP profile (opt-in)
+export {
+  createCodeModeTools,
+  measureToolSchemaFootprint,
+  CODE_MODE_TOOL_NAMES,
+};
+export type { CodeModeOptions, CodeModeAuthDecision, CodeModeToolName };
+
 // Tool configuration
 export interface ToolConfig {
   /** Use HIP-0300 unified tools (default: true) */
   unified?: boolean;
+  /** Opt-in compact 4-tool Code Mode surface (`catalog_search`, `catalog_load`, `execute`, `whoami`) */
+  codeMode?: boolean;
+  /** Options controlling Code Mode permissions, security guard, and custom authorization */
+  codeModeOptions?: CodeModeOptions;
   /** Offer only the safe beta tools (core + tool resolution, next action, command guard, loop breaker) */
   betaSafe?: boolean;
   /** Enable legacy individual tools instead */
@@ -247,6 +267,17 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
     disabledTools = [],
     customTools = []
   } = config;
+
+  if (config.codeMode) {
+    const underlying = getConfiguredTools({ ...config, codeMode: false });
+    return createCodeModeTools(underlying, {
+      ...config.codeModeOptions,
+      disabledTools: [
+        ...(config.disabledTools ?? []),
+        ...(config.codeModeOptions?.disabledTools ?? []),
+      ],
+    });
+  }
 
   if (betaSafe) {
     let tools = [...betaSafeTools];

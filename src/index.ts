@@ -209,7 +209,7 @@ export async function createMCPServer(config?: {
   
   const combinedToolMap = new Map(configuredTools.map(t => [t.name, t]));
   const disabledSet = new Set(toolConfig.disabledTools || []);
-  const allowLegacyCallAliases = !toolConfig.coreOnly && !toolConfig.betaSafe;
+  const allowLegacyCallAliases = !toolConfig.coreOnly && !toolConfig.betaSafe && !toolConfig.codeMode;
   
   const server = new Server(
     { name, version },

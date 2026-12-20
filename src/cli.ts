@@ -59,6 +59,7 @@ program
   .option('--allow-path <path...>', 'Allowed paths for client operations')
   .option('--project-dir <path...>', 'Filesystem root the server may operate under; the native hanzo-mcp spelling, which `hanzo dev` passes')
   .option('--beta-safe', 'Offer only the safe validated beta tools (core + tool resolution, next action, command guard, loop breaker)')
+  .option('--code-mode', 'Expose compact 4-tool Code Mode surface (catalog_search, catalog_load, execute, whoami)')
   .option('--full-surface', 'Enable full legacy tool surface (multi-word aliases and optional categories)')
   .option('--enable-ui', 'Enable UI tools')
   .option('--enable-autogui', 'Enable AutoGUI tools')
@@ -127,6 +128,7 @@ program
   .command('list-tools')
   .description('List available MCP tools')
   .option('--beta-safe', 'List only the safe validated beta tools')
+  .option('--code-mode', 'List the compact 4-tool Code Mode surface')
   .option('--full-surface', 'Enable full legacy tool surface (multi-word aliases and optional categories)')
   .option('--enable-ui', 'Include UI tools')
   .option('--enable-autogui', 'Include AutoGUI tools')
@@ -619,9 +621,15 @@ function surface(options: any): ToolConfig {
   const full = Boolean(options.fullSurface);
   const core = Boolean(options.coreOnly);
   const betaSafe = Boolean(options.betaSafe);
+  const codeMode = Boolean(options.codeMode);
+  const allowPaths = Array.isArray(options.allowPath) ? options.allowPath : undefined;
   return {
     coreOnly: core,
     betaSafe: betaSafe,
+    codeMode: codeMode,
+    ...(codeMode && allowPaths?.length
+      ? { codeModeOptions: { permissions: { allowedPaths: allowPaths } } }
+      : {}),
     enableUI: !core && !betaSafe && (full ? !options.disableUi : Boolean(options.enableUi) && !options.disableUi),
     enableAutoGUI: !core && !betaSafe && (full ? !options.disableAutogui : Boolean(options.enableAutogui) && !options.disableAutogui),
     enableOrchestration: !core && !betaSafe && (full ? !options.disableOrchestration : Boolean(options.enableOrchestration) && !options.disableOrchestration),
@@ -660,7 +668,7 @@ function registerHandlers(
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => track((async () => {
     const name = request.params.name;
-    const allowAliases = !toolConfig.coreOnly && !toolConfig.betaSafe && !(toolConfig.disabledTools || []).includes(name);
+    const allowAliases = !toolConfig.coreOnly && !toolConfig.betaSafe && !toolConfig.codeMode && !(toolConfig.disabledTools || []).includes(name);
     const tool = toolMap.get(name) || (allowAliases ? legacyToolAliasMap.get(name) : undefined);
     if (!tool) {
       return {
