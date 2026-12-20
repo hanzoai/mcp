@@ -1,8 +1,8 @@
 /**
  * Unit tests for canonical `research` tool (#17):
  *   - Model Zoo `candidates` (list, frontier, create, qualify, retract + project/family filters)
- *   - Paired run `compare` (baseline/candidate & run_a/run_b)
- *   - Unified fleet GPU `queue` (ls, fleet, get with runId resolution, submit P1-P4, cancel, schedules/schedule)
+ *   - Paired run `compare` (baseline/candidate)
+ *   - Unified fleet GPU `machines`, `jobs` (list, cancel with runId resolution, submit P1-P4) and `schedule`
  *   - Invalid subaction/argument validation, auth & org header propagation, and 19-tool canonical surface
  */
 
@@ -90,16 +90,19 @@ beforeEach(() => {
 
 
 describe('canonical research tool surface', () => {
-  test('preserves exact 19 canonical tools and exposes candidates, compare, queue actions', () => {
+  test('preserves exact 19 canonical tools and exposes candidates, compare, jobs actions', () => {
     expect(CANONICAL_TOOL_NAMES).toHaveLength(19);
     expect(CANONICAL_TOOL_NAMES).toContain('research');
     expect(RESEARCH_ACTIONS).toContain('candidates');
     expect(RESEARCH_ACTIONS).toContain('compare');
-    expect(RESEARCH_ACTIONS).toContain('queue');
+    expect(RESEARCH_ACTIONS).toContain('machines');
+    expect(RESEARCH_ACTIONS).toContain('jobs');
+    expect(RESEARCH_ACTIONS).toContain('schedule');
+    expect(RESEARCH_ACTIONS).not.toContain('queue');
     expect(RESEARCH_ACTIONS).toContain('dispatch');
     expect(RESEARCH_ACTIONS).toContain('cancel');
     expect(researchTool.inputSchema.properties.action.enum).toEqual(
-      expect.arrayContaining(['candidates', 'compare', 'queue', 'dispatch', 'cancel']),
+      expect.arrayContaining(['candidates', 'compare', 'machines', 'jobs', 'schedule', 'dispatch', 'cancel']),
     );
     expect(researchTool.description).toContain('/v1/science');
     expect(researchTool.description).toContain('/v1/fleet');
@@ -201,7 +204,7 @@ describe('research action=candidates (Model Zoo lineage & frontier)', () => {
 });
 
 describe('research action=compare (paired run delta comparison)', () => {
-  test('accepts baseline/candidate and run_a/run_b with optional project', async () => {
+  test('takes baseline and candidate with optional project', async () => {
     nextResponses = [
       { body: { comparable: true, deltas: [{ metric: 'acc', delta: 0.05 }] } },
       { body: { comparable: true, deltas: [] } },
@@ -218,8 +221,8 @@ describe('research action=compare (paired run delta comparison)', () => {
 
     const r2 = await researchTool.handler({
       action: 'compare',
-      run_a: 'run-a',
-      run_b: 'run-b',
+      baseline: 'run-a',
+      candidate: 'run-b',
     });
     expect(r2.isError).toBeFalsy();
 
@@ -244,36 +247,55 @@ describe('research action=compare (paired run delta comparison)', () => {
   });
 });
 
-describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
-  test('supports ls (default), fleet, get, submit (P1-P4), cancel, and schedules/schedule', async () => {
+describe('research actions machines, jobs and schedule (unified fleet GPU queue & scheduler)', () => {
+  test('machines, jobs (list by default, submit P1-P4, cancel) and schedule', async () => {
     nextResponses = [
-      // 1. default ls
-      { body: { activities: [] } },
-      // 2. fleet
-      { body: { activities: [] } },
-      // 3. get -> the record, by id
-      { body: { execution: { workflowId: 'job-1', runId: 'job-1' }, status: 'ACTIVITY_TASK_STATE_STARTED' } },
-      // 4. submit targeted P1
+      // 1. jobs (default list)
+      {
+        body: {
+          activities: [
+            {
+              execution: { workflowId: 'job-1', runId: 'run-real-1' },
+              status: 'ACTIVITY_TASK_STATE_STARTED',
+              taskQueue: 'queue:spark.p1',
+              startTime: '2026-12-01T00:00:00Z',
+            },
+          ],
+        },
+      },
+      // 2. machines
+      { body: { workers: [{ id: 'spark', status: 'RUNNING' }, { id: 'evo', status: 'RUNNING' }] } },
+      // 3. submit targeted P1
       { body: { activityId: 'job-p1', taskQueue: 'queue:spark.p1' } },
-      // 5. submit any-GPU P4
+      // 4. submit any-GPU P4
       { body: { activityId: 'job-p4', taskQueue: 'queue:any.p4' } },
-      // 6. cancel -> POST cancel
+      // 5. cancel -> POST cancel, the run id taken to be the job id
       { body: { activityId: 'job-1', runId: 'job-1', status: 'CANCELED' } },
-      // 7. schedules list
+      // 6. schedule (default list)
       { body: { schedules: [{ id: 'nightly-eval' }] } },
-      // 8. schedule create
+      // 7. schedule create
       { body: { id: 'hourly-bench', cron: '0 * * * *' } },
+      // 8-11. one schedule: describe, pause, resume, delete
+      { body: { id: 'hourly-bench' } },
+      { body: {} },
+      { body: {} },
+      { body: {} },
     ];
 
-    expect((await researchTool.handler({ action: 'queue' })).isError).toBeFalsy();
-    expect((await researchTool.handler({ action: 'queue', subaction: 'fleet' })).isError).toBeFalsy();
-
-    const got = await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' });
-    expect(got.isError).toBeFalsy();
-    expect(parseEnvelope(got).data.id).toBe('job-1');
+    const listed = parseEnvelope(await researchTool.handler({ action: 'jobs' }));
+    expect(listed.data).toEqual({
+      namespace: 'gpu-jobs',
+      count: 1,
+      fetched: 1,
+      truncated: false,
+      data: [{ id: 'job-1', status: 'STARTED', queue: 'queue:spark.p1', startTime: '2026-12-01T00:00:00Z' }],
+    });
+    const machines = parseEnvelope(await researchTool.handler({ action: 'machines' }));
+    expect(machines.data.count).toBe(2);
+    expect(machines.data.data[1].id).toBe('evo');
 
     const sub1 = await researchTool.handler({
-      action: 'queue',
+      action: 'jobs',
       subaction: 'submit',
       id: 'job-p1',
       target: 'spark',
@@ -292,7 +314,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     expect(sub1.isError).toBeFalsy();
 
     const sub2 = await researchTool.handler({
-      action: 'queue',
+      action: 'jobs',
       subaction: 'submit',
       id: 'job-p4',
       class: 'p4',
@@ -302,37 +324,44 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     expect(sub2.isError).toBeFalsy();
 
     const cancelRes = await researchTool.handler({
-      action: 'queue',
+      action: 'jobs',
       subaction: 'cancel',
       id: 'job-1',
       reason: 'superseded',
     });
     expect(cancelRes.isError).toBeFalsy();
 
-    expect((await researchTool.handler({ action: 'queue', subaction: 'schedules' })).isError).toBeFalsy();
+    expect((await researchTool.handler({ action: 'schedule' })).isError).toBeFalsy();
     expect(
       (
         await researchTool.handler({
-          action: 'queue',
-          subaction: 'schedule',
+          action: 'schedule',
+          subaction: 'create',
           body: { id: 'hourly-bench', cron: '0 * * * *', taskQueue: 'queue:any.p4' },
         })
       ).isError,
     ).toBeFalsy();
+    for (const subaction of ['describe', 'pause', 'resume', 'delete']) {
+      const res = await researchTool.handler({ action: 'schedule', subaction, id: 'hourly-bench', reason: 'maintenance' });
+      expect(res.isError).toBeFalsy();
+    }
 
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
       'GET /v1/workflow/namespaces/gpu-jobs/activities',
       'GET /v1/compute/fleet/workers',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',
       'POST /v1/workflow/namespaces/gpu-jobs/activities',
       'POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1/cancel',
       'GET /v1/workflow/namespaces/gpu-jobs/schedules',
       'POST /v1/workflow/namespaces/gpu-jobs/schedules',
+      'GET /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench',
+      'POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/pause',
+      'POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/unpause',
+      'DELETE /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench',
     ]);
 
-    const submitPayload = JSON.parse(recorded[3].body);
-    expect(recorded[3].headers['idempotency-key']).toBe('idem-p1');
+    const submitPayload = JSON.parse(recorded[2].body);
+    expect(recorded[2].headers['idempotency-key']).toBe('idem-p1');
     expect(submitPayload).toEqual({
       activityId: 'job-p1',
       runId: 'job-p1',
@@ -354,29 +383,35 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
       },
     });
 
-    const anyPayload = JSON.parse(recorded[4].body);
+    const anyPayload = JSON.parse(recorded[3].body);
     expect(anyPayload.taskQueue).toBe('queue:any.p4');
     expect(anyPayload.input.command).toBe('python sweep.py');
 
-    expect(JSON.parse(recorded[5].body)).toEqual({ reason: 'superseded' });
+    expect(JSON.parse(recorded[4].body)).toEqual({ reason: 'superseded' });
+    expect(JSON.parse(recorded[8].body)).toEqual({ note: 'maintenance' });
 
     for (const req of recorded) {
       expect(req.headers['authorization']).toBe('Bearer sk-ts-research');
     }
   });
 
-  test('rejects invalid queue subactions and invalid submit arguments without network calls', async () => {
+  test('rejects invalid jobs and schedule subactions, retired words and invalid submit arguments without network calls', async () => {
     for (const args of [
-      { action: 'queue', subaction: 'bogus' },
-      { action: 'queue', subaction: 'get' },
-      { action: 'queue', subaction: 'cancel' },
-      { action: 'queue', subaction: 'submit', class: 'p9', command: 'echo hi' },
-      { action: 'queue', subaction: 'submit', class: 'p1' },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', max_compute_seconds: 0 },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', target: '../bad' },
-      { action: 'queue', subaction: 'submit', command: 'echo hi' },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 1.5 },
-      { action: 'queue', subaction: 'submit', command: 'echo hi', kind: 'hanzod.run' },
+      { action: 'queue' },
+      { action: 'jobs', subaction: 'bogus' },
+      { action: 'jobs', subaction: 'get', id: 'job-1' },
+      { action: 'jobs', subaction: 'ls' },
+      { action: 'jobs', subaction: 'cancel' },
+      { action: 'schedule', subaction: 'bogus' },
+      { action: 'schedule', subaction: 'describe' },
+      { action: 'dispatch', subaction: 'cancel', id: 'x', kind: 'bench', command: 'echo hi' },
+      { action: 'jobs', subaction: 'submit', class: 'p9', command: 'echo hi' },
+      { action: 'jobs', subaction: 'submit', class: 'p1' },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', max_compute_seconds: 0 },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', target: '../bad' },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi' },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', memory_gb: 1.5 },
+      { action: 'jobs', subaction: 'submit', command: 'echo hi', kind: 'hanzod.run' },
     ]) {
       const res = await researchTool.handler(args);
       expect(res.isError).toBe(true);
@@ -386,7 +421,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
   });
 });
 
-describe('research queue views (summary, newest first, online workers)', () => {
+describe('research jobs views (summary, newest first)', () => {
   const ago = (secs: number) => new Date(Date.now() - secs * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
   const job = (id: string, state: string, queue: string, startAgo: number, extra: Record<string, unknown> = {}) => ({
     attempt: 1,
@@ -400,7 +435,7 @@ describe('research queue views (summary, newest first, online workers)', () => {
   });
   const text = (r: { content: Array<{ text?: string }> }) => r.content[0].text || '';
 
-  test('ls is newest first, filtered, limited, and carries no command', async () => {
+  test('list is newest first, filtered, limited, and carries no command', async () => {
     nextResponses = [
       {
         body: {
@@ -413,9 +448,9 @@ describe('research queue views (summary, newest first, online workers)', () => {
       },
       { body: { activities: [job('c-mid', 'COMPLETED', 'queue:any.p3', 7200), job('d-gpu', 'COMPLETED', 'queue:org.host-b.p3', 3600)] } },
     ];
-    const res = await researchTool.handler({ action: 'queue', subaction: 'ls' });
+    const res = await researchTool.handler({ action: 'jobs', subaction: 'list' });
     const data = parseEnvelope(res).data;
-    expect(data.jobs.map((j: any) => j.id)).toEqual(['b-new', 'd-gpu', 'c-mid', 'a-old']);
+    expect(data.data.map((j: any) => j.id)).toEqual(['b-new', 'd-gpu', 'c-mid', 'a-old']);
     expect(data.fetched).toBe(4);
     expect(data.truncated).toBe(false);
     expect(text(res)).not.toContain('SECRET-COMMAND');
@@ -435,8 +470,8 @@ describe('research queue views (summary, newest first, online workers)', () => {
           },
         },
       ];
-      const r = await researchTool.handler({ action: 'queue', subaction: 'ls', ...extra });
-      return parseEnvelope(r).data.jobs.map((j: any) => j.id);
+      const r = await researchTool.handler({ action: 'jobs', subaction: 'list', ...extra });
+      return parseEnvelope(r).data.data.map((j: any) => j.id);
     };
     expect(await filtered({ limit: 2 })).toEqual(['b-new', 'd-gpu']);
     expect(await filtered({ status: 'completed' })).toEqual(['d-gpu', 'c-mid']);
@@ -449,53 +484,69 @@ describe('research queue views (summary, newest first, online workers)', () => {
 
     // Only a span, a date or an RFC 3339 time: a bare number is not the year 2001.
     for (const since of ['7', '2001', 'soon', '2026-02-30', '12/01/2026', '2026-12-01 10:00']) {
-      const r = await researchTool.handler({ action: 'queue', subaction: 'ls', since });
+      const r = await researchTool.handler({ action: 'jobs', subaction: 'list', since });
       expect(parseEnvelope(r).error.code).toBe('INVALID_ARGS');
       expect(parseEnvelope(r).error.message).toContain('since takes a span like 30m, 2h, 7d');
     }
 
-    const bad = await researchTool.handler({ action: 'queue', subaction: 'ls', since: 'soon' });
+    const bad = await researchTool.handler({ action: 'jobs', subaction: 'list', since: 'soon' });
     expect(parseEnvelope(bad).error.code).toBe('INVALID_ARGS');
-    const zero = await researchTool.handler({ action: 'queue', subaction: 'ls', limit: 0 });
+    const zero = await researchTool.handler({ action: 'jobs', subaction: 'list', limit: 0 });
     expect(parseEnvelope(zero).error.code).toBe('INVALID_ARGS');
   });
 
-  test('get is a summary; full adds the command once; an unoffered job says how long it waited', async () => {
-    const rec = job('job-1', 'SCHEDULED', 'queue:host-a.p4', 720, { result: { command: 'SECRET-COMMAND --flag', exit_code: 3 } });
-    nextResponses = [{ body: rec }];
-    const brief = await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' });
-    const data = parseEnvelope(brief).data;
-    expect(text(brief)).not.toContain('SECRET-COMMAND');
-    expect(data).toMatchObject({ id: 'job-1', status: 'SCHEDULED', queue: 'queue:host-a.p4', exitCode: 3 });
-    expect(data.waiting).toMatch(/^not yet offered to a worker \(age 1[12]m\)$/);
+  // `status` of a job id: the run lookup holds nothing for it, then the job is read.
+  const notARun = { body: { data: [] } };
+  const status = async (args: Record<string, unknown>) => {
+    const res = await researchTool.handler({ action: 'status', id: 'job-1', ...args });
+    return { res, answer: parseEnvelope(res).data };
+  };
 
-    nextResponses = [{ body: { ...rec, lastBusyReason: 'local_gpu_lock_held', deferCount: 2, notBefore: ago(-60) } }];
-    const busy = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' })).data;
+  test('status of a job is a summary; full adds the command once; an unoffered job says how long it waited', async () => {
+    const rec = job('job-1', 'SCHEDULED', 'queue:host-a.p4', 720, { result: { command: 'SECRET-COMMAND --flag', exit_code: 3 } });
+    nextResponses = [notARun, { body: rec }];
+    const { res: brief, answer } = await status({});
+    expect(answer.kind).toBe('job');
+    expect(answer.id).toBe('job-1');
+    expect(text(brief)).not.toContain('SECRET-COMMAND');
+    expect(answer.data).toMatchObject({ id: 'job-1', status: 'SCHEDULED', queue: 'queue:host-a.p4', exitCode: 3 });
+    expect(answer.data.waiting).toMatch(/^not yet offered to a worker \(age 1[12]m\)$/);
+
+    nextResponses = [notARun, { body: { ...rec, lastBusyReason: 'local_gpu_lock_held', deferCount: 2, notBefore: ago(-60) } }];
+    const busy = (await status({})).answer.data;
     expect(busy).toMatchObject({ lastBusyReason: 'local_gpu_lock_held', deferCount: 2 });
     expect(busy.waiting).toBeUndefined();
 
-    nextResponses = [{ body: { ...rec, attempt: 2, failureCause: 'worker lost' } }];
-    const retry = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' })).data;
+    nextResponses = [notARun, { body: { ...rec, attempt: 2, failureCause: 'worker lost' } }];
+    const retry = (await status({})).answer.data;
     expect(retry.waiting).toBeUndefined();
 
     // full is the complete raw activity: input.* and result.* both present.
-    nextResponses = [{ body: rec }];
-    const full = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1', full: true })).data;
+    nextResponses = [notARun, { body: rec }];
+    const full = (await status({ full: true })).answer.data;
     expect(full.input).toEqual({ command: 'SECRET-COMMAND --flag', study_id: 'st-1' });
     expect(full.result).toEqual({ command: 'SECRET-COMMAND --flag', exit_code: 3 });
     expect(full.execution.runId).toBe('job-1');
   });
 
-  test('cursor or page_size returns the server page untouched, for ls', async () => {
+  test('status of a run is the run lookup, and no job is read', async () => {
+    const runs = { data: [{ id: 'job-1', completion: 'complete' }] };
+    nextResponses = [{ body: runs }];
+    const { answer } = await status({});
+    expect(answer).toEqual(runs);
+    expect(recorded.map((r) => r.pathname)).toEqual(['/v1/research/runs']);
+  });
+
+  test('cursor or page_size returns the server page untouched, for list', async () => {
     const page = { activities: [job('a', 'COMPLETED', 'queue:host-a.p3', 60)], nextCursor: 'n2' };
     nextResponses = [{ body: page }];
-    const ls = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'ls', page_size: 5 }));
+    const ls = parseEnvelope(await researchTool.handler({ action: 'jobs', subaction: 'list', page_size: 5 }));
     expect(ls.data).toEqual(page);
     expect(recorded).toHaveLength(1);
     expect(recorded[0].query.get('pageSize')).toBe('5');
 
     nextResponses = [{ body: page }];
-    await researchTool.handler({ action: 'queue', subaction: 'ls', cursor: 'c1' });
+    await researchTool.handler({ action: 'jobs', subaction: 'list', cursor: 'c1' });
     expect(recorded[1].query.get('cursor')).toBe('c1');
     expect(recorded[1].query.get('pageSize')).toBeNull();
   });
@@ -507,19 +558,21 @@ describe('research queue views (summary, newest first, online workers)', () => {
     nextResponses = Array.from({ length: 50 }, () => ({
       body: { activities: [job(`old-${i++}`, 'COMPLETED', 'queue:host-a.p3', 86_400)], nextCursor: `c${i}` },
     }));
-    const data = parseEnvelope(await researchTool.handler({ action: 'queue', subaction: 'ls' })).data;
+    const data = parseEnvelope(await researchTool.handler({ action: 'jobs', subaction: 'list' })).data;
     expect(data.truncated).toBe(true);
     expect(data.fetched).toBe(50);
     expect(recorded.length - prev).toBe(50);
   });
 
-  test('get falls back to the run id when the activity id 404s', async () => {
+  test('status of a job falls back to the run id when the activity id 404s', async () => {
     const rec = job('job-1', 'STARTED', 'queue:host-a.p3', 60);
     rec.execution.runId = 'run-9';
-    nextResponses = [{ status: 404, body: { error: 'not found' } }, { body: { activities: [rec] } }, { body: rec }];
-    const res = await researchTool.handler({ action: 'queue', subaction: 'get', id: 'job-1' });
+    nextResponses = [notARun, { status: 404, body: { error: 'not found' } }, { body: { activities: [rec] } }, { body: rec }];
+    const { res, answer } = await status({});
     expect(res.isError).toBeFalsy();
+    expect(answer.data.id).toBe('job-1');
     expect(recorded.map((r) => r.pathname)).toEqual([
+      '/v1/research/runs',
       '/v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1',
       '/v1/workflow/namespaces/gpu-jobs/activities',
       '/v1/workflow/namespaces/gpu-jobs/activities/job-1/run-9',
@@ -527,10 +580,10 @@ describe('research queue views (summary, newest first, online workers)', () => {
   });
 });
 
-describe('research queue submit artifact_paths', () => {
+describe('research jobs submit artifact_paths', () => {
   test('passes a checked list through and refuses the rest without a network call', async () => {
     const submit = (extra: Record<string, unknown>) =>
-      researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 1, ...extra });
+      researchTool.handler({ action: 'jobs', subaction: 'submit', command: 'echo hi', memory_gb: 1, ...extra });
     expect((await submit({ artifact_paths: ['out/result.json', ' logs/run.txt '] })).isError).toBeFalsy();
     expect(JSON.parse(recorded[0].body).input.artifact_paths).toEqual(['out/result.json', 'logs/run.txt']);
     recorded.length = 0;
@@ -548,12 +601,12 @@ describe('research queue submit artifact_paths', () => {
   });
 });
 
-describe('research queue submit activity type', () => {
+describe('research jobs submit activity type', () => {
   test('defaults to hanzod.run and keeps an explicit kind without requiring memory_gb', async () => {
     process.env.HANZO_API_KEY = 'sk-ts-research';
     recorded.length = 0;
-    expect((await researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 4 })).isError).toBeFalsy();
-    expect((await researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', kind: 'echo' })).isError).toBeFalsy();
+    expect((await researchTool.handler({ action: 'jobs', subaction: 'submit', command: 'echo hi', memory_gb: 4 })).isError).toBeFalsy();
+    expect((await researchTool.handler({ action: 'jobs', subaction: 'submit', command: 'echo hi', kind: 'echo' })).isError).toBeFalsy();
     expect(JSON.parse(recorded[0].body).activityType).toEqual({ name: 'hanzod.run' });
     expect(JSON.parse(recorded[1].body).activityType).toEqual({ name: 'echo' });
   });
@@ -567,7 +620,7 @@ describe('research auth enforcement', () => {
     delete process.env.API_TOKEN;
     delete process.env.HANZO_TOKEN;
 
-    const res = await researchTool.handler({ action: 'queue', subaction: 'ls' });
+    const res = await researchTool.handler({ action: 'jobs' });
     expect(res.isError).toBe(true);
     expect(parseEnvelope(res).error.code).toBe('NO_API_KEY');
     expect(recorded).toHaveLength(0);
@@ -664,7 +717,6 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
         },
       },
       { body: { id: 'disp-101', status: 'cancelled' } },
-      { body: { id: 'disp-102', status: 'cancelled' } },
     ];
 
     const dispatched = await researchTool.handler({
@@ -699,14 +751,18 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
     expect(cancelled.isError).toBeFalsy();
     expect(parseEnvelope(cancelled).meta.action).toBe('cancel');
 
+    // `cancel` is the one way: a dispatch with a subaction is refused and sends nothing.
     const cancelledSub = await researchTool.handler({
       action: 'dispatch',
       subaction: 'cancel',
       id: 'disp-102',
+      kind: 'bench',
+      command: 'echo hi',
     });
-    expect(cancelledSub.isError).toBeFalsy();
+    expect(cancelledSub.isError).toBe(true);
+    expect(parseEnvelope(cancelledSub).error.message).toContain('use the `cancel` action');
 
-    expect(recorded).toHaveLength(3);
+    expect(recorded).toHaveLength(2);
     expect(recorded[0].method).toBe('POST');
     expect(recorded[0].pathname).toBe('/v1/research/dispatch');
     expect(recorded[0].headers['idempotency-key']).toBe('idem-disp-101');
@@ -725,10 +781,6 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
     expect(recorded[1].method).toBe('POST');
     expect(recorded[1].pathname).toBe('/v1/research/dispatch/disp-101/cancel');
     expect(JSON.parse(recorded[1].body)).toEqual({ reason: 'budget exceeded' });
-
-    expect(recorded[2].method).toBe('POST');
-    expect(recorded[2].pathname).toBe('/v1/research/dispatch/disp-102/cancel');
-    expect(JSON.parse(recorded[2].body)).toEqual({});
   });
 
   test('rejects invalid dispatch/cancel arguments without issuing network calls', async () => {

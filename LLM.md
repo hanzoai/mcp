@@ -30,7 +30,7 @@ with 1-to-1 `tools/list` equivalence across Rust (`hanzo-mcp`), TypeScript
 14. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
 15. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
 16. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
-17. `research` — Hanzo Science & Research `/v1/research` + `/v1/ask` (`studies`, `runs`, `start`, `status`, `ledger`, `artifacts`, `search`)
+17. `research` — Hanzo Science & Research `/v1/research` + `/v1/ask` (`runs`, `studies`, `status`, `ledger`, `machines`, `jobs`, `compare`, `correlate`, `dispatch`, `cancel`, `scientists`, `start`, `artifacts`, `candidates`, `search`)
 18. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
 19. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
 
@@ -132,7 +132,7 @@ other file for a key, and keeps no copy of a token; the CLI owns refresh.
 A login holds several identities. The `hanzo` router tool chooses among them:
 `auth whoami` (source `env`/`login`; for a login the identity key, email,
 name, `org` and `orgs` from the token's claims; for a key its prefix only; never
-a token), `auth list` (`hanzo auth list -o json`, only rows with `live: true`: an identity the CLI indexes but holds no credential for is not listed), `auth use {identity}` (this
+a token), `auth list` (`hanzo auth list --json`, a bare array, only rows with `live: true`: an identity the CLI indexes but holds no credential for is not listed), `auth use {identity}` (this
 process only, kept in `hanzo_api::USING`, so every tool follows it) and `auth
 switch {identity}` (`hanzo auth switch`: the CLI's active identity, GLOBAL for
 every tool and session on the machine). Every networked router call takes `as`
@@ -141,8 +141,35 @@ identity is always the login's, even with `HANZO_API_KEY` set) and `org` (sent a
 `X-Org-Id`; the gateway honours it for members and answers a non-member as the
 token's own org; an operation's own `org` parameter goes inside `args`). The CLI
 contract this relies on, in both CLIs that answer to `hanzo`: `auth token
-[--as ...]`, `auth list -o json` (`[{key, owner, subject, expiry, active, live}]`),
+[--as ...]`, `auth list --json` (`[{key, owner, subject, expiry, active, live}]`),
 `auth switch <identity>`.
+
+One verb per operation, spelled the same on the `hanzo` CLI, `hanzo-research` and here; a word that is
+no verb is refused in one line that names the right one (`tools::no_verb`:
+``auth: no verb `status`; use `whoami`. Verbs: whoami, list, switch, use``), never a silent twin:
+
+| operation | `hanzo` CLI | `hanzo-research` | MCP | answer (`data`) |
+|---|---|---|---|---|
+| who am I | `auth whoami [--json]` | | `hanzo resource=auth action=whoami` | `{authenticated, source, using, identity?, email?, name?, org?, orgs?}` |
+| identities | `auth list [--json]` | | `auth list` | `[{key, owner, subject, expiry, active, live}]` |
+| make one active | `auth switch ID` | | `auth switch` (machine), `auth use` (this process, MCP only) | |
+| sign in / out, token | `auth login`, `auth logout`, `auth token` | | refused, naming the CLI verb | |
+| runs, studies | `science runs`, `science studies` | `runs`, `studies` | `research runs`, `research studies` | `{data, total, ...}` |
+| one id | `science status ID` | `status ID` | `research status id=` | `{kind: run\|study\|job, id, data}` |
+| cloud evidence | `science ledger` | `ledger` | `research ledger` | `{data, total}` |
+| machines | `science machines` | `machines` | `research machines` | `{count, data}` |
+| GPU jobs | `science jobs`, `science jobs cancel ID` | `jobs`, `jobs cancel`, `jobs submit` | `research jobs` (`list`, `cancel`, `submit`) | `{namespace, count, data}` |
+| recurring jobs | | `schedule list\|create\|describe\|trigger\|pause\|resume\|delete` | `research schedule` (same subactions) | |
+| create | `science start program\|study\|hypothesis\|run` | `post` | `research start` | |
+| managed job | `science dispatch`, `science cancel ID` | `dispatch`, `cancel ID` | `research dispatch`, `research cancel` | the receipt |
+
+`dispatch` is the managed Science job (`POST /v1/research/dispatch`) on every surface; `ledger` is the
+cloud evidence (`/v1/research/evidence`) on every surface; the local write-ahead log is `hanzo-research
+sync`. `limit` takes the first N items of a list. The CLI's `--json` output equals the MCP `data`; the
+MCP wraps it in `{ok, data, error, meta}`. `machines` here lists `/v1/compute/fleet/workers` only; the CLI
+also merges the linked agent targets. Release coupling: this MCP shells `hanzo auth list --json`, which
+only a CLI released with the verb change answers, and an MCP released before it calls `auth list -o json`,
+which that CLI refuses: release the two together.
 
 ## `broker` — local signed tools and consented connections (Rust)
 

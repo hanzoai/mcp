@@ -26,7 +26,7 @@ describe('hanzo-auth: one credential store, the CLI', () => {
 echo "$@" >> "${dir}/asked"
 case "$*" in
   "auth token") cat "${dir}/token" ;;
-  "auth list -o json") echo '[{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false},{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true},{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}]' ;;
+  "auth list --json") echo '[{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false},{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true},{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}]' ;;
   *) echo "not signed in" >&2; exit 1 ;;
 esac
 `,

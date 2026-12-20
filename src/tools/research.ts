@@ -10,8 +10,10 @@
  *   artifacts      GET/POST /v1/research/artifacts
  *   search         POST /v1/ask (mode="research", Accept: text/event-stream)
  *   candidates     GET/POST /v1/research/candidates (list, frontier, create/propose, qualify, retract)
- *   compare        GET  /v1/research/compare (baseline/run_a vs candidate/run_b)
- *   queue          Fleet GPU queue & workers (/v1/fleet/workers + gpu-jobs activities/schedules)
+ *   compare        GET  /v1/research/compare (baseline vs candidate)
+ *   machines       GET  /v1/compute/fleet/workers
+ *   jobs           GET/POST /v1/workflow/namespaces/gpu-jobs/activities (list: newest first, filtered, a summary per job; cancel; submit)
+ *   schedule       GET/POST/DELETE /v1/workflow/namespaces/gpu-jobs/schedules (list, create, describe, trigger, pause, resume, delete)
  *   lineage        GET  /v1/research/evidence/:id/dependents | /v1/research/experiments[/:id]/versions
  *   evaluations    GET/POST /v1/research/evaluations | GET /v1/research/compare
  *   replicate      POST /v1/research/claims/:id/replicate | GET/POST /v1/research/claims
@@ -40,6 +42,53 @@ const VALID_DISPATCH_KINDS = new Set(['build', 'test', 'train', 'bench']);
 const SAFE_DISPATCH_ID_RE = /^[A-Za-z0-9._:-]+$/;
 let gpuJobSeq = 1;
 
+const JOBS_VERBS = ['list', 'cancel', 'submit'];
+const SCHEDULE_VERBS = ['list', 'create', 'describe', 'trigger', 'pause', 'resume', 'delete'];
+
+/** Words another surface or an older release spelled for an operation, and what to do instead. */
+const RESEARCH_MEANT: Record<string, string> = {
+  queue: 'use `jobs`',
+  fleet: 'use `machines`',
+  workers: 'use `machines`',
+  get: 'use `status`',
+  show: 'use `status`',
+  run: 'use `runs`',
+  study: 'use `studies`',
+  list: 'use `runs`, `studies` or `jobs`',
+  leaderboard: 'use `correlate`',
+  compare_agents: 'use `correlate`',
+  create: 'use `start`',
+};
+const JOBS_MEANT: Record<string, string> = {
+  ls: 'use `list`',
+  get: 'use `status` (the action)',
+  status: 'use `status` (the action)',
+  fleet: 'use the `machines` action',
+  workers: 'use the `machines` action',
+  enqueue: 'use `submit`',
+  schedules: 'use the `schedule` action',
+  schedule: 'use the `schedule` action',
+};
+
+/** The one-line refusal of a word that is no verb: the verb it was meant to be, then every verb. */
+function noVerb(group: string, word: string, verbs: readonly string[], meant: Record<string, string>): string {
+  const hint = meant[word] ? `; ${meant[word]}` : '';
+  return `${group}: no verb \`${word}\`${hint}. Verbs: ${verbs.join(', ')}`;
+}
+
+/** The rows of a list answer: the array itself, or the first of `keys` an object holds. */
+function rowsOf(body: any, keys: string[]): any[] {
+  if (Array.isArray(body)) return body;
+  if (body && typeof body === 'object') {
+    for (const k of keys) if (Array.isArray(body[k])) return body[k];
+  }
+  return [];
+}
+
+function listLimit(limit: unknown): number {
+  return typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? limit : Number.MAX_SAFE_INTEGER;
+}
+
 export const SCIENCE_RESEARCH_ACTIONS = [
   'candidates',
   'lineage',
@@ -58,7 +107,9 @@ export const RESEARCH_ACTIONS = [
   'artifacts',
   'search',
   'compare',
-  'queue',
+  'machines',
+  'jobs',
+  'schedule',
   'dispatch',
   'cancel',
   ...SCIENCE_RESEARCH_ACTIONS,
@@ -265,6 +316,27 @@ async function onJob(
   }
 }
 
+/** Whether an answer holds a record named by `id`: a row of a list, or the record itself. */
+function holdsRecord(body: any, id: string): boolean {
+  const named = (r: any) =>
+    !!r &&
+    typeof r === 'object' &&
+    [r.id, r.run_id, r.runId, r.activityId, r.activity_id, r.execution?.workflowId, r.execution?.runId].includes(id);
+  return rowsOf(body, ['data', 'runs', 'studies', 'activities', 'jobs', 'items']).some(named) || named(body);
+}
+
+/** The job `id` names (by activity id or run id), or undefined when the queue holds none. */
+async function findJob(id: string, runId: string | undefined, key: string): Promise<unknown | undefined> {
+  try {
+    return await onJob(id, runId, '', key);
+  } catch (e) {
+    const message = String((e as Error)?.message);
+    // A listing cut by the page cap cannot say the job is absent.
+    if (!/truncated/.test(message) && /^404|not found/i.test(message)) return undefined;
+    throw e;
+  }
+}
+
 function validateDispatchKind(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
   const normalized = (nonEmpty(raw) ?? '').toLowerCase();
   if (!normalized) {
@@ -339,8 +411,8 @@ async function jsonReq(
 export const researchTool: Tool = {
   name: 'research',
   description:
-    'Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch & Model Zoo plane + /v1/fleet GPU queue & reservations + /v1/ask deep cited synthesis): ' +
-    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
+    'Hanzo Science & Research tool (/v1/research evidence, managed dispatch & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): ' +
+    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -349,12 +421,12 @@ export const researchTool: Tool = {
         enum: [...ACTIONS],
         default: 'search',
         description:
-          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | queue | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
+          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | machines | jobs (list, cancel, submit) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
       },
       subaction: {
         type: 'string',
         description:
-          'Sub-action for candidates (list, frontier, create, qualify, retract) or queue (ls, fleet, get, submit, cancel, schedules, schedule)',
+          'Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list, cancel, submit) or schedule (list, create, describe, trigger, pause, resume, delete)',
       },
       query: { type: 'string', description: 'Question to research (action=search; alias: q)' },
       mode: {
@@ -364,7 +436,7 @@ export const researchTool: Tool = {
         description: 'Answer mode for action=search (research or retired deep)',
       },
       id: { type: 'string', description: 'Study, experiment, run, candidate, claim, evidence, or GPU job activity ID' },
-      run_id: { type: 'string', description: 'Optional workflow runId override (status, artifacts, queue get/cancel/submit)' },
+      run_id: { type: 'string', description: 'Optional workflow runId override (status, artifacts, jobs cancel/submit)' },
       op: {
         type: 'string',
         enum: ['list', 'frontier', 'create', 'propose', 'qualify', 'retract', 'compare'],
@@ -372,11 +444,11 @@ export const researchTool: Tool = {
       },
       family: { type: 'string', description: 'Model Zoo family filter (action=candidates)' },
       frontier: { type: 'boolean', description: 'Return frontier candidates (action=candidates)' },
-      baseline: { type: 'string', description: 'Baseline run ID for paired delta comparison (action=compare; alias: run_a)' },
-      candidate: { type: 'string', description: 'Candidate run ID for paired delta comparison (action=compare; alias: run_b)' },
-      run_a: { type: 'string', description: 'First run ID for comparison (action=compare/evaluations)' },
-      run_b: { type: 'string', description: 'Second run ID for comparison (action=compare/evaluations)' },
-      benchmark: { type: 'string', description: 'Benchmark ID (filter runs/ledger/candidates/evaluations or tag queue submit)' },
+      baseline: { type: 'string', description: 'Baseline run ID for paired delta comparison (action=compare)' },
+      candidate: { type: 'string', description: 'Candidate run ID for paired delta comparison (action=compare)' },
+      run_a: { type: 'string', description: 'First run ID for comparison (action=evaluations)' },
+      run_b: { type: 'string', description: 'Second run ID for comparison (action=evaluations)' },
+      benchmark: { type: 'string', description: 'Benchmark ID (filter runs/ledger/candidates/evaluations or tag jobs submit)' },
       system: { type: 'string', description: 'Filter runs/candidates by system under test' },
       completion: { type: 'string', enum: ['complete', 'partial', 'inconsistent', 'unknown'] },
       project: { type: 'string', description: 'Project sub-scope' },
@@ -384,7 +456,7 @@ export const researchTool: Tool = {
       content_b64: { type: 'string', description: 'Base64-encoded artifact bytes to upload (artifacts)' },
       kind: {
         type: 'string',
-        description: 'Target kind for start/artifacts/lineage/release_status/queue submit/dispatch (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard; queue submit activity type, default hanzod.run; or build, test, train, bench for action=dispatch)',
+        description: 'Target kind for start/artifacts/lineage/release_status/jobs submit/dispatch (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard; jobs submit activity type, default hanzod.run; or build, test, train, bench for action=dispatch)',
       },
       idempotency_key: { type: 'string', description: 'Idempotency key header (and body field for action=dispatch) for mutating Research API requests' },
       repo: { type: 'string', description: 'Repository slug or path for managed science dispatch (action=dispatch)' },
@@ -392,36 +464,36 @@ export const researchTool: Tool = {
       experiment_id: { type: 'string', description: 'Optional experiment ID linked to a managed science dispatch job (action=dispatch)' },
       budget_micro_usd: { type: 'integer', minimum: 1, description: 'Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)' },
       timeout_seconds: { type: 'integer', minimum: 1, description: 'Maximum execution duration in seconds for managed science dispatch (action=dispatch)' },
-      target: { type: 'string', description: 'Target GPU node name or "any" (subaction=submit -> queue:<target>.<class>; subaction=ls filters by host)' },
+      target: { type: 'string', description: 'Target GPU node name or "any" (action=jobs, subaction=submit -> queue:<target>.<class>; subaction=list filters by host)' },
       class: {
         type: 'string',
         enum: ['p1', 'p2', 'p3', 'p4'],
         default: 'p2',
-        description: 'GPU queue priority class (action=queue, subaction=submit)',
+        description: 'GPU queue priority class (action=jobs, subaction=submit)',
       },
-      command: { type: 'string', description: 'Command to execute on the GPU worker (action=queue, subaction=submit)' },
-      required_backend: { type: 'string', description: 'Required compute backend (e.g. cuda, rocm, metal, mlx) for queue submit' },
-      memory_gb: { type: 'number', description: 'Minimum memory requirement in GB (action=queue, subaction=submit)' },
-      disk_gb: { type: 'number', description: 'Minimum disk space requirement in GB (action=queue, subaction=submit)' },
-      max_compute_seconds: { type: 'integer', description: 'Maximum compute duration in seconds (action=queue, subaction=submit)' },
+      command: { type: 'string', description: 'Command to execute on the GPU worker (action=jobs, subaction=submit)' },
+      required_backend: { type: 'string', description: 'Required compute backend (e.g. cuda, rocm, metal, mlx) for jobs submit' },
+      memory_gb: { type: 'number', description: 'Minimum memory requirement in GB (action=jobs, subaction=submit)' },
+      disk_gb: { type: 'number', description: 'Minimum disk space requirement in GB (action=jobs, subaction=submit)' },
+      max_compute_seconds: { type: 'integer', description: 'Maximum compute duration in seconds (action=jobs, subaction=submit)' },
       candidate_id: { type: 'string', description: 'Optional Model Zoo candidate specimen ID linked to a GPU job' },
       study_id: { type: 'string', description: 'Study ID linked to a GPU job (subaction=submit) or to filter by (subaction=ls)' },
       sync_cloud: { type: 'boolean', description: 'Whether the GPU job should sync outputs/evidence to Hanzo Cloud' },
-      reason: { type: 'string', description: 'Cancellation reason (action=queue, subaction=cancel)' },
+      reason: { type: 'string', description: 'Cancellation reason (action=jobs, subaction=cancel)' },
       artifact_paths: {
         type: 'array',
         items: { type: 'string' },
         maxItems: 16,
-        description: 'Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=queue, subaction=submit)',
+        description: 'Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=jobs, subaction=submit)',
       },
-      status: { type: 'string', description: 'Only this state: scheduled | started | completed | failed | canceled (action=queue, subaction=ls)' },
-      queue: { type: 'string', description: 'Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)' },
-      since: { type: 'string', description: 'Only jobs started within this long (30m, 2h, 7d) or after this date (action=queue, subaction=ls)' },
-      limit: { type: 'integer', description: 'Most jobs to return, newest first (action=queue, subaction=ls; default 20)' },
-      full: { type: 'boolean', description: 'Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)' },
-      cursor: { type: 'string', description: "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
-      page_size: { type: 'integer', description: "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size ls returns the compact view (action=queue, subaction=ls)" },
-      body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, queue)' },
+      status: { type: 'string', description: 'Only this state: scheduled | started | completed | failed | canceled (action=jobs, subaction=list)' },
+      queue: { type: 'string', description: 'Only this queue, e.g. queue:host-a.p3 (action=jobs, subaction=list)' },
+      since: { type: 'string', description: 'Only jobs started within this long (30m, 2h, 7d) or after this date (action=jobs, subaction=list)' },
+      limit: { type: 'integer', minimum: 1, description: 'Maximum number of items to return (runs, studies, machines, jobs, ledger); jobs list newest first, 20 by default' },
+      full: { type: 'boolean', description: 'Return the complete raw job record, input and result included, instead of the summary (action=status, for a job id)' },
+      cursor: { type: 'string', description: "Return the server's raw page {activities,nextCursor} from this cursor (action=jobs, subaction=list)" },
+      page_size: { type: 'integer', description: "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size a list is the compact view (action=jobs, subaction=list)" },
+      body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, jobs submit, schedule create)' },
     },
   },
   handler: async (args: any = {}): Promise<ToolResult> => {
@@ -455,7 +527,25 @@ export const researchTool: Tool = {
         case 'status': {
           const targetId = String(args.id ?? args.run_id ?? '').trim();
           if (!targetId) return fail('status', 'INVALID_ARGS', 'id required');
-          return envelope(await jsonReq(`/v1/research/runs${qs({ id: targetId, project: args.project })}`, key), 'status');
+          let run: unknown;
+          let missing: Error | undefined;
+          try {
+            run = await jsonReq(`/v1/research/runs${qs({ id: targetId, project: args.project })}`, key);
+          } catch (e) {
+            if (!String((e as Error)?.message).startsWith('404')) throw e;
+            missing = e as Error;
+          }
+          if (!missing && holdsRecord(run, targetId)) return envelope(run, 'status');
+          // Not a run: a GPU job is named by its activity id, or by its run id.
+          const job = await findJob(targetId, nonEmpty(args.id) ? (nonEmpty(args.run_id) ?? nonEmpty(args.runId)) : undefined, key);
+          if (job) {
+            return envelope(
+              { kind: 'job', id: targetId, data: args.full === true ? job : summary(job as any, Date.now(), false) },
+              'status',
+            );
+          }
+          if (missing) throw missing;
+          return envelope(run, 'status');
         }
 
         case 'start': {
@@ -572,10 +662,10 @@ export const researchTool: Tool = {
         }
 
         case 'compare': {
-          const a = nonEmpty(args.baseline) ?? nonEmpty(args.run_a) ?? nonEmpty(args.a);
-          const b = nonEmpty(args.candidate) ?? nonEmpty(args.run_b) ?? nonEmpty(args.b);
+          const a = nonEmpty(args.baseline);
+          const b = nonEmpty(args.candidate);
           if (!a || !b) {
-            return fail('compare', 'INVALID_ARGS', 'baseline/run_a and candidate/run_b required for compare');
+            return fail('compare', 'INVALID_ARGS', 'baseline and candidate required for compare');
           }
           return envelope(
             await jsonReq(`/v1/research/compare${qs({ a, b, project: args.project })}`, key),
@@ -583,24 +673,29 @@ export const researchTool: Tool = {
           );
         }
 
-        case 'queue': {
-          const sub = (nonEmpty(args.subaction) ?? nonEmpty(args.op) ?? 'ls').toLowerCase();
+        case 'machines': {
+          const raw = await jsonReq(FLEET_WORKERS_PATH, key);
+          const data = rowsOf(raw, ['workers', 'data', 'machines']).slice(0, listLimit(args.limit));
+          return envelope({ count: data.length, data }, 'machines');
+        }
+
+        case 'jobs': {
+          const sub = (nonEmpty(args.subaction) ?? 'list').toLowerCase();
 
           switch (sub) {
-            case 'ls':
             case 'list': {
               const page = rawPage(args);
-              if (page) return envelope(await jsonReq(`${GPU_ACTIVITIES_PATH}${page}`, key), 'queue');
+              if (page) return envelope(await jsonReq(`${GPU_ACTIVITIES_PATH}${page}`, key), 'jobs');
               const limit = args.limit === undefined ? 20 : Number(args.limit);
               if (!Number.isInteger(limit) || limit <= 0) {
-                return fail('queue', 'INVALID_ARGS', 'limit must be a positive whole number');
+                return fail('jobs', 'INVALID_ARGS', 'limit must be a positive whole number');
               }
               const now = Date.now();
               let since: number | undefined;
               try {
                 since = nonEmpty(args.since) ? parseSince(String(args.since), now) : undefined;
               } catch (e) {
-                return fail('queue', 'INVALID_ARGS', (e as Error).message);
+                return fail('jobs', 'INVALID_ARGS', (e as Error).message);
               }
               const { rows: acts, truncated } = await listAll(GPU_ACTIVITIES_PATH, key);
               const rows = select(
@@ -615,26 +710,20 @@ export const researchTool: Tool = {
                 limit,
               );
               return envelope(
-                { fetched: acts.length, truncated, shown: rows.length, jobs: rows.map((r) => summary(r, now, false)) },
-                'queue',
+                {
+                  namespace: 'gpu-jobs',
+                  count: rows.length,
+                  fetched: acts.length,
+                  truncated,
+                  data: rows.map((r) => summary(r, now, false)),
+                },
+                'jobs',
               );
-            }
-
-            case 'fleet':
-            case 'workers':
-              return envelope(await jsonReq(FLEET_WORKERS_PATH, key), 'queue');
-
-            case 'get':
-            case 'status': {
-              const targetId = nonEmpty(args.id);
-              if (!targetId) return fail('queue', 'INVALID_ARGS', 'id required for queue get');
-              const act = await onJob(targetId, nonEmpty(args.run_id) ?? nonEmpty(args.runId), '', key);
-              return envelope(args.full === true ? act : summary(act as any, Date.now(), false), 'queue');
             }
 
             case 'cancel': {
               const targetId = nonEmpty(args.id);
-              if (!targetId) return fail('queue', 'INVALID_ARGS', 'id required for queue cancel');
+              if (!targetId) return fail('jobs', 'INVALID_ARGS', 'id required for jobs cancel');
               const reason = nonEmpty(args.reason) ?? nonEmpty(args.body?.reason) ?? 'cancelled via mcp';
               return envelope(
                 await onJob(
@@ -646,28 +735,27 @@ export const researchTool: Tool = {
                   { reason },
                   idempotencyKey,
                 ),
-                'queue',
+                'jobs',
               );
             }
 
-            case 'submit':
-            case 'enqueue': {
+            case 'submit': {
               const cls = validateQueueClass(args.class);
-              if (!cls.ok) return fail('queue', 'INVALID_ARGS', cls.error);
+              if (!cls.ok) return fail('jobs', 'INVALID_ARGS', cls.error);
               const tgt = validateQueueTarget(args.target);
-              if (!tgt.ok) return fail('queue', 'INVALID_ARGS', tgt.error);
+              if (!tgt.ok) return fail('jobs', 'INVALID_ARGS', tgt.error);
 
               const command = nonEmpty(args.command) ?? nonEmpty(args.body?.command);
-              if (!command) return fail('queue', 'INVALID_ARGS', 'command required for queue submit');
+              if (!command) return fail('jobs', 'INVALID_ARGS', 'command required for jobs submit');
 
               if (args.max_compute_seconds !== undefined && (typeof args.max_compute_seconds !== 'number' || !Number.isFinite(args.max_compute_seconds) || args.max_compute_seconds <= 0)) {
-                return fail('queue', 'INVALID_ARGS', 'max_compute_seconds must be > 0');
+                return fail('jobs', 'INVALID_ARGS', 'max_compute_seconds must be > 0');
               }
               if (args.memory_gb !== undefined && (typeof args.memory_gb !== 'number' || !Number.isFinite(args.memory_gb) || args.memory_gb <= 0)) {
-                return fail('queue', 'INVALID_ARGS', 'memory_gb must be > 0');
+                return fail('jobs', 'INVALID_ARGS', 'memory_gb must be > 0');
               }
               if (args.disk_gb !== undefined && (typeof args.disk_gb !== 'number' || !Number.isFinite(args.disk_gb) || args.disk_gb <= 0)) {
-                return fail('queue', 'INVALID_ARGS', 'disk_gb must be > 0');
+                return fail('jobs', 'INVALID_ARGS', 'disk_gb must be > 0');
               }
 
               const activityId = nonEmpty(args.id) ?? nextGpuJobId();
@@ -686,7 +774,7 @@ export const researchTool: Tool = {
               if (args.memory_gb !== undefined) input.memory_gb = args.memory_gb;
               // The worker runs hanzod.run only with a whole-GiB memory_gb; refuse here, not after claim.
               if (activityType === 'hanzod.run' && !(Number.isInteger(input.memory_gb) && (input.memory_gb as number) > 0)) {
-                return fail('queue', 'INVALID_ARGS', 'memory_gb (whole GiB, > 0) is required for hanzod.run queue submit');
+                return fail('jobs', 'INVALID_ARGS', 'memory_gb (whole GiB, > 0) is required for hanzod.run jobs submit');
               }
               if (args.disk_gb !== undefined) input.disk_gb = args.disk_gb;
               if (args.max_compute_seconds !== undefined) input.max_compute_seconds = args.max_compute_seconds;
@@ -696,7 +784,7 @@ export const researchTool: Tool = {
               if (typeof args.sync_cloud === 'boolean') input.sync_cloud = args.sync_cloud;
               if (args.artifact_paths !== undefined) {
                 const ap = artifactPaths(args.artifact_paths);
-                if (!ap.ok) return fail('queue', 'INVALID_ARGS', ap.error);
+                if (!ap.ok) return fail('jobs', 'INVALID_ARGS', ap.error);
                 if (ap.value.length) input.artifact_paths = ap.value;
               }
               if (nonEmpty(args.project)) input.project = nonEmpty(args.project);
@@ -714,50 +802,52 @@ export const researchTool: Tool = {
 
               return envelope(
                 await jsonReq(GPU_ACTIVITIES_PATH, key, 'POST', payload, idempotencyKey),
-                'queue',
+                'jobs',
               );
             }
 
-            case 'schedules':
-            case 'schedule': {
-              if (args.body) {
-                return envelope(
-                  await jsonReq(GPU_SCHEDULES_PATH, key, 'POST', args.body, idempotencyKey),
-                  'queue',
-                );
-              }
-              return envelope(await jsonReq(GPU_SCHEDULES_PATH, key), 'queue');
-            }
-
             default:
-              return fail(
-                'queue',
-                'INVALID_ARGS',
-                `unknown queue subaction "${sub}": must be one of: ls, fleet, get, submit, cancel, schedules, schedule`,
+              return fail('jobs', 'INVALID_ARGS', noVerb('jobs', sub, JOBS_VERBS, JOBS_MEANT));
+          }
+        }
+
+        case 'schedule': {
+          const sub = (nonEmpty(args.subaction) ?? 'list').toLowerCase();
+          if (sub === 'list') return envelope(await jsonReq(GPU_SCHEDULES_PATH, key), 'schedule');
+          if (sub === 'create') {
+            if (!args.body || typeof args.body !== 'object' || Array.isArray(args.body)) {
+              return fail('schedule', 'INVALID_ARGS', 'body object required for schedule create');
+            }
+            return envelope(await jsonReq(GPU_SCHEDULES_PATH, key, 'POST', args.body, idempotencyKey), 'schedule');
+          }
+          if (!SCHEDULE_VERBS.includes(sub)) {
+            return fail('schedule', 'INVALID_ARGS', noVerb('schedule', sub, SCHEDULE_VERBS, {}));
+          }
+          const scheduleId = nonEmpty(args.id);
+          if (!scheduleId) return fail('schedule', 'INVALID_ARGS', `id required for schedule ${sub}`);
+          const path = `${GPU_SCHEDULES_PATH}/${encodeURIComponent(scheduleId)}`;
+          switch (sub) {
+            case 'describe':
+              return envelope(await jsonReq(path, key), 'schedule');
+            case 'delete':
+              return envelope(await jsonReq(path, key, 'DELETE', undefined, idempotencyKey), 'schedule');
+            case 'resume':
+              return envelope(await jsonReq(`${path}/unpause`, key, 'POST', {}, idempotencyKey), 'schedule');
+            case 'pause':
+              return envelope(await jsonReq(`${path}/pause`, key, 'POST', { note: nonEmpty(args.reason) ?? '' }, idempotencyKey), 'schedule');
+            default:
+              return envelope(
+                await jsonReq(`${path}/trigger`, key, 'POST', { requestId: idempotencyKey ?? nextGpuJobId() }, idempotencyKey),
+                'schedule',
               );
           }
         }
 
         case 'dispatch': {
-          const sub = (nonEmpty(args.subaction) ?? nonEmpty(args.op) ?? '').toLowerCase();
-          if (sub === 'cancel') {
-            const idCheck = validateDispatchId(args.id ?? args.run_id);
-            if (!idCheck.ok) return fail('dispatch', 'INVALID_ARGS', idCheck.error);
-            const reason = nonEmpty(args.reason) ?? nonEmpty(args.body?.reason);
-            const payload = reason ? { reason } : {};
-            return envelope(
-              await jsonReq(
-                `${RESEARCH_DISPATCH_PATH}/${encodeURIComponent(idCheck.value)}/cancel`,
-                key,
-                'POST',
-                payload,
-                idempotencyKey,
-              ),
-              'dispatch',
-            );
-          }
-          if (sub && sub !== 'submit' && sub !== 'run') {
-            return fail('dispatch', 'INVALID_ARGS', `unknown dispatch subaction "${sub}": must be one of: submit, cancel`);
+          const sub = nonEmpty(args.subaction);
+          if (sub) {
+            const hint = sub.toLowerCase() === 'cancel' ? '; use the `cancel` action' : '';
+            return fail('dispatch', 'INVALID_ARGS', `dispatch: no verb \`${sub}\`${hint}. Dispatch takes no subaction`);
           }
 
           const kindCheck = validateDispatchKind(args.kind ?? args.body?.kind);
@@ -939,7 +1029,7 @@ export const researchTool: Tool = {
         }
 
         default:
-          return fail(action, 'INVALID_ARGS', `action must be one of: ${ACTIONS.join(', ')}`);
+          return fail(action, 'INVALID_ARGS', noVerb('research', action, ACTIONS, RESEARCH_MEANT));
       }
     } catch (e: any) {
       const code = e instanceof SignedOut ? 'SIGNED_OUT' : e instanceof RunCredentialError ? 'NO_API_KEY' : 'UPSTREAM';

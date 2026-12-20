@@ -1,16 +1,14 @@
-//! Views over the fleet queue's activities (`research` action=queue).
+//! Views over the fleet queue's activities (`research` action=jobs, and action=status for one job).
 //!
-//! The engine returns a job with its command twice, lists oldest first, and lists
-//! every worker that ever registered. These functions project that into what an
-//! agent needs: a job summary, the newest jobs first, the workers that answered
-//! in the last two minutes. Mirrors `src/tools/research-queue.ts` and
-//! `hanzo research queue` in the CLI.
+//! The engine returns a job with its command twice and lists oldest first. These
+//! functions project that into what an agent needs: a job summary and the newest
+//! jobs first. Mirrors `src/tools/research-queue.ts` and `hanzo research queue` in
+//! the CLI.
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde_json::{json, Map, Value};
 
 const STATE_PREFIX: &str = "ACTIVITY_TASK_STATE_";
-/// A worker that has not heartbeat inside this window is offline.
 
 pub fn status_of(a: &Value) -> &str {
     let s = a.get("status").and_then(Value::as_str).unwrap_or("");

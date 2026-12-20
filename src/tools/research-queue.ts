@@ -1,17 +1,15 @@
 /**
- * Views over the fleet queue's activities (`research` action=queue).
+ * Views over the fleet queue's activities (`research` action=jobs, and action=status for one job).
  *
- * The engine returns a job with its command twice and lists oldest first, and it
- * lists every worker that ever registered. These functions project that into what
- * an agent needs: a job summary, the newest jobs first, the workers that answered
- * in the last two minutes. Mirrors rust/src/tools/queue_view.rs and
- * `hanzo research queue` in the CLI.
+ * The engine returns a job with its command twice and lists oldest first. These
+ * functions project that into what an agent needs: a job summary and the newest
+ * jobs first. Mirrors rust/src/tools/queue_view.rs and `hanzo research queue` in
+ * the CLI.
  */
 
 type Json = Record<string, any>;
 
 const STATE_PREFIX = 'ACTIVITY_TASK_STATE_';
-/** A worker that has not heartbeat inside this window is offline. */
 
 export function statusOf(a: Json): string {
   const s = typeof a?.status === 'string' ? a.status : '';

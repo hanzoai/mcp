@@ -108,6 +108,18 @@ pub(crate) fn envelope_err(tool: &str, action: &str, code: &str, message: impl I
     json!({ "ok": false, "data": null, "error": { "code": code, "message": message }, "meta": { "tool": tool, "action": action } })
 }
 
+/// The refusal for a verb a tool does not have, in one line: the word, what to use
+/// or do instead when it is a spelling another surface or an older release used,
+/// then every verb the tool has. `hanzo` and `hanzo-research` refuse in the same words.
+pub(crate) fn no_verb(group: &str, word: &str, verbs: &[&str], meant: &[(&str, &str)]) -> String {
+    let hint = meant
+        .iter()
+        .find(|(w, _)| *w == word)
+        .map(|(_, h)| format!("; {h}"))
+        .unwrap_or_default();
+    format!("{group}: no verb `{word}`{hint}. Verbs: {}", verbs.join(", "))
+}
+
 /// A plan refusal as an MCP error result, or `None` when `e` is another error.
 /// The text is `{"error": {...}}`, the same the TypeScript runtime answers; the
 /// content is the envelope, for callers of the registry.
