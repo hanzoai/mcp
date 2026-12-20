@@ -126,7 +126,7 @@ impl HanzoToolDefinition {
     pub fn schema() -> Value {
         json!({
             "name": "hanzo",
-            "description": "Hanzo platform router: api, auth, billing, commerce, iam, ingress, kms, mpc, paas, team. Call with no service to list; with service and no action to list its actions. auth: whoami, list, use (this process), switch (the CLI, everywhere).",
+            "description": "Hanzo platform router: api, auth, billing, commerce, iam, ingress, kms, mpc, paas, team. Call with no service to list; with service and no action to list its actions. auth: whoami, status, show, list, use (this process), switch (the CLI, everywhere).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -357,7 +357,7 @@ impl HanzoTool {
     fn auth(&self, action: &str, args: &HanzoToolArgs) -> Value {
         let named = args.identity.as_deref().map(str::trim).filter(|i| !i.is_empty());
         match action {
-            "status" | "whoami" => envelope_ok("hanzo", action, self.whoami(args.who.as_deref())),
+            "status" | "whoami" | "show" => envelope_ok("hanzo", action, self.whoami(args.who.as_deref())),
             "list" => match self.api.identities() {
                 Ok(rows) => envelope_ok(
                     "hanzo",
@@ -416,7 +416,7 @@ impl HanzoTool {
                 "hanzo",
                 action,
                 "UNKNOWN_ACTION",
-                "auth actions: whoami, status, list, use, switch, logout, refresh",
+                "auth actions: whoami, status, show, list, use, switch, logout, refresh",
             ),
         }
     }
@@ -522,7 +522,7 @@ pub(crate) async fn fleet(
 /// day the catalog is regenerated.
 fn actions_for(service: &str) -> Vec<&'static str> {
     match service {
-        "auth" => vec!["whoami", "status", "list", "use", "switch", "logout", "refresh"],
+        "auth" => vec!["whoami", "status", "show", "list", "use", "switch", "logout", "refresh"],
         "vault" => vec!["status", "list", "seal", "sync_lastpass", "totp", "browser_login"],
         "connectors" | "connection" => vec!["list", "request", "view", "act", "configure"],
         "broker" => crate::broker::ACTIONS.to_vec(),
@@ -632,6 +632,31 @@ mod tests {
             .unwrap();
         assert_eq!(result["ok"], true);
         assert!(result["data"]["authenticated"].is_boolean());
+    }
+
+    #[tokio::test]
+    async fn test_auth_show_alias_is_advertised_and_local() {
+        assert!(actions_for("auth").contains(&"show"));
+        let desc = HanzoToolDefinition::schema()["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(desc.contains("show"), "schema description missing show: {desc}");
+        assert!(desc.contains("status"), "schema description missing status: {desc}");
+        assert!(desc.contains("whoami"), "schema description missing whoami: {desc}");
+
+        let tool = HanzoTool::new();
+        let show = tool
+            .execute(HanzoToolArgs {
+                resource: Some("auth".to_string()),
+                action: Some("show".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(show["ok"], true);
+        assert_eq!(show["meta"]["action"], "show");
+        assert!(show["data"]["authenticated"].is_boolean());
     }
 
 
@@ -814,6 +839,12 @@ esac
         cli(bin.path());
 
         let r = auth(&tool("http://127.0.0.1:1", None, home.path(), bin.path()), "whoami", None).await;
+        let show = auth(&tool("http://127.0.0.1:1", None, home.path(), bin.path()), "show", None).await;
+        let status = auth(&tool("http://127.0.0.1:1", None, home.path(), bin.path()), "status", None).await;
+        assert_eq!(show["ok"], true);
+        assert_eq!(show["meta"]["action"], "show");
+        assert_eq!(show["data"], r["data"], "auth show must match whoami");
+        assert_eq!(show["data"], status["data"], "auth show must match status");
         let d = &r["data"];
         assert_eq!((d["source"].as_str(), d["identity"].as_str(), d["email"].as_str(), d["name"].as_str(), d["org"].as_str()), (Some("login"), Some("hanzo/z"), Some("z@hanzo.ai"), Some("Z"), Some("hanzo")));
         assert_eq!(d["orgs"], json!([{"org": "hanzo", "role": "admin"}, {"org": "lux", "role": "member"}]));
