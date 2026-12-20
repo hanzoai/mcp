@@ -1048,6 +1048,11 @@ impl ResearchTool {
 
         match sub.as_str() {
             "ls" | "list" if Self::raw_page_query(args).is_some() => {
+                if [&args.target, &args.status, &args.study_id, &args.study, &args.queue, &args.since]
+                    .iter().any(|value| non_empty(value).is_some())
+                {
+                    return invalid("queue filters require a compact list, omit cursor and page_size".into());
+                }
                 let path = with_query(GPU_ACTIVITIES_PATH, &Self::raw_page_query(args).unwrap_or_default());
                 self.call_json("queue", Method::GET, &path, None, None).await
             }
@@ -1100,6 +1105,13 @@ impl ResearchTool {
                     Some(Err(msg)) => return invalid(msg),
                     None => None,
                 };
+                let target = match non_empty(&args.target) {
+                    Some(raw) => match validate_queue_target(Some(raw)) {
+                        Ok(label) => Some(label),
+                        Err(e) => return invalid(e),
+                    },
+                    None => None,
+                };
                 let (acts, truncated) = match self.list_all(GPU_ACTIVITIES_PATH).await {
                     Ok(a) => a,
                     Err(e) => return upstream(e),
@@ -1108,7 +1120,7 @@ impl ResearchTool {
                     status: non_empty(&args.status).map(String::from),
                     study: non_empty(&args.study_id).or_else(|| non_empty(&args.study)).map(String::from),
                     queue: non_empty(&args.queue).map(String::from),
-                    target: non_empty(&args.target).map(String::from),
+                    target,
                     since,
                 };
                 let rows = queue_view::select(&acts, &filter, limit as usize);
@@ -2226,6 +2238,60 @@ mod tests {
             "input": {"command": "run-it", "study_id": "st-1"},
             "result": {"exit_code": 0},
         })
+    }
+
+    #[tokio::test]
+    async fn queue_target_filters_match_hosts_and_qualified_queues_only() {
+        let (base, _) = serve_paths(|_| {
+            let rows: Vec<_> = [
+                "queue:lab.node-a.p4", "queue:node-a.other.p3", "gpu:node-a.low",
+                "hanzod:node-a.high", "queue:other.node-a.p2", "queue:any.p1",
+                "gpu:another.node-a", "queue:lab.other.node-a.p3",
+            ].iter().enumerate().map(|(i, q)| {
+                let mut a = record(&format!("task-{i}"));
+                a["taskQueue"] = json!(q);
+                a["input"]["command"] = json!("private-text");
+                a
+            }).collect();
+            (200, json!({"activities":rows}))
+        }).await;
+        let tool = queue_tool(&base);
+        for (target, expected) in [
+            ("Node_A.LOCAL.", vec!["task-0", "task-2", "task-3", "task-4"]),
+            ("node-A", vec!["task-0", "task-2", "task-3", "task-4"]),
+            ("lab.node-a", vec!["task-0"]),
+            ("node-a.other", vec!["task-1"]),
+            ("lab", vec![]),
+        ] {
+            let r = tool.execute(json!({"action":"queue","subaction":"ls","target":target})).await.unwrap().content;
+            let mut ids: Vec<_> = r["data"]["jobs"].as_array().unwrap().iter()
+                .map(|row| row["id"].as_str().unwrap()).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, expected, "{target}");
+            assert!(!r.to_string().contains("private-text"));
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_list_does_not_silently_become_a_raw_page() {
+        let (base, seen) = serve_paths(|_| (200, json!({"activities":[]}))).await;
+        let tool = queue_tool(&base);
+        for args in [
+            json!({"target":"node-a.local","cursor":"next"}),
+            json!({"target":"node-a.local","page_size":3}),
+            json!({"study_id":"private-study","page_size":3}),
+            json!({"status":"running","cursor":"next"}),
+            json!({"queue":"queue:lab.node-a.p4","page_size":3}),
+            json!({"target":"any.local"}),
+            json!({"target":"foo..bar"}),
+        ] {
+            let mut request = args;
+            request["action"] = json!("queue");
+            request["subaction"] = json!("ls");
+            let r = tool.execute(request).await.unwrap().content;
+            assert_eq!(r["error"]["code"], "INVALID_ARGS");
+        }
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

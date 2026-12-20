@@ -2,15 +2,13 @@
 //!
 //! The engine returns a job with its command twice, lists oldest first, and lists
 //! every worker that ever registered. These functions project that into what an
-//! agent needs: a job summary, the newest jobs first, the workers that answered
-//! in the last two minutes. Mirrors `src/tools/research-queue.ts` and
-//! `hanzo research queue` in the CLI.
+//! agent needs. Job summaries and host filtering mirror the CLI. Live
+//! worker evidence is projected separately in `worker_view`.
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde_json::{json, Map, Value};
 
 const STATE_PREFIX: &str = "ACTIVITY_TASK_STATE_";
-/// A worker that has not heartbeat inside this window is offline.
 
 pub fn status_of(a: &Value) -> &str {
     let s = a.get("status").and_then(Value::as_str).unwrap_or("");
@@ -194,14 +192,29 @@ fn bare(q: &str) -> &str {
     q.strip_prefix("queue:").unwrap_or(q)
 }
 
-/// Hosts a queue name serves: `queue:<host>.pN` and `queue:<org>.<host>.pN`.
-fn queue_hosts(queue: &str) -> Vec<&str> {
-    let q = bare(queue);
-    let q = match q.rsplit_once('.') {
-        Some((head, class)) if class.len() == 2 && class.starts_with('p') => head,
-        _ => q,
-    };
-    q.split('.').collect()
+/// A target may be one worker or an explicit org.worker pair. The
+/// organisation component alone must never match an unrelated worker.
+fn queue_target(queue: &str) -> Option<&str> {
+    if let Some(path) = queue
+        .strip_prefix("gpu:")
+        .or_else(|| queue.strip_prefix("hanzod:"))
+    {
+        let id = path
+            .strip_suffix(".high")
+            .or_else(|| path.strip_suffix(".low"))
+            .unwrap_or(path);
+        return (!id.is_empty() && !id.contains('.')).then_some(id);
+    }
+    let (path, class) = bare(queue).rsplit_once('.')?;
+    if !matches!(class, "p1" | "p2" | "p3" | "p4") {
+        return None;
+    }
+    let mut parts = path.split('.');
+    parts.next().filter(|s| !s.is_empty())?;
+    if parts.next().is_some_and(str::is_empty) || parts.next().is_some() {
+        return None;
+    }
+    Some(path)
 }
 
 fn matches(a: &Value, f: &Filter) -> bool {
@@ -214,9 +227,15 @@ fn matches(a: &Value, f: &Filter) -> bool {
             .is_none_or(|s| a["input"]["study_id"].as_str() == Some(s))
         && f.queue.as_ref().is_none_or(|q| bare(queue) == bare(q))
         && f.target.as_ref().is_none_or(|t| {
-            let t = slug(t);
-            queue_hosts(queue).contains(&t.as_str())
-                || a["input"]["target_machine"].as_str() == Some(t.as_str())
+            let target = queue_target(queue).or_else(|| a["input"]["target_machine"].as_str());
+            target.is_some_and(|path| {
+                let target = if t.contains('.') {
+                    path
+                } else {
+                    path.rsplit('.').next().unwrap_or_default()
+                };
+                target.eq_ignore_ascii_case(t)
+            })
         })
         && f.since
             .is_none_or(|s| time_of(a, "startTime").is_some_and(|t| t >= s))
