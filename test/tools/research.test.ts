@@ -322,16 +322,16 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     ).toBeFalsy();
 
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
+      'GET /v1/flow/namespaces/gpu-jobs/activities',
       'GET /v1/compute/fleet/workers',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel',
-      'GET /v1/workflow/namespaces/gpu-jobs/schedules',
-      'POST /v1/workflow/namespaces/gpu-jobs/schedules',
+      'GET /v1/flow/namespaces/gpu-jobs/activities',
+      'GET /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1',
+      'POST /v1/flow/namespaces/gpu-jobs/activities',
+      'POST /v1/flow/namespaces/gpu-jobs/activities',
+      'GET /v1/flow/namespaces/gpu-jobs/activities',
+      'POST /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel',
+      'GET /v1/flow/namespaces/gpu-jobs/schedules',
+      'POST /v1/flow/namespaces/gpu-jobs/schedules',
     ]);
 
     const submitPayload = JSON.parse(recorded[4].body);

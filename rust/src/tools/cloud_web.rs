@@ -210,9 +210,9 @@ impl MCPTool for WebReadTool {
 mod science;
 const RESEARCH: &str = "research";
 
-const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
+const GPU_ACTIVITIES_PATH: &str = "/v1/flow/namespaces/gpu-jobs/activities";
 const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
-const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
+const GPU_SCHEDULES_PATH: &str = "/v1/flow/namespaces/gpu-jobs/schedules";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
 
 static GPU_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -832,7 +832,7 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, jobs, start, status (resolves run -> study -> job), ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
+            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/flow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, jobs, start, status (resolves run -> study -> job), ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1689,7 +1689,7 @@ impl MCPTool for ResearchTool {
         "research"
     }
     fn description(&self) -> &str {
-        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare, cross-agent correlate + /v1/workflow fleet GPU queue + /v1/ask deep cited search)"
+        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare, cross-agent correlate + /v1/flow fleet GPU queue + /v1/ask deep cited search)"
     }
     fn parameters(&self) -> Value {
         Self::schema()["inputSchema"].clone()

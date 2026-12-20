@@ -2,7 +2,7 @@
 //! - `/v1/ask` (deep cited SSE synthesis)
 //! - `/v1/research/candidates` (Model Zoo specimen lineage, frontier, create, qualify, retract)
 //! - `/v1/research/compare` (side-by-side paired run delta comparison)
-//! - `/v1/workflow/namespaces/{gpu-jobs|fleet}` (unified fleet GPU queue & schedules)
+//! - `/v1/flow/namespaces/{gpu-jobs|fleet}` (unified fleet GPU queue & schedules)
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -590,7 +590,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     assert_eq!(seen.len(), 10);
     assert_eq!(
         seen[0].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[1].start,
@@ -598,16 +598,16 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(
         seen[2].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[3].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1 HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1 HTTP/1.1"
     );
 
     assert_eq!(
         seen[4].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[4].headers.get("idempotency-key").map(String::as_str),
@@ -635,7 +635,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
 
     assert_eq!(
         seen[5].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(seen[5].body["taskQueue"], "queue:any.p3");
     assert_eq!(seen[5].body["input"]["command"], "python train.py");
@@ -643,21 +643,21 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
 
     assert_eq!(
         seen[6].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[7].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel HTTP/1.1"
     );
     assert_eq!(seen[7].body, json!({ "reason": "superseded" }));
 
     assert_eq!(
         seen[8].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/schedules HTTP/1.1"
     );
     assert_eq!(
         seen[9].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/schedules HTTP/1.1"
     );
     assert_eq!(seen[9].body["id"], "hourly-bench");
 
@@ -1285,11 +1285,11 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
     assert_eq!(seen[4].start, "GET /v1/research/studies?id=job-9 HTTP/1.1");
     assert_eq!(
         seen[5].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[6].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-9/wf-run-9 HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities/job-9/wf-run-9 HTTP/1.1"
     );
     assert_eq!(
         seen[7].start,
@@ -1301,11 +1301,11 @@ async fn research_status_resolves_run_then_study_then_job_in_order() {
     );
     assert_eq!(
         seen[9].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[10].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities/missing-id/missing-id HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities/missing-id/missing-id HTTP/1.1"
     );
 }
 
@@ -1396,11 +1396,11 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
     assert_eq!(seen[1].start, "GET /v1/research/studies?limit=2 HTTP/1.1");
     assert_eq!(
         seen[2].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities?pageSize=2 HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities?pageSize=2 HTTP/1.1"
     );
     assert_eq!(
         seen[3].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(seen[4].start, "GET /v1/research/evidence?limit=1 HTTP/1.1");
 }
@@ -1486,7 +1486,7 @@ async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
     let seen = served.await.expect("server");
     assert_eq!(seen.len(), 4);
     assert_eq!(seen[0].start, "GET /v1/compute/fleet/workers HTTP/1.1");
-    assert_eq!(seen[1].start, "GET /v1/workflow/namespaces/gpu-jobs/schedules/zen7-gen-science-v1-dgx HTTP/1.1");
-    assert_eq!(seen[2].start, "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1");
-    assert_eq!(seen[3].start, "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-1 HTTP/1.1");
+    assert_eq!(seen[1].start, "GET /v1/flow/namespaces/gpu-jobs/schedules/zen7-gen-science-v1-dgx HTTP/1.1");
+    assert_eq!(seen[2].start, "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1");
+    assert_eq!(seen[3].start, "GET /v1/flow/namespaces/gpu-jobs/activities/job-1/run-1 HTTP/1.1");
 }
