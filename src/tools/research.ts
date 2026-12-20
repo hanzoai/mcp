@@ -411,7 +411,7 @@ async function jsonReq(
 export const researchTool: Tool = {
   name: 'research',
   description:
-    'Hanzo Science & Research tool (/v1/research evidence, managed dispatch & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): ' +
+    'Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch & Model Zoo plane + /v1/fleet GPU queue & reservations + /v1/ask deep cited synthesis): ' +
     'studies, runs, start, status, ledger, artifacts, search, candidates, compare, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
