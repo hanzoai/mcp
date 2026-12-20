@@ -4,8 +4,8 @@ import (
 	"net/http"
 
 	"hanzo.ai/cloud"
-	"zap-proto.io/zip"
 	luxlog "lux.network/log"
+	"zap-proto.io/zip"
 )
 
 // Mount registers Hanzo MCP's HTTP surface per HIP-0106.

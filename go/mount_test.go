@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"hanzo.ai/cloud"
 	"github.com/hanzoai/mcp/go"
+	"hanzo.ai/cloud"
 	"zap-proto.io/zip"
 )
 
