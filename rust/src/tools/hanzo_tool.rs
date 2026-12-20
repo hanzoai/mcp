@@ -126,7 +126,7 @@ impl HanzoToolDefinition {
     pub fn schema() -> Value {
         json!({
             "name": "hanzo",
-            "description": "Hanzo platform router: api, auth, billing, commerce, iam, ingress, kms, mpc, paas, team. Call with no service to list; with service and no action to list its actions. auth: whoami, list, use (this process), switch (the CLI, everywhere).",
+            "description": "Hanzo platform router: api, auth, billing, commerce, iam, ingress, kms, mpc, paas, team. Call with no service to list; with service and no action to list its actions. auth: whoami, status, show, list, use (this process), switch (the CLI, everywhere).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -357,7 +357,7 @@ impl HanzoTool {
     fn auth(&self, action: &str, args: &HanzoToolArgs) -> Value {
         let named = args.identity.as_deref().map(str::trim).filter(|i| !i.is_empty());
         match action {
-            "status" | "whoami" => envelope_ok("hanzo", action, self.whoami(args.who.as_deref())),
+            "show" | "status" | "whoami" => envelope_ok("hanzo", action, self.whoami(args.who.as_deref())),
             "list" => match self.api.identities() {
                 Ok(rows) => envelope_ok(
                     "hanzo",
@@ -416,7 +416,7 @@ impl HanzoTool {
                 "hanzo",
                 action,
                 "UNKNOWN_ACTION",
-                "auth actions: whoami, status, list, use, switch, logout, refresh",
+                "auth actions: whoami, status, show, list, use, switch, logout, refresh",
             ),
         }
     }
@@ -522,7 +522,7 @@ pub(crate) async fn fleet(
 /// day the catalog is regenerated.
 fn actions_for(service: &str) -> Vec<&'static str> {
     match service {
-        "auth" => vec!["whoami", "status", "list", "use", "switch", "logout", "refresh"],
+        "auth" => vec!["whoami", "status", "show", "list", "use", "switch", "logout", "refresh"],
         "vault" => vec!["status", "list", "seal", "sync_lastpass", "totp", "browser_login"],
         "connectors" | "connection" => vec!["list", "request", "view", "act", "configure"],
         "broker" => crate::broker::ACTIONS.to_vec(),
@@ -834,6 +834,54 @@ esac
         let r = auth(&tool("http://127.0.0.1:1", None, bare.path(), none.path()), "whoami", None).await;
         assert_eq!((r["ok"].as_bool(), r["data"]["authenticated"].as_bool(), r["data"]["source"].is_null()), (Some(true), Some(false), true));
         assert!(!r.to_string().contains("legacyvalue"));
+    }
+
+    /// `auth show` matches `hanzo auth show` CLI and returns the exact same payload as `whoami` and `status`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auth_show_returns_identical_payload_to_whoami_and_status() {
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(actions_for("auth").contains(&"show"));
+        let desc = HanzoToolDefinition::schema()["description"].as_str().unwrap().to_string();
+        assert!(desc.contains("show"), "schema description must advertise show: {desc}");
+
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        cli(bin.path());
+
+        let login_tool = tool("http://127.0.0.1:1", None, home.path(), bin.path());
+        let show = auth(&login_tool, "show", None).await;
+        let whoami = auth(&login_tool, "whoami", None).await;
+        let status = auth(&login_tool, "status", None).await;
+        assert_eq!(show["ok"], true);
+        assert_eq!(show["error"], Value::Null);
+        assert_eq!(show["data"], whoami["data"]);
+        assert_eq!(show["data"], status["data"]);
+
+        let env_tool = tool("http://127.0.0.1:1", Some("sk-secretvalue"), home.path(), bin.path());
+        assert_eq!(
+            auth(&env_tool, "show", None).await["data"],
+            auth(&env_tool, "whoami", None).await["data"]
+        );
+        assert_eq!(
+            auth(&env_tool, "show", None).await["data"],
+            auth(&env_tool, "status", None).await["data"]
+        );
+
+        let help = login_tool
+            .execute(HanzoToolArgs {
+                resource: Some("auth".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let advertised: Vec<&str> = help["data"]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(advertised.contains(&"show"), "{advertised:?}");
     }
 
     /// list is the CLI's rows; use is this process's; switch is the CLI's, and says it is global.

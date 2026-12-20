@@ -748,3 +748,85 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
     expect(recorded).toHaveLength(0);
   });
 });
+
+describe('research CLI parity (status fallback, limit slicing, singular/plural aliases)', () => {
+  test('status falls back from run to study (with runs_summary) to job', async () => {
+    nextResponses = [
+      // Study ID: runs empty -> studies hit -> runs?study=
+      { body: { total: 0, data: null } },
+      { body: { total: 1, data: [{ id: 'study-1', title: 'Parity' }] } },
+      { body: { total: 2, data: [{ id: 'r1', completion: 'complete' }, { id: 'r2', completion: 'partial' }] } },
+      // Job ID: runs empty -> studies empty -> workflow activities hit
+      { body: { total: 0, data: [] } },
+      { body: { total: 0, data: null } },
+      { body: { execution: { workflowId: 'gpu-9', runId: 'gpu-9' }, status: 'ACTIVITY_TASK_STATE_STARTED' } },
+    ];
+
+    const studyRes = await researchTool.handler({ action: 'status', id: 'study-1' });
+    expect(studyRes.isError).toBeFalsy();
+    const studyData = parseEnvelope(studyRes).data;
+    expect(studyData.kind).toBe('study');
+    expect(studyData.data[0].id).toBe('study-1');
+    expect(studyData.runs_summary.total).toBe(2);
+
+    const jobRes = await researchTool.handler({ action: 'status', id: 'gpu-9' });
+    expect(jobRes.isError).toBeFalsy();
+    const jobData = parseEnvelope(jobRes).data;
+    expect(jobData.kind).toBe('job');
+    expect(jobData.id).toBe('gpu-9');
+    expect(jobData.status).toBe('STARTED');
+
+    expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
+      'GET /v1/research/runs',
+      'GET /v1/research/studies',
+      'GET /v1/research/runs',
+      'GET /v1/research/runs',
+      'GET /v1/research/studies',
+      'GET /v1/workflow/namespaces/gpu-jobs/activities/gpu-9/gpu-9',
+    ]);
+  });
+
+  test('limit is forwarded and sliced on studies, runs, ledger, jobs and singular aliases work', async () => {
+    const five = (p: string) => ({ total: 5, data: [1, 2, 3, 4, 5].map((i) => ({ id: `${p}-${i}` })) });
+    nextResponses = [
+      { body: five('st') },
+      { body: five('run') },
+      { body: five('ev') },
+      { body: { workers: [{ id: 'van' }] } },
+      {
+        body: {
+          activities: [1, 2, 3, 4].map((i) => ({
+            execution: { workflowId: `j-${i}`, runId: `j-${i}` },
+            status: 'ACTIVITY_TASK_STATE_COMPLETED',
+            startTime: `2026-12-20T0${i}:00:00Z`,
+          })),
+        },
+      },
+    ];
+
+    const st = parseEnvelope(await researchTool.handler({ action: 'study', limit: 2 }));
+    expect(st.meta.action).toBe('studies');
+    expect(st.data.data).toHaveLength(2);
+
+    const rn = parseEnvelope(await researchTool.handler({ action: 'run', limit: 2 }));
+    expect(rn.meta.action).toBe('runs');
+    expect(rn.data.data).toHaveLength(2);
+
+    const lg = parseEnvelope(await researchTool.handler({ action: 'ledger', limit: 2 }));
+    expect(lg.meta.action).toBe('ledger');
+    expect(lg.data.data).toHaveLength(2);
+
+    const mc = parseEnvelope(await researchTool.handler({ action: 'machine' }));
+    expect(mc.meta.action).toBe('machines');
+
+    const jb = parseEnvelope(await researchTool.handler({ action: 'job', limit: 2 }));
+    expect(jb.meta.action).toBe('jobs');
+    expect(jb.data.jobs).toHaveLength(2);
+
+    expect(recorded[0].query.get('limit')).toBe('2');
+    expect(recorded[1].query.get('limit')).toBe('2');
+    expect(recorded[2].query.get('limit')).toBe('2');
+    expect(recorded[3].pathname).toBe('/v1/compute/fleet/workers');
+    expect(recorded[4].query.get('limit')).toBe('2');
+  });
+});

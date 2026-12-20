@@ -18,7 +18,10 @@ pub fn status_of(a: &Value) -> &str {
 }
 
 pub fn id_of(a: &Value) -> &str {
-    a["execution"]["workflowId"].as_str().unwrap_or("")
+    a["execution"]["workflowId"]
+        .as_str()
+        .or_else(|| a["activityId"].as_str())
+        .unwrap_or("")
 }
 
 fn time_of(a: &Value, key: &str) -> Option<DateTime<Utc>> {
@@ -239,11 +242,18 @@ pub fn select<'a>(acts: &'a [Value], f: &Filter, limit: usize) -> Vec<&'a Value>
 
 /// The `(workflowId, runId)` of a job named by either, preferring a live run.
 pub fn resolve_run(acts: &[Value], id: &str) -> Option<(String, String)> {
+    let run_id_of = |a: &Value| {
+        a["execution"]["runId"]
+            .as_str()
+            .or_else(|| a["runId"].as_str())
+    };
     let pair = |a: &Value| {
-        Some((
-            a["execution"]["workflowId"].as_str()?.to_string(),
-            a["execution"]["runId"].as_str()?.to_string(),
-        ))
+        let wf = id_of(a);
+        if wf.is_empty() {
+            return None;
+        }
+        let run = run_id_of(a).unwrap_or(wf);
+        Some((wf.to_string(), run.to_string()))
     };
     let by_wf = || acts.iter().filter(|a| id_of(a) == id);
     let live = by_wf().find(|a| {
@@ -253,10 +263,7 @@ pub fn resolve_run(acts: &[Value], id: &str) -> Option<(String, String)> {
             .any(|t| s.contains(t))
     });
     live.or_else(|| by_wf().next())
-        .or_else(|| {
-            acts.iter()
-                .find(|a| a["execution"]["runId"].as_str() == Some(id))
-        })
+        .or_else(|| acts.iter().find(|a| run_id_of(a) == Some(id)))
         .and_then(pair)
 }
 

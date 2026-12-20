@@ -164,10 +164,32 @@ async fn cdp_sends_the_method_verbatim() {
 async fn help_and_unknown_are_local() {
     let text = browser(json!({"action": "help", "topic": "tabs"})).await;
     assert!(text.starts_with("tabs\n  new_tab"), "{text}");
+    let core_help = browser(json!({"action": "help", "topic": "core"})).await;
+    assert!(
+        core_help.contains("new_tab") && core_help.contains("select_tab") && core_help.contains("close_tab"),
+        "core tabs help should surface tab management actions: {core_help}"
+    );
+    let def = hanzo_mcp::tools::BrowserToolDefinition::new();
+    assert!(
+        def.description.contains("new_tab")
+            && def.description.contains("select_tab")
+            && def.description.contains("close_tab"),
+        "browser description should surface tab management actions: {}",
+        def.description
+    );
     let v = parse(&browser(json!({"action": "nope"})).await);
     assert!(v["error"].as_str().unwrap().starts_with("Unknown action \"nope\". Core: navigate, snapshot"));
     let v = parse(&browser(json!({"action": "click", "args": {"bogus": 1}})).await);
     assert!(v["error"].as_str().unwrap().starts_with("Unknown args"));
+
+    // Passing unknown args like activate/tabId to action="tabs" suggests top-level tab actions + tab_id
+    let v = parse(&browser(json!({"action": "tabs", "args": {"activate": true, "tabId": 7}})).await);
+    let err = v["error"].as_str().unwrap();
+    assert!(err.starts_with("Unknown args"), "{err}");
+    assert!(err.contains("select_tab"), "{err}");
+    assert!(err.contains("new_tab"), "{err}");
+    assert!(err.contains("close_tab"), "{err}");
+    assert!(err.contains("tab_id"), "{err}");
 }
 
 #[tokio::test]

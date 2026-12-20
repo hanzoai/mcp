@@ -33,7 +33,7 @@ export const ACTIONS: Record<string, Op> = {
   screenshot: ['core', '[annotate] [args.full_page] [args.full_res] [args.path]: the viewport, downscaled unless full_res; annotate boxes each ref, label [N] = @eN, and returns the legend', 'hanzo.screenshot'],
   evaluate: ['core', 'code: run JavaScript in the page and return its value', 'Runtime.evaluate'],
   wait: ['core', 'selector | text [args.state=hidden] | timeout: until it shows (or goes), or for ms', 'hanzo.wait'],
-  tabs: ['core', 'open tabs; tab_id targets one in any action', 'Target.getTargets'],
+  tabs: ['core', 'open tabs; tab_id targets one in any action; use new_tab / select_tab / close_tab to manage tabs', 'Target.getTargets'],
   help: ['core', '[topic]: every other action, with how to call it', null],
   // interact: more ways to act on a ref or CSS selector
   dblclick: ['interact', 'selector', 'hanzo.act', 'dblclick'],
@@ -183,12 +183,14 @@ Loop: snapshot, act on a ref, snapshot again when the page changes.
   click selector="@e2"   fill selector="@e3" text="me@x.com"   press key="Enter"
   read                             the page as markdown (outline=true, filter="…")
   screenshot annotate=true         every ref boxed, label [N] = @eN
+  tabs / new_tab / select_tab / close_tab   list or manage tabs (pass tab_id at top level)
 selector takes a ref (@e2) or a CSS selector (including >>> for shadow roots). A stale ref,
 or a click on an element under a banner or modal, is refused with what to do next.
 
 Supports WebMCP (webmcp_list, webmcp_call) and LastPass vault automation
 (lastpass_status, lastpass_accounts, lastpass_open_icon, lastpass_fill).
-action="help" lists everything else; their parameters go in args.`;
+action="help" lists everything else (hover, select, check, scroll, back, new_tab,
+select_tab, close_tab, cookies …); their parameters go in args.`;
 
 /** The loop, then every action past the core by topic; `topic` narrows it to one. */
 export function help(topic?: string): string {
@@ -351,7 +353,14 @@ export const UNPAIRED = 'no browser on the ZAP router: open Chrome with the Hanz
 async function run(inputArgs: Record<string, any>): Promise<ToolResult> {
   const extra = inputArgs.args ?? {};
   const unknown = Object.keys(extra).filter((k) => !ARGS.has(k)).sort();
-  if (unknown.length) return text({ error: `Unknown args ${JSON.stringify(unknown)}. Typed parameters go outside args; action="help" names each action's args.` }, true);
+  if (unknown.length) {
+    const base = `Unknown args ${JSON.stringify(unknown)}. Typed parameters go outside args; action="help" names each action's args.`;
+    const hint =
+      inputArgs.action === 'tabs'
+        ? ' To manage tabs, use action="select_tab", action="new_tab", or action="close_tab" with tab_id at the top level (not inside args).'
+        : '';
+    return text({ error: `${base}${hint}` }, true);
+  }
   const { args: nestedWebmcpArgs, ...restExtra } = extra;
   const a: Record<string, any> = {
     ...Object.fromEntries(TYPED.map((k) => [k, inputArgs[k]])),

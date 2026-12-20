@@ -19,7 +19,7 @@ export function statusOf(a: Json): string {
 }
 
 export function idOf(a: Json): string {
-  return a?.execution?.workflowId ?? '';
+  return a?.execution?.workflowId ?? a?.activityId ?? '';
 }
 
 function timeOf(a: Json, key: string): number | undefined {
@@ -170,13 +170,15 @@ export function select(acts: Json[], f: Filter, limit: number): Json[] {
 
 /** The `(workflowId, runId)` of a job named by either, preferring a live run. */
 export function resolveRun(acts: Json[], id: string): { workflowId: string; runId: string } | undefined {
-  const pair = (a: Json) =>
-    a?.execution?.workflowId && a?.execution?.runId
-      ? { workflowId: a.execution.workflowId as string, runId: a.execution.runId as string }
-      : undefined;
+  const runIdOf = (a: Json): string | undefined => a?.execution?.runId ?? a?.runId;
+  const pair = (a: Json) => {
+    const wf = idOf(a);
+    if (!wf) return undefined;
+    return { workflowId: wf, runId: runIdOf(a) ?? wf };
+  };
   const byWf = acts.filter((a) => idOf(a) === id);
   const live = byWf.find((a) => !/COMPLETED|FAILED|CANCEL|TERMINATED|TIMED_OUT/.test(statusOf(a)));
-  const hit = live ?? byWf[0] ?? acts.find((a) => a?.execution?.runId === id);
+  const hit = live ?? byWf[0] ?? acts.find((a) => runIdOf(a) === id);
   return hit ? pair(hit) : undefined;
 }
 

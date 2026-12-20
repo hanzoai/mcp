@@ -291,6 +291,7 @@ struct ResearchArgs {
     reason: Option<String>,
     status: Option<String>,
     queue: Option<String>,
+    namespace: Option<String>,
     since: Option<String>,
     limit: Option<i64>,
     cursor: Option<String>,
@@ -394,6 +395,134 @@ fn validate_queue_target(raw: Option<&str>) -> std::result::Result<String, Strin
             "invalid target {t:?}: expected node name or \"any\""
         ))
     }
+}
+
+fn validate_limit(limit: Option<i64>) -> std::result::Result<Option<usize>, String> {
+    match limit {
+        None => Ok(None),
+        Some(n) if n > 0 => Ok(Some(n as usize)),
+        Some(_) => Err("limit must be a positive whole number".into()),
+    }
+}
+
+fn apply_limit(body: &mut Value, limit: Option<usize>) {
+    let Some(lim) = limit else {
+        return;
+    };
+    match body {
+        Value::Array(arr) => arr.truncate(lim),
+        Value::Object(map) => {
+            for key in [
+                "data",
+                "studies",
+                "runs",
+                "evidence",
+                "activities",
+                "jobs",
+                "items",
+                "workers",
+                "machines",
+            ] {
+                if let Some(Value::Array(arr)) = map.get_mut(key) {
+                    arr.truncate(lim);
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn has_rows(v: &Value) -> bool {
+    match v {
+        Value::Array(arr) => !arr.is_empty(),
+        Value::Object(map) => {
+            for key in ["data", "runs", "studies", "activities", "jobs"] {
+                if let Some(val) = map.get(key) {
+                    return match val {
+                        Value::Array(arr) => !arr.is_empty(),
+                        Value::Object(o) => !o.is_empty(),
+                        Value::Null => false,
+                        _ => true,
+                    };
+                }
+            }
+            if let Some(t) = map.get("total").and_then(Value::as_u64) {
+                return t > 0;
+            }
+            map.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        }
+        _ => false,
+    }
+}
+
+fn validate_namespace(raw: Option<&str>) -> std::result::Result<String, String> {
+    let ns = raw.map(str::trim).unwrap_or("");
+    if ns.is_empty() {
+        return Ok("gpu-jobs".to_string());
+    }
+    let clean = ns
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !ns.chars().all(|c| c == '.');
+    if clean {
+        Ok(ns.to_string())
+    } else {
+        Err(format!("invalid namespace {ns:?}"))
+    }
+}
+
+fn activities_path(ns: &str) -> String {
+    format!("/v1/workflow/namespaces/{}/activities", encode_component(ns))
+}
+
+fn summarize_study_runs(runs_body: &Value, cap: usize) -> Value {
+    let rows: &[Value] = runs_body
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| runs_body.get("runs").and_then(Value::as_array))
+        .or_else(|| runs_body.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let total = runs_body
+        .get("total")
+        .and_then(Value::as_u64)
+        .unwrap_or(rows.len() as u64);
+    let mut by_completion = Map::new();
+    for r in rows {
+        let key = r
+            .get("completion")
+            .or_else(|| r.get("status"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown");
+        let next = by_completion
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            + 1;
+        by_completion.insert(key.to_string(), json!(next));
+    }
+    let sample: Vec<Value> = rows
+        .iter()
+        .take(cap)
+        .map(|r| {
+            let mut m = Map::new();
+            for k in ["id", "benchmark", "system", "completion", "status", "ended"] {
+                if let Some(v) = r.get(k).filter(|v| !v.is_null()) {
+                    m.insert(k.to_string(), v.clone());
+                }
+            }
+            Value::Object(m)
+        })
+        .collect();
+    json!({
+        "total": total,
+        "by_completion": Value::Object(by_completion),
+        "sample": sample,
+    })
 }
 
 fn next_gpu_job_id() -> String {
@@ -674,15 +803,15 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, start, status, ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
+            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, machines, jobs, start, status, ledger, artifacts, candidates, compare, correlate, queue, dispatch, cancel, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["studies", "runs", "scientists", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "queue", "dispatch", "cancel"],
+                        "enum": ["studies", "runs", "machines", "jobs", "scientists", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "queue", "dispatch", "cancel"],
                         "default": "search",
-                        "description": "Research action: studies | runs | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue | dispatch | cancel"
+                        "description": "Research action: studies (alias: study) | runs (alias: run) | machines (alias: machine) | jobs (alias: job) | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status | ledger | artifacts | search | candidates | compare | correlate (aliases: compare_agents, leaderboard) | queue | dispatch | cancel"
                     },
                     "subaction": {
                         "type": "string",
@@ -752,8 +881,9 @@ impl ResearchTool {
                     "artifact_paths": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=queue, subaction=submit)" },
                     "status": { "type": "string", "description": "Only this state: scheduled | started | completed | failed | canceled (action=queue, subaction=ls)" },
                     "queue": { "type": "string", "description": "Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)" },
+                    "namespace": { "type": "string", "description": "Workflow namespace for GPU job activities (default: gpu-jobs; used by status fallback and action=jobs)" },
                     "since": { "type": "string", "description": "For queue ls, a duration (30m, 2h, 7d) or start date. For artifacts, Unix seconds as a string." },
-                    "limit": { "type": "integer", "description": "Most jobs to return, newest first (action=queue, subaction=ls; default 20)" },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of rows to return (enforced on studies, runs, jobs, ledger, machines, artifacts, and queue ls; forwarded as query param and sliced client-side)" },
                     "full": { "type": "boolean", "description": "Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)" },
                     "cursor": { "type": "string", "description": "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
                     "page_size": { "type": "integer", "description": "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size ls returns the compact view (action=queue, subaction=ls)" },
@@ -929,12 +1059,23 @@ impl ResearchTool {
     /// Every record of a namespace, following `nextCursor` until it repeats or ends,
     /// and whether the page cap cut the listing short with a cursor still pending.
     async fn list_all(&self, path: &str) -> Result<(Vec<Value>, bool)> {
+        self.list_all_with_query(path, &[]).await
+    }
+
+    async fn list_all_with_query(
+        &self,
+        path: &str,
+        extra_query: &[(&str, String)],
+    ) -> Result<(Vec<Value>, bool)> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
         let mut pending = false;
         for _ in 0..MAX_LIST_PAGES {
             let mut q: Vec<(&str, String)> = vec![("pageSize", LIST_PAGE_SIZE.to_string())];
+            for (k, v) in extra_query {
+                q.push((k, v.clone()));
+            }
             if let Some(c) = &cursor {
                 q.push(("cursor", c.clone()));
             }
@@ -977,9 +1118,23 @@ impl ResearchTool {
         body: Option<Value>,
         headers: &[(&str, String)],
     ) -> Result<Value> {
+        self.on_job_in(GPU_ACTIVITIES_PATH, method, id, explicit_run, tail, body, headers)
+            .await
+    }
+
+    async fn on_job_in(
+        &self,
+        base_path: &str,
+        method: Method,
+        id: &str,
+        explicit_run: Option<&str>,
+        tail: &str,
+        body: Option<Value>,
+        headers: &[(&str, String)],
+    ) -> Result<Value> {
         let at = |wf: &str, run: &str| {
             format!(
-                "{GPU_ACTIVITIES_PATH}/{}/{}{tail}",
+                "{base_path}/{}/{}{tail}",
                 encode_component(wf),
                 encode_component(run)
             )
@@ -991,7 +1146,7 @@ impl ResearchTool {
         match first {
             Ok(a) => Ok(a.body),
             Err(e) if explicit_run.is_none() && e.to_string().starts_with("404") => {
-                let (acts, truncated) = self.list_all(GPU_ACTIVITIES_PATH).await?;
+                let (acts, truncated) = self.list_all(base_path).await?;
                 let (wf, run) = queue_view::resolve_run(&acts, id).ok_or_else(|| {
                     if truncated {
                         anyhow::anyhow!(
@@ -1009,6 +1164,199 @@ impl ResearchTool {
             }
             Err(e) => Err(e),
         }
+    }
+
+    async fn execute_status(&self, args: &ResearchArgs) -> ToolResult {
+        let Some(id) = non_empty(&args.id).or_else(|| non_empty(&args.run_id)) else {
+            return ToolResult::ok(envelope_err("research", "status", "INVALID_ARGS", "id required"));
+        };
+        let mut q = vec![("id", id.to_string())];
+        if let Some(p) = non_empty(&args.project) {
+            q.push(("project", p.to_string()));
+        }
+
+        // 1. Check runs first.
+        match self.api.call(Method::GET, &with_query("/v1/research/runs", &q), None, &[]).await {
+            Ok(ans) if has_rows(&ans.body) => {
+                let mut body = ans.body;
+                if let Some(obj) = body.as_object_mut() {
+                    obj.entry("kind").or_insert_with(|| json!("run"));
+                }
+                return ToolResult::ok(envelope_ok("research", "status", body));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if let Some(r) = refused("research", "status", &e) {
+                    return r;
+                }
+                if !e.to_string().starts_with("404") {
+                    return ToolResult::ok(envelope_err("research", "status", "UPSTREAM", e.to_string()));
+                }
+            }
+        }
+
+        // 2. Fall back to studies (and attach a compact runs summary if available).
+        match self.api.call(Method::GET, &with_query("/v1/research/studies", &q), None, &[]).await {
+            Ok(ans) if has_rows(&ans.body) => {
+                let mut body = match ans.body {
+                    Value::Object(mut obj) => {
+                        obj.insert("kind".into(), json!("study"));
+                        Value::Object(obj)
+                    }
+                    other => json!({ "kind": "study", "data": other }),
+                };
+                let mut rq = vec![("study", id.to_string())];
+                if let Some(p) = non_empty(&args.project) {
+                    rq.push(("project", p.to_string()));
+                }
+                if let Ok(runs_ans) = self
+                    .api
+                    .call(Method::GET, &with_query("/v1/research/runs", &rq), None, &[])
+                    .await
+                {
+                    let cap = args
+                        .limit
+                        .filter(|&n| n > 0)
+                        .map(|n| n as usize)
+                        .unwrap_or(10);
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("runs_summary".into(), summarize_study_runs(&runs_ans.body, cap));
+                    }
+                }
+                return ToolResult::ok(envelope_ok("research", "status", body));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if let Some(r) = refused("research", "status", &e) {
+                    return r;
+                }
+            }
+        }
+
+        // 3. Fall back to workflow activities for a matching job ID.
+        let ns = match validate_namespace(non_empty(&args.namespace)) {
+            Ok(ns) => ns,
+            Err(msg) => return ToolResult::ok(envelope_err("research", "status", "INVALID_ARGS", msg)),
+        };
+        let act_path = activities_path(&ns);
+        match self
+            .on_job_in(&act_path, Method::GET, id, non_empty(&args.run_id), "", None, &[])
+            .await
+        {
+            Ok(act) => {
+                let mut out = if args.full == Some(true) {
+                    act
+                } else {
+                    queue_view::summary(&act, chrono::Utc::now(), false)
+                };
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("kind".into(), json!("job"));
+                }
+                return ToolResult::ok(envelope_ok("research", "status", out));
+            }
+            Err(e) => {
+                if let Some(r) = refused("research", "status", &e) {
+                    return r;
+                }
+            }
+        }
+
+        ToolResult::ok(envelope_ok(
+            "research",
+            "status",
+            json!({
+                "id": id,
+                "found": false,
+                "total": 0,
+                "data": [],
+                "checked": ["runs", "studies", "jobs"],
+            }),
+        ))
+    }
+
+    async fn execute_jobs(&self, args: &ResearchArgs, prov: &AgentProvenance) -> ToolResult {
+        if non_empty(&args.subaction).is_some() {
+            return self.execute_queue(args, prov).await;
+        }
+        let ns = match validate_namespace(non_empty(&args.namespace)) {
+            Ok(ns) => ns,
+            Err(msg) => return ToolResult::ok(envelope_err("research", "jobs", "INVALID_ARGS", msg)),
+        };
+        let act_path = activities_path(&ns);
+        let upstream = |e: anyhow::Error| {
+            refused("research", "jobs", &e)
+                .unwrap_or_else(|| ToolResult::ok(envelope_err("research", "jobs", "UPSTREAM", e.to_string())))
+        };
+
+        if let Some(id) = non_empty(&args.id) {
+            return match self
+                .on_job_in(&act_path, Method::GET, id, non_empty(&args.run_id), "", None, &[])
+                .await
+            {
+                Ok(act) => ToolResult::ok(envelope_ok(
+                    "research",
+                    "jobs",
+                    if args.full == Some(true) {
+                        act
+                    } else {
+                        queue_view::summary(&act, chrono::Utc::now(), false)
+                    },
+                )),
+                Err(e) => upstream(e),
+            };
+        }
+
+        let lim = match validate_limit(args.limit) {
+            Ok(l) => l,
+            Err(msg) => return ToolResult::ok(envelope_err("research", "jobs", "INVALID_ARGS", msg)),
+        };
+
+        if let Some(mut rq) = Self::raw_page_query(args) {
+            if let Some(n) = lim {
+                rq.push(("limit", n.to_string()));
+            }
+            let path = with_query(&act_path, &rq);
+            return match self.api.call(Method::GET, &path, None, &[]).await {
+                Ok(mut ans) => {
+                    apply_limit(&mut ans.body, lim);
+                    ToolResult::ok(envelope_ok("research", "jobs", ans.body))
+                }
+                Err(e) => upstream(e),
+            };
+        }
+
+        let now = chrono::Utc::now();
+        let since = match non_empty(&args.since).map(|s| queue_view::parse_since(s, now)) {
+            Some(Ok(t)) => Some(t),
+            Some(Err(msg)) => {
+                return ToolResult::ok(envelope_err("research", "jobs", "INVALID_ARGS", msg))
+            }
+            None => None,
+        };
+        let mut extra: Vec<(&str, String)> = Vec::new();
+        if let Some(n) = lim {
+            extra.push(("limit", n.to_string()));
+        }
+        let (acts, truncated) = match self.list_all_with_query(&act_path, &extra).await {
+            Ok(a) => a,
+            Err(e) => return upstream(e),
+        };
+        let filter = Filter {
+            status: non_empty(&args.status).map(String::from),
+            study: non_empty(&args.study_id)
+                .or_else(|| non_empty(&args.study))
+                .map(String::from),
+            queue: non_empty(&args.queue).map(String::from),
+            target: non_empty(&args.target).map(String::from),
+            since,
+        };
+        let rows = queue_view::select(&acts, &filter, lim.unwrap_or(20));
+        let jobs: Vec<Value> = rows.iter().map(|r| queue_view::summary(r, now, false)).collect();
+        ToolResult::ok(envelope_ok(
+            "research",
+            "jobs",
+            json!({ "fetched": acts.len(), "truncated": truncated, "shown": jobs.len(), "jobs": jobs }),
+        ))
     }
 
     async fn execute_queue(&self, args: &ResearchArgs, prov: &AgentProvenance) -> ToolResult {
@@ -1506,10 +1854,32 @@ impl MCPTool for ResearchTool {
         }
 
         match action.as_str() {
-            "studies" => Ok(match self.api.get("/v1/research/studies", &qparams).await {
-                Ok(b) => ToolResult::ok(envelope_ok("research", "studies", b)),
-                Err(e) => ToolResult::ok(envelope_err("research", "studies", "UPSTREAM", e.to_string())),
-            }),
+            "studies" | "study" => {
+                let lim = match validate_limit(args.limit) {
+                    Ok(l) => l,
+                    Err(msg) => {
+                        return Ok(ToolResult::ok(envelope_err(
+                            "research",
+                            "studies",
+                            "INVALID_ARGS",
+                            msg,
+                        )))
+                    }
+                };
+                if let Some(n) = lim {
+                    qparams.push(("limit", n.to_string()));
+                }
+                let path = with_query("/v1/research/studies", &qparams);
+                Ok(match self.api.call(Method::GET, &path, None, &[]).await {
+                    Ok(mut ans) => {
+                        apply_limit(&mut ans.body, lim);
+                        ToolResult::ok(envelope_ok("research", "studies", ans.body))
+                    }
+                    Err(e) => refused("research", "studies", &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", "studies", "UPSTREAM", e.to_string()))
+                    }),
+                })
+            }
 
             "scientists" => {
                 let (Some(study),Some(benchmark)) = (non_empty(&args.study_id),non_empty(&args.benchmark)) else {
@@ -1526,23 +1896,65 @@ impl MCPTool for ResearchTool {
                     Err(e) => ToolResult::ok(envelope_err("research","scientists","UPSTREAM",e.to_string())),
                 })
             }
-            "runs" => {
-                let path=with_query("/v1/research/runs",&qparams);
-                Ok(self.call_json("runs", Method::GET, &path, None, None).await)
-            },
 
-            "status" => {
-                let target_id = args.id.or(args.run_id);
-                let Some(id) = target_id.filter(|s| !s.trim().is_empty()) else {
-                    return Ok(ToolResult::ok(envelope_err("research", "status", "INVALID_ARGS", "id required")));
+            "runs" | "run" => {
+                let lim = match validate_limit(args.limit) {
+                    Ok(l) => l,
+                    Err(msg) => {
+                        return Ok(ToolResult::ok(envelope_err(
+                            "research",
+                            "runs",
+                            "INVALID_ARGS",
+                            msg,
+                        )))
+                    }
                 };
-                let mut q = vec![("id", id)];
-                if let Some(p) = args.project { q.push(("project", p)); }
-                Ok(match self.api.get("/v1/research/runs", &q).await {
-                    Ok(b) => ToolResult::ok(envelope_ok("research", "status", b)),
-                    Err(e) => ToolResult::ok(envelope_err("research", "status", "UPSTREAM", e.to_string())),
+                if let Some(n) = lim {
+                    qparams.push(("limit", n.to_string()));
+                }
+                let path = with_query("/v1/research/runs", &qparams);
+                Ok(match self.api.call(Method::GET, &path, None, &[]).await {
+                    Ok(mut ans) => {
+                        apply_limit(&mut ans.body, lim);
+                        ToolResult::ok(envelope_ok("research", "runs", ans.body))
+                    }
+                    Err(e) => refused("research", "runs", &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", "runs", "UPSTREAM", e.to_string()))
+                    }),
                 })
             }
+
+            "machines" | "machine" => {
+                let lim = match validate_limit(args.limit) {
+                    Ok(l) => l,
+                    Err(msg) => {
+                        return Ok(ToolResult::ok(envelope_err(
+                            "research",
+                            "machines",
+                            "INVALID_ARGS",
+                            msg,
+                        )))
+                    }
+                };
+                let mut mq: Vec<(&str, String)> = Vec::new();
+                if let Some(n) = lim {
+                    mq.push(("limit", n.to_string()));
+                }
+                let path = with_query(FLEET_WORKERS_PATH, &mq);
+                Ok(match self.api.call(Method::GET, &path, None, &[]).await {
+                    Ok(mut ans) => {
+                        apply_limit(&mut ans.body, lim);
+                        ToolResult::ok(envelope_ok("research", "machines", ans.body))
+                    }
+                    Err(e) => refused("research", "machines", &e).unwrap_or_else(|| {
+                        ToolResult::ok(envelope_err("research", "machines", "UPSTREAM", e.to_string()))
+                    }),
+                })
+            }
+
+            "jobs" | "job" => Ok(self.execute_jobs(&args, &prov).await),
+
+            "status" => Ok(self.execute_status(&args).await),
 
             "start" => {
                 let kind = args.kind.as_deref().unwrap_or("run");
@@ -1566,9 +1978,29 @@ impl MCPTool for ResearchTool {
                         Err(e) => ToolResult::ok(envelope_err("research", "ledger", "UPSTREAM", e.to_string())),
                     })
                 } else {
-                    Ok(match self.api.get("/v1/research/evidence", &qparams).await {
-                        Ok(b) => ToolResult::ok(envelope_ok("research", "ledger", b)),
-                        Err(e) => ToolResult::ok(envelope_err("research", "ledger", "UPSTREAM", e.to_string())),
+                    let lim = match validate_limit(args.limit) {
+                        Ok(l) => l,
+                        Err(msg) => {
+                            return Ok(ToolResult::ok(envelope_err(
+                                "research",
+                                "ledger",
+                                "INVALID_ARGS",
+                                msg,
+                            )))
+                        }
+                    };
+                    if let Some(n) = lim {
+                        qparams.push(("limit", n.to_string()));
+                    }
+                    let path = with_query("/v1/research/evidence", &qparams);
+                    Ok(match self.api.call(Method::GET, &path, None, &[]).await {
+                        Ok(mut ans) => {
+                            apply_limit(&mut ans.body, lim);
+                            ToolResult::ok(envelope_ok("research", "ledger", ans.body))
+                        }
+                        Err(e) => refused("research", "ledger", &e).unwrap_or_else(|| {
+                            ToolResult::ok(envelope_err("research", "ledger", "UPSTREAM", e.to_string()))
+                        }),
                     })
                 }
             }
@@ -1669,7 +2101,7 @@ impl MCPTool for ResearchTool {
                 "research",
                 &action,
                 "INVALID_ARGS",
-                "action must be one of: studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, queue, dispatch, cancel",
+                "action must be one of: studies, runs, machines, jobs, start, status, ledger, artifacts, search, candidates, compare, correlate, queue, dispatch, cancel",
             ))),
         }
     }

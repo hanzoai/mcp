@@ -52,6 +52,8 @@ export const SCIENCE_RESEARCH_ACTIONS = [
 export const RESEARCH_ACTIONS = [
   'studies',
   'runs',
+  'machines',
+  'jobs',
   'start',
   'status',
   'ledger',
@@ -201,13 +203,17 @@ const LIST_PAGE_SIZE = '200';
  * Every record of a namespace, following `nextCursor` until it repeats or ends, and
  * whether the page cap cut the listing short with a cursor still pending.
  */
-async function listAll(path: string, key: string): Promise<{ rows: any[]; truncated: boolean }> {
+async function listAll(
+  path: string,
+  key: string,
+  extraParams: Record<string, string | undefined> = {},
+): Promise<{ rows: any[]; truncated: boolean }> {
   const rows: any[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
   let pending = false;
   for (let i = 0; i < MAX_LIST_PAGES; i++) {
-    const page = await jsonReq(`${path}${qs({ pageSize: LIST_PAGE_SIZE, cursor })}`, key);
+    const page = await jsonReq(`${path}${qs({ pageSize: LIST_PAGE_SIZE, ...extraParams, cursor })}`, key);
     rows.push(...entries(page));
     const next = nextCursor(page);
     if (!next || seen.has(next)) {
@@ -219,6 +225,87 @@ async function listAll(path: string, key: string): Promise<{ rows: any[]; trunca
     pending = true;
   }
   return { rows, truncated: pending };
+}
+
+function validateNamespace(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  const ns = nonEmpty(raw) ?? 'gpu-jobs';
+  if (/^[A-Za-z0-9._-]+$/.test(ns) && !/^\.+$/.test(ns)) {
+    return { ok: true, value: ns };
+  }
+  return { ok: false, error: `invalid namespace "${ns}"` };
+}
+
+function activitiesPath(ns: string): string {
+  return `/v1/workflow/namespaces/${encodeURIComponent(ns)}/activities`;
+}
+
+function validateLimit(raw: unknown): { ok: true; value?: number } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    return { ok: false, error: 'limit must be a positive whole number' };
+  }
+  return { ok: true, value: n };
+}
+
+function applyLimit<T>(body: T, limit?: number): T {
+  if (!limit || body === null || body === undefined) return body;
+  if (Array.isArray(body)) return body.slice(0, limit) as unknown as T;
+  if (typeof body === 'object') {
+    const obj = body as Record<string, unknown>;
+    for (const key of ['data', 'studies', 'runs', 'evidence', 'activities', 'jobs', 'items', 'workers', 'machines']) {
+      if (Array.isArray(obj[key])) {
+        return { ...obj, [key]: (obj[key] as unknown[]).slice(0, limit) } as T;
+      }
+    }
+  }
+  return body;
+}
+
+function hasRows(body: unknown): boolean {
+  if (Array.isArray(body)) return body.length > 0;
+  if (body && typeof body === 'object') {
+    const obj = body as Record<string, unknown>;
+    for (const key of ['data', 'runs', 'studies', 'activities', 'jobs']) {
+      if (key in obj) {
+        const val = obj[key];
+        if (Array.isArray(val)) return val.length > 0;
+        if (val && typeof val === 'object') return Object.keys(val).length > 0;
+        return val !== null && val !== undefined;
+      }
+    }
+    if (typeof obj.total === 'number') return obj.total > 0;
+    return typeof obj.id === 'string' && obj.id.length > 0;
+  }
+  return false;
+}
+
+function summarizeStudyRuns(runsBody: unknown, cap: number): Record<string, unknown> {
+  const obj = runsBody && typeof runsBody === 'object' ? (runsBody as Record<string, any>) : null;
+  const rows: any[] = Array.isArray(obj?.data)
+    ? obj.data
+    : Array.isArray(obj?.runs)
+      ? obj.runs
+      : Array.isArray(runsBody)
+        ? runsBody
+        : [];
+  const total = typeof obj?.total === 'number' ? obj.total : rows.length;
+  const byCompletion: Record<string, number> = {};
+  for (const r of rows) {
+    const key =
+      (typeof r?.completion === 'string' && r.completion) ||
+      (typeof r?.status === 'string' && r.status) ||
+      'unknown';
+    byCompletion[key] = (byCompletion[key] ?? 0) + 1;
+  }
+  const sample = rows.slice(0, cap).map((r) => {
+    const item: Record<string, unknown> = {};
+    for (const k of ['id', 'benchmark', 'system', 'completion', 'status', 'ended']) {
+      if (r?.[k] !== undefined && r?.[k] !== null) item[k] = r[k];
+    }
+    return item;
+  });
+  return { total, by_completion: byCompletion, sample };
 }
 
 /** The server's own page query when the caller named a `cursor` or `page_size`. */
@@ -243,15 +330,16 @@ async function onJob(
   method = 'GET',
   body?: unknown,
   idempotencyKey?: string,
+  basePath = GPU_ACTIVITIES_PATH,
 ): Promise<unknown> {
   const at = (wf: string, run: string) =>
-    `${GPU_ACTIVITIES_PATH}/${encodeURIComponent(wf)}/${encodeURIComponent(run)}${tail}`;
+    `${basePath}/${encodeURIComponent(wf)}/${encodeURIComponent(run)}${tail}`;
   const run = explicitRunId ?? id;
   try {
     return await jsonReq(at(id, run), key, method, body, idempotencyKey);
   } catch (e) {
     if (explicitRunId || !String((e as Error)?.message).startsWith('404')) throw e;
-    const { rows, truncated } = await listAll(GPU_ACTIVITIES_PATH, key);
+    const { rows, truncated } = await listAll(basePath, key);
     const hit = resolveRun(rows, id);
     if (!hit) {
       throw new Error(
@@ -349,7 +437,7 @@ export const researchTool: Tool = {
         enum: [...ACTIONS],
         default: 'search',
         description:
-          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | queue | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
+          'Research action: studies (alias: study) | runs (alias: run) | machines (alias: machine) | jobs (alias: job) | start | status | ledger | artifacts | search | compare | queue | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
       },
       subaction: {
         type: 'string',
@@ -416,8 +504,9 @@ export const researchTool: Tool = {
       },
       status: { type: 'string', description: 'Only this state: scheduled | started | completed | failed | canceled (action=queue, subaction=ls)' },
       queue: { type: 'string', description: 'Only this queue, e.g. queue:host-a.p3 (action=queue, subaction=ls)' },
+      namespace: { type: 'string', description: 'Workflow namespace for GPU job activities (default: gpu-jobs)' },
       since: { type: 'string', description: 'Only jobs started within this long (30m, 2h, 7d) or after this date (action=queue, subaction=ls)' },
-      limit: { type: 'integer', description: 'Most jobs to return, newest first (action=queue, subaction=ls; default 20)' },
+      limit: { type: 'integer', minimum: 1, description: 'Maximum number of records to return (studies, runs, jobs, ledger, machines, and queue ls; forwarded as query param and sliced client-side)' },
       full: { type: 'boolean', description: 'Return the complete raw activity, input and result included, instead of the summary (action=queue, subaction=get)' },
       cursor: { type: 'string', description: "Return the server's raw page {activities,nextCursor} from this cursor (action=queue, subaction=ls)" },
       page_size: { type: 'integer', description: "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size ls returns the compact view (action=queue, subaction=ls)" },
@@ -447,15 +536,160 @@ export const researchTool: Tool = {
     try {
       switch (action) {
         case 'studies':
-          return envelope(await jsonReq(`/v1/research/studies${qstr}`, key), 'studies');
+        case 'study': {
+          const lim = validateLimit(args.limit);
+          if (!lim.ok) return fail('studies', 'INVALID_ARGS', lim.error);
+          const q = qs({
+            id: args.id,
+            benchmark: args.benchmark,
+            system: args.system,
+            completion: args.completion,
+            project: args.project,
+            limit: lim.value !== undefined ? String(lim.value) : undefined,
+          });
+          return envelope(applyLimit(await jsonReq(`/v1/research/studies${q}`, key), lim.value), 'studies');
+        }
 
         case 'runs':
-          return envelope(await jsonReq(`/v1/research/runs${qstr}`, key), 'runs');
+        case 'run': {
+          const lim = validateLimit(args.limit);
+          if (!lim.ok) return fail('runs', 'INVALID_ARGS', lim.error);
+          const q = qs({
+            id: args.id,
+            benchmark: args.benchmark,
+            system: args.system,
+            study: args.study ?? args.study_id,
+            completion: args.completion,
+            project: args.project,
+            limit: lim.value !== undefined ? String(lim.value) : undefined,
+          });
+          return envelope(applyLimit(await jsonReq(`/v1/research/runs${q}`, key), lim.value), 'runs');
+        }
+
+        case 'machines':
+        case 'machine': {
+          const lim = validateLimit(args.limit);
+          if (!lim.ok) return fail('machines', 'INVALID_ARGS', lim.error);
+          const q = qs({ limit: lim.value !== undefined ? String(lim.value) : undefined });
+          return envelope(applyLimit(await jsonReq(`${FLEET_WORKERS_PATH}${q}`, key), lim.value), 'machines');
+        }
+
+        case 'jobs':
+        case 'job': {
+          const nsCheck = validateNamespace(args.namespace);
+          if (!nsCheck.ok) return fail('jobs', 'INVALID_ARGS', nsCheck.error);
+          const actPath = activitiesPath(nsCheck.value);
+          const targetId = nonEmpty(args.id);
+          if (!nonEmpty(args.subaction) && !nonEmpty(args.op) && targetId) {
+            const act = await onJob(targetId, nonEmpty(args.run_id) ?? nonEmpty(args.runId), '', key, 'GET', undefined, undefined, actPath);
+            return envelope(args.full === true ? act : summary(act as any, Date.now(), false), 'jobs');
+          }
+          const lim = validateLimit(args.limit);
+          if (!lim.ok) return fail('jobs', 'INVALID_ARGS', lim.error);
+          const page = rawPage(args);
+          if (page) {
+            const extra = lim.value !== undefined ? `${page}&limit=${lim.value}` : page;
+            return envelope(applyLimit(await jsonReq(`${actPath}${extra}`, key), lim.value), 'jobs');
+          }
+          const now = Date.now();
+          let since: number | undefined;
+          try {
+            since = nonEmpty(args.since) ? parseSince(String(args.since), now) : undefined;
+          } catch (e) {
+            return fail('jobs', 'INVALID_ARGS', (e as Error).message);
+          }
+          const { rows: acts, truncated } = await listAll(
+            actPath,
+            key,
+            lim.value !== undefined ? { limit: String(lim.value) } : {},
+          );
+          const rows = select(
+            acts,
+            {
+              status: nonEmpty(args.status),
+              study: nonEmpty(args.study_id) ?? nonEmpty(args.study),
+              queue: nonEmpty(args.queue),
+              target: nonEmpty(args.target),
+              since,
+            },
+            lim.value ?? 20,
+          );
+          return envelope(
+            { fetched: acts.length, truncated, shown: rows.length, jobs: rows.map((r) => summary(r, now, false)) },
+            'jobs',
+          );
+        }
 
         case 'status': {
           const targetId = String(args.id ?? args.run_id ?? '').trim();
           if (!targetId) return fail('status', 'INVALID_ARGS', 'id required');
-          return envelope(await jsonReq(`/v1/research/runs${qs({ id: targetId, project: args.project })}`, key), 'status');
+          const sq = qs({ id: targetId, project: args.project });
+
+          // 1. Check runs first.
+          try {
+            const runsBody = await jsonReq(`/v1/research/runs${sq}`, key);
+            if (hasRows(runsBody)) {
+              const out =
+                runsBody && typeof runsBody === 'object' && !Array.isArray(runsBody)
+                  ? { kind: 'run', ...(runsBody as Record<string, unknown>) }
+                  : runsBody;
+              return envelope(out, 'status');
+            }
+          } catch (e) {
+            if (e instanceof SignedOut || e instanceof RunCredentialError) throw e;
+            if (!String((e as Error)?.message).startsWith('404')) throw e;
+          }
+
+          // 2. Fall back to studies (and attach a compact runs summary if available).
+          try {
+            const studiesBody = await jsonReq(`/v1/research/studies${sq}`, key);
+            if (hasRows(studiesBody)) {
+              const out: Record<string, unknown> =
+                studiesBody && typeof studiesBody === 'object' && !Array.isArray(studiesBody)
+                  ? { ...(studiesBody as Record<string, unknown>), kind: 'study' }
+                  : { kind: 'study', data: studiesBody };
+              try {
+                const runsResp = await jsonReq(
+                  `/v1/research/runs${qs({ study: targetId, project: args.project })}`,
+                  key,
+                );
+                const cap = typeof args.limit === 'number' && args.limit > 0 ? Math.floor(args.limit) : 10;
+                out.runs_summary = summarizeStudyRuns(runsResp, cap);
+              } catch {}
+              return envelope(out, 'status');
+            }
+          } catch (e) {
+            if (e instanceof SignedOut || e instanceof RunCredentialError) throw e;
+          }
+
+          // 3. Fall back to workflow activities for a matching job ID.
+          const nsCheck = validateNamespace(args.namespace);
+          if (!nsCheck.ok) return fail('status', 'INVALID_ARGS', nsCheck.error);
+          try {
+            const act = await onJob(
+              targetId,
+              nonEmpty(args.run_id) ?? nonEmpty(args.runId),
+              '',
+              key,
+              'GET',
+              undefined,
+              undefined,
+              activitiesPath(nsCheck.value),
+            );
+            const jobOut = args.full === true ? act : summary(act as any, Date.now(), false);
+            const out =
+              jobOut && typeof jobOut === 'object' && !Array.isArray(jobOut)
+                ? { ...(jobOut as Record<string, unknown>), kind: 'job' }
+                : { kind: 'job', data: jobOut };
+            return envelope(out, 'status');
+          } catch (e) {
+            if (e instanceof SignedOut || e instanceof RunCredentialError) throw e;
+          }
+
+          return envelope(
+            { id: targetId, found: false, total: 0, data: [], checked: ['runs', 'studies', 'jobs'] },
+            'status',
+          );
         }
 
         case 'start': {
@@ -472,7 +706,17 @@ export const researchTool: Tool = {
           if (args.body) {
             return envelope(await jsonReq('/v1/research/evidence', key, 'POST', args.body, idempotencyKey), 'ledger');
           }
-          return envelope(await jsonReq(`/v1/research/evidence${qstr}`, key), 'ledger');
+          const lim = validateLimit(args.limit);
+          if (!lim.ok) return fail('ledger', 'INVALID_ARGS', lim.error);
+          const q = qs({
+            id: args.id,
+            benchmark: args.benchmark,
+            system: args.system,
+            completion: args.completion,
+            project: args.project,
+            limit: lim.value !== undefined ? String(lim.value) : undefined,
+          });
+          return envelope(applyLimit(await jsonReq(`/v1/research/evidence${q}`, key), lim.value), 'ledger');
         }
 
         case 'artifacts': {

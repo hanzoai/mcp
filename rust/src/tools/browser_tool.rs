@@ -52,7 +52,7 @@ pub const ACTIONS: &[Op] = &[
     ext("screenshot", "core", "[annotate] [args.full_page] [args.full_res] [args.path]: the viewport, downscaled unless full_res; annotate boxes each ref, label [N] = @eN, and returns the legend", "hanzo.screenshot"),
     ext("evaluate", "core", "code: run JavaScript in the page and return its value", "Runtime.evaluate"),
     ext("wait", "core", "selector | text [args.state=hidden] | timeout: until it shows (or goes), or for ms", "hanzo.wait"),
-    ext("tabs", "core", "open tabs; tab_id targets one in any action", "Target.getTargets"),
+    ext("tabs", "core", "open tabs; tab_id targets one in any action; use new_tab / select_tab / close_tab to manage tabs", "Target.getTargets"),
     local("help", "core", "[topic]: every other action, with how to call it"),
     // interact: more ways to act on a ref or CSS selector
     act("dblclick", "interact", "selector", "dblclick"),
@@ -141,13 +141,14 @@ Loop: snapshot, act on a ref, snapshot again when the page changes.
   click selector="@e2"   fill selector="@e3" text="me@x.com"   press key="Enter"
   read                             the page as markdown (outline=true, filter="…")
   screenshot annotate=true         every ref boxed, label [N] = @eN
+  tabs / new_tab / select_tab / close_tab   list or manage tabs (pass tab_id at top level)
 selector takes a ref (@e2) or a CSS selector (including >>> for shadow roots). A stale ref,
 or a click on an element under a banner or modal, is refused with what to do next.
 
 Supports WebMCP (webmcp_list, webmcp_call) and LastPass vault automation
 (lastpass_status, lastpass_accounts, lastpass_open_icon, lastpass_fill).
-action="help" lists everything else (hover, select, check, scroll, back, tabs,
-cookies …); their parameters go in args."#;
+action="help" lists everything else (hover, select, check, scroll, back, new_tab,
+select_tab, close_tab, cookies …); their parameters go in args."#;
 
 /// The action named `name`.
 pub fn op(name: &str) -> Option<&'static Op> {
@@ -396,9 +397,15 @@ impl BrowserToolArgs {
             extra.keys().filter(|k| TYPED.contains(&k.as_str()) || !obj.contains_key(*k)).collect();
         if !unknown.is_empty() {
             unknown.sort();
-            return Err(format!(
+            let base = format!(
                 "Unknown args {unknown:?}. Typed parameters go outside args; action=\"help\" names each action's args."
-            ));
+            );
+            if self.action == "tabs" {
+                return Err(format!(
+                    "{base} To manage tabs, use action=\"select_tab\", action=\"new_tab\", or action=\"close_tab\" with tab_id at the top level (not inside args)."
+                ));
+            }
+            return Err(base);
         }
         obj.extend(extra);
         if let Some(webmcp_args) = nested_webmcp_args {

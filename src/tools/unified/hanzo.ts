@@ -16,7 +16,7 @@ import { vaultTool } from '../vault.js';
 const cloudToolMap = new Map(cloudTools.map((t) => [t.name, t]));
 const VAULT_ACTIONS = ['status', 'list', 'seal', 'sync_lastpass', 'totp', 'browser_login'];
 const CONNECTOR_ACTIONS = ['list', 'request', 'view', 'act', 'configure'];
-const AUTH_ACTIONS = ['whoami', 'status', 'list'];
+const AUTH_ACTIONS = ['whoami', 'status', 'show', 'list'];
 
 const RESOURCES = [...new Set(['apps', 'auth', 'vault', 'connectors', 'crm', ...cloudTools.map((t) => t.name)])].sort();
 
