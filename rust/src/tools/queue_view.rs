@@ -25,6 +25,53 @@ fn time_of(a: &Value, key: &str) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
+// Positive timeout from the Tasks API. Consume the entire Go duration so
+// a partial or malformed contract cannot turn into a liveness verdict.
+fn heartbeat_window(raw: &str) -> Option<Duration> {
+    if raw.len() > 128 {
+        return None;
+    }
+    let mut rest = raw.strip_prefix('+').unwrap_or(raw);
+    let mut nanos = 0i64;
+    while !rest.is_empty() {
+        let idx = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+        let amount: f64 = rest[..idx].parse().ok()?;
+        let suffix = &rest[idx..];
+        let (unit, scale) = [
+            ("h", 3.6e12),
+            ("ms", 1e6),
+            ("m", 6e10),
+            ("s", 1e9),
+            ("us", 1e3),
+            ("µs", 1e3),
+            ("μs", 1e3),
+            ("ns", 1.0),
+        ]
+        .into_iter()
+        .find(|(unit, _)| suffix.starts_with(unit))?;
+        let part = amount * scale;
+        if part >= i64::MAX as f64 {
+            return None;
+        }
+        nanos = nanos.checked_add(part as i64)?;
+        rest = &suffix[unit.len()..];
+    }
+    (nanos > 0).then(|| Duration::nanoseconds(nanos))
+}
+
+// Advisory only. The raw workflow state still controls filters and waits.
+fn stall_reason(a: &Value, now: DateTime<Utc>) -> Option<&'static str> {
+    if !matches!(status_of(a), "STARTED" | "RUNNING") {
+        return None;
+    }
+    if a["leaseExpiry"].as_str().is_some_and(|s| !s.is_empty()) {
+        return (now > time_of(a, "leaseExpiry")?).then_some("lease_expired");
+    }
+    let last = time_of(a, "lastHeartbeatTime")?;
+    let ttl = heartbeat_window(a["heartbeatTimeout"].as_str()?)?;
+    (now > last.checked_add_signed(ttl)?).then_some("heartbeat_overdue")
+}
+
 /// A span as a person reads it: `45s`, `12m`, `5h`, `3d`.
 pub fn span(d: Duration) -> String {
     let s = d.num_seconds().max(0);
@@ -62,6 +109,10 @@ pub fn summary(a: &Value, now: DateTime<Utc>, full: bool) -> Value {
     put("id", Some(json!(id_of(a))));
     put("runId", a["execution"]["runId"].as_str().map(|s| json!(s)));
     put("status", Some(json!(status)));
+    put("stallReason", stall_reason(a, now).map(|s| json!(s)));
+    put("lastHeartbeatTime", a.get("lastHeartbeatTime").cloned());
+    put("heartbeatTimeout", a.get("heartbeatTimeout").cloned());
+    put("leaseExpiry", a.get("leaseExpiry").cloned());
     put("type", a["type"]["name"].as_str().map(|s| json!(s)));
     put("queue", a["taskQueue"].as_str().map(|s| json!(s)));
     put("worker", a["identity"].as_str().map(|s| json!(s)));
@@ -341,6 +392,30 @@ mod tests {
 
     fn t(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn a_stalled_job_remains_started_until_the_engine_resolves_it() {
+        let mut row = act("j", "STARTED", "gpu:node-a", "2026-12-15T02:00:00Z");
+        row["lastHeartbeatTime"] = json!("2026-12-15T02:02:03Z");
+        row["heartbeatTimeout"] = json!("60s");
+        let view = summary(&row, now(), false);
+        assert_eq!(view["stallReason"], "heartbeat_overdue");
+        assert_eq!(view["status"], "STARTED");
+        assert_eq!(view["lastHeartbeatTime"], row["lastHeartbeatTime"]);
+        row["leaseExpiry"] = json!("2026-12-19T09:00:01Z");
+        assert_eq!(stall_reason(&row, now()), None);
+        row["leaseExpiry"] = json!("2026-12-19T08:59:59Z");
+        assert_eq!(stall_reason(&row, now()), Some("lease_expired"));
+        row["status"] = json!("ACTIVITY_TASK_STATE_COMPLETED");
+        assert_eq!(stall_reason(&row, now()), None);
+        assert_eq!(
+            heartbeat_window("2m0.5s"),
+            Some(Duration::milliseconds(120500))
+        );
+        for bad in ["", "0s", "1", "1s!", "-2s", "1.2.3s", "123456789000000h"] {
+            assert_eq!(heartbeat_window(bad), None, "{bad}");
+        }
     }
 
     fn now() -> DateTime<Utc> {
