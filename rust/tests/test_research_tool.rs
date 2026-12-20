@@ -1403,6 +1403,7 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
         "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(seen[4].start, "GET /v1/research/evidence?limit=1 HTTP/1.1");
+}
 
 #[tokio::test]
 async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
