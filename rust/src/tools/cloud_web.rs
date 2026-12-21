@@ -1528,20 +1528,9 @@ impl ResearchTool {
                 if let Err(e) = science::prepare_job(&mut input, activity_type, args.scientist.as_ref()) {
                     return ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", e));
                 }
-                let target = if target == "any" || queue_view::is_device_id(&target) {
-                    target
-                } else {
-                    let devices = match self.api.call(Method::GET, DEVICES_PATH, None, &[]).await {
-                        Ok(answer) => answer.body,
-                        Err(e) => return upstream(e),
-                    };
-                    let Some(rows) = devices["devices"].as_array() else {
-                        return upstream(anyhow::anyhow!("invalid devices listing"));
-                    };
-                    match queue_view::device_id(rows, &target) {
-                        Ok(id) => id,
-                        Err(msg) => return invalid(msg),
-                    }
+                let target = match self.device_id(A, &target).await {
+                    Ok(id) => id,
+                    Err(refusal) => return refusal,
                 };
                 let task_queue = format!("queue:{target}.{class}");
                 input.insert("target".into(), json!(target));
@@ -1631,7 +1620,30 @@ impl ResearchTool {
         }
     }
 
-    async fn execute_dispatch(&self, args: &ResearchArgs) -> ToolResult {
+    /// A machine as a queue names it: its device id. `any` stays `any`, an id stays itself, and a
+    /// name is read off the device registry, which refuses one it cannot place.
+    async fn device_id(&self, action: &str, target: &str) -> Result<String, ToolResult> {
+        if target == "any" || queue_view::is_device_id(target) {
+            return Ok(target.to_string());
+        }
+        let upstream = |e: anyhow::Error| {
+            refused("research", action, &e)
+                .unwrap_or_else(|| ToolResult::ok(envelope_err("research", action, "UPSTREAM", e.to_string())))
+        };
+        let devices = self
+            .api
+            .call(Method::GET, DEVICES_PATH, None, &[])
+            .await
+            .map_err(upstream)?
+            .body;
+        let rows = devices["devices"]
+            .as_array()
+            .ok_or_else(|| upstream(anyhow::anyhow!("invalid devices listing")))?;
+        queue_view::device_id(rows, target)
+            .map_err(|msg| ToolResult::ok(envelope_err("research", action, "INVALID_ARGS", msg)))
+    }
+
+    async fn execute_dispatch(&self, args: &ResearchArgs, prov: &AgentProvenance) -> ToolResult {
         if let Some(sub) = non_empty(&args.subaction) {
             let hint = if sub.eq_ignore_ascii_case("cancel") { "; use the `cancel` action" } else { "" };
             return ToolResult::ok(envelope_err(
@@ -1724,6 +1736,30 @@ impl ResearchTool {
         }
         if let Some(v) = idem {
             payload.insert("idempotency_key".into(), json!(v));
+        }
+        let target = match validate_queue_target(non_empty(&args.target).or_else(|| body_str("target"))) {
+            Ok(t) => t,
+            Err(msg) => {
+                return ToolResult::ok(envelope_err("research", "dispatch", "INVALID_ARGS", msg));
+            }
+        };
+        match self.device_id("dispatch", &target).await {
+            Ok(id) if id != "any" => {
+                payload.insert("target".into(), json!(id));
+            }
+            Ok(_) => {
+                payload.remove("target");
+            }
+            Err(refusal) => return refusal,
+        }
+        // Who filed it, so the run the job files names the agent and not the person.
+        let mut filed = Map::new();
+        stamp_provenance_obj(&mut filed, prov);
+        if let Err(e) = science::prepare_job(&mut filed, "research.bench", args.scientist.as_ref()) {
+            return ToolResult::ok(envelope_err("research", "dispatch", "INVALID_ARGS", e));
+        }
+        if let Some(who) = filed.remove("scientist") {
+            payload.insert("scientist".into(), who);
         }
 
         self.call_json(
@@ -2014,7 +2050,7 @@ impl MCPTool for ResearchTool {
 
             "schedule" => Ok(self.execute_schedule(&args).await),
 
-            "dispatch" => Ok(self.execute_dispatch(&args).await),
+            "dispatch" => Ok(self.execute_dispatch(&args, &prov).await),
 
             "cancel" => Ok(self.execute_dispatch_cancel(&args).await),
 

@@ -1091,8 +1091,11 @@ async fn research_dispatch_and_cancel_wire_contract() {
         seen[0].headers.get("idempotency-key").map(String::as_str),
         Some("idem-disp-101")
     );
+    let mut sent = seen[0].body.clone();
+    let filed_by = sent.as_object_mut().unwrap().remove("scientist");
+    assert!(filed_by.is_some_and(|who| who.is_object()), "a dispatch says which agent filed it: {}", seen[0].body);
     assert_eq!(
-        seen[0].body,
+        sent,
         json!({
             "kind": "bench",
             "repo": "hanzoai/mcp",
@@ -1664,6 +1667,32 @@ async fn research_jobs_submit_names_a_machine_only_by_its_device_id() {
             req.body
         );
     }
+}
+
+#[tokio::test]
+async fn research_dispatch_names_a_machine_by_device_id_and_says_who_filed_it() {
+    let _g = env_guard().await;
+    let ok = json!({ "id": "dsp_1", "status": "queued" });
+    let (base, served) = serve_json(vec![(200, devices()), (200, ok.clone()), (200, ok.clone())]).await;
+    let tool = tool_for(&base, "sk-dispatch-device");
+    let dispatch = |extra: Value| {
+        let mut args = json!({ "action": "dispatch", "kind": "test", "repo": "hanzoai/mcp", "command": "true" });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+
+    let res = tool.execute(dispatch(json!({ "target": "Evo" }))).await.unwrap();
+    assert_eq!(res.content["ok"], true, "{}", res.content);
+    let res = tool.execute(dispatch(json!({}))).await.unwrap();
+    assert_eq!(res.content["ok"], true, "{}", res.content);
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].start, "GET /v1/devices?scope=all HTTP/1.1");
+    assert_eq!(seen[1].start, "POST /v1/research/dispatch HTTP/1.1");
+    assert_eq!(seen[1].body["target"], EVO_ONLINE);
+    assert!(seen[1].body["scientist"].is_object(), "{}", seen[1].body);
+    assert!(seen[2].body.get("target").is_none(), "an untargeted dispatch names no machine: {}", seen[2].body);
 }
 
 #[tokio::test]
