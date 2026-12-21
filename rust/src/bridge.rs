@@ -117,7 +117,7 @@ impl BridgeOptions {
     }
 }
 
-fn hostname_short() -> String {
+pub(crate) fn hostname_short() -> String {
     let raw = std::process::Command::new("hostname")
         .arg("-s")
         .output()

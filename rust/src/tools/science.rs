@@ -1,6 +1,40 @@
 //! Attribution is a declaration, never a model attestation or an authorization.
 use serde_json::{json, Map, Value};
 
+const PROTOCOL: &str = "agent-attribution-v1";
+
+/// The machine this process runs on: `HANZO_MACHINE`, else the short hostname.
+pub(super) fn machine() -> String {
+    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    std::env::var("HANZO_MACHINE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| HOST.get_or_init(crate::bridge::hostname_short).clone())
+}
+
+/// What the MCP knows about an agent that declared nothing: the harness, model and
+/// client stamped on the row. The caller adds the worker.
+fn derived(row: &Map<String, Value>) -> Value {
+    let field = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown")
+    };
+    json!({
+        "schema": "scientist/v1",
+        "agent_id": field("agent_harness"),
+        "harness": field("agent_harness"),
+        "model": field("agent_model"),
+        "mcp_client": field("mcp_client"),
+        "mcp_version": env!("CARGO_PKG_VERSION"),
+        "protocol": PROTOCOL,
+        "source": "derived",
+    })
+}
+
 fn identity(raw: Option<&Value>) -> Result<Value, String> {
     if raw.is_some_and(|v| !v.is_object()) {
         return Err("scientist must be an object".into());
@@ -18,11 +52,16 @@ fn identity(raw: Option<&Value>) -> Result<Value, String> {
     ] {
         let configured =
             std::env::var(format!("HANZO_SCIENTIST_{}", key.to_ascii_uppercase())).ok();
+        let fallback = match key {
+            "agent_id" => raw.and_then(|v| v.get("harness")).and_then(Value::as_str),
+            "protocol" => Some(PROTOCOL),
+            _ => None,
+        };
         let label = match raw.and_then(|v| v.get(key)) {
             Some(value) => value
                 .as_str()
                 .ok_or_else(|| format!("invalid scientist.{key}"))?,
-            None => configured.as_deref().unwrap_or("unknown"),
+            None => configured.as_deref().or(fallback).unwrap_or("unknown"),
         }
         .trim();
         if label.is_empty()
@@ -114,7 +153,11 @@ pub(super) fn record(
                     return Err("supply either by or scientist".into());
                 }
             } else {
-                let scientist = declared_identity(declared, row)?;
+                let mut scientist = match declared {
+                    Some(_) => declared_identity(declared, row)?,
+                    None => derived(row),
+                };
+                scientist["worker"] = json!(machine());
                 row.insert("by".into(), Value::String(scientist.to_string()));
             }
         }

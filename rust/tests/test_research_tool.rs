@@ -537,7 +537,7 @@ async fn research_jobs_machines_and_schedule_are_one_verb_each() {
             "action": "jobs",
             "subaction": "submit",
             "id": "job-p1",
-            "target": "spark",
+            "target": "dev_0123456789abcdef0123456789abcdef",
             "class": "p1",
             "command": "uv run eval.py --suite gpqa",
             "required_backend": "cuda",
@@ -626,7 +626,7 @@ async fn research_jobs_machines_and_schedule_are_one_verb_each() {
     );
     assert_eq!(seen[2].body["activityId"], "job-p1");
     assert_eq!(seen[2].body["runId"], "job-p1");
-    assert_eq!(seen[2].body["taskQueue"], "queue:spark.p1");
+    assert_eq!(seen[2].body["taskQueue"], "queue:dev_0123456789abcdef0123456789abcdef.p1");
     assert_eq!(seen[2].body["activityType"]["name"], "hanzod.run");
     assert_eq!(seen[2].body["startToCloseTimeout"], "3600s");
     assert_eq!(
@@ -634,7 +634,7 @@ async fn research_jobs_machines_and_schedule_are_one_verb_each() {
         "uv run eval.py --suite gpqa"
     );
     assert_eq!(seen[2].body["input"]["class"], "p1");
-    assert_eq!(seen[2].body["input"]["target"], "spark");
+    assert_eq!(seen[2].body["input"]["target"], "dev_0123456789abcdef0123456789abcdef");
     assert_eq!(seen[2].body["input"]["required_backend"], "cuda");
     assert_eq!(seen[2].body["input"]["memory_gb"], 96.0);
     assert_eq!(seen[2].body["input"]["disk_gb"], 200.0);
@@ -1576,4 +1576,257 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
         "GET /v1/flow/namespaces/runs/activities?pageSize=200 HTTP/1.1"
     );
     assert_eq!(seen[4].start, "GET /v1/research/evidence?limit=1 HTTP/1.1");
+}
+
+const EVO_ONLINE: &str = "dev_00000000000000000000000000000e01";
+const EVO_OFFLINE: &str = "dev_00000000000000000000000000000e02";
+const DGX_A: &str = "dev_00000000000000000000000000000d01";
+const DGX_B: &str = "dev_00000000000000000000000000000d02";
+const MAC_OFFLINE: &str = "src_00000000000000000000000000000a01";
+
+fn devices() -> Value {
+    json!({ "devices": [
+        { "id": EVO_OFFLINE, "name": "evo", "state": "offline" },
+        { "id": EVO_ONLINE, "name": "EVO", "state": "online" },
+        { "id": DGX_A, "name": "dgx", "state": "online" },
+        { "id": DGX_B, "name": "dgx", "state": "online" },
+        { "id": MAC_OFFLINE, "name": "mac", "state": "offline" }
+    ] })
+}
+
+fn submit(target: &str) -> Value {
+    json!({
+        "action": "jobs", "subaction": "submit", "class": "p2", "target": target,
+        "command": "echo hi", "kind": "hanzod.run", "memory_gb": 1
+    })
+}
+
+#[tokio::test]
+async fn research_jobs_submit_names_a_machine_only_by_its_device_id() {
+    let _g = env_guard().await;
+    let ok = json!({ "activityId": "job", "runId": "job" });
+    let (base, served) = serve_json(vec![
+        (200, devices()), // evo -> the online one
+        (200, ok.clone()),
+        (200, devices()), // dgx -> two online devices
+        (200, devices()), // nope -> no device
+        (200, ok.clone()), // a device id is used as given
+        (200, ok.clone()), // a source id too
+        (200, ok.clone()), // any
+        (200, devices()), // mac -> its only device, offline
+        (200, ok.clone()),
+    ])
+    .await;
+    let tool = tool_for(&base, "sk-devices");
+
+    let res = tool.execute(submit("Evo")).await.unwrap();
+    assert_eq!(res.content["ok"], true, "{}", res.content);
+
+    let res = tool.execute(submit("dgx")).await.unwrap();
+    assert_eq!(res.content["ok"], false);
+    assert_eq!(res.content["error"]["code"], "INVALID_ARGS");
+    let msg = res.content["error"]["message"].as_str().unwrap();
+    assert!(msg.contains(DGX_A) && msg.contains(DGX_B), "{msg}");
+
+    let res = tool.execute(submit("nope")).await.unwrap();
+    assert_eq!(res.content["ok"], false);
+    assert_eq!(res.content["error"]["code"], "INVALID_ARGS");
+    let msg = res.content["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("nope") && msg.contains(EVO_ONLINE) && msg.contains(MAC_OFFLINE), "{msg}");
+
+    for target in [DGX_A, MAC_OFFLINE, "any"] {
+        let res = tool.execute(submit(target)).await.unwrap();
+        assert_eq!(res.content["ok"], true, "{target}: {}", res.content);
+    }
+
+    let res = tool.execute(submit("mac")).await.unwrap();
+    assert_eq!(res.content["ok"], true, "{}", res.content);
+
+    let seen = served.await.expect("server");
+    let starts: Vec<&str> = seen.iter().map(|r| r.start.as_str()).collect();
+    assert_eq!(starts[0], "GET /v1/devices HTTP/1.1");
+    assert_eq!(seen[1].body["taskQueue"], format!("queue:{EVO_ONLINE}.p2"));
+    assert_eq!(seen[1].body["input"]["target"], EVO_ONLINE);
+    assert_eq!(starts[2], "GET /v1/devices HTTP/1.1");
+    assert_eq!(starts[3], "GET /v1/devices HTTP/1.1");
+    assert_eq!(seen[4].body["taskQueue"], format!("queue:{DGX_A}.p2"));
+    assert_eq!(seen[5].body["taskQueue"], format!("queue:{MAC_OFFLINE}.p2"));
+    assert_eq!(seen[6].body["taskQueue"], "queue:any.p2");
+    assert_eq!(starts[7], "GET /v1/devices HTTP/1.1");
+    assert_eq!(seen[8].body["taskQueue"], format!("queue:{MAC_OFFLINE}.p2"));
+    assert_eq!(seen.len(), 9);
+    for req in &seen {
+        assert!(
+            !req.body["taskQueue"].as_str().is_some_and(|q| q.contains("evo") || q.contains("dgx") || q.contains("mac")),
+            "a machine name reached a queue: {}",
+            req.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn research_attributes_runs_experiments_and_jobs_to_agent_and_machine() {
+    let _g = env_guard().await;
+    let names = [
+        "HANZO_AGENT_MODEL", "AGENT_MODEL", "HANZO_AGENT_HARNESS", "AGENT_HARNESS",
+        "HANZO_MCP_CLIENT", "HANZO_EXPERIMENT_GROUP", "HANZO_MACHINE",
+    ];
+    let prev: Vec<Option<String>> = names.iter().map(|n| std::env::var(n).ok()).collect();
+    for n in names {
+        std::env::remove_var(n);
+    }
+    std::env::set_var("HANZO_MACHINE", "evo-test");
+
+    let ok = json!({ "recorded": 1 });
+    let (base, served) = serve_json(vec![
+        (200, ok.clone()), // run with nothing declared
+        (200, ok.clone()), // run with its own by
+        (200, ok.clone()), // run with its own harness and model
+        (200, ok.clone()), // run with a declared scientist
+        (200, ok.clone()), // experiment
+        (200, ok.clone()), // experiment that names its machine
+        (200, ok.clone()), // job with nothing declared
+        (200, ok.clone()), // job with a declared agent_id
+    ])
+    .await;
+    let tool = tool_for(&base, "sk-attribution");
+    let ctx = hanzo_mcp::context::Ctx::default().with_client_info("antigravity-client@v1.0.0");
+    let run = |extra: Value| {
+        let mut row = json!({
+            "id": "r", "benchmark": "b", "system": "zen7", "questions": 1, "answered": 1,
+            "measures": [{ "category": "all", "metric": "pass@1", "value": 1.0 }]
+        });
+        row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "action": "start", "kind": "run", "body": { "runs": [row] } })
+    };
+
+    let mut replies = Vec::new();
+    for params in [
+        run(json!({})),
+        run(json!({ "by": "{\"agent_id\":\"codex\"}" })),
+        run(json!({ "agent_harness": "claude-code", "agent_model": "fable-5.2" })),
+        run(json!({ "scientist": { "model": "gpt6.3-astra" } })),
+        json!({ "action": "start", "kind": "experiment", "body": { "id": "e1", "subject": "s", "kind": "k" } }),
+        json!({ "action": "start", "kind": "experiment", "body": { "id": "e2", "subject": "s", "meta": { "machine": "dgx", "note": "n" } } }),
+        json!({ "action": "jobs", "subaction": "submit", "target": "any", "command": "echo hi", "memory_gb": 1 }),
+        json!({ "action": "jobs", "subaction": "submit", "target": "any", "command": "echo hi", "memory_gb": 1,
+               "scientist": { "agent_id": "researcher-01" } }),
+    ] {
+        replies.push(tool.execute_with(params, &ctx).await.unwrap());
+    }
+    let seen = served.await.expect("server");
+
+    for (reply, req) in replies.iter().zip(&seen) {
+        assert_eq!(reply.content["ok"], true, "{}: {}", req.body, reply.content);
+    }
+    let by = |i: usize| -> Value {
+        serde_json::from_str(seen[i].body["runs"][0]["by"].as_str().expect("by is a string")).expect("by is json")
+    };
+
+    // 0: nothing declared: the harness comes from clientInfo, the machine from HANZO_MACHINE.
+    let row = &seen[0].body["runs"][0];
+    assert_eq!(row["agent_harness"], "antigravity");
+    assert_eq!(row["mcp_client"], "antigravity-client@v1.0.0");
+    assert_eq!(
+        by(0),
+        json!({
+            "schema": "scientist/v1", "agent_id": "antigravity", "harness": "antigravity", "model": "unknown",
+            "mcp_client": "antigravity-client@v1.0.0", "mcp_version": env!("CARGO_PKG_VERSION"),
+            "worker": "evo-test", "protocol": "agent-attribution-v1", "source": "derived"
+        })
+    );
+
+    // 1: a caller's by is never touched.
+    assert_eq!(seen[1].body["runs"][0]["by"], "{\"agent_id\":\"codex\"}");
+
+    // 2: explicit harness and model win over the client.
+    assert_eq!(seen[2].body["runs"][0]["agent_harness"], "claude-code");
+    let derived = by(2);
+    assert_eq!(derived["agent_id"], "claude-code");
+    assert_eq!(derived["model"], "fable-5.2");
+    assert_eq!(derived["worker"], "evo-test");
+
+    // 3: a declared scientist is kept and the machine is added.
+    let declared = by(3);
+    assert_eq!(declared["model"], "gpt6.3-astra");
+    assert_eq!(declared["source"], "declared");
+    assert_eq!(declared["worker"], "evo-test");
+
+    // 4, 5: an experiment carries agent_* on top and the machine in meta, unless it names one.
+    let exp = &seen[4].body["experiments"][0];
+    assert_eq!(exp["agent_harness"], "antigravity");
+    assert_eq!(exp["meta"]["machine"], "evo-test");
+    let exp = &seen[5].body["experiments"][0];
+    assert_eq!(exp["meta"]["machine"], "dgx");
+    assert_eq!(exp["meta"]["note"], "n");
+
+    // 6: a job gets only the scientist keys the schema allows, filled from the client; the worker is cloud's to add.
+    let who = &seen[6].body["input"]["scientist"];
+    assert_eq!(who["agent_id"], "antigravity");
+    assert_eq!(who["harness"], "antigravity");
+    assert_eq!(who["protocol"], "agent-attribution-v1");
+    assert!(who.get("worker").is_none() && who.get("mcp_client").is_none(), "{who}");
+
+    // 7: a declared agent_id stays, the harness still fills in.
+    let who = &seen[7].body["input"]["scientist"];
+    assert_eq!(who["agent_id"], "researcher-01");
+    assert_eq!(who["harness"], "antigravity");
+
+    for (n, v) in names.iter().zip(prev) {
+        match v {
+            Some(v) => std::env::set_var(n, v),
+            None => std::env::remove_var(n),
+        }
+    }
+}
+
+#[tokio::test]
+async fn research_derives_the_harness_from_the_client_name_and_falls_back_to_the_hostname() {
+    let _g = env_guard().await;
+    let names = ["HANZO_AGENT_HARNESS", "AGENT_HARNESS", "HANZO_MCP_CLIENT", "HANZO_MACHINE"];
+    let prev: Vec<Option<String>> = names.iter().map(|n| std::env::var(n).ok()).collect();
+    for n in names {
+        std::env::remove_var(n);
+    }
+
+    let clients = [
+        ("claude-code@2.1.0", "claude-code"),
+        ("codex-mcp-client@0.5.0", "codex"),
+        ("agy-cli@1.0.0", "antigravity"),
+        ("gemini-cli-mcp-client@0.1.0", "gemini"),
+        ("hanzo-mcp-cli@1.1.45", "hanzo-dev"),
+        ("cursor-vscode@1.0.0", "cursor"),
+        ("Acme Runner@3", "acme-runner"),
+    ];
+    let (base, served) = serve_json(vec![(200, json!({ "recorded": 1 })); clients.len() + 1]).await;
+    let tool = tool_for(&base, "sk-harness");
+    let start = json!({
+        "action": "start", "kind": "run",
+        "body": { "id": "r", "benchmark": "b", "system": "zen7", "questions": 1, "answered": 1 }
+    });
+    for (client, _) in clients {
+        let ctx = hanzo_mcp::context::Ctx::default().with_client_info(client);
+        let res = tool.execute_with(start.clone(), &ctx).await.unwrap();
+        assert_eq!(res.content["ok"], true, "{client}: {}", res.content);
+    }
+    let res = tool.execute_with(start, &hanzo_mcp::context::Ctx::default()).await.unwrap();
+    assert_eq!(res.content["ok"], true, "{}", res.content);
+
+    let seen = served.await.expect("server");
+    for (req, (client, harness)) in seen.iter().zip(clients) {
+        assert_eq!(req.body["runs"][0]["agent_harness"], harness, "{client}");
+    }
+    // No client, no harness: nothing is invented; the machine is still the hostname.
+    let last = &seen[clients.len()].body["runs"][0];
+    assert!(last.get("agent_harness").is_none(), "{last}");
+    let who: Value = serde_json::from_str(last["by"].as_str().unwrap()).unwrap();
+    assert_eq!(who["worker"].as_str().map(str::is_empty), Some(false), "{who}");
+    assert_eq!(who["harness"], "unknown");
+
+    for (n, v) in names.iter().zip(prev) {
+        match v {
+            Some(v) => std::env::set_var(n, v),
+            None => std::env::remove_var(n),
+        }
+    }
 }

@@ -214,6 +214,7 @@ const RESEARCH: &str = "research";
 const DEFAULT_RUNS_NAMESPACE: &str = "runs";
 const FLOW_ACTIVITIES_PATH: &str = "/v1/flow/namespaces/runs/activities";
 const FLEET_WORKERS_PATH: &str = "/v1/fleet/workers";
+const DEVICES_PATH: &str = "/v1/devices";
 const FLOW_SCHEDULES_PATH: &str = "/v1/flow/namespaces/runs/schedules";
 pub const FLOW_EVENTS_PATH: &str = "/v1/flow/events";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
@@ -612,18 +613,39 @@ fn env_non_empty(names: &[&str]) -> Option<String> {
     None
 }
 
+/// The harness an MCP client name stands for: `claude-code@2.1` is `claude-code`.
+fn harness_of(client: &str) -> String {
+    let name = slug(client.split('@').next().unwrap_or_default());
+    const KNOWN: [(&str, &str); 7] = [
+        ("claude-code", "claude-code"),
+        ("codex", "codex"),
+        ("antigravity", "antigravity"),
+        ("agy", "antigravity"),
+        ("gemini", "gemini"),
+        ("hanzo", "hanzo-dev"),
+        ("cursor", "cursor"),
+    ];
+    match KNOWN.iter().find(|(prefix, _)| name.starts_with(prefix)) {
+        Some((_, harness)) => harness.to_string(),
+        None if name.is_empty() => "unknown".to_string(),
+        None => name,
+    }
+}
+
 fn resolve_provenance(args: &ResearchArgs, ctx: &Ctx) -> AgentProvenance {
     let agent_model = non_empty(&args.agent_model)
         .map(str::to_string)
         .or_else(|| env_non_empty(&["HANZO_AGENT_MODEL", "AGENT_MODEL"]));
-    let agent_harness = non_empty(&args.agent_harness)
-        .map(str::to_string)
-        .or_else(|| env_non_empty(&["HANZO_AGENT_HARNESS", "AGENT_HARNESS"]));
-    let mcp_client = non_empty(&args.mcp_client)
+    let client = non_empty(&args.mcp_client)
         .map(str::to_string)
         .or_else(|| ctx.client_info().map(str::to_string))
-        .or_else(|| env_non_empty(&["HANZO_MCP_CLIENT"]))
-        .unwrap_or_else(|| format!("hanzo-mcp@{}", env!("CARGO_PKG_VERSION")));
+        .or_else(|| env_non_empty(&["HANZO_MCP_CLIENT"]));
+    let agent_harness = non_empty(&args.agent_harness)
+        .map(str::to_string)
+        .or_else(|| env_non_empty(&["HANZO_AGENT_HARNESS", "AGENT_HARNESS"]))
+        .or_else(|| client.as_deref().map(harness_of));
+    let mcp_client =
+        client.unwrap_or_else(|| format!("hanzo-mcp@{}", env!("CARGO_PKG_VERSION")));
     let experiment_group = non_empty(&args.experiment_group)
         .map(str::to_string)
         .or_else(|| env_non_empty(&["HANZO_EXPERIMENT_GROUP"]));
@@ -635,14 +657,15 @@ fn resolve_provenance(args: &ResearchArgs, ctx: &Ctx) -> AgentProvenance {
     }
 }
 
+fn is_missing(m: &Map<String, Value>, k: &str) -> bool {
+    m.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .map(str::is_empty)
+        .unwrap_or(true)
+}
+
 fn stamp_provenance_obj(obj: &mut Map<String, Value>, prov: &AgentProvenance) {
-    let is_missing = |m: &Map<String, Value>, k: &str| {
-        m.get(k)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .map(str::is_empty)
-            .unwrap_or(true)
-    };
     if let Some(ref m) = prov.agent_model {
         if is_missing(obj, "agent_model") {
             obj.insert("agent_model".into(), json!(m));
@@ -663,25 +686,36 @@ fn stamp_provenance_obj(obj: &mut Map<String, Value>, prov: &AgentProvenance) {
     }
 }
 
+/// An experiment has no `by`; the machine that filed it rides in its free `meta`.
+fn stamp_experiment(obj: &mut Map<String, Value>, prov: &AgentProvenance) {
+    stamp_provenance_obj(obj, prov);
+    if let Some(meta) = obj.entry("meta").or_insert_with(|| json!({})).as_object_mut() {
+        if is_missing(meta, "machine") {
+            meta.insert("machine".into(), json!(science::machine()));
+        }
+    }
+}
+
+fn slug(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
 fn next_run_id(prefix: &str, agent_model: Option<&str>) -> String {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let seq = GPU_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
-    let slug = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                    c.to_ascii_lowercase()
-                } else {
-                    '-'
-                }
-            })
-            .collect::<String>()
-            .trim_matches('-')
-            .to_string()
-    };
     let p = slug(prefix);
     let p = if p.is_empty() { "run".to_string() } else { p };
     match agent_model.map(slug).filter(|s| !s.is_empty()) {
@@ -697,7 +731,7 @@ fn prepare_start_payload(kind: &str, mut payload: Value, prov: &AgentProvenance)
                 if let Some(arr) = obj.get_mut("experiments").and_then(Value::as_array_mut) {
                     for item in arr.iter_mut() {
                         if let Some(m) = item.as_object_mut() {
-                            stamp_provenance_obj(m, prov);
+                            stamp_experiment(m, prov);
                             if m.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
                                 let pfx = m.get("task").and_then(Value::as_str).unwrap_or("exp");
                                 m.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
@@ -707,7 +741,7 @@ fn prepare_start_payload(kind: &str, mut payload: Value, prov: &AgentProvenance)
                     return payload;
                 }
                 if obj.contains_key("subject") || obj.contains_key("kind") {
-                    stamp_provenance_obj(obj, prov);
+                    stamp_experiment(obj, prov);
                     if obj.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
                         let pfx = obj.get("task").and_then(Value::as_str).unwrap_or("exp");
                         obj.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
@@ -890,7 +924,7 @@ impl ResearchTool {
                     "completion": { "type": "string", "enum": ["complete", "partial", "inconsistent", "unknown"] },
                     "project": { "type": "string", "description": "Project sub-scope" },
                     "agent_model": { "type": "string", "description": "Agent model provenance (e.g. gpt6.3-astra, fable-5.2, zen7, antigravity). Auto-populated from HANZO_AGENT_MODEL / AGENT_MODEL when omitted on writes; also filters runs & correlate." },
-                    "agent_harness": { "type": "string", "description": "Agent harness provenance (e.g. antigravity, claude-code, codex, hanzo-dev, gen). Auto-populated from HANZO_AGENT_HARNESS / AGENT_HARNESS when omitted on writes; also filters runs & correlate." },
+                    "agent_harness": { "type": "string", "description": "Agent harness provenance (e.g. antigravity, claude-code, codex, hanzo-dev, gen). Auto-populated from HANZO_AGENT_HARNESS / AGENT_HARNESS, else derived from the MCP clientInfo name, when omitted on writes; also filters runs & correlate." },
                     "mcp_client": { "type": "string", "description": "MCP client identity (auto-populated from MCP initialize clientInfo or HANZO_MCP_CLIENT / hanzo-mcp@<ver>). Also filters runs & correlate." },
                     "experiment_group": { "type": "string", "description": "Head-to-head experiment group tying cross-agent runs together (auto-populated from HANZO_EXPERIMENT_GROUP when omitted on writes; also filters runs & correlate)." },
                     "baseline_model": { "type": "string", "description": "Baseline agent_model for delta/improvement calculation (action=correlate)" },
@@ -906,7 +940,7 @@ impl ResearchTool {
                     "artifact_format": { "type": "string", "enum": ["auto", "receipt", "base64"], "description": "Verify downloaded bytes first. auto returns JSON when possible or base64 otherwise. receipt returns only digest and byte size. base64 preserves exact bytes, including JSON whitespace." },
                     "content_b64": { "type": "string", "description": "Private report bytes in base64, up to 16 MiB decoded. The receipt must match sha256 if supplied." },
                     "git_sha": { "type": "string", "description": "Full producing commit ID for an artifact upload" },
-                    "scientist": { "type":"object", "description":"Scientist identity, separate from system under test. Use the actual model and immutable revision when available. Unknown is excluded from model comparisons.",
+                    "scientist": { "type":"object", "description":"Scientist identity, separate from system under test. Use the actual model and immutable revision when available. Unknown is excluded from model comparisons. When omitted, a run's by is derived from agent_harness, agent_model and mcp_client plus this machine (HANZO_MACHINE, else the hostname), and an experiment gets meta.machine.",
                        "properties": {
                          "agent_id":{"type":"string"}, "reasoning_effort":{"type":"string"}, "model":{"type":"string"}, "model_revision":{"type":"string"},
                          "harness":{"type":"string"}, "harness_revision":{"type":"string"}, "protocol":{"type":"string"}, "trial":{"type":"string"}
@@ -918,7 +952,7 @@ impl ResearchTool {
                     "experiment_id": { "type": "string", "description": "Optional experiment ID linked to a managed science dispatch job (action=dispatch)" },
                     "budget_micro_usd": { "type": "integer", "minimum": 1, "description": "Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)" },
                     "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum execution duration in seconds for managed science dispatch (action=dispatch)" },
-                    "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=jobs, subaction=submit -> queue:<target>.<class>)" },
+                    "target": { "type": "string", "description": "Machine name, device id (dev_/src_ plus 32 hex), or \"any\" (action=jobs, subaction=submit -> queue:<device id>.<class>); a name is resolved to its device id through /v1/devices, and an unknown or ambiguous name is refused with the candidates." },
                     "class": {
                         "type": "string",
                         "enum": ["p1", "p2", "p3", "p4"],
@@ -1438,7 +1472,6 @@ impl ResearchTool {
                 let run_id = non_empty(&args.run_id)
                     .map(str::to_string)
                     .unwrap_or_else(|| activity_id.clone());
-                let task_queue = format!("queue:{target}.{class}");
                 let activity_type = non_empty(&args.kind).unwrap_or("hanzod.run");
 
                 let mut input = args
@@ -1449,7 +1482,6 @@ impl ResearchTool {
                     .unwrap_or_else(Map::new);
                 input.insert("command".into(), json!(command));
                 input.insert("class".into(), json!(class));
-                input.insert("target".into(), json!(target));
                 if let Some(v) = non_empty(&args.required_backend) {
                     input.insert("required_backend".into(), json!(v));
                 }
@@ -1496,6 +1528,23 @@ impl ResearchTool {
                 if let Err(e) = science::prepare_job(&mut input, activity_type, args.scientist.as_ref()) {
                     return ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", e));
                 }
+                let target = if target == "any" || queue_view::is_device_id(&target) {
+                    target
+                } else {
+                    let devices = match self.api.call(Method::GET, DEVICES_PATH, None, &[]).await {
+                        Ok(answer) => answer.body,
+                        Err(e) => return upstream(e),
+                    };
+                    let Some(rows) = devices["devices"].as_array() else {
+                        return upstream(anyhow::anyhow!("invalid devices listing"));
+                    };
+                    match queue_view::device_id(rows, &target) {
+                        Ok(id) => id,
+                        Err(msg) => return invalid(msg),
+                    }
+                };
+                let task_queue = format!("queue:{target}.{class}");
+                input.insert("target".into(), json!(target));
                 let mut payload = Map::new();
                 payload.insert("activityId".into(), json!(activity_id));
                 payload.insert("runId".into(), json!(run_id));

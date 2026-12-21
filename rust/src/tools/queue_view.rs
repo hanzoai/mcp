@@ -258,6 +258,49 @@ pub fn resolve_run(acts: &[Value], id: &str) -> Option<(String, String)> {
         .and_then(pair)
 }
 
+/// A device id, the only name of a machine a queue accepts: `dev_` or `src_` and 32 lowercase hex digits.
+pub fn is_device_id(t: &str) -> bool {
+    t.strip_prefix("dev_")
+        .or_else(|| t.strip_prefix("src_"))
+        .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The device id of the machine called `name` among the caller's devices: a
+/// case-insensitive exact match on the name, an online device preferred.
+pub fn device_id(devices: &[Value], name: &str) -> Result<String, String> {
+    let list = |rows: &[&Value]| {
+        rows.iter()
+            .map(|d| {
+                format!(
+                    "{} ({}, {})",
+                    d["id"].as_str().unwrap_or("?"),
+                    d["name"].as_str().unwrap_or("?"),
+                    d["state"].as_str().unwrap_or("?")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let named: Vec<&Value> = devices
+        .iter()
+        .filter(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .collect();
+    let online: Vec<&Value> = named.iter().copied().filter(|d| d["state"] == "online").collect();
+    let pool = if online.is_empty() { named } else { online };
+    match pool.as_slice() {
+        [d] => d["id"]
+            .as_str()
+            .filter(|id| is_device_id(id))
+            .map(String::from)
+            .ok_or_else(|| format!("device {name:?} has no usable id: {}", list(&[*d]))),
+        [] => Err(format!(
+            "no device named {name:?}; your devices: {}",
+            list(&devices.iter().collect::<Vec<_>>())
+        )),
+        many => Err(format!("{name:?} names several devices: {}; pass the device id", list(many))),
+    }
+}
+
 const MAX_ARTIFACT_PATHS: usize = 16;
 
 /// Workspace-relative file paths the worker uploads as artifacts: at most 16

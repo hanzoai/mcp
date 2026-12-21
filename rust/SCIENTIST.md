@@ -4,7 +4,11 @@ Use the research tool for both direct run recording and queue submission.
 Set scientist on the call. Keep system and version for the subject being tested.
 For mixed batches, put scientist on each run. Model and harness fall back to
 the agent_model and agent_harness fields stamped by the client. Other fields fall back to
-HANZO_SCIENTIST_<UPPERCASE_FIELD> in the MCP process, then unknown.
+HANZO_SCIENTIST_<UPPERCASE_FIELD> in the MCP process, then unknown, except that
+agent_id falls back to the harness and protocol to agent-attribution-v1.
+A run with neither scientist nor by gets a derived by naming the harness, model,
+client and the machine (HANZO_MACHINE, else the hostname) as worker. The harness
+comes from the MCP clientInfo name when agent_harness and its environment are unset.
 Only use environment defaults for a dedicated single-scientist process.
 
 ```json
@@ -29,7 +33,9 @@ For action start, kind run, body accepts one run with an id or a runs array.
 Supply when and ended in UTC plus questions and answered. Check completion
 on readback. A write acknowledgment alone does not prove completion.
 
-For queue submission, use a matching hanzod worker build that propagates
+For queue submission, name a machine by device id or by its name, which is
+resolved through /v1/devices; a queue never carries a machine name.
+Use a matching hanzod worker build that propagates
 scientist into Research receipts. Enable receipt sync in the worker configuration.
 Lease redelivery reuses a receipt ID. A new attempt has a separate receipt.
 
