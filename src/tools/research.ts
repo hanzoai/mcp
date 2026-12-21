@@ -28,7 +28,9 @@ import {
   artifactPaths,
   entries,
   nextCursor,
+  needsLookup,
   parseSince,
+  resolveMachine,
   resolveRun,
   select,
   summary,
@@ -261,6 +263,14 @@ function validateQueueTarget(raw: unknown): { ok: true; value: string } | { ok: 
   return { ok: false, error: `invalid target "${target}": expected node name or "any"` };
 }
 
+const DEVICES_PATH = '/v1/devices';
+
+/** A machine name or id as a queue names it: the device id, looked up only when `raw` is a name. */
+async function machineId(raw: string, key: string): Promise<{ ok: true; value: string } | { ok: false; error: string }> {
+  if (!needsLookup(raw)) return { ok: true, value: raw };
+  return resolveMachine(raw, rowsOf(await jsonReq(DEVICES_PATH, key), ['devices', 'data']));
+}
+
 const MAX_LIST_PAGES = 50;
 const LIST_PAGE_SIZE = '200';
 
@@ -481,7 +491,7 @@ export const researchTool: Tool = {
       experiment_id: { type: 'string', description: 'Optional experiment ID linked to a managed science dispatch job (action=dispatch)' },
       budget_micro_usd: { type: 'integer', minimum: 1, description: 'Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)' },
       timeout_seconds: { type: 'integer', minimum: 1, description: 'Maximum execution duration in seconds for managed science dispatch (action=dispatch)' },
-      target: { type: 'string', description: 'Target GPU node name or "any" (action=jobs, subaction=submit -> queue:<target>.<class>; subaction=list filters by host)' },
+      target: { type: 'string', description: 'Machine name (or <name>.local), device id (dev_<hex> or src_<hex>) or "any" (action=jobs, subaction=submit -> queue:<device id>.<class>; subaction=list filters by machine). A name is resolved to its device id through /v1/devices; an unknown or ambiguous name is refused' },
       class: {
         type: 'string',
         enum: ['p1', 'p2', 'p3', 'p4'],
@@ -721,6 +731,12 @@ export const researchTool: Tool = {
               } catch (e) {
                 return fail('jobs', 'INVALID_ARGS', (e as Error).message);
               }
+              let target = nonEmpty(args.target);
+              if (target) {
+                const m = await machineId(target, key);
+                if (!m.ok) return fail('jobs', 'INVALID_ARGS', m.error);
+                target = m.value;
+              }
               const { rows: acts, truncated } = await listAll(FLOW_ACTIVITIES_PATH, key);
               const rows = select(
                 acts,
@@ -728,7 +744,7 @@ export const researchTool: Tool = {
                   status: nonEmpty(args.status),
                   study: nonEmpty(args.study_id) ?? nonEmpty(args.study),
                   queue: nonEmpty(args.queue),
-                  target: nonEmpty(args.target),
+                  target,
                   since,
                 },
                 limit,
@@ -768,6 +784,8 @@ export const researchTool: Tool = {
               if (!cls.ok) return fail('jobs', 'INVALID_ARGS', cls.error);
               const tgt = validateQueueTarget(args.target);
               if (!tgt.ok) return fail('jobs', 'INVALID_ARGS', tgt.error);
+              const machine = await machineId(tgt.value, key);
+              if (!machine.ok) return fail('jobs', 'INVALID_ARGS', machine.error);
 
               const command = nonEmpty(args.command) ?? nonEmpty(args.body?.command);
               if (!command) return fail('jobs', 'INVALID_ARGS', 'command required for jobs submit');
@@ -784,7 +802,7 @@ export const researchTool: Tool = {
 
               const activityId = nonEmpty(args.id) ?? nextGpuJobId();
               const runId = nonEmpty(args.run_id) ?? nonEmpty(args.runId) ?? activityId;
-              const taskQueue = `queue:${tgt.value}.${cls.value}`;
+              const taskQueue = `queue:${machine.value}.${cls.value}`;
               const activityType = nonEmpty(args.kind) ?? 'hanzod.run';
 
               const input: Record<string, unknown> =
@@ -793,7 +811,7 @@ export const researchTool: Tool = {
                   : {};
               input.command = command;
               input.class = cls.value;
-              input.target = tgt.value;
+              input.target = machine.value;
               if (nonEmpty(args.required_backend)) input.required_backend = nonEmpty(args.required_backend);
               if (args.memory_gb !== undefined) input.memory_gb = args.memory_gb;
               // The worker runs hanzod.run only with a whole-GiB memory_gb; refuse here, not after claim.
@@ -842,7 +860,15 @@ export const researchTool: Tool = {
             if (!args.body || typeof args.body !== 'object' || Array.isArray(args.body)) {
               return fail('schedule', 'INVALID_ARGS', 'body object required for schedule create');
             }
-            return envelope(await jsonReq(FLOW_SCHEDULES_PATH, key, 'POST', args.body, idempotencyKey), 'schedule');
+            const body: Record<string, unknown> = { ...args.body };
+            // `queue:<machine>.<class>`: a name in the machine slot becomes the device id.
+            const q = typeof body.taskQueue === 'string' ? /^queue:([^.]+(?:\.local)?)\.(p[1-4])$/i.exec(body.taskQueue) : null;
+            if (q) {
+              const m = await machineId(q[1], key);
+              if (!m.ok) return fail('schedule', 'INVALID_ARGS', m.error);
+              body.taskQueue = `queue:${m.value}.${q[2]}`;
+            }
+            return envelope(await jsonReq(FLOW_SCHEDULES_PATH, key, 'POST', body, idempotencyKey), 'schedule');
           }
           if (!SCHEDULE_VERBS.includes(sub)) {
             return fail('schedule', 'INVALID_ARGS', noVerb('schedule', sub, SCHEDULE_VERBS, SCHEDULE_MEANT));

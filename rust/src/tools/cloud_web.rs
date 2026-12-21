@@ -214,6 +214,7 @@ const RESEARCH: &str = "research";
 const DEFAULT_RUNS_NAMESPACE: &str = "runs";
 const FLOW_ACTIVITIES_PATH: &str = "/v1/flow/namespaces/runs/activities";
 const FLEET_WORKERS_PATH: &str = "/v1/fleet/workers";
+const DEVICES_PATH: &str = "/v1/devices";
 const FLOW_SCHEDULES_PATH: &str = "/v1/flow/namespaces/runs/schedules";
 pub const FLOW_EVENTS_PATH: &str = "/v1/flow/events";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
@@ -918,7 +919,7 @@ impl ResearchTool {
                     "experiment_id": { "type": "string", "description": "Optional experiment ID linked to a managed science dispatch job (action=dispatch)" },
                     "budget_micro_usd": { "type": "integer", "minimum": 1, "description": "Micro-USD spending cap enforced server-side for managed science dispatch (action=dispatch, e.g. 500000 for $0.50)" },
                     "timeout_seconds": { "type": "integer", "minimum": 1, "description": "Maximum execution duration in seconds for managed science dispatch (action=dispatch)" },
-                    "target": { "type": "string", "description": "Target GPU node name or \"any\" (action=jobs, subaction=submit -> queue:<target>.<class>)" },
+                    "target": { "type": "string", "description": "Machine name (or <name>.local), device id (dev_<hex> or src_<hex>) or \"any\" (action=jobs, subaction=submit -> queue:<device id>.<class>; subaction=list filters by machine). A name is resolved to its device id through /v1/devices; an unknown or ambiguous name is refused" },
                     "class": {
                         "type": "string",
                         "enum": ["p1", "p2", "p3", "p4"],
@@ -1097,6 +1098,31 @@ impl ResearchTool {
         let path = with_query("/v1/research/compare", &q);
         self.call_json("compare", Method::GET, &path, None, None)
             .await
+    }
+
+    /// The device id a machine `raw` names for a queue: ids and `any` pass through, a name is
+    /// looked up in `/v1/devices`. The error is the finished envelope.
+    async fn machine_id(&self, action: &str, raw: &str) -> std::result::Result<String, ToolResult> {
+        if !queue_view::needs_lookup(raw) {
+            return Ok(raw.to_string());
+        }
+        let body = match self.api.call(Method::GET, DEVICES_PATH, None, &[]).await {
+            Ok(answer) => answer.body,
+            Err(e) => {
+                return Err(refused("research", action, &e).unwrap_or_else(|| {
+                    ToolResult::ok(envelope_err("research", action, "UPSTREAM", e.to_string()))
+                }))
+            }
+        };
+        let rows = match &body {
+            Value::Array(rows) => rows.clone(),
+            other => ["devices", "data"]
+                .iter()
+                .find_map(|k| other.get(*k).and_then(Value::as_array).cloned())
+                .unwrap_or_default(),
+        };
+        queue_view::resolve_machine(raw, &rows)
+            .map_err(|msg| ToolResult::ok(envelope_err("research", action, "INVALID_ARGS", msg)))
     }
 
     /// Every record of a namespace, following `nextCursor` until it repeats or ends,
@@ -1318,6 +1344,13 @@ impl ResearchTool {
                     Some(Err(msg)) => return invalid(msg),
                     None => None,
                 };
+                let target = match non_empty(&args.target) {
+                    Some(raw) => match self.machine_id(A, raw).await {
+                        Ok(id) => Some(id),
+                        Err(refusal) => return refusal,
+                    },
+                    None => None,
+                };
                 let (acts, truncated) = match self.list_all(FLOW_ACTIVITIES_PATH).await {
                     Ok(a) => a,
                     Err(e) => return upstream(e),
@@ -1326,7 +1359,7 @@ impl ResearchTool {
                     status: non_empty(&args.status).map(String::from),
                     study: non_empty(&args.study_id).or_else(|| non_empty(&args.study)).map(String::from),
                     queue: non_empty(&args.queue).map(String::from),
-                    target: non_empty(&args.target).map(String::from),
+                    target,
                     since,
                 };
                 let rows = queue_view::select(&acts, &filter, limit);
@@ -1384,6 +1417,10 @@ impl ResearchTool {
                     Err(msg) => {
                         return ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", msg));
                     }
+                };
+                let target = match self.machine_id(A, &target).await {
+                    Ok(id) => id,
+                    Err(refusal) => return refusal,
                 };
                 let command = non_empty(&args.command).or_else(|| {
                     args.body
@@ -1551,7 +1588,17 @@ impl ResearchTool {
         match sub.as_str() {
             "list" => self.call_json(A, Method::GET, FLOW_SCHEDULES_PATH, None, None).await,
             "create" => match args.body.clone().filter(Value::is_object) {
-                Some(payload) => self.call_json(A, Method::POST, FLOW_SCHEDULES_PATH, Some(payload), idem).await,
+                Some(mut payload) => {
+                    // `queue:<machine>.<class>`: a name in the machine slot becomes the device id.
+                    let queue = payload["taskQueue"].as_str().and_then(queue_view::queue_machine);
+                    if let Some((machine, class)) = queue {
+                        match self.machine_id(A, &machine).await {
+                            Ok(id) => payload["taskQueue"] = json!(format!("queue:{id}.{class}")),
+                            Err(refusal) => return refusal,
+                        }
+                    }
+                    self.call_json(A, Method::POST, FLOW_SCHEDULES_PATH, Some(payload), idem).await
+                }
                 None => refuse("body object required for schedule create".to_string()),
             },
             "describe" | "trigger" | "pause" | "resume" | "delete" => {

@@ -187,6 +187,66 @@ fn slug(raw: &str) -> String {
     }
 }
 
+/// A device id as a worker polls it: `dev_` or `src_` and 32 hex digits.
+fn is_device_id(raw: &str) -> bool {
+    raw.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("dev_") || p.eq_ignore_ascii_case("src_"))
+        && raw.len() == 36
+        && raw[4..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// True when `raw` names a machine by something other than `any` or a device id.
+pub fn needs_lookup(raw: &str) -> bool {
+    !raw.eq_ignore_ascii_case("any") && !is_device_id(raw)
+}
+
+fn bare_name(n: &str) -> String {
+    let n = n.trim().to_lowercase();
+    n.strip_suffix(".local").map(str::to_string).unwrap_or(n)
+}
+
+/// The device id a machine name stands for. Matches the name exactly, ignoring case and a
+/// `.local` suffix on either side. `any` and ids pass through untouched; no match or several is
+/// an error, never a fallback to `any`. Mirrors `resolveMachine` in `src/tools/research-queue.ts`.
+pub fn resolve_machine(raw: &str, devices: &[Value]) -> Result<String, String> {
+    if !needs_lookup(raw) {
+        return Ok(raw.to_string());
+    }
+    let want = bare_name(raw);
+    let hits: Vec<&Value> = devices
+        .iter()
+        .filter(|d| d["name"].as_str().is_some_and(|n| bare_name(n) == want))
+        .collect();
+    let id = |d: &Value| d["id"].as_str().unwrap_or("").to_string();
+    match hits.as_slice() {
+        [one] => Ok(id(one)),
+        [] => {
+            let names: Vec<&str> = devices
+                .iter()
+                .filter_map(|d| d["name"].as_str())
+                .filter(|n| !n.is_empty())
+                .collect();
+            let known = if names.is_empty() { "(none linked)".to_string() } else { names.join(", ") };
+            Err(format!("no machine named \"{raw}\"; known machines: {known}"))
+        }
+        many => {
+            let ids: Vec<String> = many.iter().map(|d| id(d)).collect();
+            Err(format!(
+                "machine \"{raw}\" matches more than one device: {}; pass one of these ids as target",
+                ids.join(", ")
+            ))
+        }
+    }
+}
+
+/// The `(machine, class)` of `queue:<machine>.pN`, where the machine is one word or `<word>.local`.
+pub fn queue_machine(queue: &str) -> Option<(String, String)> {
+    let (machine, class) = queue.strip_prefix("queue:")?.rsplit_once('.')?;
+    let class = class.to_ascii_lowercase();
+    let word = machine.strip_suffix(".local").unwrap_or(machine);
+    (matches!(class.as_str(), "p1" | "p2" | "p3" | "p4") && !word.is_empty() && !word.contains('.'))
+        .then(|| (machine.to_string(), class))
+}
+
 fn bare(q: &str) -> &str {
     q.strip_prefix("queue:").unwrap_or(q)
 }
@@ -210,9 +270,11 @@ fn matches(a: &Value, f: &Filter) -> bool {
             .as_ref()
             .is_none_or(|s| a["input"]["study_id"].as_str() == Some(s))
         && f.queue.as_ref().is_none_or(|q| bare(queue) == bare(q))
-        && f.target.as_ref().is_none_or(|t| {
-            let t = slug(t);
-            queue_hosts(queue).contains(&t.as_str())
+        && f.target.as_ref().is_none_or(|raw| {
+            let hosts = queue_hosts(queue);
+            let t = slug(raw);
+            hosts.contains(&raw.as_str())
+                || hosts.contains(&t.as_str())
                 || a["input"]["target_machine"].as_str() == Some(t.as_str())
         })
         && f.since
@@ -502,5 +564,57 @@ mod tests {
             Some(("j1".into(), "r-old".into()))
         );
         assert_eq!(resolve_run(&acts, "nope"), None);
+    }
+
+    const DEV_A: &str = "dev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const DEV_B: &str = "dev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const SRC_C: &str = "src_cccccccccccccccccccccccccccccccc";
+
+    fn devs() -> Vec<Value> {
+        vec![json!({"name": "alpha", "id": DEV_A}), json!({"name": "Beta", "id": DEV_B})]
+    }
+
+    #[test]
+    fn ids_and_any_pass_through_untouched() {
+        for raw in ["any", "ANY", DEV_A, SRC_C] {
+            assert!(!needs_lookup(raw));
+            assert_eq!(resolve_machine(raw, &[]), Ok(raw.to_string()));
+        }
+        assert!(needs_lookup("alpha"));
+        assert!(needs_lookup("dev_short"));
+    }
+
+    #[test]
+    fn a_name_matches_exactly_ignoring_case_and_dot_local() {
+        for raw in ["alpha", "ALPHA", "alpha.local"] {
+            assert_eq!(resolve_machine(raw, &devs()), Ok(DEV_A.to_string()));
+        }
+        assert_eq!(resolve_machine("beta.LOCAL", &devs()), Ok(DEV_B.to_string()));
+        let local = vec![json!({"name": "beta.local", "id": DEV_B})];
+        assert_eq!(resolve_machine("beta", &local), Ok(DEV_B.to_string()));
+        assert!(resolve_machine("alph", &devs()).is_err(), "a prefix is not a match");
+    }
+
+    #[test]
+    fn no_match_lists_the_known_names_and_never_falls_back() {
+        let e = resolve_machine("gamma", &devs()).unwrap_err();
+        assert!(e.contains("known machines: alpha, Beta"), "{e}");
+        assert!(resolve_machine("gamma", &[]).unwrap_err().contains("(none linked)"));
+    }
+
+    #[test]
+    fn an_ambiguous_name_lists_the_candidate_ids() {
+        let mut d = devs();
+        d.push(json!({"name": "alpha.local", "id": SRC_C}));
+        let e = resolve_machine("alpha", &d).unwrap_err();
+        assert!(e.contains(&format!("{DEV_A}, {SRC_C}")), "{e}");
+    }
+
+    #[test]
+    fn a_queue_names_its_machine_and_class() {
+        assert_eq!(queue_machine("queue:alpha.p3"), Some(("alpha".into(), "p3".into())));
+        assert_eq!(queue_machine("queue:alpha.local.P1"), Some(("alpha.local".into(), "p1".into())));
+        assert_eq!(queue_machine("queue:org.alpha.p3"), None);
+        assert_eq!(queue_machine("queue:alpha.p9"), None);
     }
 }

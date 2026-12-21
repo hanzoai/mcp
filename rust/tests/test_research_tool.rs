@@ -27,6 +27,10 @@ async fn env_guard() -> tokio::sync::MutexGuard<'static, ()> {
         .await
 }
 
+const DEV_A: &str = "dev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DEV_B: &str = "dev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const SRC_C: &str = "src_cccccccccccccccccccccccccccccccc";
+
 /// One request as the stand-in server saw it.
 #[derive(Debug, Clone)]
 struct Seen {
@@ -537,7 +541,7 @@ async fn research_jobs_machines_and_schedule_are_one_verb_each() {
             "action": "jobs",
             "subaction": "submit",
             "id": "job-p1",
-            "target": "spark",
+            "target": DEV_A,
             "class": "p1",
             "command": "uv run eval.py --suite gpqa",
             "required_backend": "cuda",
@@ -626,7 +630,7 @@ async fn research_jobs_machines_and_schedule_are_one_verb_each() {
     );
     assert_eq!(seen[2].body["activityId"], "job-p1");
     assert_eq!(seen[2].body["runId"], "job-p1");
-    assert_eq!(seen[2].body["taskQueue"], "queue:spark.p1");
+    assert_eq!(seen[2].body["taskQueue"], format!("queue:{DEV_A}.p1"));
     assert_eq!(seen[2].body["activityType"]["name"], "hanzod.run");
     assert_eq!(seen[2].body["startToCloseTimeout"], "3600s");
     assert_eq!(
@@ -634,7 +638,7 @@ async fn research_jobs_machines_and_schedule_are_one_verb_each() {
         "uv run eval.py --suite gpqa"
     );
     assert_eq!(seen[2].body["input"]["class"], "p1");
-    assert_eq!(seen[2].body["input"]["target"], "spark");
+    assert_eq!(seen[2].body["input"]["target"], DEV_A);
     assert_eq!(seen[2].body["input"]["required_backend"], "cuda");
     assert_eq!(seen[2].body["input"]["memory_gb"], 96.0);
     assert_eq!(seen[2].body["input"]["disk_gb"], 200.0);
@@ -1576,4 +1580,113 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
         "GET /v1/flow/namespaces/runs/activities?pageSize=200 HTTP/1.1"
     );
     assert_eq!(seen[4].start, "GET /v1/research/evidence?limit=1 HTTP/1.1");
+}
+
+fn devices() -> Value {
+    json!({ "devices": [
+        { "name": "alpha", "id": DEV_A, "state": "online" },
+        { "name": "Beta", "id": DEV_B, "state": "online" },
+    ] })
+}
+
+fn submit(target: Option<&str>) -> Value {
+    let mut args = json!({ "action": "jobs", "subaction": "submit", "command": "echo hi", "memory_gb": 8 });
+    if let Some(t) = target {
+        args["target"] = json!(t);
+    }
+    args
+}
+
+#[tokio::test]
+async fn submit_passes_ids_and_any_through_without_asking_the_devices_api() {
+    let _g = env_guard().await;
+    for target in [Some(DEV_A), Some(SRC_C), Some("any"), None] {
+        let (base, served) = serve_json(vec![(200, json!({ "activityId": "j" }))]).await;
+        let r = tool_for(&base, "sk-test").execute(submit(target)).await.unwrap();
+        assert_eq!(r.content["ok"], true, "{}", r.content);
+        let seen = served.await.expect("server");
+        assert_eq!(seen.len(), 1, "no devices lookup for {target:?}");
+        assert_eq!(seen[0].start, "POST /v1/flow/namespaces/runs/activities HTTP/1.1");
+        let want = format!("queue:{}.p2", target.unwrap_or("any"));
+        assert_eq!(seen[0].body["taskQueue"], want);
+    }
+}
+
+#[tokio::test]
+async fn submit_resolves_a_name_and_name_dot_local_to_the_device_id() {
+    let _g = env_guard().await;
+    for target in ["alpha", "ALPHA.local"] {
+        let (base, served) = serve_json(vec![(200, devices()), (200, json!({ "activityId": "j" }))]).await;
+        let r = tool_for(&base, "sk-test").execute(submit(Some(target))).await.unwrap();
+        assert_eq!(r.content["ok"], true, "{}", r.content);
+        let seen = served.await.expect("server");
+        assert_eq!(seen[0].start, "GET /v1/devices HTTP/1.1");
+        assert_eq!(seen[1].body["taskQueue"], format!("queue:{DEV_A}.p2"));
+        assert_eq!(seen[1].body["input"]["target"], DEV_A);
+    }
+}
+
+#[tokio::test]
+async fn submit_refuses_an_unknown_name_listing_known_ones_and_never_posts() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![(200, devices())]).await;
+    let r = tool_for(&base, "sk-test").execute(submit(Some("gamma"))).await.unwrap();
+    assert_eq!(r.content["ok"], false);
+    assert_eq!(r.content["error"]["code"], "INVALID_ARGS");
+    assert!(r.content["error"]["message"].as_str().unwrap().contains("known machines: alpha, Beta"), "{}", r.content);
+    assert_eq!(served.await.expect("server").len(), 1);
+}
+
+#[tokio::test]
+async fn submit_refuses_an_ambiguous_name_listing_candidate_ids_and_never_posts() {
+    let _g = env_guard().await;
+    let mut d = devices();
+    d["devices"].as_array_mut().unwrap().push(json!({ "name": "alpha.local", "id": SRC_C }));
+    let (base, served) = serve_json(vec![(200, d)]).await;
+    let r = tool_for(&base, "sk-test").execute(submit(Some("alpha"))).await.unwrap();
+    assert_eq!(r.content["ok"], false);
+    assert!(r.content["error"]["message"].as_str().unwrap().contains(&format!("{DEV_A}, {SRC_C}")), "{}", r.content);
+    assert_eq!(served.await.expect("server").len(), 1);
+}
+
+#[tokio::test]
+async fn jobs_list_resolves_a_name_to_the_id_the_queue_carries() {
+    let _g = env_guard().await;
+    let job = |id: &str, queue: &str| {
+        json!({ "execution": { "workflowId": id, "runId": id }, "status": "ACTIVITY_TASK_STATE_STARTED", "taskQueue": queue })
+    };
+    let (base, _served) = serve_json(vec![
+        (200, devices()),
+        (200, json!({ "activities": [job("on-a", &format!("queue:{DEV_A}.p1")), job("on-b", &format!("queue:{DEV_B}.p1"))] })),
+    ])
+    .await;
+    let r = tool_for(&base, "sk-test")
+        .execute(json!({ "action": "jobs", "subaction": "list", "target": "alpha" }))
+        .await
+        .unwrap();
+    let ids: Vec<&str> = r.content["data"]["data"].as_array().unwrap().iter().map(|j| j["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["on-a"]);
+}
+
+#[tokio::test]
+async fn schedule_create_resolves_the_machine_in_task_queue() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![(200, devices()), (200, json!({}))]).await;
+    let body = json!({ "id": "s", "cron": "0 * * * *", "taskQueue": "queue:beta.local.p3" });
+    let r = tool_for(&base, "sk-test")
+        .execute(json!({ "action": "schedule", "subaction": "create", "body": body }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], true, "{}", r.content);
+    let seen = served.await.expect("server");
+    assert_eq!(seen[1].body["taskQueue"], format!("queue:{DEV_B}.p3"));
+
+    let (base, served) = serve_json(vec![(200, devices())]).await;
+    let bad = json!({ "id": "s", "taskQueue": "queue:gamma.p3" });
+    let r = tool_for(&base, "sk-test")
+        .execute(json!({ "action": "schedule", "subaction": "create", "body": bad }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], false);
+    assert_eq!(served.await.expect("server").len(), 1);
 }

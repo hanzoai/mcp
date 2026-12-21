@@ -137,6 +137,40 @@ function queueHosts(queue: string): string[] {
   return parts;
 }
 
+/** A device id as a worker polls it: `dev_` or `src_` and 32 hex digits. */
+const DEVICE_ID = /^(dev|src)_[0-9a-f]{32}$/i;
+
+/** True when `raw` names a machine by something other than `any` or a device id. */
+export function needsLookup(raw: string): boolean {
+  return raw.toLowerCase() !== 'any' && !DEVICE_ID.test(raw);
+}
+
+const bareName = (n: string): string => n.trim().toLowerCase().replace(/\.local$/, '');
+
+/**
+ * The device id a machine name stands for. Matches the name exactly, ignoring case
+ * and a `.local` suffix on either side. `any` and ids pass through untouched; no
+ * match or several is an error, never a fallback to `any`.
+ */
+export function resolveMachine(
+  raw: string,
+  devices: Json[],
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (!needsLookup(raw)) return { ok: true, value: raw };
+  const want = bareName(raw);
+  const hits = devices.filter((d) => typeof d?.name === 'string' && bareName(d.name) === want);
+  if (hits.length === 1) return { ok: true, value: String(hits[0].id) };
+  if (hits.length > 1) {
+    const ids = hits.map((d) => d.id).join(', ');
+    return { ok: false, error: `machine "${raw}" matches more than one device: ${ids}; pass one of these ids as target` };
+  }
+  const names = devices.map((d) => d?.name).filter((n): n is string => typeof n === 'string' && n !== '');
+  return {
+    ok: false,
+    error: `no machine named "${raw}"; known machines: ${names.length ? names.join(', ') : '(none linked)'}`,
+  };
+}
+
 function bareQueue(q: string): string {
   return q.startsWith('queue:') ? q.slice(6) : q;
 }
@@ -148,7 +182,7 @@ function matches(a: Json, f: Filter): boolean {
   if (f.queue && bareQueue(queue) !== bareQueue(f.queue)) return false;
   if (f.target) {
     const t = slug(f.target);
-    if (!queueHosts(queue).includes(t) && a?.input?.target_machine !== t) return false;
+    if (!queueHosts(queue).includes(f.target) && !queueHosts(queue).includes(t) && a?.input?.target_machine !== t) return false;
   }
   if (f.since !== undefined) {
     const t = timeOf(a, 'startTime');

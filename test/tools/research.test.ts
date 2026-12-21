@@ -12,6 +12,7 @@ import * as http from 'http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AddressInfo } from 'net';
+import { needsLookup, resolveMachine } from '../../src/tools/research-queue.js';
 import { researchTool, RESEARCH_ACTIONS, FLOW_EVENTS_PATH } from '../../src/tools/research.js';
 import { CANONICAL_TOOL_NAMES } from '../../src/tools/unified/index.js';
 
@@ -32,6 +33,10 @@ let prevResearchBase: string | undefined;
 let prevKey: string | undefined;
 let prevKeyFile: string | undefined;
 let prevOrg: string | undefined;
+
+const DEV_A = `dev_${'a'.repeat(32)}`;
+const DEV_B = `dev_${'b'.repeat(32)}`;
+const SRC_C = `src_${'c'.repeat(32)}`;
 
 const parseEnvelope = (r: { content: Array<{ text?: string }> }) => JSON.parse(r.content[0].text || '{}');
 
@@ -309,7 +314,7 @@ describe('research actions machines, jobs and schedule (unified fleet GPU queue 
       action: 'jobs',
       subaction: 'submit',
       id: 'job-p1',
-      target: 'spark',
+      target: DEV_A,
       class: 'p1',
       command: 'uv run eval.py --suite gpqa',
       required_backend: 'cuda',
@@ -377,12 +382,12 @@ describe('research actions machines, jobs and schedule (unified fleet GPU queue 
       activityId: 'job-p1',
       runId: 'job-p1',
       activityType: { name: 'hanzod.run' },
-      taskQueue: 'queue:spark.p1',
+      taskQueue: `queue:${DEV_A}.p1`,
       startToCloseTimeout: '3600s',
       input: {
         command: 'uv run eval.py --suite gpqa',
         class: 'p1',
-        target: 'spark',
+        target: DEV_A,
         required_backend: 'cuda',
         memory_gb: 96,
         disk_gb: 200,
@@ -489,7 +494,6 @@ describe('research jobs views (summary, newest first)', () => {
     };
     expect(await filtered({ limit: 2 })).toEqual(['b-new', 'd-gpu']);
     expect(await filtered({ status: 'completed' })).toEqual(['d-gpu', 'c-mid']);
-    expect(await filtered({ target: 'host-b' })).toEqual(['d-gpu']);
     expect(await filtered({ queue: 'queue:any.p3' })).toEqual(['c-mid']);
     expect(await filtered({ since: '2h' })).toEqual(['b-new', 'd-gpu']);
     expect(await filtered({ study_id: 'nope' })).toEqual([]);
@@ -812,5 +816,94 @@ describe('research action=dispatch & action=cancel (managed Science dispatch)', 
       expect(parseEnvelope(res).error.code).toBe('INVALID_ARGS');
     }
     expect(recorded).toHaveLength(0);
+  });
+});
+
+describe('machine names resolve to device ids', () => {
+  const devices = [
+    { name: 'alpha', id: DEV_A, state: 'online' },
+    { name: 'Beta', id: DEV_B, state: 'online' },
+  ];
+  const submit = (target?: string) =>
+    researchTool.handler({ action: 'jobs', subaction: 'submit', command: 'echo hi', memory_gb: 8, target });
+  const paths = () => recorded.map((r) => `${r.method} ${r.pathname}`);
+
+  test('resolveMachine: pass-through, name, case, .local, no match, ambiguous', () => {
+    expect(needsLookup('any')).toBe(false);
+    expect(needsLookup(DEV_A)).toBe(false);
+    expect(needsLookup(SRC_C)).toBe(false);
+    expect(needsLookup('alpha')).toBe(true);
+    expect(resolveMachine('any', [])).toEqual({ ok: true, value: 'any' });
+    expect(resolveMachine(DEV_B, [])).toEqual({ ok: true, value: DEV_B });
+    expect(resolveMachine('alpha', devices)).toEqual({ ok: true, value: DEV_A });
+    expect(resolveMachine('BETA', devices)).toEqual({ ok: true, value: DEV_B });
+    expect(resolveMachine('alpha.local', devices)).toEqual({ ok: true, value: DEV_A });
+    expect(resolveMachine('beta', [{ name: 'beta.local', id: DEV_B }])).toEqual({ ok: true, value: DEV_B });
+    const none = resolveMachine('gamma', devices);
+    expect(none).toEqual({ ok: false, error: expect.stringContaining('known machines: alpha, Beta') });
+    const twice = resolveMachine('alpha', [...devices, { name: 'alpha.local', id: SRC_C }]);
+    expect(twice).toEqual({ ok: false, error: expect.stringContaining(`${DEV_A}, ${SRC_C}`) });
+  });
+
+  test('submit passes ids and any through without asking the devices API', async () => {
+    for (const target of [DEV_A, SRC_C, 'any', undefined]) {
+      recorded.length = 0;
+      expect((await submit(target)).isError).toBeFalsy();
+      expect(paths()).toEqual(['POST /v1/flow/namespaces/runs/activities']);
+    }
+    expect(JSON.parse(recorded[0].body).taskQueue).toBe('queue:any.p2');
+  });
+
+  test('submit resolves a name, and name.local, to the device id queue', async () => {
+    for (const target of ['alpha', 'ALPHA.local']) {
+      recorded.length = 0;
+      nextResponses = [{ body: { devices } }, { body: { activityId: 'j' } }];
+      expect((await submit(target)).isError).toBeFalsy();
+      expect(paths()).toEqual(['GET /v1/devices', 'POST /v1/flow/namespaces/runs/activities']);
+      const sent = JSON.parse(recorded[1].body);
+      expect(sent.taskQueue).toBe(`queue:${DEV_A}.p2`);
+      expect(sent.input.target).toBe(DEV_A);
+    }
+  });
+
+  test('submit refuses an unknown name listing the known ones, and never posts', async () => {
+    nextResponses = [{ body: { devices } }];
+    const res = await submit('gamma');
+    expect(res.isError).toBe(true);
+    const err = parseEnvelope(res).error;
+    expect(err.code).toBe('INVALID_ARGS');
+    expect(err.message).toContain('known machines: alpha, Beta');
+    expect(paths()).toEqual(['GET /v1/devices']);
+  });
+
+  test('submit refuses an ambiguous name listing the candidate ids, and never posts', async () => {
+    nextResponses = [{ body: { devices: [...devices, { name: 'alpha.local', id: SRC_C }] } }];
+    const res = await submit('alpha');
+    expect(res.isError).toBe(true);
+    expect(parseEnvelope(res).error.message).toContain(`${DEV_A}, ${SRC_C}`);
+    expect(paths()).toEqual(['GET /v1/devices']);
+  });
+
+  test('jobs list resolves a name to the id the queue carries', async () => {
+    const job = (id: string, queue: string) => ({ execution: { workflowId: id, runId: id }, status: 'ACTIVITY_TASK_STATE_STARTED', taskQueue: queue });
+    nextResponses = [
+      { body: { devices } },
+      { body: { activities: [job('on-a', `queue:${DEV_A}.p1`), job('on-b', `queue:${DEV_B}.p1`)] } },
+    ];
+    const res = await researchTool.handler({ action: 'jobs', subaction: 'list', target: 'alpha' });
+    expect(parseEnvelope(res).data.data.map((j: any) => j.id)).toEqual(['on-a']);
+  });
+
+  test('schedule create resolves the machine in taskQueue and passes any through', async () => {
+    nextResponses = [{ body: { devices } }, { body: {} }];
+    const body = { id: 's', cron: '0 * * * *', taskQueue: 'queue:beta.local.p3' };
+    expect((await researchTool.handler({ action: 'schedule', subaction: 'create', body })).isError).toBeFalsy();
+    expect(JSON.parse(recorded[1].body).taskQueue).toBe(`queue:${DEV_B}.p3`);
+
+    recorded.length = 0;
+    nextResponses = [{ body: { devices } }];
+    const bad = await researchTool.handler({ action: 'schedule', subaction: 'create', body: { ...body, taskQueue: 'queue:gamma.p3' } });
+    expect(bad.isError).toBe(true);
+    expect(paths()).toEqual(['GET /v1/devices']);
   });
 });
