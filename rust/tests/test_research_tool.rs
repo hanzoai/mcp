@@ -1580,6 +1580,7 @@ async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
 
 const EVO_ONLINE: &str = "dev_00000000000000000000000000000e01";
 const EVO_OFFLINE: &str = "dev_00000000000000000000000000000e02";
+const EVO_DESKTOP: &str = "dev_00000000000000000000000000000e03";
 const DGX_A: &str = "dev_00000000000000000000000000000d01";
 const DGX_B: &str = "dev_00000000000000000000000000000d02";
 const MAC_OFFLINE: &str = "src_00000000000000000000000000000a01";
@@ -1587,7 +1588,8 @@ const MAC_OFFLINE: &str = "src_00000000000000000000000000000a01";
 fn devices() -> Value {
     json!({ "devices": [
         { "id": EVO_OFFLINE, "name": "evo", "state": "offline" },
-        { "id": EVO_ONLINE, "name": "EVO", "state": "online" },
+        { "id": EVO_DESKTOP, "name": "evo", "state": "online", "kind": "desktop" },
+        { "id": EVO_ONLINE, "name": "EVO", "state": "online", "kind": "node", "fleet": true },
         { "id": DGX_A, "name": "dgx", "state": "online" },
         { "id": DGX_B, "name": "dgx", "state": "online" },
         { "id": MAC_OFFLINE, "name": "mac", "state": "offline" }
@@ -1606,7 +1608,7 @@ async fn research_jobs_submit_names_a_machine_only_by_its_device_id() {
     let _g = env_guard().await;
     let ok = json!({ "activityId": "job", "runId": "job" });
     let (base, served) = serve_json(vec![
-        (200, devices()), // evo -> the online one
+        (200, devices()), // evo -> its online fleet node, not its online desktop
         (200, ok.clone()),
         (200, devices()), // dgx -> two online devices
         (200, devices()), // nope -> no device
@@ -1644,15 +1646,15 @@ async fn research_jobs_submit_names_a_machine_only_by_its_device_id() {
 
     let seen = served.await.expect("server");
     let starts: Vec<&str> = seen.iter().map(|r| r.start.as_str()).collect();
-    assert_eq!(starts[0], "GET /v1/devices HTTP/1.1");
+    assert_eq!(starts[0], "GET /v1/devices?scope=all HTTP/1.1");
     assert_eq!(seen[1].body["taskQueue"], format!("queue:{EVO_ONLINE}.p2"));
     assert_eq!(seen[1].body["input"]["target"], EVO_ONLINE);
-    assert_eq!(starts[2], "GET /v1/devices HTTP/1.1");
-    assert_eq!(starts[3], "GET /v1/devices HTTP/1.1");
+    assert_eq!(starts[2], "GET /v1/devices?scope=all HTTP/1.1");
+    assert_eq!(starts[3], "GET /v1/devices?scope=all HTTP/1.1");
     assert_eq!(seen[4].body["taskQueue"], format!("queue:{DGX_A}.p2"));
     assert_eq!(seen[5].body["taskQueue"], format!("queue:{MAC_OFFLINE}.p2"));
     assert_eq!(seen[6].body["taskQueue"], "queue:any.p2");
-    assert_eq!(starts[7], "GET /v1/devices HTTP/1.1");
+    assert_eq!(starts[7], "GET /v1/devices?scope=all HTTP/1.1");
     assert_eq!(seen[8].body["taskQueue"], format!("queue:{MAC_OFFLINE}.p2"));
     assert_eq!(seen.len(), 9);
     for req in &seen {

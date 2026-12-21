@@ -266,7 +266,8 @@ pub fn is_device_id(t: &str) -> bool {
 }
 
 /// The device id of the machine called `name` among the caller's devices: a
-/// case-insensitive exact match on the name, an online device preferred.
+/// case-insensitive exact match on the name, an online device preferred, and
+/// among those the fleet node (the daemon that claims jobs) over a desktop.
 pub fn device_id(devices: &[Value], name: &str) -> Result<String, String> {
     let list = |rows: &[&Value]| {
         rows.iter()
@@ -286,7 +287,13 @@ pub fn device_id(devices: &[Value], name: &str) -> Result<String, String> {
         .filter(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
         .collect();
     let online: Vec<&Value> = named.iter().copied().filter(|d| d["state"] == "online").collect();
-    let pool = if online.is_empty() { named } else { online };
+    let live = if online.is_empty() { named } else { online };
+    let nodes: Vec<&Value> = live
+        .iter()
+        .copied()
+        .filter(|d| d["fleet"] == true && d["kind"] == "node")
+        .collect();
+    let pool = if nodes.is_empty() { live } else { nodes };
     match pool.as_slice() {
         [d] => d["id"]
             .as_str()

@@ -34,7 +34,8 @@ Supply when and ended in UTC plus questions and answered. Check completion
 on readback. A write acknowledgment alone does not prove completion.
 
 For queue submission, name a machine by device id or by its name, which is
-resolved through /v1/devices; a queue never carries a machine name.
+resolved through /v1/devices?scope=all to its online fleet node, else its online
+device; a queue never carries a machine name.
 Use a matching hanzod worker build that propagates
 scientist into Research receipts. Enable receipt sync in the worker configuration.
 Lease redelivery reuses a receipt ID. A new attempt has a separate receipt.

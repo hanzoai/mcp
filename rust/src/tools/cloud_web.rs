@@ -214,7 +214,7 @@ const RESEARCH: &str = "research";
 const DEFAULT_RUNS_NAMESPACE: &str = "runs";
 const FLOW_ACTIVITIES_PATH: &str = "/v1/flow/namespaces/runs/activities";
 const FLEET_WORKERS_PATH: &str = "/v1/fleet/workers";
-const DEVICES_PATH: &str = "/v1/devices";
+const DEVICES_PATH: &str = "/v1/devices?scope=all";
 const FLOW_SCHEDULES_PATH: &str = "/v1/flow/namespaces/runs/schedules";
 pub const FLOW_EVENTS_PATH: &str = "/v1/flow/events";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
