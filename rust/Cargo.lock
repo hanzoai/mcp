@@ -403,7 +403,7 @@ dependencies = [
  "maybe-owned",
  "rustix 1.1.2",
  "rustix-linux-procfs",
- "windows-sys 0.61.0",
+ "windows-sys 0.60.2",
  "winx",
 ]
 
@@ -430,7 +430,7 @@ dependencies = [
  "rustix 1.1.2",
  "rustix-linux-procfs",
  "uuid",
- "windows-sys 0.61.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -918,7 +918,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.61.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -988,7 +988,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1388,7 +1388,7 @@ dependencies = [
 [[package]]
 name = "hanzo-rsi"
 version = "0.1.0"
-source = "git+https://git.hanzo.ai/hanzoai/rsi.git?rev=26f82beb168ac47b5524b591d909e5dc3e546fe9#26f82beb168ac47b5524b591d909e5dc3e546fe9"
+source = "git+https://git.hanzo.ai/hanzoai/rsi.git?rev=d9e1e56aad8f5bab157229136e32fdf47c03e80f#d9e1e56aad8f5bab157229136e32fdf47c03e80f"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2642,7 +2642,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.5",
  "rustls 0.23.49",
- "socket2 0.5.10",
+ "socket2 0.6.0",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2680,9 +2680,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.5.10",
+ "socket2 0.6.0",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3045,7 +3045,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.11.0",
- "windows-sys 0.61.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3348,6 +3348,7 @@ dependencies = [
  "cfg-if 1.0.3",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+ "sha2-asm",
 ]
 
 [[package]]
@@ -3359,6 +3360,15 @@ dependencies = [
  "cfg-if 1.0.3",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -3469,7 +3479,7 @@ dependencies = [
  "cfg-if 1.0.3",
  "libc",
  "psm",
- "windows-sys 0.61.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -3601,7 +3611,7 @@ dependencies = [
  "getrandom 0.3.3",
  "once_cell",
  "rustix 1.1.2",
- "windows-sys 0.61.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4428,7 +4438,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.0",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
