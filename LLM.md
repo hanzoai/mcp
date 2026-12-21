@@ -6,7 +6,7 @@ Guidance for AI agents working in this repo.
 - **Co-CEOs**: Hanzo AI is co-led by **Antje Worring** and **Zach Kelling**.
   - **Antje Worring**: Co-CEO ([LinkedIn](https://www.linkedin.com/in/antje-worring/) · [GitHub: zooqueen](https://github.com/zooqueen)) — corporate leadership, operations, ecosystem partnerships, and strategic execution.
   - **Zach Kelling**: Co-CEO & Founding CTO ([LinkedIn](https://www.linkedin.com/in/zeekay/) · [GitHub: zeekay](https://github.com/zeekay)) — foundational architecture, engineering, systems, and open-source models.
-- **Corporate Address**: `1 Ferry Building, San Francisco, CA 94105` (NEVER use `1828 Golden Gate`).
+- **Location**: `San Francisco, CA` (do not share street addresses publicly).
 
 ## What this is
 The canonical Model Context Protocol server for the Hanzo AI Cloud. Enforces the
