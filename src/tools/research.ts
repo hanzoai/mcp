@@ -9,11 +9,12 @@
  *   ledger         GET/POST /v1/research/evidence
  *   artifacts      GET/POST /v1/research/artifacts
  *   search         POST /v1/ask (mode="research", Accept: text/event-stream)
- *   candidates     GET/POST /v1/research/candidates (list, frontier, create/propose, qualify, retract)
+ *   candidates     GET/POST /v1/research/candidates (list, frontier, create, qualify, retract)
  *   compare        GET  /v1/research/compare (baseline vs candidate)
- *   machines       GET  /v1/compute/fleet/workers
- *   jobs           GET/POST /v1/workflow/namespaces/gpu-jobs/activities (list: newest first, filtered, a summary per job; cancel; submit)
- *   schedule       GET/POST/DELETE /v1/workflow/namespaces/gpu-jobs/schedules (list, create, describe, trigger, pause, resume, delete)
+ *   correlate      GET  /v1/research/correlate (cross-agent correlation leaderboard)
+ *   machines       GET  /v1/fleet/workers
+ *   jobs           GET/POST /v1/flow/namespaces/runs/activities (list: newest first, filtered, a summary per run; cancel; submit)
+ *   schedule       GET/POST/DELETE /v1/flow/namespaces/runs/schedules (list, create, describe, trigger, pause, resume, delete)
  *   lineage        GET  /v1/research/evidence/:id/dependents | /v1/research/experiments[/:id]/versions
  *   evaluations    GET/POST /v1/research/evaluations | GET /v1/research/compare
  *   replicate      POST /v1/research/claims/:id/replicate | GET/POST /v1/research/claims
@@ -33,17 +34,29 @@ import {
   summary,
 } from './research-queue.js';
 
-const GPU_ACTIVITIES_PATH = '/v1/workflow/namespaces/gpu-jobs/activities';
-const FLEET_WORKERS_PATH = '/v1/compute/fleet/workers';
-const GPU_SCHEDULES_PATH = '/v1/workflow/namespaces/gpu-jobs/schedules';
+const DEFAULT_RUNS_NAMESPACE = 'runs';
+const FLOW_ACTIVITIES_PATH = '/v1/flow/namespaces/runs/activities';
+const FLEET_WORKERS_PATH = '/v1/fleet/workers';
+const FLOW_SCHEDULES_PATH = '/v1/flow/namespaces/runs/schedules';
+export const FLOW_EVENTS_PATH = '/v1/flow/events';
 const RESEARCH_DISPATCH_PATH = '/v1/research/dispatch';
 const VALID_GPU_CLASSES = new Set(['p1', 'p2', 'p3', 'p4']);
 const VALID_DISPATCH_KINDS = new Set(['build', 'test', 'train', 'bench']);
 const SAFE_DISPATCH_ID_RE = /^[A-Za-z0-9._:-]+$/;
 let gpuJobSeq = 1;
 
+const CANDIDATES_VERBS = ['list', 'frontier', 'create', 'qualify', 'retract'];
+const CANDIDATES_MEANT: Record<string, string> = {
+  ls: 'use `list`',
+  propose: 'use `create`',
+};
 const JOBS_VERBS = ['list', 'cancel', 'submit'];
 const SCHEDULE_VERBS = ['list', 'create', 'describe', 'trigger', 'pause', 'resume', 'delete'];
+const SCHEDULE_MEANT: Record<string, string> = {
+  ls: 'use `list`',
+  rm: 'use `delete`',
+  unpause: 'use `resume`',
+};
 
 /** Words another surface or an older release spelled for an operation, and what to do instead. */
 const RESEARCH_MEANT: Record<string, string> = {
@@ -58,6 +71,7 @@ const RESEARCH_MEANT: Record<string, string> = {
   leaderboard: 'use `correlate`',
   compare_agents: 'use `correlate`',
   create: 'use `start`',
+  watch: 'watch is a top-level lifecycle verb (GET /v1/flow/events), not a research/science action',
 };
 const JOBS_MEANT: Record<string, string> = {
   ls: 'use `list`',
@@ -68,6 +82,7 @@ const JOBS_MEANT: Record<string, string> = {
   enqueue: 'use `submit`',
   schedules: 'use the `schedule` action',
   schedule: 'use the `schedule` action',
+  watch: 'watch is a top-level lifecycle verb (GET /v1/flow/events), not a jobs subaction',
 };
 
 /** The one-line refusal of a word that is no verb: the verb it was meant to be, then every verb. */
@@ -107,6 +122,7 @@ export const RESEARCH_ACTIONS = [
   'artifacts',
   'search',
   'compare',
+  'correlate',
   'machines',
   'jobs',
   'schedule',
@@ -296,13 +312,13 @@ async function onJob(
   idempotencyKey?: string,
 ): Promise<unknown> {
   const at = (wf: string, run: string) =>
-    `${GPU_ACTIVITIES_PATH}/${encodeURIComponent(wf)}/${encodeURIComponent(run)}${tail}`;
+    `${FLOW_ACTIVITIES_PATH}/${encodeURIComponent(wf)}/${encodeURIComponent(run)}${tail}`;
   const run = explicitRunId ?? id;
   try {
     return await jsonReq(at(id, run), key, method, body, idempotencyKey);
   } catch (e) {
     if (explicitRunId || !String((e as Error)?.message).startsWith('404')) throw e;
-    const { rows, truncated } = await listAll(GPU_ACTIVITIES_PATH, key);
+    const { rows, truncated } = await listAll(FLOW_ACTIVITIES_PATH, key);
     const hit = resolveRun(rows, id);
     if (!hit) {
       throw new Error(
@@ -411,8 +427,8 @@ async function jsonReq(
 export const researchTool: Tool = {
   name: 'research',
   description:
-    'Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch & Model Zoo plane + /v1/fleet GPU queue & reservations + /v1/ask deep cited synthesis): ' +
-    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
+    'Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch, correlation leaderboard & Model Zoo plane + /v1/flow runs queue & schedules + /v1/fleet workers & reservations + /v1/ask deep cited synthesis): ' +
+    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -421,7 +437,7 @@ export const researchTool: Tool = {
         enum: [...ACTIONS],
         default: 'search',
         description:
-          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | machines | jobs (list, cancel, submit) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
+          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | correlate | machines (/v1/fleet/workers) | jobs (/v1/flow runs: list, cancel, submit) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
       },
       subaction: {
         type: 'string',
@@ -435,19 +451,20 @@ export const researchTool: Tool = {
         default: 'research',
         description: 'Answer mode for action=search (research or retired deep)',
       },
-      id: { type: 'string', description: 'Study, experiment, run, candidate, claim, evidence, or GPU job activity ID' },
-      run_id: { type: 'string', description: 'Optional workflow runId override (status, artifacts, jobs cancel/submit)' },
-      op: {
-        type: 'string',
-        enum: ['list', 'frontier', 'create', 'propose', 'qualify', 'retract', 'compare'],
-        description: 'Legacy alias for subaction (e.g. candidates qualify/retract/propose, evaluations compare)',
-      },
+      id: { type: 'string', description: 'Study, experiment, run, candidate, claim, evidence, or /v1/flow run activity ID' },
+      run_id: { type: 'string', description: 'Optional /v1/flow runId override (status, artifacts, jobs cancel/submit)' },
       family: { type: 'string', description: 'Model Zoo family filter (action=candidates)' },
       frontier: { type: 'boolean', description: 'Return frontier candidates (action=candidates)' },
       baseline: { type: 'string', description: 'Baseline run ID for paired delta comparison (action=compare)' },
       candidate: { type: 'string', description: 'Candidate run ID for paired delta comparison (action=compare)' },
-      run_a: { type: 'string', description: 'First run ID for comparison (action=evaluations)' },
-      run_b: { type: 'string', description: 'Second run ID for comparison (action=evaluations)' },
+      agent_model: { type: 'string', description: 'Filter runs/correlate by agent model provenance' },
+      agent_harness: { type: 'string', description: 'Filter runs/correlate by agent harness provenance' },
+      mcp_client: { type: 'string', description: 'Filter runs/correlate by MCP client identity' },
+      experiment_group: { type: 'string', description: 'Head-to-head experiment group (action=correlate)' },
+      baseline_model: { type: 'string', description: 'Baseline agent_model for delta calculation (action=correlate)' },
+      baseline_harness: { type: 'string', description: 'Baseline agent_harness (action=correlate)' },
+      metric: { type: 'string', description: 'Primary metric to rank by (action=correlate)' },
+      source: { type: 'string', enum: ['all', 'runs', 'experiments'], description: 'Record source (action=correlate)' },
       benchmark: { type: 'string', description: 'Benchmark ID (filter runs/ledger/candidates/evaluations or tag jobs submit)' },
       system: { type: 'string', description: 'Filter runs/candidates by system under test' },
       completion: { type: 'string', enum: ['complete', 'partial', 'inconsistent', 'unknown'] },
@@ -477,7 +494,7 @@ export const researchTool: Tool = {
       disk_gb: { type: 'number', description: 'Minimum disk space requirement in GB (action=jobs, subaction=submit)' },
       max_compute_seconds: { type: 'integer', description: 'Maximum compute duration in seconds (action=jobs, subaction=submit)' },
       candidate_id: { type: 'string', description: 'Optional Model Zoo candidate specimen ID linked to a GPU job' },
-      study_id: { type: 'string', description: 'Study ID linked to a GPU job (subaction=submit) or to filter by (subaction=ls)' },
+      study_id: { type: 'string', description: 'Study ID linked to a run (subaction=submit) or to filter by (subaction=list)' },
       sync_cloud: { type: 'boolean', description: 'Whether the GPU job should sync outputs/evidence to Hanzo Cloud' },
       reason: { type: 'string', description: 'Cancellation reason (action=jobs, subaction=cancel)' },
       artifact_paths: {
@@ -589,7 +606,7 @@ export const researchTool: Tool = {
         }
 
         case 'candidates': {
-          const sub = (nonEmpty(args.subaction) ?? nonEmpty(args.op) ?? '').toLowerCase();
+          const sub = (nonEmpty(args.subaction) ?? '').toLowerCase();
           const targetId = nonEmpty(args.id) ?? '';
           const cqs = qs({
             project: args.project,
@@ -599,7 +616,6 @@ export const researchTool: Tool = {
           });
           switch (sub) {
             case '':
-            case 'ls':
             case 'list': {
               if (sub === '' && args.body) {
                 return envelope(
@@ -631,12 +647,6 @@ export const researchTool: Tool = {
               );
             }
 
-            case 'propose':
-              return envelope(
-                await jsonReq('/v1/research/candidates', key, 'POST', args.body ?? {}, idempotencyKey),
-                'candidates',
-              );
-
             case 'qualify':
             case 'retract': {
               if (!targetId) return fail('candidates', 'INVALID_ARGS', `id required for candidates ${sub}`);
@@ -653,11 +663,7 @@ export const researchTool: Tool = {
             }
 
             default:
-              return fail(
-                'candidates',
-                'INVALID_ARGS',
-                `unknown candidates subaction "${sub}": must be one of: list, frontier, create, qualify, retract`,
-              );
+              return fail('candidates', 'INVALID_ARGS', noVerb('candidates', sub, CANDIDATES_VERBS, CANDIDATES_MEANT));
           }
         }
 
@@ -673,6 +679,24 @@ export const researchTool: Tool = {
           );
         }
 
+        case 'correlate': {
+          const cqs = qs({
+            project: args.project,
+            experiment_group: args.experiment_group,
+            benchmark: args.benchmark,
+            study: nonEmpty(args.study) ?? nonEmpty(args.study_id),
+            metric: args.metric,
+            agent_model: args.agent_model,
+            agent_harness: args.agent_harness,
+            mcp_client: args.mcp_client,
+            completion: args.completion,
+            baseline_model: args.baseline_model,
+            baseline_harness: args.baseline_harness,
+            source: args.source,
+          });
+          return envelope(await jsonReq(`/v1/research/correlate${cqs}`, key), 'correlate');
+        }
+
         case 'machines': {
           const raw = await jsonReq(FLEET_WORKERS_PATH, key);
           const data = rowsOf(raw, ['workers', 'data', 'machines']).slice(0, listLimit(args.limit));
@@ -685,7 +709,7 @@ export const researchTool: Tool = {
           switch (sub) {
             case 'list': {
               const page = rawPage(args);
-              if (page) return envelope(await jsonReq(`${GPU_ACTIVITIES_PATH}${page}`, key), 'jobs');
+              if (page) return envelope(await jsonReq(`${FLOW_ACTIVITIES_PATH}${page}`, key), 'jobs');
               const limit = args.limit === undefined ? 20 : Number(args.limit);
               if (!Number.isInteger(limit) || limit <= 0) {
                 return fail('jobs', 'INVALID_ARGS', 'limit must be a positive whole number');
@@ -697,7 +721,7 @@ export const researchTool: Tool = {
               } catch (e) {
                 return fail('jobs', 'INVALID_ARGS', (e as Error).message);
               }
-              const { rows: acts, truncated } = await listAll(GPU_ACTIVITIES_PATH, key);
+              const { rows: acts, truncated } = await listAll(FLOW_ACTIVITIES_PATH, key);
               const rows = select(
                 acts,
                 {
@@ -711,7 +735,7 @@ export const researchTool: Tool = {
               );
               return envelope(
                 {
-                  namespace: 'gpu-jobs',
+                  namespace: DEFAULT_RUNS_NAMESPACE,
                   count: rows.length,
                   fetched: acts.length,
                   truncated,
@@ -801,7 +825,7 @@ export const researchTool: Tool = {
               }
 
               return envelope(
-                await jsonReq(GPU_ACTIVITIES_PATH, key, 'POST', payload, idempotencyKey),
+                await jsonReq(FLOW_ACTIVITIES_PATH, key, 'POST', payload, idempotencyKey),
                 'jobs',
               );
             }
@@ -813,19 +837,19 @@ export const researchTool: Tool = {
 
         case 'schedule': {
           const sub = (nonEmpty(args.subaction) ?? 'list').toLowerCase();
-          if (sub === 'list') return envelope(await jsonReq(GPU_SCHEDULES_PATH, key), 'schedule');
+          if (sub === 'list') return envelope(await jsonReq(FLOW_SCHEDULES_PATH, key), 'schedule');
           if (sub === 'create') {
             if (!args.body || typeof args.body !== 'object' || Array.isArray(args.body)) {
               return fail('schedule', 'INVALID_ARGS', 'body object required for schedule create');
             }
-            return envelope(await jsonReq(GPU_SCHEDULES_PATH, key, 'POST', args.body, idempotencyKey), 'schedule');
+            return envelope(await jsonReq(FLOW_SCHEDULES_PATH, key, 'POST', args.body, idempotencyKey), 'schedule');
           }
           if (!SCHEDULE_VERBS.includes(sub)) {
-            return fail('schedule', 'INVALID_ARGS', noVerb('schedule', sub, SCHEDULE_VERBS, {}));
+            return fail('schedule', 'INVALID_ARGS', noVerb('schedule', sub, SCHEDULE_VERBS, SCHEDULE_MEANT));
           }
           const scheduleId = nonEmpty(args.id);
           if (!scheduleId) return fail('schedule', 'INVALID_ARGS', `id required for schedule ${sub}`);
-          const path = `${GPU_SCHEDULES_PATH}/${encodeURIComponent(scheduleId)}`;
+          const path = `${FLOW_SCHEDULES_PATH}/${encodeURIComponent(scheduleId)}`;
           switch (sub) {
             case 'describe':
               return envelope(await jsonReq(path, key), 'schedule');
@@ -934,16 +958,6 @@ export const researchTool: Tool = {
         }
 
         case 'evaluations': {
-          const op = String(args.op || '').trim().toLowerCase();
-          if (op === 'compare' || (args.run_a && args.run_b)) {
-            if (!args.run_a || !args.run_b) {
-              return fail('evaluations', 'INVALID_ARGS', 'run_a and run_b required for comparison');
-            }
-            return envelope(
-              await jsonReq(`/v1/research/compare${qs({ a: String(args.run_a), b: String(args.run_b), project: args.project })}`, key),
-              'evaluations',
-            );
-          }
           if (args.body) {
             return envelope(
               await jsonReq('/v1/research/evaluations', key, 'POST', args.body, idempotencyKey),

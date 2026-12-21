@@ -205,10 +205,14 @@ echo tok-fresh
     expect(env.data).toEqual({ authenticated: true, source: 'env', key: 'sk-…' });
   });
 
-  test('auth whoami with no credential is not authenticated', async () => {
+  test('auth whoami with no credential is not authenticated, and duplicate status alias is refused', async () => {
     cli('');
     const me = JSON.parse((await hanzoTool.handler({ resource: 'auth', action: 'whoami' })).content[0].text!);
     expect(me.data.authenticated).toBe(false);
     expect(me.data.source).toBeNull();
+
+    const bad = await hanzoTool.handler({ resource: 'auth', action: 'status' });
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0].text).toContain('use `whoami`');
   });
 });

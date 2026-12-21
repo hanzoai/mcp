@@ -211,9 +211,11 @@ impl MCPTool for WebReadTool {
 mod science;
 const RESEARCH: &str = "research";
 
-const GPU_ACTIVITIES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/activities";
-const FLEET_WORKERS_PATH: &str = "/v1/compute/fleet/workers";
-const GPU_SCHEDULES_PATH: &str = "/v1/workflow/namespaces/gpu-jobs/schedules";
+const DEFAULT_RUNS_NAMESPACE: &str = "runs";
+const FLOW_ACTIVITIES_PATH: &str = "/v1/flow/namespaces/runs/activities";
+const FLEET_WORKERS_PATH: &str = "/v1/fleet/workers";
+const FLOW_SCHEDULES_PATH: &str = "/v1/flow/namespaces/runs/schedules";
+pub const FLOW_EVENTS_PATH: &str = "/v1/flow/events";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
 const MAX_LIST_PAGES: usize = 50;
 const LIST_PAGE_SIZE: u64 = 200;
@@ -239,6 +241,13 @@ const RESEARCH_MEANT: &[(&str, &str)] = &[
     ("leaderboard", "use `correlate`"),
     ("compare_agents", "use `correlate`"),
     ("create", "use `start`"),
+    ("watch", "watch is a top-level lifecycle verb (GET /v1/flow/events), not a research/science action"),
+];
+
+const CANDIDATES_VERBS: &[&str] = &["list", "frontier", "create", "qualify", "retract"];
+const CANDIDATES_MEANT: &[(&str, &str)] = &[
+    ("ls", "use `list`"),
+    ("propose", "use `create`"),
 ];
 
 const JOBS_VERBS: &[&str] = &["list", "cancel", "submit"];
@@ -251,8 +260,14 @@ const JOBS_MEANT: &[(&str, &str)] = &[
     ("enqueue", "use `submit`"),
     ("schedules", "use the `schedule` action"),
     ("schedule", "use the `schedule` action"),
+    ("watch", "watch is a top-level lifecycle verb (GET /v1/flow/events), not a jobs subaction"),
 ];
 const SCHEDULE_VERBS: &[&str] = &["list", "create", "describe", "trigger", "pause", "resume", "delete"];
+const SCHEDULE_MEANT: &[(&str, &str)] = &[
+    ("ls", "use `list`"),
+    ("rm", "use `delete`"),
+    ("unpause", "use `resume`"),
+];
 
 #[derive(Debug, Default, Deserialize)]
 struct ResearchArgs {
@@ -846,7 +861,7 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Hanzo Science & Research tool (/v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): studies, runs, machines, jobs, schedule, start, status (resolves run -> study -> job), ledger, artifacts, candidates, compare, correlate, dispatch, cancel, and search.",
+            "description": "Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch, cross-agent provenance & correlation leaderboard, Model Zoo plane + /v1/flow runs queue & schedules + /v1/fleet workers + /v1/ask deep cited synthesis): studies, runs, machines, jobs, schedule, start, status (resolves run -> study -> job), ledger, artifacts, candidates, compare, correlate, dispatch, cancel, and search.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -854,7 +869,7 @@ impl ResearchTool {
                         "type": "string",
                         "enum": ["studies", "runs", "machines", "jobs", "schedule", "scientists", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "dispatch", "cancel"],
                         "default": "search",
-                        "description": "Research action: studies | runs | machines (linked compute) | jobs (the GPU job queue: list, cancel, submit) | schedule (recurring jobs) | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status (resolves run -> study -> job by id) | ledger (the cloud evidence) | artifacts | search | candidates | compare | correlate | dispatch (a managed Science job) | cancel (a dispatched job)"
+                        "description": "Research action: studies | runs | machines (/v1/fleet/workers) | jobs (/v1/flow runs queue: list, cancel, submit) | schedule (recurring /v1/flow runs) | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status (resolves run -> study -> job by id) | ledger (the cloud evidence) | artifacts | search | candidates | compare | correlate | dispatch (a managed Science run) | cancel (a dispatched run)"
                     },
                     "subaction": {
                         "type": "string",
@@ -867,8 +882,8 @@ impl ResearchTool {
                         "default": "research",
                         "description": "Answer mode for action=search (research or retired deep)"
                     },
-                    "id": { "type": "string", "description": "Study, experiment, run, candidate, or GPU job activity ID" },
-                    "run_id": { "type": "string", "description": "Optional workflow runId override (status, artifacts, jobs cancel/submit)" },
+                    "id": { "type": "string", "description": "Study, experiment, run, candidate, or /v1/flow run activity ID" },
+                    "run_id": { "type": "string", "description": "Optional /v1/flow runId override (status, artifacts, jobs cancel/submit)" },
                     "benchmark": { "type": "string", "description": "Benchmark ID (filter runs/ledger/candidates/correlate or tag jobs submit)" },
                     "system": { "type": "string", "description": "Filter runs/candidates by system under test" },
                     "study": { "type": "string", "description": "Filter runs/correlate by study ID" },
@@ -976,7 +991,7 @@ impl ResearchTool {
         }
 
         match sub.as_str() {
-            "" | "ls" | "list" => {
+            "" | "list" => {
                 if sub.is_empty() && args.body.is_some() {
                     return self
                         .call_json("candidates", Method::POST, "/v1/research/candidates", args.body.clone(), idem)
@@ -1012,12 +1027,6 @@ impl ResearchTool {
                     .await
             }
 
-            "propose" => {
-                let payload = args.body.clone().unwrap_or_else(|| json!({}));
-                self.call_json("candidates", Method::POST, "/v1/research/candidates", Some(payload), idem)
-                    .await
-            }
-
             "qualify" | "retract" => {
                 let Some(id) = non_empty(&args.id) else {
                     return ToolResult::ok(envelope_err(
@@ -1037,9 +1046,7 @@ impl ResearchTool {
                 "research",
                 "candidates",
                 "INVALID_ARGS",
-                format!(
-                    "unknown candidates subaction {other:?}: must be one of: list, frontier, create, qualify, retract"
-                ),
+                super::no_verb("candidates", other, CANDIDATES_VERBS, CANDIDATES_MEANT),
             )),
         }
     }
@@ -1251,7 +1258,7 @@ impl ResearchTool {
     ) -> Result<Value> {
         let at = |wf: &str, run: &str| {
             format!(
-                "{GPU_ACTIVITIES_PATH}/{}/{}{tail}",
+                "{FLOW_ACTIVITIES_PATH}/{}/{}{tail}",
                 encode_component(wf),
                 encode_component(run)
             )
@@ -1263,7 +1270,7 @@ impl ResearchTool {
         match first {
             Ok(a) => Ok(a.body),
             Err(e) if explicit_run.is_none() && e.to_string().starts_with("404") => {
-                let (acts, truncated) = self.list_all(GPU_ACTIVITIES_PATH).await?;
+                let (acts, truncated) = self.list_all(FLOW_ACTIVITIES_PATH).await?;
                 let (wf, run) = queue_view::resolve_run(&acts, id).ok_or_else(|| {
                     if truncated {
                         anyhow::anyhow!(
@@ -1299,7 +1306,7 @@ impl ResearchTool {
 
         match sub.as_str() {
             "list" if Self::raw_page_query(args).is_some() => {
-                let path = with_query(GPU_ACTIVITIES_PATH, &Self::raw_page_query(args).unwrap_or_default());
+                let path = with_query(FLOW_ACTIVITIES_PATH, &Self::raw_page_query(args).unwrap_or_default());
                 self.call_json(A, Method::GET, &path, None, None).await
             }
 
@@ -1311,7 +1318,7 @@ impl ResearchTool {
                     Some(Err(msg)) => return invalid(msg),
                     None => None,
                 };
-                let (acts, truncated) = match self.list_all(GPU_ACTIVITIES_PATH).await {
+                let (acts, truncated) = match self.list_all(FLOW_ACTIVITIES_PATH).await {
                     Ok(a) => a,
                     Err(e) => return upstream(e),
                 };
@@ -1327,7 +1334,7 @@ impl ResearchTool {
                 ToolResult::ok(envelope_ok(
                     "research",
                     A,
-                    json!({ "namespace": "gpu-jobs", "count": jobs.len(), "fetched": acts.len(), "truncated": truncated, "data": jobs }),
+                    json!({ "namespace": DEFAULT_RUNS_NAMESPACE, "count": jobs.len(), "fetched": acts.len(), "truncated": truncated, "data": jobs }),
                 ))
             }
 
@@ -1502,7 +1509,7 @@ impl ResearchTool {
                 self.call_json(
                     A,
                     Method::POST,
-                    GPU_ACTIVITIES_PATH,
+                    FLOW_ACTIVITIES_PATH,
                     Some(Value::Object(payload)),
                     idem,
                 )
@@ -1542,16 +1549,16 @@ impl ResearchTool {
         let idem = non_empty(&args.idempotency_key);
         let refuse = |msg: String| ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", msg));
         match sub.as_str() {
-            "list" => self.call_json(A, Method::GET, GPU_SCHEDULES_PATH, None, None).await,
+            "list" => self.call_json(A, Method::GET, FLOW_SCHEDULES_PATH, None, None).await,
             "create" => match args.body.clone().filter(Value::is_object) {
-                Some(payload) => self.call_json(A, Method::POST, GPU_SCHEDULES_PATH, Some(payload), idem).await,
+                Some(payload) => self.call_json(A, Method::POST, FLOW_SCHEDULES_PATH, Some(payload), idem).await,
                 None => refuse("body object required for schedule create".to_string()),
             },
             "describe" | "trigger" | "pause" | "resume" | "delete" => {
                 let Some(id) = non_empty(&args.id) else {
                     return refuse(format!("id required for schedule {sub}"));
                 };
-                let path = format!("{GPU_SCHEDULES_PATH}/{}", encode_component(id));
+                let path = format!("{FLOW_SCHEDULES_PATH}/{}", encode_component(id));
                 match sub.as_str() {
                     "describe" => self.call_json(A, Method::GET, &path, None, None).await,
                     "delete" => self.call_json(A, Method::DELETE, &path, None, idem).await,
@@ -1571,7 +1578,7 @@ impl ResearchTool {
                     }
                 }
             }
-            other => refuse(super::no_verb("schedule", other, SCHEDULE_VERBS, &[])),
+            other => refuse(super::no_verb("schedule", other, SCHEDULE_VERBS, SCHEDULE_MEANT)),
         }
     }
 
@@ -1731,7 +1738,7 @@ impl MCPTool for ResearchTool {
         "research"
     }
     fn description(&self) -> &str {
-        "Hanzo Science & Research (/v1/research studies, runs, ledger, artifacts, candidates, compare, cross-agent correlate + /v1/workflow fleet GPU queue + /v1/ask deep cited search)"
+        "Hanzo Science & Research (/v1/science + /v1/research studies, runs, ledger, artifacts, candidates, compare, cross-agent correlate + /v1/flow runs queue + /v1/fleet workers + /v1/ask deep cited search)"
     }
     fn parameters(&self) -> Value {
         Self::schema()["inputSchema"].clone()

@@ -10,29 +10,31 @@ Guidance for AI agents working in this repo.
 
 ## What this is
 The canonical Model Context Protocol server for the Hanzo AI Cloud. Enforces the
-finalized **19-tool canonical HIP-0300 surface** ("one and one way to do everything")
+finalized **21-tool canonical HIP-0300 surface** ("one and one way to do everything")
 with 1-to-1 `tools/list` equivalence across Rust (`hanzo-mcp`), TypeScript
 (`@hanzo/mcp`), and Python (`hanzo-mcp`):
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
 2. `exec` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
-3. `code` — AST symbols, LSP, refactoring, JSON queries & Cloud RAG (`symbols`, `outline`, `definition`, `references`, `diagnostics`, `rename`, `refactor`, `lsp`, `jq`, `search`, `context`, `ask`, `index`)
-4. `git` — Git operations (`status`, `diff`, `log`, `commit`, `branch`, `checkout`, `blame`, `stash`, `worktree`)
-5. `fetch` — HTTP requests, live web search, web reader & multimodal vision (`get`, `request`, `search`, `read`, `vision`)
-6. `workspace` — Project discovery, roots, config, mode & host system info (`detect`, `projects`, `config`, `system`, `mode`, `version`)
-7. `browser` — Web browser & CDP automation over ZAP (`navigate`, `snapshot`, `click`, `type`, `screenshot`, `evaluate`, `cdp`)
-8. `computer` — Native OS desktop GUI control & GIMP image scripting (`screenshot`, `click`, `move`, `type`, `key`, `window`, `gimp`)
-9. `ui` — `@hanzo/ui` & `@hanzo/gui` component registry (`search`, `get`, `blocks`, `install`, `tokens`)
-10. `kai` — Unified Kai decision model & verified action engine (`decide`, `choice`, `score`, `noul`, `run`, `plan`, `list`, `triggers`, `compact`, `tool_select`, `next_action`, `command_guard`, `injection_screen`, `extract`, `log_triage`, `recover`, `agent_step`)
-11. `think` — Structured reasoning, multi-voice consensus, LLM & sub-agent delegation (`think`, `critic`, `consensus`, `llm`, `query`, `models`, `limits`, `feedback`, `agent`)
-12. `plan` — Execution plan creation & step tracking (`create`, `update`, `get`, `list`, `complete`)
-13. `memory` — Persistent memory & recall (`store`, `recall`, `search`, `list`, `delete`)
-14. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
-15. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
-16. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
-17. `research` — Hanzo Science & Research `/v1/research` + `/v1/ask` (`runs`, `studies`, `status`, `ledger`, `machines`, `jobs`, `compare`, `correlate`, `dispatch`, `cancel`, `scientists`, `start`, `artifacts`, `candidates`, `search`)
-18. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
-19. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
+3. `repl` — Persistent stateful multi-language workspace REPL (`lang: "py" | "ts" | "js" | "rs" | "go" | "cpp" | "sh"`, default `"py"`, rejecting `"p"`)
+4. `code` — AST symbols, LSP, refactoring, JSON queries & Cloud RAG (`symbols`, `outline`, `definition`, `references`, `diagnostics`, `rename`, `refactor`, `lsp`, `jq`, `search`, `context`, `ask`, `index`)
+5. `git` — Git operations (`status`, `diff`, `log`, `commit`, `branch`, `checkout`, `blame`, `stash`, `worktree`)
+6. `fetch` — HTTP requests, live web search, web reader & multimodal vision (`get`, `request`, `search`, `read`, `vision`)
+7. `workspace` — Project discovery, roots, config, mode & host system info (`detect`, `projects`, `config`, `system`, `mode`, `version`)
+8. `browser` — Web browser & CDP automation over ZAP (`navigate`, `snapshot`, `click`, `type`, `screenshot`, `evaluate`, `cdp`)
+9. `computer` — Native OS desktop GUI control & GIMP image scripting (`screenshot`, `click`, `move`, `type`, `key`, `window`, `gimp`)
+10. `ui` — `@hanzo/ui` & `@hanzo/gui` component registry (`search`, `get`, `blocks`, `install`, `tokens`)
+11. `kai` — Unified Kai decision model & verified action engine (`decide`, `choice`, `score`, `noul`, `run`, `plan`, `list`, `triggers`, `compact`, `tool_select`, `next_action`, `command_guard`, `injection_screen`, `extract`, `log_triage`, `recover`, `agent_step`)
+12. `think` — Structured reasoning, multi-voice consensus, LLM & sub-agent delegation (`think`, `critic`, `consensus`, `llm`, `query`, `models`, `limits`, `feedback`, `agent`)
+13. `plan` — Execution plan creation & step tracking (`create`, `update`, `get`, `list`, `complete`)
+14. `memory` — Persistent memory & recall (`store`, `recall`, `search`, `list`, `delete`)
+15. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
+16. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
+17. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
+18. `research` — Hanzo Science & Research `/v1/science` + `/v1/research` + `/v1/flow/namespaces/runs` (`FLOW_EVENTS_PATH = "/v1/flow/events"`) + `/v1/fleet/workers` + `/v1/ask` (`runs`, `studies`, `status`, `ledger`, `machines`, `jobs`, `schedule`, `compare`, `correlate`, `dispatch`, `cancel`, `scientists`, `start`, `artifacts`, `candidates`, `search`)
+19. `rsi` — Pure-Rust `hanzo-rsi` Recursive Self-Improvement toolkit enforcing HIP-0369 §14 immutable safety boundaries (`corpus`, `probe`, `edit`, `quant`, `memory`, `harness`, `eval`)
+20. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
+21. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
 
 Legacy fragmented names (`kai_decide`, `kai_choice`, `kai_score`, `kai_noul`, `kai_compact`, `kai_tool_select`, `tracker_boards`, `tracker_issues`, `tracker_create`, `tracker_update`, `code_search`, `web_search`, `vault`, `connectors`, `llm`, `npx`, `uvx`, `jq`, `cdp`, `gimp`, `lsp`, `refactor`, `config`, `system`, `mode`, `agent`, etc.) remain callable via silent `tools/call` aliases for backward compatibility while never polluting `tools/list`.
 
@@ -166,8 +168,8 @@ no verb is refused in one line that names the right one (`tools::no_verb`:
 `dispatch` is the managed Science job (`POST /v1/research/dispatch`) on every surface; `ledger` is the
 cloud evidence (`/v1/research/evidence`) on every surface; the local write-ahead log is `hanzo-research
 sync`. `limit` takes the first N items of a list. The CLI's `--json` output equals the MCP `data`; the
-MCP wraps it in `{ok, data, error, meta}`. `machines` here lists `/v1/compute/fleet/workers` only; the CLI
-also merges the linked agent targets. Release coupling: this MCP shells `hanzo auth list --json`, which
+MCP wraps it in `{ok, data, error, meta}`. `machines` here lists `/v1/fleet/workers` only; the CLI
+also merges the linked agent targets. Flow runs and schedules route through `/v1/flow/namespaces/runs/{activities,schedules}` with `FLOW_EVENTS_PATH = "/v1/flow/events"`. Release coupling: this MCP shells `hanzo auth list --json`, which
 only a CLI released with the verb change answers, and an MCP released before it calls `auth list -o json`,
 which that CLI refuses: release the two together.
 

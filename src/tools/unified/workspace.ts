@@ -220,7 +220,7 @@ export const workspaceTool: Tool = {
 
         case 'schema': {
           return envelope({
-            message: 'Use workspace(action="help") for canonical 19-tool summaries or workspace(action="app_info", app_id="<id>") for app operation schemas.',
+            message: 'Use workspace(action="help") for canonical 21-tool summaries or workspace(action="app_info", app_id="<id>") for app operation schemas.',
           }, 'schema');
         }
 

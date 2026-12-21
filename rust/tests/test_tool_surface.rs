@@ -1,4 +1,4 @@
-//! The tool surface a client sees: the canonical 19-tool HIP-0300 surface in one
+//! The tool surface a client sees: the canonical 21-tool HIP-0300 surface in one
 //! deterministic order every start, and as small as asked with `--tools`.
 
 use hanzo_mcp::{ToolRegistry, CANONICAL_TOOLS, LEGACY_ALIASES};
@@ -20,7 +20,9 @@ fn the_list_has_one_canonical_order_however_many_times_it_is_built() {
     }
     let expected: Vec<String> = CANONICAL_TOOLS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(first, expected);
-    assert_eq!(first.len(), 19);
+    assert_eq!(first.len(), 21);
+    assert!(first.contains(&"repl".to_string()));
+    assert!(first.contains(&"rsi".to_string()));
     for legacy in LEGACY_ALIASES {
         assert!(!first.contains(&legacy.to_string()), "legacy tool {legacy} leaked into tools/list");
     }
@@ -54,7 +56,7 @@ fn an_unknown_or_empty_list_is_an_error() {
     assert!(err.starts_with("unknown tool \"serach\""), "{err}");
     assert!(ToolRegistry::with_defaults().restrict(["", " "]).is_err());
     assert!(ToolRegistry::with_defaults().restrict(Vec::<String>::new()).is_err());
-    assert_eq!(registry.list().len(), 19);
+    assert_eq!(registry.list().len(), 21);
 }
 
 #[test]

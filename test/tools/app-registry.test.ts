@@ -52,7 +52,7 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  describe('1. Canonical 99-App Catalog Parity & 19-Tool Surface Discipline', () => {
+  describe('1. Canonical 99-App Catalog Parity & 21-Tool Surface Discipline', () => {
     it('loads all 99 canonical HIP-1418 apps across 11 suites of 9 with unique IDs and HIPs', () => {
       expect(APP_CATALOG.schema_version).toBe('1.0.0');
       expect(APP_CATALOG.initial_count).toBe(99);
@@ -75,13 +75,13 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
       }
     });
 
-    it('preserves the exact 19 canonical top-level tools without registering fake per-app tools', async () => {
+    it('preserves the exact 21 canonical top-level tools without registering fake per-app tools', async () => {
       const tools = getConfiguredTools({});
       expect(tools.map((t) => t.name)).toEqual([...CANONICAL_TOOL_NAMES]);
-      expect(tools).toHaveLength(19);
+      expect(tools).toHaveLength(21);
 
       const server = await createMCPServer({ name: 'test-99-apps', version: '1.0.0' });
-      expect(server.tools).toHaveLength(19);
+      expect(server.tools).toHaveLength(21);
       // Must NOT register unimplemented per-app top-level tools
       for (const fakeName of ['docs', 'sheets', 'slides', 'pdf', 'film', 'cad', '3d', 'maps', 'apps_list']) {
         expect(server.tools.some((t) => t.name === fakeName)).toBe(false);
@@ -131,7 +131,7 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
       expect(data.honesty_guarantee).toEqual({
         advertises_unimplemented_tools: false,
         placeholder_tools_registered: 0,
-        top_level_canonical_tool_count: 19,
+        top_level_canonical_tool_count: 21,
       });
 
       // Exact same output via hanzo(resource="apps", action="app_coverage")
@@ -502,10 +502,10 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
       });
 
       try {
-        // 1. Candidate proposal with Idempotency-Key
+        // 1. Candidate creation with Idempotency-Key (canonical one-way subaction=create)
         const candRes = await researchTool.handler({
           action: 'candidates',
-          op: 'propose',
+          subaction: 'create',
           idempotency_key: 'cand-prop-1',
           body: { title: 'Candidate A', hypothesis_id: 'hyp-1' },
         });
@@ -515,12 +515,11 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
         const linRes = await researchTool.handler({ action: 'lineage', id: 'ev-123' });
         expect(linRes.isError).toBeFalsy();
 
-        // 3. Evaluation comparison
+        // 3. Canonical paired run comparison
         const evalRes = await researchTool.handler({
-          action: 'evaluations',
-          op: 'compare',
-          run_a: 'run-1',
-          run_b: 'run-2',
+          action: 'compare',
+          baseline: 'run-1',
+          candidate: 'run-2',
         });
         expect(evalRes.isError).toBeFalsy();
 

@@ -1,8 +1,8 @@
-//! Views over the fleet queue's activities (`research` action=jobs, and action=status for one job).
+//! Views over `/v1/flow/namespaces/runs/activities` (`research` action=jobs, and action=status for one run).
 //!
-//! The engine returns a job with its command twice and lists oldest first. These
-//! functions project that into what an agent needs: a job summary and the newest
-//! jobs first. Mirrors `src/tools/research-queue.ts` and `hanzo research queue` in
+//! The engine returns a run with its command twice and lists oldest first. These
+//! functions project that into what an agent needs: a compact summary and the newest
+//! runs first. Mirrors `src/tools/research-queue.ts` and `hanzo science jobs` in
 //! the CLI.
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};

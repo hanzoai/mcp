@@ -16,7 +16,17 @@ import { vaultTool } from '../vault.js';
 const cloudToolMap = new Map(cloudTools.map((t) => [t.name, t]));
 const VAULT_ACTIONS = ['status', 'list', 'seal', 'sync_lastpass', 'totp', 'browser_login'];
 const CONNECTOR_ACTIONS = ['list', 'request', 'view', 'act', 'configure'];
-const AUTH_ACTIONS = ['whoami', 'status', 'list'];
+const AUTH_ACTIONS = ['whoami', 'list'];
+const AUTH_MEANT: Record<string, string> = {
+  show: 'use `whoami`',
+  status: 'use `whoami`',
+  me: 'use `whoami`',
+  ls: 'use `list`',
+  login: 'the hanzo CLI signs in: run `hanzo auth login`',
+  logout: 'the hanzo CLI signs out: run `hanzo auth logout`',
+  refresh: 'the hanzo CLI refreshes: run `hanzo auth token`',
+  token: 'a token never reaches an agent; the hanzo CLI prints it: `hanzo auth token`',
+};
 
 const RESOURCES = [...new Set(['apps', 'auth', 'vault', 'connectors', 'crm', ...cloudTools.map((t) => t.name)])].sort();
 
@@ -105,7 +115,9 @@ export const hanzoTool: Tool = {
           return envelope({ resource: 'auth', actions: AUTH_ACTIONS }, 'help');
         }
         if (typeof action !== 'string' || !AUTH_ACTIONS.includes(action)) {
-          return fail('INVALID_ARGS', `Unknown auth action: ${String(action)}. Available: ${AUTH_ACTIONS.join(', ')}`);
+          const word = String(action);
+          const hint = AUTH_MEANT[word] ? `; ${AUTH_MEANT[word]}` : '';
+          return fail('INVALID_ARGS', `auth: no verb \`${word}\`${hint}. Verbs: ${AUTH_ACTIONS.join(', ')}`);
         }
         if (action === 'list') {
           const identities = liveHanzoIdentities();

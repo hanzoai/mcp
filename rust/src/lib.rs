@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 //! Hanzo MCP Server - Rust implementation (HIP-0300)
 //!
-//! Canonical 19-tool orthogonal HIP-0300 surface ("one and one way to do everything"),
+//! Canonical 21-tool orthogonal HIP-0300 surface ("one and one way to do everything"),
 //! mirrored 1-to-1 across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`), and Python (`hanzo-mcp`).
 
 pub mod broker;
@@ -30,7 +30,7 @@ pub use context::Ctx;
 pub use server::MCPServer;
 pub use tools::{
     ExecTool, FsTool, PlanTool, ThinkTool, MemoryTool,
-    ComputerTool, BrowserTool, ModeTool,
+    ComputerTool, BrowserTool, ModeTool, ReplTool, RsiTool,
     CodeTool, GitTool, FetchTool, WorkspaceTool, TasksTool, HanzoTool,
     list_tools, parity_status,
 };
@@ -99,11 +99,12 @@ pub struct ToolWrapper<T> {
     pub schema: Value,
 }
 
-/// The 19 orthogonal canonical HIP-0300 tools advertised by `tools/list`, in fixed order.
+/// The 21 orthogonal canonical HIP-0300 tools advertised by `tools/list`, in fixed order.
 /// One and only one tool per domain across Rust, TypeScript, and Python.
 pub const CANONICAL_TOOLS: &[&str] = &[
     "fs",
     "exec",
+    "repl",
     "code",
     "git",
     "fetch",
@@ -119,6 +120,7 @@ pub const CANONICAL_TOOLS: &[&str] = &[
     "tracker",
     "coding",
     "research",
+    "rsi",
     "skills",
     "hanzo",
 ];
@@ -253,8 +255,8 @@ fn discover_projects(root: &Path) -> Vec<Value> {
 /// is `destructiveHint`. `openWorldHint` is whether it reaches past this machine.
 fn built_in_hints(name: &str) -> Option<Value> {
     let (read_only, destructive, open_world) = match name {
-        "exec" | "npx" | "uvx" => (false, true, true),
-        "fs" | "code" => (false, true, false),
+        "exec" | "repl" | "npx" | "uvx" => (false, true, true),
+        "fs" | "code" | "rsi" => (false, true, false),
         "git" | "fetch" | "computer" | "browser" | "hanzo" => (false, true, true),
         "memory" => (false, true, false),
         // Only the server's own session state: a plan, a todo list, a mode.
@@ -274,7 +276,9 @@ fn built_in_hints(name: &str) -> Option<Value> {
 fn built_in_title(name: &str) -> Option<&'static str> {
     Some(match name {
         "exec" => "Run command",
+        "repl" => "Workspace REPL",
         "fs" => "Files",
+        "rsi" => "RSI toolkit (HIP-0369 §14)",
         "code" => "Code intelligence",
         "git" => "Git",
         "fetch" => "Fetch URL",
@@ -321,11 +325,13 @@ impl ToolRegistry {
 
     fn register_all_impls(&mut self) {
         // Canonical dyn-trait tools
+        self.register(Box::new(tools::ReplTool::new()));
         self.register(Box::new(tools::UiTool::new()));
         self.register(Box::new(tools::ActionsTool::new()));
         self.register(Box::new(tools::TrackerTool::new()));
         self.register(Box::new(tools::CodingTool::new()));
         self.register(Box::new(tools::ResearchTool::new()));
+        self.register(Box::new(tools::RsiTool::new()));
         self.register(Box::new(tools::SkillsTool::new()));
 
         // Absorbed sub-tools & silent legacy `tools/call` aliases
@@ -369,7 +375,7 @@ impl ToolRegistry {
         self.tools.get(name)
     }
 
-    /// Listed tool names (sorted). Default is the 19 canonical HIP-0300 tools, plus any custom
+    /// Listed tool names (sorted). Default is the 21 canonical HIP-0300 tools, plus any custom
     /// tool registered outside `CANONICAL_TOOLS` and `LEGACY_ALIASES`.
     pub fn list(&self) -> Vec<String> {
         if let Some(allow) = &self.allow {
@@ -489,7 +495,7 @@ impl ToolRegistry {
     }
 
     /// Get tool definitions for MCP `tools/list`.
-    /// By default (`--tools` unset), advertises ONLY the 19 canonical HIP-0300 tools in fixed order!
+    /// By default (`--tools` unset), advertises ONLY the 21 canonical HIP-0300 tools in fixed order!
     pub fn get_definitions(&self) -> Vec<Value> {
         let mut definitions = Vec::new();
 
@@ -925,12 +931,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canonical_nineteen_tools_are_advertised_with_zero_legacy_leakage() {
+    fn canonical_tools_are_advertised_with_zero_legacy_leakage() {
         let registry = ToolRegistry::with_defaults();
         let defs = registry.get_definitions();
         let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
         assert_eq!(names.as_slice(), CANONICAL_TOOLS);
-        assert_eq!(defs.len(), 19);
+        assert_eq!(defs.len(), 21);
 
         // Zero fragmented tools in tools/list
         for legacy in LEGACY_ALIASES {
@@ -1051,6 +1057,6 @@ mod tests {
     #[test]
     fn test_version() {
         let v = version();
-        assert_eq!(v["tools"], 19);
+        assert_eq!(v["tools"], 21);
     }
 }

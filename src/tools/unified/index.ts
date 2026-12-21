@@ -1,10 +1,10 @@
 /**
- * HIP-0300: Canonical 19-Tool MCP Surface ("One and One Way to Do Everything")
+ * HIP-0300: Canonical 21-Tool MCP Surface ("One and One Way to Do Everything")
  *
- * Exact same 19 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
+ * Exact same 21 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
  * and Python (`hanzo-mcp`):
- *   fs, exec, code, git, fetch, workspace, browser, computer, ui,
- *   kai, think, plan, memory, tasks, tracker, coding, research, skills, hanzo
+ *   fs, exec, repl, code, git, fetch, workspace, browser, computer, ui,
+ *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, hanzo
  */
 
 import { Tool } from '../../types/index.js';
@@ -12,6 +12,7 @@ import { Tool } from '../../types/index.js';
 // Core HIP-0300 local tools
 import { fsTool } from './fs.js';
 import { execTool } from './exec.js';
+import { replTool } from '../repl.js';
 import { codeTool } from './code.js';
 import { gitTool } from '../git.js';
 import { fetchTool } from './fetch.js';
@@ -29,6 +30,7 @@ import { tasksTool } from '../tasks.js';
 import { trackerTool, trackerTools } from '../tracker.js';
 import { codingTool } from '../coding.js';
 import { researchTool } from '../research.js';
+import { rsiTool } from '../rsi.js';
 import { skillsTool } from '../skills.js';
 import { hanzoTool } from './hanzo.js';
 
@@ -67,6 +69,7 @@ import { researchPlaneTools } from '../research-plane.js';
 export const CANONICAL_TOOL_NAMES = [
   'fs',
   'exec',
+  'repl',
   'code',
   'git',
   'fetch',
@@ -82,6 +85,7 @@ export const CANONICAL_TOOL_NAMES = [
   'tracker',
   'coding',
   'research',
+  'rsi',
   'skills',
   'hanzo',
 ] as const;
@@ -90,6 +94,7 @@ export const CANONICAL_TOOL_NAMES = [
 export const coreTools: Tool[] = [
   fsTool,
   execTool,
+  replTool,
   codeTool,
   gitTool,
   fetchTool,
@@ -109,14 +114,16 @@ export const optionalTools: Tool[] = [
   trackerTool,
   codingTool,
   researchTool,
+  rsiTool,
   skillsTool,
   hanzoTool,
 ];
 
-// The exact 19-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
+// The exact 21-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
 export const allUnifiedTools: Tool[] = [
   fsTool,
   execTool,
+  replTool,
   codeTool,
   gitTool,
   fetchTool,
@@ -132,6 +139,7 @@ export const allUnifiedTools: Tool[] = [
   trackerTool,
   codingTool,
   researchTool,
+  rsiTool,
   skillsTool,
   hanzoTool,
 ];
@@ -220,7 +228,9 @@ export { workspaceTool } from './workspace.js';
 export { hanzoTool } from './hanzo.js';
 export { computerTool, computerTools } from '../computer.js';
 export { codingTool, codingTools } from '../coding.js';
-export { researchTool, researchTools } from '../research.js';
+export { researchTool, researchTools, FLOW_EVENTS_PATH } from '../research.js';
+export { replTool, replTools, REPL_LANGS, parseReplLang, resetReplSession, resetAllReplSessions } from '../repl.js';
+export { rsiTool, rsiTools, RSI_ACTIONS, exactMcNemarPValue } from '../rsi.js';
 export { skillsTool, skillsTools } from '../skills.js';
 export { codeIntelTools, codeSearchTool, codeContextTool, codeAskTool, codeIndexTool } from '../code-intel.js';
 export { trackerTool, trackerTools, trackerBoardsTool, trackerIssuesTool, trackerCreateTool, trackerUpdateTool } from '../tracker.js';

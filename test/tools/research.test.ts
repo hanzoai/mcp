@@ -12,7 +12,7 @@ import * as http from 'http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AddressInfo } from 'net';
-import { researchTool, RESEARCH_ACTIONS } from '../../src/tools/research.js';
+import { researchTool, RESEARCH_ACTIONS, FLOW_EVENTS_PATH } from '../../src/tools/research.js';
 import { CANONICAL_TOOL_NAMES } from '../../src/tools/unified/index.js';
 
 interface RecordedRequest {
@@ -90,23 +90,32 @@ beforeEach(() => {
 
 
 describe('canonical research tool surface', () => {
-  test('preserves exact 19 canonical tools and exposes candidates, compare, jobs actions', () => {
-    expect(CANONICAL_TOOL_NAMES).toHaveLength(19);
+  test('preserves exact 21 canonical tools and exposes canonical /v1/flow + /v1/fleet + /v1/research actions', () => {
+    expect(CANONICAL_TOOL_NAMES).toHaveLength(21);
     expect(CANONICAL_TOOL_NAMES).toContain('research');
+    expect(CANONICAL_TOOL_NAMES).toContain('repl');
+    expect(CANONICAL_TOOL_NAMES).toContain('rsi');
     expect(RESEARCH_ACTIONS).toContain('candidates');
     expect(RESEARCH_ACTIONS).toContain('compare');
+    expect(RESEARCH_ACTIONS).toContain('correlate');
     expect(RESEARCH_ACTIONS).toContain('machines');
     expect(RESEARCH_ACTIONS).toContain('jobs');
     expect(RESEARCH_ACTIONS).toContain('schedule');
     expect(RESEARCH_ACTIONS).not.toContain('queue');
+    expect(RESEARCH_ACTIONS).not.toContain('watch');
     expect(RESEARCH_ACTIONS).toContain('dispatch');
     expect(RESEARCH_ACTIONS).toContain('cancel');
+    expect(FLOW_EVENTS_PATH).toBe('/v1/flow/events');
     expect(researchTool.inputSchema.properties.action.enum).toEqual(
-      expect.arrayContaining(['candidates', 'compare', 'machines', 'jobs', 'schedule', 'dispatch', 'cancel']),
+      expect.arrayContaining(['candidates', 'compare', 'correlate', 'machines', 'jobs', 'schedule', 'dispatch', 'cancel']),
     );
     expect(researchTool.description).toContain('/v1/science');
+    expect(researchTool.description).toContain('/v1/flow');
     expect(researchTool.description).toContain('/v1/fleet');
+    expect(researchTool.description).toContain('/v1/research');
     expect(researchTool.description).not.toContain('/v1/workflow');
+    expect(researchTool.description).not.toContain('gpu-jobs');
+    expect(researchTool.description).not.toContain('/v1/compute/fleet');
   });
 });
 
@@ -188,9 +197,11 @@ describe('research action=candidates (Model Zoo lineage & frontier)', () => {
     }
   });
 
-  test('rejects invalid subaction and missing required args without network calls', async () => {
+  test('rejects invalid subaction, legacy aliases, and missing required args without network calls', async () => {
     for (const args of [
       { action: 'candidates', subaction: 'invalid' },
+      { action: 'candidates', subaction: 'ls' },
+      { action: 'candidates', subaction: 'propose', body: { family: 'zen' } },
       { action: 'candidates', subaction: 'create' },
       { action: 'candidates', subaction: 'qualify' },
       { action: 'candidates', subaction: 'retract' },
@@ -284,7 +295,7 @@ describe('research actions machines, jobs and schedule (unified fleet GPU queue 
 
     const listed = parseEnvelope(await researchTool.handler({ action: 'jobs' }));
     expect(listed.data).toEqual({
-      namespace: 'gpu-jobs',
+      namespace: 'runs',
       count: 1,
       fetched: 1,
       truncated: false,
@@ -347,17 +358,17 @@ describe('research actions machines, jobs and schedule (unified fleet GPU queue 
     }
 
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/compute/fleet/workers',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1/cancel',
-      'GET /v1/workflow/namespaces/gpu-jobs/schedules',
-      'POST /v1/workflow/namespaces/gpu-jobs/schedules',
-      'GET /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench',
-      'POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/pause',
-      'POST /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench/unpause',
-      'DELETE /v1/workflow/namespaces/gpu-jobs/schedules/hourly-bench',
+      'GET /v1/flow/namespaces/runs/activities',
+      'GET /v1/fleet/workers',
+      'POST /v1/flow/namespaces/runs/activities',
+      'POST /v1/flow/namespaces/runs/activities',
+      'POST /v1/flow/namespaces/runs/activities/job-1/job-1/cancel',
+      'GET /v1/flow/namespaces/runs/schedules',
+      'POST /v1/flow/namespaces/runs/schedules',
+      'GET /v1/flow/namespaces/runs/schedules/hourly-bench',
+      'POST /v1/flow/namespaces/runs/schedules/hourly-bench/pause',
+      'POST /v1/flow/namespaces/runs/schedules/hourly-bench/unpause',
+      'DELETE /v1/flow/namespaces/runs/schedules/hourly-bench',
     ]);
 
     const submitPayload = JSON.parse(recorded[2].body);
@@ -398,7 +409,10 @@ describe('research actions machines, jobs and schedule (unified fleet GPU queue 
   test('rejects invalid jobs and schedule subactions, retired words and invalid submit arguments without network calls', async () => {
     for (const args of [
       { action: 'queue' },
+      { action: 'watch' },
       { action: 'jobs', subaction: 'bogus' },
+      { action: 'jobs', subaction: 'watch' },
+      { action: 'jobs', subaction: 'enqueue', command: 'echo hi' },
       { action: 'jobs', subaction: 'get', id: 'job-1' },
       { action: 'jobs', subaction: 'ls' },
       { action: 'jobs', subaction: 'cancel' },
@@ -573,9 +587,9 @@ describe('research jobs views (summary, newest first)', () => {
     expect(answer.data.id).toBe('job-1');
     expect(recorded.map((r) => r.pathname)).toEqual([
       '/v1/research/runs',
-      '/v1/workflow/namespaces/gpu-jobs/activities/job-1/job-1',
-      '/v1/workflow/namespaces/gpu-jobs/activities',
-      '/v1/workflow/namespaces/gpu-jobs/activities/job-1/run-9',
+      '/v1/flow/namespaces/runs/activities/job-1/job-1',
+      '/v1/flow/namespaces/runs/activities',
+      '/v1/flow/namespaces/runs/activities/job-1/run-9',
     ]);
   });
 });

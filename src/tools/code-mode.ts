@@ -61,18 +61,19 @@ export interface CodeModeOptions {
 
 const DOMAIN_HINTS: Array<{ domain: string; match: RegExp }> = [
   { domain: 'filesystem', match: /^(fs|read|write|edit|multi_edit|tree|list_files|search|grep|find_files|directory_tree|get_file_info)$/i },
-  { domain: 'shell', match: /^(exec|bash|run_command|run_background|process|processes|npx|uvx)$/i },
+  { domain: 'shell', match: /^(exec|repl|bash|run_command|run_background|process|processes|npx|uvx)$/i },
   { domain: 'code', match: /^(code|code_search|code_context|code_ask|code_index|ast|refactor|jq|symbols|lsp)$/i },
   { domain: 'git', match: /^(git|vcs|diff|commit|branch|worktree)$/i },
   { domain: 'network', match: /^(fetch|web_search|web_read|curl|browser|cdp|playwright)$/i },
   { domain: 'cloud', match: /^(hanzo|cloud|vault|kms|connectors|crm|tracker|coding|research|skills|iam|s3)$/i },
-  { domain: 'ai', match: /^(kai|kai_.*|think|llm|plan|memory|tasks|todo|mode|agent.*)$/i },
+  { domain: 'ai', match: /^(kai|kai_.*|think|llm|plan|memory|tasks|todo|mode|rsi|agent.*)$/i },
   { domain: 'ui', match: /^(ui|ui_.*|figma|component|theme|desktop|computer|autogui|gimp)$/i },
   { domain: 'workspace', match: /^(workspace|config|system|repo|version)$/i },
 ];
 
 const COMMAND_TOOLS = new Set([
   'exec',
+  'repl',
   'bash',
   'run_command',
   'run_background',
