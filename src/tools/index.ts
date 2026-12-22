@@ -25,7 +25,7 @@ import {
   legacyToolAliasMap,
   optionalTools,
 } from './unified/index.js';
-import { fsTool } from './unified/fs.js';
+import { fsTool, projectFiles } from './unified/fs.js';
 import { execTool } from './unified/exec.js';
 import { codeTool } from './unified/code.js';
 import { fetchTool } from './unified/fetch.js';
@@ -210,6 +210,7 @@ export type { CodeModeOptions, CodeModeAuthDecision, CodeModeToolName };
 
 // Tool configuration
 export interface ToolConfig {
+  allowedPaths?: string[];
   /** Use HIP-0300 unified tools (default: true) */
   unified?: boolean;
   /** Opt-in compact 4-tool Code Mode surface (`catalog_search`, `catalog_load`, `execute`, `whoami`) */
@@ -285,13 +286,17 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
     });
   }
 
+  const roots = config.allowedPaths ?? config.codeModeOptions?.permissions?.allowedPaths;
+  const scoped = (tools: Tool[]) => roots?.length
+    ? tools.map(tool => tool === fsTool ? projectFiles(roots) : tool)
+    : tools;
   if (betaSafe) {
     let tools = [...betaSafeTools];
     if (disabledTools.length > 0) {
       const disabled = new Set(disabledTools);
       tools = tools.filter(t => !disabled.has(t.name));
     }
-    return dedupeTools ? dedupeByName(tools) : tools;
+    return scoped(dedupeTools ? dedupeByName(tools) : tools);
   }
 
   let tools: Tool[];
@@ -357,5 +362,5 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
   if (dedupeTools) tools = dedupeByName(tools);
   if (disabledTools.length > 0) tools = tools.filter(t => !disabledTools.includes(t.name));
 
-  return tools;
+  return scoped(tools);
 }

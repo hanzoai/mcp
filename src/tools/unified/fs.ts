@@ -119,7 +119,7 @@ async function list(a: any) {
     for (const name of names) {
       if (a.pattern && !minimatch(name, a.pattern, { dot: true })) continue;
       const full = path.join(dir, name);
-      const s = await fs.stat(full).catch(() => null);
+      const s = await fs.lstat(full).catch(() => null);
       total++;
       if (total > start && entries.length < limit) {
         entries.push({ name: path.relative(p, full), uri: fileUri(full), is_dir: !!s?.isDirectory(), size: s?.isFile() ? s.size : null });
@@ -228,7 +228,7 @@ async function patch(a: any) {
 
 /** ripgrep's matches, or null when rg is not installed. No shell: the pattern is an argument. */
 function rg(pattern: string, root: string, glob: string | undefined, limit: number): Promise<unknown[] | null> {
-  const args = ['--json', '-n', '--max-count', String(limit * 2), ...(glob ? ['--glob', glob] : []), '--', pattern, root];
+  const args = ['--no-config', '--no-follow', '--json', '-n', '--max-count', String(limit * 2), ...(glob ? ['--glob', glob] : []), '--', pattern, root];
   return new Promise((resolve) => {
     execFile('rg', args, { maxBuffer: 64 << 20 }, (err: any, stdout) => {
       if (err?.code === 'ENOENT') return resolve(null);
@@ -252,7 +252,7 @@ async function scan(pattern: string, root: string, glob: string | undefined, lim
   const out: unknown[] = [];
   const visit = async (p: string): Promise<void> => {
     if (out.length >= limit) return;
-    const s = await fs.stat(p).catch(() => null);
+    const s = await fs.lstat(p).catch(() => null);
     if (s?.isDirectory()) {
       for (const n of (await fs.readdir(p).catch(() => [] as string[])).sort()) await visit(path.join(p, n));
       return;
@@ -382,7 +382,63 @@ const HANDLERS: Record<string, (a: any) => Promise<ToolResult>> = {
   read, write, stat, list, apply_patch: applyPatch, patch, search_text: searchText, mv, mkdir, rm,
 };
 
-export const fsTool: Tool = {
+/** Bind the filesystem tool to this server's explicit project directories. */
+function authorizeRoots(paths: readonly string[]) {
+  const roots = paths.map(dir => {
+    if (!dir) throw new Error('A project directory is required');
+    const root = fsSync.realpathSync.native(dir);
+    if (!fsSync.statSync(root).isDirectory()) throw new Error('Expected a project directory');
+    return root;
+  });
+  const deny = (): never => {
+    throw new Refused('OUTSIDE_PROJECT', 'File access requires a configured project directory');
+  };
+  const resolve = (p: string): string => {
+    let dir = path.resolve(p);
+    const suffix: string[] = [];
+    for (;;) {
+      try {
+        fsSync.lstatSync(dir);
+      } catch (e: any) {
+        if (e.code !== 'ENOENT' || dir === path.dirname(dir)) return deny();
+        suffix.push(path.basename(dir));
+        dir = path.dirname(dir);
+        continue;
+      }
+      // Reject dangling links. Only new path components may be missing.
+      try {
+        return path.join(fsSync.realpathSync.native(dir), ...suffix.reverse());
+      } catch { return deny(); }
+    }
+  };
+  const inside = (p: string, root: string) => {
+    const rel = path.relative(root, p);
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+  };
+  const check = (name: string, whole: boolean) => {
+    const real = resolve(name);
+    if (!roots.some(root => inside(real, root))) deny();
+    if (whole && roots.some(root => inside(root, real))) deny();
+    if (fsSync.lstatSync(name, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      const parent = resolve(path.dirname(name));
+      if (!roots.some(root => inside(parent, root))) deny();
+    }
+  };
+  return (action: string, args: any) => {
+    if (!roots.length) return;
+    if (action === 'patch') {
+      if (typeof args.input === 'string') {
+        for (const file of parsePatch(args.input)) check(path.resolve(file.path), true);
+      }
+      return;
+    }
+    if (action === 'search_text' && !args.uri) return check(process.cwd(), false);
+    check(need(args.uri), action === 'mv' || action === 'rm');
+    if (action === 'mv') check(need(args.destination), true);
+  };
+}
+
+const fsDefinition: Omit<Tool, 'handler'> = {
   name: 'fs',
   description: `Unified filesystem tool (HIP-0300).
 
@@ -422,21 +478,31 @@ patch supports Rust grammar format: *** Begin Patch / *** Update File: / @@ / -o
     },
     required: ['action'],
   },
-  handler: async (args: any) => {
-    const action: string = args.action || 'help';
-    const a = { ...args, uri: args.uri ?? args.path };
-    if (action === 'help') {
-      return envelope('help', { tool: 'fs', actions: Object.entries(ACTIONS).map(([name, description]) => ({ name, description })) });
-    }
-    const run = HANDLERS[action];
-    if (!run) return fail(action, 'INVALID_PARAMS', `Unknown action '${action}'. Available: ${Object.keys(ACTIONS).join(', ')}`);
-    try {
-      checkBrokerProtected(action, a);
-      return await run(a);
-    } catch (e: any) {
-      if (e instanceof Refused) return fail(action, e.code, e.message);
-      if (e.code === 'ENOENT') return fail(action, 'NOT_FOUND', e.message);
-      return fail(action, 'INTERNAL_ERROR', e.message);
-    }
-  },
 };
+
+export function projectFiles(allowedPaths: readonly string[] = []): Tool {
+  const authorize = authorizeRoots(allowedPaths);
+  return {
+    ...fsDefinition,
+    handler: async (args: any) => {
+      const action: string = args.action || 'help';
+      const a = { ...args, uri: args.uri ?? args.path };
+      if (action === 'help') {
+        return envelope('help', { tool: 'fs', actions: Object.entries(ACTIONS).map(([name, description]) => ({ name, description })) });
+      }
+      const run = HANDLERS[action];
+      if (!run) return fail(action, 'INVALID_PARAMS', `Unknown action '${action}'. Available: ${Object.keys(ACTIONS).join(', ')}`);
+      try {
+        authorize(action, a);
+        checkBrokerProtected(action, a);
+        return await run(a);
+      } catch (e: any) {
+        if (e instanceof Refused) return fail(action, e.code, e.message);
+        if (e.code === 'ENOENT') return fail(action, 'NOT_FOUND', e.message);
+        return fail(action, 'INTERNAL_ERROR', e.message);
+      }
+    },
+  };
+}
+
+export const fsTool = projectFiles();

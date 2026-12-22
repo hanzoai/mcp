@@ -32,7 +32,7 @@ fn extract_client_info(msg: &Value) -> Option<String> {
 pub struct MCPServer {
     _config: Config,
     port: u16,
-    roots: Vec<PathBuf>,
+    roots: crate::tools::fs_tool::Roots,
     shell: Arc<crate::tools::Shell>,
     tools: Arc<RwLock<ToolRegistry>>,
     handler: MetaIoHandler<Ctx>,
@@ -41,7 +41,9 @@ pub struct MCPServer {
 impl MCPServer {
     pub fn new(config: Config, port: u16) -> Result<Self> {
         let shell = Arc::new(crate::tools::Shell::new());
-        let tools = Arc::new(RwLock::new(ToolRegistry::with_shell(shell.clone())));
+        let registry = ToolRegistry::with_shell(shell.clone());
+        let roots = registry.roots.clone();
+        let tools = Arc::new(RwLock::new(registry));
         let mut handler = MetaIoHandler::<Ctx>::default();
 
         // Clone for move into closures
@@ -155,7 +157,7 @@ impl MCPServer {
         Ok(Self {
             _config: config,
             port,
-            roots: Vec::new(),
+            roots,
             shell,
             tools,
             handler,
@@ -166,7 +168,7 @@ impl MCPServer {
     pub fn allow_root(&mut self, root: PathBuf) {
         // The roots are also where a command may write without being asked about it.
         self.shell.add_root(&root);
-        self.roots.push(root);
+        self.roots.add(&root);
     }
 
     /// Lets `exec` put a `sudo` command to the person at the client.
@@ -186,9 +188,6 @@ impl MCPServer {
     }
 
     pub async fn run_stdio(self) -> Result<()> {
-        for root in &self.roots {
-            info!("[MCP] allowed root: {}", root.display());
-        }
         info!("[MCP] JSON-RPC over STDIO");
 
         let handler = Arc::new(self.handler);

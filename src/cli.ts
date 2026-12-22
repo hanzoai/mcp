@@ -627,6 +627,7 @@ function surface(options: any): ToolConfig {
     coreOnly: core,
     betaSafe: betaSafe,
     codeMode: codeMode,
+    allowedPaths: allowPaths,
     ...(codeMode && allowPaths?.length
       ? { codeModeOptions: { permissions: { allowedPaths: allowPaths } } }
       : {}),

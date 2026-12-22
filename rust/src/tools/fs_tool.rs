@@ -19,6 +19,9 @@ use walkdir::WalkDir;
 
 use super::{envelope_err, envelope_ok};
 
+mod roots;
+pub(crate) use roots::Roots;
+
 const ACTIONS: &[(&str, &str)] = &[
     ("read", "Read file contents (returns hash)"),
     ("write", "Create new files only"),
@@ -131,7 +134,14 @@ impl FsTool {
     }
 
     pub async fn execute(&self, args: FsToolArgs) -> Result<String> {
+        self.execute_in(args, &Roots::default()).await
+    }
+
+    pub(crate) async fn execute_in(&self, args: FsToolArgs, roots: &Roots) -> Result<String> {
         let action = if args.action.is_empty() { "help".to_string() } else { args.action.clone() };
+        if let Err(Refused(code, msg)) = roots.check(&action, &args) {
+            return Ok(envelope_err("fs", &action, code, msg).to_string());
+        }
         if let Some(Refused(code, msg)) = protected(&action, &args) {
             return Ok(envelope_err("fs", &action, code, msg).to_string());
         }
@@ -394,7 +404,7 @@ fn list(a: &FsToolArgs) -> Answer {
         let is_file = e.file_type().is_file();
         entries.push(json!({
             "name": e.path().strip_prefix(&p).unwrap_or(e.path()).display().to_string(),
-            "uri": file_uri(e.path()),
+            "uri": if e.file_type().is_symlink() { format!("file://{}", e.path().display()) } else { file_uri(e.path()) },
             "is_dir": e.file_type().is_dir(),
             "size": if is_file { e.metadata().ok().map(|m| m.len()) } else { None },
         }));
