@@ -11,6 +11,7 @@
  * error result naming the code and the actions (./refusal.ts).
  */
 
+import { selectLocal } from './local-selection.js';
 import { Tool } from '../types/index.js';
 import { applyHanzoOrgHeader, hanzoFetch, NO_KEY, resolveHanzoToken } from './hanzo-auth.js';
 import { Refusal, refusal } from './refusal.js';
@@ -307,11 +308,13 @@ function bm25(query: string[], docs: string[][]): number[] {
 
 export const kaiToolSelectTool: Tool = {
   name: 'kai_tool_select',
-  description: 'Rank registered tools for a task. A tool the task names (any case) comes first; the rest are ranked by BM25 over each tool\'s name, description and parameters. Abstains when no tool shares a word with the task. Makes no model call.',
+  description: 'Rank registered tools for a task. A tool the task names (any case) comes first; the rest are ranked by BM25 over each tool\'s name, description and parameters. Abstains when no tool shares a word with the task. An explicit local_kai request uses the native loopback engine only.',
   inputSchema: {
     type: 'object',
     properties: {
       task: { type: 'string', description: 'What the agent is about to do.' },
+      selector: { type: 'string', enum: ['lexical', 'local_kai'] },
+      selection_kind: { type: 'string', enum: ['tool', 'file'] },
       tools: {
         type: 'array',
         description: 'Candidate tools: [{ name, description, parameters? }].',
@@ -335,6 +338,12 @@ export const kaiToolSelectTool: Tool = {
     for (const t of args.tools) {
       if (!t || typeof t.name !== 'string' || !t.name) return fail('every tool must have a non-empty string name');
     }
+    if (args.selection_kind !== undefined && !['file', 'tool'].includes(args.selection_kind)) return fail('invalid selection_kind');
+    if (args.selector === 'local_kai') {
+      try { return ok(await selectLocal(args)); }
+      catch (e) { return fail(e instanceof Error ? e.message : 'local_kai failed'); }
+    }
+    if (args.selector !== undefined && args.selector !== 'lexical') return fail('unknown selector');
     const said = new Set(args.task.toLowerCase().split(/[^a-z0-9_.-]+/));
     const named = args.tools.filter((t: any) => said.has(t.name.toLowerCase()));
     const scores = bm25(words(args.task), args.tools.map(doc));

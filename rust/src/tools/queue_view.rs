@@ -1,6 +1,6 @@
 //! Views over `/v1/flow/namespaces/runs/activities` (`research` action=jobs, and action=status for one run).
 //!
-//! The engine returns a run with its command twice and lists oldest first. These
+//! The engine orders pages by workflow and run id, regardless of time. These
 //! functions project that into what an agent needs: a compact summary and the newest
 //! runs first. Mirrors `src/tools/research-queue.ts` and `hanzo science jobs` in
 //! the CLI.
@@ -16,7 +16,11 @@ pub fn status_of(a: &Value) -> &str {
 }
 
 pub fn id_of(a: &Value) -> &str {
-    a["execution"]["workflowId"].as_str().unwrap_or("")
+    [&a["execution"]["workflowId"], &a["activityId"], &a["id"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|id| !id.trim().is_empty())
+        .unwrap_or("")
 }
 
 fn time_of(a: &Value, key: &str) -> Option<DateTime<Utc>> {
@@ -61,6 +65,20 @@ pub fn summary(a: &Value, now: DateTime<Utc>, full: bool) -> Value {
     };
     put("id", Some(json!(id_of(a))));
     put("status", Some(json!(status)));
+    put(
+        "runId",
+        a["execution"]
+            .get("runId")
+            .or_else(|| a.get("runId"))
+            .cloned(),
+    );
+    if matches!(status.as_str(), "STARTED" | "RUNNING") {
+        put("lastHeartbeatTime", a.get("lastHeartbeatTime").cloned());
+        put("leaseExpiry", a.get("leaseExpiry").cloned());
+        if time_of(a, "leaseExpiry").is_some_and(|expiry| now > expiry) {
+            put("stallReason", Some(json!("lease_expired")));
+        }
+    }
     put("type", a["type"]["name"].as_str().map(|s| json!(s)));
     put("queue", a["taskQueue"].as_str().map(|s| json!(s)));
     put("worker", a["identity"].as_str().map(|s| json!(s)));
@@ -103,7 +121,13 @@ pub fn summary(a: &Value, now: DateTime<Utc>, full: bool) -> Value {
     }
     // A retry (attempt 2 on, or a recorded failure) has been offered already.
     let untouched = a["attempt"].as_u64().unwrap_or(1) <= 1 && a.get("failureCause").is_none();
-    if status == "SCHEDULED" && a.get("lastBusyReason").is_none() && untouched {
+    if status == "SCHEDULED"
+        && a.get("lastBusyReason").is_none()
+        && untouched
+        && a["identity"].as_str().is_none_or(str::is_empty)
+        && a["deferCount"].as_u64().unwrap_or(0) == 0
+        && a.get("lastHeartbeatTime").is_none()
+    {
         let waiting = match time_of(a, "startTime") {
             Some(t) => format!("not yet offered to a worker (age {})", span(now - t)),
             None => "not yet offered to a worker".to_string(),
@@ -139,7 +163,13 @@ pub fn parse_since(raw: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, Strin
                 _ => None,
             },
         ) {
-            return Ok(now - Duration::seconds(n * secs));
+            if let Some(start) = n
+                .checked_mul(secs)
+                .and_then(Duration::try_seconds)
+                .and_then(|delta| now.checked_sub_signed(delta))
+            {
+                return Ok(start);
+            }
         }
     }
     if let Ok(t) = DateTime::parse_from_rfc3339(raw) {
@@ -158,38 +188,16 @@ fn norm_status(s: &str) -> String {
     let u = u.strip_prefix(STATE_PREFIX).unwrap_or(&u);
     match u {
         "CANCELLED" => "CANCELED".into(),
+        "RUNNING" => "STARTED".into(),
+        "QUEUED" => "SCHEDULED".into(),
         other => other.into(),
-    }
-}
-
-fn slug(raw: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for ch in raw.trim().chars() {
-        if ch == '.' {
-            break;
-        }
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            dash = false;
-        } else if (ch == '-' || ch == '_') && !out.is_empty() && !dash {
-            out.push('-');
-            dash = true;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    if out.is_empty() {
-        "machine".into()
-    } else {
-        out
     }
 }
 
 /// A device id as a worker polls it: `dev_` or `src_` and 32 hex digits.
 fn is_device_id(raw: &str) -> bool {
-    raw.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("dev_") || p.eq_ignore_ascii_case("src_"))
+    raw.get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("dev_") || p.eq_ignore_ascii_case("src_"))
         && raw.len() == 36
         && raw[4..].bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -225,8 +233,14 @@ pub fn resolve_machine(raw: &str, devices: &[Value]) -> Result<String, String> {
                 .filter_map(|d| d["name"].as_str())
                 .filter(|n| !n.is_empty())
                 .collect();
-            let known = if names.is_empty() { "(none linked)".to_string() } else { names.join(", ") };
-            Err(format!("no machine named \"{raw}\"; known machines: {known}"))
+            let known = if names.is_empty() {
+                "(none linked)".to_string()
+            } else {
+                names.join(", ")
+            };
+            Err(format!(
+                "no machine named \"{raw}\"; known machines: {known}"
+            ))
         }
         many => {
             let ids: Vec<String> = many.iter().map(|d| id(d)).collect();
@@ -251,31 +265,50 @@ fn bare(q: &str) -> &str {
     q.strip_prefix("queue:").unwrap_or(q)
 }
 
-/// Hosts a queue name serves: `queue:<host>.pN` and `queue:<org>.<host>.pN`.
-fn queue_hosts(queue: &str) -> Vec<&str> {
-    let q = bare(queue);
-    let q = match q.rsplit_once('.') {
-        Some((head, class)) if class.len() == 2 && class.starts_with('p') => head,
-        _ => q,
-    };
-    q.split('.').collect()
+/// The worker is the last component before the priority. The organization and
+/// a user-provided target in the input never override an actual queue.
+fn queue_target(queue: &str) -> Option<&str> {
+    if let Some(raw) = queue
+        .strip_prefix("gpu:")
+        .or_else(|| queue.strip_prefix("hanzod:"))
+    {
+        let id = raw
+            .strip_suffix(".high")
+            .or_else(|| raw.strip_suffix(".low"))
+            .unwrap_or(raw);
+        return (!id.is_empty() && !id.contains('.')).then_some(id);
+    }
+    let (path, class) = bare(queue).rsplit_once('.')?;
+    if path.contains(':') {
+        return None;
+    }
+    if !matches!(class, "p1" | "p2" | "p3" | "p4") {
+        return None;
+    }
+    let mut parts = path.split('.');
+    let first = parts.next().filter(|s| !s.is_empty())?;
+    let target = parts.next().unwrap_or(first);
+    (!target.is_empty() && parts.next().is_none()).then_some(target)
 }
 
 fn matches(a: &Value, f: &Filter) -> bool {
     let queue = a["taskQueue"].as_str().unwrap_or("");
     f.status
         .as_ref()
-        .is_none_or(|s| norm_status(s) == status_of(a))
+        .is_none_or(|s| norm_status(s) == norm_status(status_of(a)))
         && f.study
             .as_ref()
             .is_none_or(|s| a["input"]["study_id"].as_str() == Some(s))
         && f.queue.as_ref().is_none_or(|q| bare(queue) == bare(q))
         && f.target.as_ref().is_none_or(|raw| {
-            let hosts = queue_hosts(queue);
-            let t = slug(raw);
-            hosts.contains(&raw.as_str())
-                || hosts.contains(&t.as_str())
-                || a["input"]["target_machine"].as_str() == Some(t.as_str())
+            let worker = if queue.is_empty() {
+                a["input"]["target_machine"]
+                    .as_str()
+                    .or_else(|| a["input"]["target"].as_str())
+            } else {
+                queue_target(queue)
+            };
+            worker.is_some_and(|worker| worker.eq_ignore_ascii_case(raw))
         })
         && f.since
             .is_none_or(|s| time_of(a, "startTime").is_some_and(|t| t >= s))
@@ -285,13 +318,9 @@ fn matches(a: &Value, f: &Filter) -> bool {
 pub fn select<'a>(acts: &'a [Value], f: &Filter, limit: usize) -> Vec<&'a Value> {
     let mut rows: Vec<&Value> = acts.iter().filter(|a| matches(a, f)).collect();
     rows.sort_by(|a, b| {
-        let key = |x: &Value| {
-            (
-                x["startTime"].as_str().unwrap_or("").to_string(),
-                id_of(x).to_string(),
-            )
-        };
-        key(b).cmp(&key(a))
+        time_of(b, "startTime")
+            .cmp(&time_of(a, "startTime"))
+            .then_with(|| id_of(b).cmp(id_of(a)))
     });
     rows.truncate(limit);
     rows
@@ -358,21 +387,107 @@ pub fn artifact_paths(raw: &Value) -> Result<Vec<String>, String> {
         .collect()
 }
 
-pub fn entries(page: &Value) -> Vec<Value> {
-    page.get("activities")
-        .and_then(Value::as_array)
-        .or_else(|| page.as_array())
-        .cloned()
-        .unwrap_or_default()
+/// Validate the activity contract before reducing a page. An error envelope
+/// or unknown cursor must not silently become a complete empty list.
+pub fn checked_page(page: &Value) -> anyhow::Result<Option<String>> {
+    let rows = page
+        .get("activities")
+        .unwrap_or(page)
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing activities array"))?;
+    anyhow::ensure!(
+        rows.iter().all(|r| !id_of(r).is_empty()),
+        "job missing identity"
+    );
+    anyhow::ensure!(
+        ["nextPageToken", "next_page_token", "next"]
+            .iter()
+            .all(|k| { page.get(*k).is_none_or(|v| v.is_null() || v == "") })
+            && page.get("truncated").is_none_or(|v| v == false)
+            && page.get("hasMore").is_none_or(|v| v == false
+                || ["nextCursor", "next_cursor"]
+                    .iter()
+                    .any(|k| page[*k].as_str().is_some_and(|s| !s.trim().is_empty()))),
+        "unexpected queue continuation"
+    );
+    let mut cursor = None;
+    for key in ["nextCursor", "next_cursor"] {
+        if let Some(value) = page.get(key).filter(|v| !v.is_null()) {
+            let c = value
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("invalid queue cursor"))?;
+            if !c.is_empty() {
+                anyhow::ensure!(
+                    !c.trim().is_empty() && cursor.is_none_or(|other| other == c),
+                    "ambiguous queue cursor"
+                );
+                cursor = Some(c);
+            }
+        }
+    }
+    Ok(cursor.map(str::to_owned))
 }
 
-pub fn next_cursor(page: &Value) -> Option<String> {
-    page.get("nextCursor")
-        .or_else(|| page.get("next_cursor"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
+/// Worker lease credentials belong to the worker even on a full read.
+pub fn strip_lease(record: &mut Value) {
+    if let Some(obj) = record.as_object_mut() {
+        obj.remove("leaseToken");
+        obj.remove("lease_token");
+    }
+}
+
+/// Drop large command, output and credential fields before retaining the next
+/// page. Keep only what the filters, summary and id resolver consume.
+pub fn compact_page(mut page: Value) -> anyhow::Result<Vec<Value>> {
+    let mut rows = if let Some(rows) = page.as_array_mut() {
+        std::mem::take(rows)
+    } else {
+        std::mem::take(
+            page["activities"]
+                .as_array_mut()
+                .ok_or_else(|| anyhow::anyhow!("missing activities array"))?,
+        )
+    };
+    for row in &mut rows {
+        if let Some(obj) = row.as_object_mut() {
+            obj.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "id" | "execution"
+                        | "activityId"
+                        | "taskQueue"
+                        | "identity"
+                        | "type"
+                        | "attempt"
+                        | "maximumAttempts"
+                        | "status"
+                        | "lastBusyReason"
+                        | "deferCount"
+                        | "notBefore"
+                        | "failureCause"
+                        | "startTime"
+                        | "closeTime"
+                        | "runId"
+                        | "leaseExpiry"
+                        | "lastHeartbeatTime"
+                        | "input"
+                        | "result"
+                )
+            });
+        }
+        if let Some(input) = row.get_mut("input").and_then(Value::as_object_mut) {
+            input.retain(|key, _| matches!(key.as_str(), "target" | "target_machine" | "study_id"));
+        }
+        if let Some(result) = row.get_mut("result").and_then(Value::as_object_mut) {
+            result.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "duration_ms" | "durationMs" | "exit_code" | "exitCode" | "artifacts"
+                )
+            });
+        }
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -425,6 +540,27 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn expired_lease_is_advisory_and_never_grants_a_new_attempt() {
+        let mut row = act(
+            "expired",
+            "STARTED",
+            "queue:host-a.p4",
+            "2026-12-19T08:48:00Z",
+        );
+        row["leaseExpiry"] = json!("2026-12-19T08:55:00Z");
+        row["leaseToken"] = json!("private");
+        row["execution"]["runId"] = json!("try-1");
+        row["input"] = json!({"command":"private","study_id":"example"});
+        let rows = compact_page(json!({"activities":[row]})).unwrap();
+        let s = summary(&rows[0], now(), false);
+        assert_eq!(s["status"], "STARTED");
+        assert_eq!(s["stallReason"], "lease_expired");
+        assert_eq!(s["runId"], "try-1");
+        assert!(!rows[0].to_string().contains("private"));
+        assert!(parse_since("999999999999999999d", now()).is_err());
     }
 
     #[test]
@@ -571,7 +707,10 @@ mod tests {
     const SRC_C: &str = "src_cccccccccccccccccccccccccccccccc";
 
     fn devs() -> Vec<Value> {
-        vec![json!({"name": "alpha", "id": DEV_A}), json!({"name": "Beta", "id": DEV_B})]
+        vec![
+            json!({"name": "alpha", "id": DEV_A}),
+            json!({"name": "Beta", "id": DEV_B}),
+        ]
     }
 
     #[test]
@@ -589,17 +728,25 @@ mod tests {
         for raw in ["alpha", "ALPHA", "alpha.local"] {
             assert_eq!(resolve_machine(raw, &devs()), Ok(DEV_A.to_string()));
         }
-        assert_eq!(resolve_machine("beta.LOCAL", &devs()), Ok(DEV_B.to_string()));
+        assert_eq!(
+            resolve_machine("beta.LOCAL", &devs()),
+            Ok(DEV_B.to_string())
+        );
         let local = vec![json!({"name": "beta.local", "id": DEV_B})];
         assert_eq!(resolve_machine("beta", &local), Ok(DEV_B.to_string()));
-        assert!(resolve_machine("alph", &devs()).is_err(), "a prefix is not a match");
+        assert!(
+            resolve_machine("alph", &devs()).is_err(),
+            "a prefix is not a match"
+        );
     }
 
     #[test]
     fn no_match_lists_the_known_names_and_never_falls_back() {
         let e = resolve_machine("gamma", &devs()).unwrap_err();
         assert!(e.contains("known machines: alpha, Beta"), "{e}");
-        assert!(resolve_machine("gamma", &[]).unwrap_err().contains("(none linked)"));
+        assert!(resolve_machine("gamma", &[])
+            .unwrap_err()
+            .contains("(none linked)"));
     }
 
     #[test]
@@ -612,8 +759,14 @@ mod tests {
 
     #[test]
     fn a_queue_names_its_machine_and_class() {
-        assert_eq!(queue_machine("queue:alpha.p3"), Some(("alpha".into(), "p3".into())));
-        assert_eq!(queue_machine("queue:alpha.local.P1"), Some(("alpha.local".into(), "p1".into())));
+        assert_eq!(
+            queue_machine("queue:alpha.p3"),
+            Some(("alpha".into(), "p3".into()))
+        );
+        assert_eq!(
+            queue_machine("queue:alpha.local.P1"),
+            Some(("alpha.local".into(), "p1".into()))
+        );
         assert_eq!(queue_machine("queue:org.alpha.p3"), None);
         assert_eq!(queue_machine("queue:alpha.p9"), None);
     }

@@ -1,7 +1,7 @@
 /**
  * Views over `/v1/flow/namespaces/runs/activities` (`research` action=jobs, and action=status for one run).
  *
- * The engine returns a run with its command twice and lists oldest first. These
+ * The engine orders pages by workflow and run id, regardless of time. These
  * functions project that into what an agent needs: a compact summary and the newest
  * runs first. Mirrors rust/src/tools/queue_view.rs and `hanzo science jobs` in
  * the CLI.
@@ -17,7 +17,7 @@ export function statusOf(a: Json): string {
 }
 
 export function idOf(a: Json): string {
-  return a?.execution?.workflowId ?? '';
+  return [a?.execution?.workflowId, a?.activityId, a?.id].find((id) => typeof id === 'string' && id.trim()) ?? '';
 }
 
 function timeOf(a: Json, key: string): number | undefined {
@@ -54,6 +54,13 @@ export function summary(a: Json, now: number, full: boolean): Json {
   const first = (...keys: string[]) => keys.map((k) => result[k]).find((v) => v !== undefined && v !== null);
   put('id', idOf(a));
   put('status', status);
+  put('runId', a?.execution?.runId ?? a?.runId);
+  if (status === 'STARTED' || status === 'RUNNING') {
+    put('lastHeartbeatTime', a?.lastHeartbeatTime);
+    put('leaseExpiry', a?.leaseExpiry);
+    const expiry = timeOf(a, 'leaseExpiry');
+    if (expiry !== undefined && now > expiry) put('stallReason', 'lease_expired');
+  }
   put('type', a?.type?.name);
   put('queue', a?.taskQueue);
   put('worker', a?.identity);
@@ -78,7 +85,8 @@ export function summary(a: Json, now: number, full: boolean): Json {
   if (refs.length) out.artifacts = refs;
   // A retry (attempt 2 on, or a recorded failure) has been offered already.
   const untouched = (typeof a?.attempt === 'number' ? a.attempt : 1) <= 1 && a?.failureCause === undefined;
-  if (status === 'SCHEDULED' && a?.lastBusyReason === undefined && untouched) {
+  if (status === 'SCHEDULED' && a?.lastBusyReason === undefined && untouched &&
+      !a?.identity && !a?.lastHeartbeatTime && !a?.deferCount) {
     out.waiting =
       start !== undefined
         ? `not yet offered to a worker (age ${span(now - start)})`
@@ -102,7 +110,9 @@ export function parseSince(raw: string, now: number): number {
   const m = /^(\d+)([smhd])$/.exec(s);
   if (m) {
     const unit = { s: 1, m: 60, h: 3600, d: 86_400 }[m[2] as 's' | 'm' | 'h' | 'd'];
-    return now - Number(m[1]) * unit * 1000;
+    const start = now - Number(m[1]) * unit * 1000;
+    if (Number.isSafeInteger(start) && Math.abs(start) <= 8.64e15) return start;
+    throw new Error('since span out of range');
   }
   const date = /^\d{4}-\d{2}-\d{2}$/.test(s);
   const stamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i.test(s);
@@ -116,25 +126,16 @@ export function parseSince(raw: string, now: number): number {
 function normStatus(s: string): string {
   const u = s.trim().toUpperCase();
   const bare = u.startsWith(STATE_PREFIX) ? u.slice(STATE_PREFIX.length) : u;
+  if (bare === 'RUNNING') return 'STARTED';
+  if (bare === 'QUEUED') return 'SCHEDULED';
   return bare === 'CANCELLED' ? 'CANCELED' : bare;
 }
 
-function slug(raw: string): string {
-  const head = raw.trim().split('.')[0] ?? '';
-  const out = head
-    .replace(/[^A-Za-z0-9_-]/g, '')
-    .toLowerCase()
-    .replace(/[_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return out || 'machine';
-}
-
-/** Hosts a queue name serves: `queue:<host>.pN` and `queue:<org>.<host>.pN`. */
-function queueHosts(queue: string): string[] {
-  const q = queue.startsWith('queue:') ? queue.slice(6) : queue;
-  const parts = q.split('.');
-  if (parts.length > 1 && /^p\d$/.test(parts[parts.length - 1])) parts.pop();
-  return parts;
+/** The organization and the command's input cannot override the assigned worker. */
+function queueTarget(queue: string): string | undefined {
+  const lane = /^(?:gpu|hanzod):([^.]+)(?:\.(?:high|low))?$/.exec(queue);
+  if (lane) return lane[1];
+  return /^(?:queue:)?(?:[^.:]+\.)?([^.:]+)\.p[1-4]$/.exec(queue)?.[1];
 }
 
 /** A device id as a worker polls it: `dev_` or `src_` and 32 hex digits. */
@@ -177,12 +178,12 @@ function bareQueue(q: string): string {
 
 function matches(a: Json, f: Filter): boolean {
   const queue: string = a?.taskQueue ?? '';
-  if (f.status && normStatus(f.status) !== statusOf(a)) return false;
+  if (f.status && normStatus(f.status) !== normStatus(statusOf(a))) return false;
   if (f.study && a?.input?.study_id !== f.study) return false;
   if (f.queue && bareQueue(queue) !== bareQueue(f.queue)) return false;
   if (f.target) {
-    const t = slug(f.target);
-    if (!queueHosts(queue).includes(f.target) && !queueHosts(queue).includes(t) && a?.input?.target_machine !== t) return false;
+    const target = queue ? queueTarget(queue) : (a?.input?.target_machine ?? a?.input?.target);
+    if (typeof target !== 'string' || target.toLowerCase() !== f.target.toLowerCase()) return false;
   }
   if (f.since !== undefined) {
     const t = timeOf(a, 'startTime');
@@ -193,10 +194,12 @@ function matches(a: Json, f: Filter): boolean {
 
 /** The matching jobs, newest first, at most `limit`. */
 export function select(acts: Json[], f: Filter, limit: number): Json[] {
-  const key = (x: Json) => `${x?.startTime ?? ''}\u0000${idOf(x)}`;
   return acts
     .filter((a) => matches(a, f))
-    .sort((a, b) => (key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0))
+    .sort((a, b) => {
+      const delta = (timeOf(b, 'startTime') ?? -Infinity) - (timeOf(a, 'startTime') ?? -Infinity);
+      return delta || (idOf(a) < idOf(b) ? 1 : idOf(a) > idOf(b) ? -1 : 0);
+    })
     .slice(0, limit);
 }
 
@@ -212,15 +215,35 @@ export function resolveRun(acts: Json[], id: string): { workflowId: string; runI
   return hit ? pair(hit) : undefined;
 }
 
+/** Reject unrecognized pagination rather than reporting a complete empty queue. */
 export function entries(page: any): Json[] {
-  if (Array.isArray(page?.activities)) return page.activities;
-  if (Array.isArray(page)) return page;
-  return [];
+  const rows = Array.isArray(page) ? page : page?.activities;
+  if (!Array.isArray(rows) || !rows.every((r) => idOf(r))) throw new Error('invalid queue activities');
+  if (['nextPageToken', 'next_page_token', 'next'].some((k) => page[k] != null && page[k] !== '') ||
+      (page.truncated !== undefined && page.truncated !== false)) throw new Error('unexpected queue continuation');
+  return rows;
 }
 
 export function nextCursor(page: any): string | undefined {
-  const c = page?.nextCursor ?? page?.next_cursor;
-  return typeof c === 'string' && c.trim() ? c.trim() : undefined;
+  let cursor: string | undefined;
+  for (const c of [page?.nextCursor, page?.next_cursor]) {
+    if (c == null || c === '') continue;
+    if (typeof c !== 'string' || !c.trim() || (cursor !== undefined && c !== cursor)) throw new Error('invalid queue cursor');
+    cursor = c;
+  }
+  if (page?.hasMore !== undefined && page.hasMore !== false && !cursor) throw new Error('missing queue cursor');
+  return cursor;
+}
+
+/** Keep only query, summary and resolution fields while accumulating older pages. */
+export function compactJob(a: Json): Json {
+  const { id, execution, runId, lastHeartbeatTime, activityId, taskQueue, identity, type, attempt, maximumAttempts, status,
+    lastBusyReason, deferCount, notBefore, failureCause, startTime, closeTime, leaseExpiry } = a;
+  const { target, target_machine, study_id } = a.input ?? {};
+  const { duration_ms, durationMs, exit_code, exitCode, artifacts } = a.result ?? {};
+  return { id, execution, runId, lastHeartbeatTime, activityId, taskQueue, identity, type, attempt, maximumAttempts, status,
+    lastBusyReason, deferCount, notBefore, failureCause, startTime, closeTime, leaseExpiry,
+    input: { target, target_machine, study_id }, result: { duration_ms, durationMs, exit_code, exitCode, artifacts } };
 }
 
 const MAX_ARTIFACT_PATHS = 16;

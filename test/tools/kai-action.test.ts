@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { kaiActionTool, kaiActionSchema, argv } from '../../src/tools/kai-action.js';
 
+import { localSelectionInput, localSelectionResult } from '../../src/tools/local-selection.js';
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 describe('kai (Kai Actions)', () => {
@@ -57,5 +59,38 @@ describe('kai (Kai Actions)', () => {
     } finally {
       if (saved !== undefined) process.env.HANZO_MCP_NATIVE = saved;
     }
+  });
+
+  test('tool_select never silently replaces a local model call with lexical advice', async () => {
+    const request = { action: 'tool_select', task: 'use fs', tools: [{ name: 'fs' }] };
+    const prev = process.env.HANZO_MCP_NATIVE;
+    try {
+      delete process.env.HANZO_MCP_NATIVE;
+      for (const selector of ['local_kai', null, false, 'unknown']) {
+        const r = await kaiActionTool.handler({ ...request, selector });
+        expect(r.isError).toBe(true);
+      }
+      const r = await kaiActionTool.handler({ ...request, selector: 'lexical' });
+      expect(JSON.parse(r.content[0].text as string).top_tool).toBe('fs');
+    } finally {
+      if (prev === undefined) delete process.env.HANZO_MCP_NATIVE;
+      else process.env.HANZO_MCP_NATIVE = prev;
+    }
+  });
+
+  test('native selector receives labels only and rejects unknown or misattributed choices', () => {
+    const tool = { name: 'sandbox', description: 'run in sandbox', private: 'redacted', parameters: { token: 'redacted' } };
+    const payload = localSelectionInput({ task: 'run', tools: [tool] });
+    expect(payload).not.toContain('redacted');
+    expect(() => localSelectionInput({ task: 'run', tools: [tool, tool] })).toThrow(/duplicate/);
+    const reply = (source: string, name: string|null) => JSON.stringify({ content: [{ text: JSON.stringify({
+      ok: true, meta: {tool: 'kai', action: 'tool_select'}, data: {
+        source, top_tool: name, abstained: name === null, selected_tools: name ? [{ name }] : [],
+      },
+    }) }] });
+    expect(localSelectionResult(reply('local_kai', null), ['sandbox']).abstained).toBe(true);
+    expect(localSelectionResult(reply('local_kai', 'sandbox'), ['sandbox']).top_tool).toBe('sandbox');
+    expect(() => localSelectionResult(reply('bm25', 'sandbox'), ['sandbox'])).toThrow();
+    expect(() => localSelectionResult(reply('local_kai', 'outside'), ['sandbox'])).toThrow();
   });
 });

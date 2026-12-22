@@ -23,9 +23,11 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
+import { jobEvents } from './research-events.js';
 import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
 import {
   artifactPaths,
+  compactJob,
   entries,
   nextCursor,
   needsLookup,
@@ -35,17 +37,29 @@ import {
   select,
   summary,
 } from './research-queue.js';
+import {
+  apiBase,
+  qs,
+  decodeFrames,
+  foldStream,
+  envelope,
+  fail,
+  nonEmpty,
+  nextGpuJobId,
+  validateQueueClass,
+  validateQueueTarget,
+  validateDispatchKind,
+  validateDispatchId,
+  validatePositiveInt,
+} from './research-values.js';
 
 const DEFAULT_RUNS_NAMESPACE = 'runs';
 const FLOW_ACTIVITIES_PATH = '/v1/flow/namespaces/runs/activities';
+const WORKER_ACTIVITIES_READ = '/v1/workflow/namespaces/gpu-jobs/activities';
 const FLEET_WORKERS_PATH = '/v1/fleet/workers';
 const FLOW_SCHEDULES_PATH = '/v1/flow/namespaces/runs/schedules';
 export const FLOW_EVENTS_PATH = '/v1/flow/events';
 const RESEARCH_DISPATCH_PATH = '/v1/research/dispatch';
-const VALID_GPU_CLASSES = new Set(['p1', 'p2', 'p3', 'p4']);
-const VALID_DISPATCH_KINDS = new Set(['build', 'test', 'train', 'bench']);
-const SAFE_DISPATCH_ID_RE = /^[A-Za-z0-9._:-]+$/;
-let gpuJobSeq = 1;
 
 const CANDIDATES_VERBS = ['list', 'frontier', 'create', 'qualify', 'retract'];
 const CANDIDATES_MEANT: Record<string, string> = {
@@ -131,137 +145,10 @@ export const RESEARCH_ACTIONS = [
   'dispatch',
   'cancel',
   ...SCIENCE_RESEARCH_ACTIONS,
+  'events',
 ] as const;
 
 const ACTIONS = RESEARCH_ACTIONS;
-
-function apiBase(): string {
-  const raw =
-    process.env.RESEARCH_BASE ||
-    process.env.HANZO_API_BASE ||
-    process.env.HANZO_API_URL ||
-    process.env.HANZO_CLOUD_API ||
-    process.env.API_URL ||
-    'https://api.hanzo.ai';
-  return raw.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
-}
-
-function qs(params: Record<string, string | undefined>): string {
-  const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== '') p.set(k, v);
-  }
-  const s = p.toString();
-  return s ? `?${s}` : '';
-}
-
-function decodeFrames(body: string): any[] {
-  const out: any[] = [];
-  let data = '';
-  const flush = () => {
-    const payload = data.trim();
-    data = '';
-    if (!payload || payload === '[DONE]') return;
-    try {
-      out.push(JSON.parse(payload));
-    } catch {}
-  };
-  for (const line of body.split(/\r?\n/)) {
-    if (!line.trim()) {
-      flush();
-      continue;
-    }
-    if (line.startsWith('data:')) {
-      const rest = line.slice(5);
-      if (data) data += '\n';
-      data += rest.startsWith(' ') ? rest.slice(1) : rest;
-    }
-  }
-  flush();
-  return out;
-}
-
-function foldStream(events: any[]): Record<string, unknown> {
-  const errEvt = events.find((e) => e?.type === 'error');
-  if (errEvt) throw new Error(String(errEvt.error || 'answer failed'));
-
-  let answer = '';
-  let sources: Array<Record<string, string>> = [];
-  let followUps: unknown[] = [];
-  let done = false;
-
-  const mapSource = (s: any) => ({
-    url: typeof s?.url === 'string' ? s.url : '',
-    title: typeof s?.title === 'string' ? s.title : '',
-    favicon: typeof s?.favicon === 'string' ? s.favicon : '',
-  });
-
-  for (const e of events) {
-    switch (e?.type) {
-      case 'text':
-        answer += typeof e.delta === 'string' ? e.delta : '';
-        break;
-      case 'sources':
-        if (Array.isArray(e.sources)) sources = e.sources.map(mapSource);
-        break;
-      case 'follow_ups':
-        if (Array.isArray(e.questions)) followUps = e.questions;
-        break;
-      case 'done':
-        done = true;
-        if (typeof e.answer === 'string' && e.answer) answer = e.answer;
-        if (Array.isArray(e.sources) && e.sources.length) sources = e.sources.map(mapSource);
-        break;
-    }
-  }
-  if (!answer) throw new Error('stream ended without an answer');
-  return {
-    mode: 'research',
-    answer,
-    sources,
-    follow_ups: followUps,
-    complete: done,
-  };
-}
-
-function envelope(data: unknown, action: string): ToolResult {
-  return {
-    content: [{ type: 'text', text: JSON.stringify({ ok: true, data, error: null, meta: { tool: 'research', action } }, null, 2) }],
-  };
-}
-
-function fail(action: string, code: string, message: string): ToolResult {
-  return {
-    content: [{ type: 'text', text: JSON.stringify({ ok: false, data: null, error: { code, message }, meta: { tool: 'research', action } }, null, 2) }],
-    isError: true,
-  };
-}
-
-function nonEmpty(v: unknown): string | undefined {
-  if (typeof v !== 'string') return undefined;
-  const s = v.trim();
-  return s ? s : undefined;
-}
-
-function nextGpuJobId(): string {
-  return `gpu-${Date.now()}-${gpuJobSeq++}`;
-}
-
-function validateQueueClass(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
-  const normalized = (nonEmpty(raw) ?? 'p2').toLowerCase();
-  if (VALID_GPU_CLASSES.has(normalized)) {
-    return { ok: true, value: normalized };
-  }
-  return { ok: false, error: `class must be one of: p1, p2, p3, p4 (got "${normalized}")` };
-}
-
-function validateQueueTarget(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
-  const target = nonEmpty(raw) ?? 'any';
-  if (/^[A-Za-z0-9._-]+$/.test(target)) {
-    return { ok: true, value: target };
-  }
-  return { ok: false, error: `invalid target "${target}": expected node name or "any"` };
-}
 
 const DEVICES_PATH = '/v1/devices';
 
@@ -274,28 +161,33 @@ async function machineId(raw: string, key: string): Promise<{ ok: true; value: s
 const MAX_LIST_PAGES = 50;
 const LIST_PAGE_SIZE = '200';
 
-/**
- * Every record of a namespace, following `nextCursor` until it repeats or ends, and
- * whether the page cap cut the listing short with a cursor still pending.
- */
-async function listAll(path: string, key: string): Promise<{ rows: any[]; truncated: boolean }> {
+/** Only the first collection GET can select the worker endpoint. */
+async function activityPage(path: string, query: string, key: string, allowWorker: boolean): Promise<{ path: string; page: unknown }> {
+  try {
+    return { path, page: await jsonReq(path + query, key) };
+  } catch (e) {
+    if (!String((e as Error)?.message).startsWith('404:')) throw e;
+    if (path === FLOW_ACTIVITIES_PATH && allowWorker) return activityPage(WORKER_ACTIVITIES_READ, query, key, false);
+    throw new Error('Science activity collection unavailable (HTTP 404)');
+  }
+}
+
+async function listAll(key: string, allowWorker: boolean): Promise<{ path: string; rows: any[]; truncated: boolean }> {
   const rows: any[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
-  let pending = false;
+  let path = FLOW_ACTIVITIES_PATH;
   for (let i = 0; i < MAX_LIST_PAGES; i++) {
-    const page = await jsonReq(`${path}${qs({ pageSize: LIST_PAGE_SIZE, cursor })}`, key);
-    rows.push(...entries(page));
-    const next = nextCursor(page);
-    if (!next || seen.has(next)) {
-      pending = false;
-      break;
-    }
+    const response = await activityPage(path, qs({ pageSize: LIST_PAGE_SIZE, cursor }), key, allowWorker && i === 0);
+    path = response.path;
+    rows.push(...entries(response.page).map(compactJob));
+    const next = nextCursor(response.page);
+    if (!next) return { path, rows, truncated: false };
+    if (seen.has(next)) break;
     seen.add(next);
     cursor = next;
-    pending = true;
   }
-  return { rows, truncated: pending };
+  return { path, rows, truncated: true };
 }
 
 /** The server's own page query when the caller named a `cursor` or `page_size`. */
@@ -310,7 +202,7 @@ function rawPage(args: any): string | undefined {
 
 /**
  * Call `{activities}/{id}/{runId}{tail}`. The run id is the caller's, else the
- * activity id; on a 404 the job is looked up by either id and the call retried.
+ * activity id. Only a read can resolve another run after a 404.
  */
 async function onJob(
   id: string,
@@ -321,15 +213,15 @@ async function onJob(
   body?: unknown,
   idempotencyKey?: string,
 ): Promise<unknown> {
-  const at = (wf: string, run: string) =>
-    `${FLOW_ACTIVITIES_PATH}/${encodeURIComponent(wf)}/${encodeURIComponent(run)}${tail}`;
-  const run = explicitRunId ?? id;
+  const at = (path: string, wf: string, run: string) =>
+    `${path}/${encodeURIComponent(wf)}/${encodeURIComponent(run)}${tail}`;
+  const first = at(FLOW_ACTIVITIES_PATH, id, explicitRunId ?? id);
   try {
-    return await jsonReq(at(id, run), key, method, body, idempotencyKey);
+    return await jsonReq(first, key, method, body, idempotencyKey);
   } catch (e) {
-    if (explicitRunId || !String((e as Error)?.message).startsWith('404')) throw e;
-    const { rows, truncated } = await listAll(FLOW_ACTIVITIES_PATH, key);
-    const hit = resolveRun(rows, id);
+    if (method !== 'GET' || !String((e as Error)?.message).startsWith('404:')) throw e;
+    const { path, rows, truncated } = await listAll(key, true);
+    const hit = explicitRunId ? { workflowId: id, runId: explicitRunId } : resolveRun(rows, id);
     if (!hit) {
       throw new Error(
         truncated
@@ -337,8 +229,9 @@ async function onJob(
           : `job ${id} not found`,
       );
     }
-    if (hit.workflowId === id && hit.runId === id) throw e;
-    return jsonReq(at(hit.workflowId, hit.runId), key, method, body, idempotencyKey);
+    const resolved = at(path, hit.workflowId, hit.runId);
+    if (first === resolved) throw e;
+    return jsonReq(resolved, key, method, body, idempotencyKey);
   }
 }
 
@@ -354,46 +247,20 @@ function holdsRecord(body: any, id: string): boolean {
 /** The job `id` names (by activity id or run id), or undefined when the queue holds none. */
 async function findJob(id: string, runId: string | undefined, key: string): Promise<unknown | undefined> {
   try {
-    return await onJob(id, runId, '', key);
+    const row = (await onJob(id, runId, '', key)) as Record<string, any>;
+    if (!row || ![row.id, row.activityId, row.execution?.workflowId, row.runId, row.execution?.runId].includes(id) ||
+        (runId && (row.execution?.runId ?? row.runId ?? row.run_id) !== runId)) {
+      throw new Error('Science activity or run id mismatch');
+    }
+    delete row.leaseToken;
+    delete row.lease_token;
+    return row;
   } catch (e) {
     const message = String((e as Error)?.message);
     // A listing cut by the page cap cannot say the job is absent.
-    if (!/truncated/.test(message) && /^404|not found/i.test(message)) return undefined;
+    if (/^404:|^job .+ not found$/.test(message)) return undefined;
     throw e;
   }
-}
-
-function validateDispatchKind(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
-  const normalized = (nonEmpty(raw) ?? '').toLowerCase();
-  if (!normalized) {
-    return { ok: false, error: 'kind required for dispatch: one of build, test, train, bench' };
-  }
-  if (VALID_DISPATCH_KINDS.has(normalized)) {
-    return { ok: true, value: normalized };
-  }
-  return { ok: false, error: `kind must be one of: build, test, train, bench (got "${normalized}")` };
-}
-
-function validateDispatchId(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
-  const id = nonEmpty(raw);
-  if (!id) {
-    return { ok: false, error: 'id required for dispatch cancel' };
-  }
-  if (!SAFE_DISPATCH_ID_RE.test(id) || /^\.+$/.test(id)) {
-    return { ok: false, error: `invalid dispatch id "${id}"` };
-  }
-  return { ok: true, value: id };
-}
-
-function validatePositiveInt(
-  name: string,
-  raw: unknown,
-): { ok: true; value?: number } | { ok: false; error: string } {
-  if (raw === undefined || raw === null) return { ok: true };
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
-    return { ok: false, error: `${name} must be a positive integer (> 0)` };
-  }
-  return { ok: true, value: raw };
 }
 
 class RunCredentialError extends Error {
@@ -438,7 +305,7 @@ export const researchTool: Tool = {
   name: 'research',
   description:
     'Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch, correlation leaderboard & Model Zoo plane + /v1/flow runs queue & schedules + /v1/fleet workers & reservations + /v1/ask deep cited synthesis): ' +
-    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
+    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, machines, jobs, events (native SSE), schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -447,7 +314,7 @@ export const researchTool: Tool = {
         enum: [...ACTIONS],
         default: 'search',
         description:
-          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | correlate | machines (/v1/fleet/workers) | jobs (/v1/flow runs: list, cancel, submit) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
+          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | correlate | machines (/v1/fleet/workers) | jobs (/v1/flow runs: list, cancel, submit) | events (wait for an exact activity via native SSE, requires id) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
       },
       subaction: {
         type: 'string',
@@ -462,7 +329,9 @@ export const researchTool: Tool = {
         description: 'Answer mode for action=search (research or retired deep)',
       },
       id: { type: 'string', description: 'Study, experiment, run, candidate, claim, evidence, or /v1/flow run activity ID' },
-      run_id: { type: 'string', description: 'Optional /v1/flow runId override (status, artifacts, jobs cancel/submit)' },
+      run_id: { type: 'string', description: 'Optional /v1/flow runId override (status, artifacts, jobs cancel/submit, events). Events defaults to id.' },
+      namespace: { type: 'string', enum: ['runs', 'gpu-jobs'], description: 'Events namespace. Defaults to runs.' },
+      wait_ms: { type: 'integer', minimum: 1, maximum: 43200000, description: 'Events wait in milliseconds. Defaults to 25000.' },
       family: { type: 'string', description: 'Model Zoo family filter (action=candidates)' },
       frontier: { type: 'boolean', description: 'Return frontier candidates (action=candidates)' },
       baseline: { type: 'string', description: 'Baseline run ID for paired delta comparison (action=compare)' },
@@ -473,7 +342,10 @@ export const researchTool: Tool = {
       experiment_group: { type: 'string', description: 'Head-to-head experiment group (action=correlate)' },
       baseline_model: { type: 'string', description: 'Baseline agent_model for delta calculation (action=correlate)' },
       baseline_harness: { type: 'string', description: 'Baseline agent_harness (action=correlate)' },
-      metric: { type: 'string', description: 'Primary metric to rank by (action=correlate)' },
+      metric: { type: 'string', description: 'Filter run measures by metric or rank correlations' },
+      category: { type: 'string', description: 'Filter measures within runs by category' },
+      measurement_key: { type: 'string', description: 'Look up the measurement identity before dispatch (runs)' },
+      study: { type: 'string', description: 'Study ID for run listings or correlations' },
       source: { type: 'string', enum: ['all', 'runs', 'experiments'], description: 'Record source (action=correlate)' },
       benchmark: { type: 'string', description: 'Benchmark ID (filter runs/ledger/candidates/evaluations or tag jobs submit)' },
       system: { type: 'string', description: 'Filter runs/candidates by system under test' },
@@ -515,16 +387,22 @@ export const researchTool: Tool = {
       },
       status: { type: 'string', description: 'Only this state: scheduled | started | completed | failed | canceled (action=jobs, subaction=list)' },
       queue: { type: 'string', description: 'Only this queue, e.g. queue:host-a.p3 (action=jobs, subaction=list)' },
-      since: { type: 'string', description: 'Only jobs started within this long (30m, 2h, 7d) or after this date (action=jobs, subaction=list)' },
+      since: { type: 'string', description: 'Earliest RFC3339 run start, inclusive. For jobs use a duration or start date' },
+      until: { type: 'string', description: 'Latest RFC3339 run start, inclusive' },
+      view: { type: 'string', enum: ['summary'], description: 'Optional compact run projection. Omit for provenance' },
       limit: { type: 'integer', minimum: 1, description: 'Maximum number of items to return (runs, studies, machines, jobs, ledger); jobs list newest first, 20 by default' },
       full: { type: 'boolean', description: 'Return the complete raw job record, input and result included, instead of the summary (action=status, for a job id)' },
-      cursor: { type: 'string', description: "Return the server's raw page {activities,nextCursor} from this cursor (action=jobs, subaction=list)" },
-      page_size: { type: 'integer', description: "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size a list is the compact view (action=jobs, subaction=list)" },
+      cursor: { type: 'string', description: "Next page with unchanged filters. Use next for runs or nextCursor for jobs" },
+      page_size: { type: 'integer', description: "Runs page size 1 to 200, mutually exclusive with limit. Jobs return raw pages" },
       body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, jobs submit, schedule create)' },
     },
   },
   handler: async (args: any = {}): Promise<ToolResult> => {
     const action = String(args.action || 'search').trim().toLowerCase();
+    if (action === 'events') {
+      const out = await jobEvents(apiBase(), args);
+      return out.ok ? envelope(out.data, action) : fail(action, out.code, out.message);
+    }
     const auth = requireHanzoToken();
     if (!auth.ok) {
       return fail(action, 'NO_API_KEY', auth.error);
@@ -548,8 +426,29 @@ export const researchTool: Tool = {
         case 'studies':
           return envelope(await jsonReq(`/v1/research/studies${qstr}`, key), 'studies');
 
-        case 'runs':
-          return envelope(await jsonReq(`/v1/research/runs${qstr}`, key), 'runs');
+        case 'runs': {
+          const size = args.page_size ?? args.pageSize;
+          const limit = size ?? args.limit;
+          if ((args.page_size != null && args.pageSize != null) ||
+              (size != null && args.limit != null) ||
+              (limit != null && (!Number.isInteger(limit) || limit < 1 || limit > 200))) {
+            return fail(action, 'INVALID_ARGS', 'Use one of limit or page_size from 1 to 200');
+          }
+          if ((args.cursor != null && !nonEmpty(args.cursor)) ||
+              (args.view != null && args.view !== 'summary')) {
+            return fail(action, 'INVALID_ARGS', 'Use a nonempty run cursor and omit view or use summary');
+          }
+          const runQuery = qs({
+            id: args.id, benchmark: args.benchmark, system: args.system, project: args.project,
+            completion: args.completion, study: nonEmpty(args.study) ?? nonEmpty(args.study_id),
+            candidate: args.candidate, key: args.measurement_key,
+            agent_model: args.agent_model, agent_harness: args.agent_harness,
+            mcp_client: args.mcp_client, experiment_group: args.experiment_group,
+            category: args.category, metric: args.metric, since: args.since, until: args.until,
+            view: args.view, cursor: args.cursor, limit: limit == null ? undefined : String(limit),
+          });
+          return envelope(await jsonReq(`/v1/research/runs${runQuery}`, key), 'runs');
+        }
 
         case 'status': {
           const targetId = String(args.id ?? args.run_id ?? '').trim();
@@ -572,7 +471,7 @@ export const researchTool: Tool = {
             );
           }
           if (missing) throw missing;
-          return envelope(run, 'status');
+          return fail('status', 'NOT_FOUND', 'No matching Science run or job');
         }
 
         case 'start': {
@@ -719,7 +618,20 @@ export const researchTool: Tool = {
           switch (sub) {
             case 'list': {
               const page = rawPage(args);
-              if (page) return envelope(await jsonReq(`${FLOW_ACTIVITIES_PATH}${page}`, key), 'jobs');
+              if (page) {
+                const size = args.page_size ?? args.pageSize;
+                if ((size != null && (!Number.isSafeInteger(size) || size <= 0)) ||
+                    args.limit != null || [args.target, args.status, args.study_id, args.study, args.queue, args.since].some(nonEmpty)) {
+                  return fail('jobs', 'INVALID_ARGS', 'raw pages require a positive page size and no compact list filters');
+                }
+                const response = await activityPage(FLOW_ACTIVITIES_PATH, page, key, true);
+                for (const row of entries(response.page)) {
+                  delete row.leaseToken;
+                  delete row.lease_token;
+                }
+                nextCursor(response.page);
+                return envelope(response.page, 'jobs');
+              }
               const limit = args.limit === undefined ? 20 : Number(args.limit);
               if (!Number.isInteger(limit) || limit <= 0) {
                 return fail('jobs', 'INVALID_ARGS', 'limit must be a positive whole number');
@@ -737,7 +649,7 @@ export const researchTool: Tool = {
                 if (!m.ok) return fail('jobs', 'INVALID_ARGS', m.error);
                 target = m.value;
               }
-              const { rows: acts, truncated } = await listAll(FLOW_ACTIVITIES_PATH, key);
+              const { path, rows: acts, truncated } = await listAll(key, true);
               const rows = select(
                 acts,
                 {
@@ -751,7 +663,7 @@ export const researchTool: Tool = {
               );
               return envelope(
                 {
-                  namespace: DEFAULT_RUNS_NAMESPACE,
+                  namespace: path === WORKER_ACTIVITIES_READ ? 'gpu-jobs' : DEFAULT_RUNS_NAMESPACE,
                   count: rows.length,
                   fetched: acts.length,
                   truncated,

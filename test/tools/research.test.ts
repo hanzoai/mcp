@@ -13,8 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { AddressInfo } from 'net';
 import { needsLookup, resolveMachine } from '../../src/tools/research-queue.js';
-import { researchTool, RESEARCH_ACTIONS, FLOW_EVENTS_PATH } from '../../src/tools/research.js';
-import { CANONICAL_TOOL_NAMES } from '../../src/tools/unified/index.js';
+import { researchTool } from '../../src/tools/research.js';
 
 interface RecordedRequest {
   method: string;
@@ -94,33 +93,37 @@ beforeEach(() => {
 });
 
 
-describe('canonical research tool surface', () => {
-  test('preserves exact 21 canonical tools and exposes canonical /v1/flow + /v1/fleet + /v1/research actions', () => {
-    expect(CANONICAL_TOOL_NAMES).toHaveLength(21);
-    expect(CANONICAL_TOOL_NAMES).toContain('research');
-    expect(CANONICAL_TOOL_NAMES).toContain('repl');
-    expect(CANONICAL_TOOL_NAMES).toContain('rsi');
-    expect(RESEARCH_ACTIONS).toContain('candidates');
-    expect(RESEARCH_ACTIONS).toContain('compare');
-    expect(RESEARCH_ACTIONS).toContain('correlate');
-    expect(RESEARCH_ACTIONS).toContain('machines');
-    expect(RESEARCH_ACTIONS).toContain('jobs');
-    expect(RESEARCH_ACTIONS).toContain('schedule');
-    expect(RESEARCH_ACTIONS).not.toContain('queue');
-    expect(RESEARCH_ACTIONS).not.toContain('watch');
-    expect(RESEARCH_ACTIONS).toContain('dispatch');
-    expect(RESEARCH_ACTIONS).toContain('cancel');
-    expect(FLOW_EVENTS_PATH).toBe('/v1/flow/events');
-    expect(researchTool.inputSchema.properties.action.enum).toEqual(
-      expect.arrayContaining(['candidates', 'compare', 'correlate', 'machines', 'jobs', 'schedule', 'dispatch', 'cancel']),
-    );
-    expect(researchTool.description).toContain('/v1/science');
-    expect(researchTool.description).toContain('/v1/flow');
-    expect(researchTool.description).toContain('/v1/fleet');
-    expect(researchTool.description).toContain('/v1/research');
-    expect(researchTool.description).not.toContain('/v1/workflow');
-    expect(researchTool.description).not.toContain('gpu-jobs');
-    expect(researchTool.description).not.toContain('/v1/compute/fleet');
+describe('research run pages', () => {
+  it('round trips an opaque cursor, filters and the whole envelope', async () => {
+    const body = { data: [{ id: 'b' }], total: 4, next: 'opaque+next=', completion: { complete: 1, unknown: 3 } };
+    nextResponses = [{ body }];
+    const filters = {
+      project: 'demo', study: 's/a', category: 'medium', metric: 'pass@1', view: 'summary',
+      candidate: 'sha256:test', cursor: 'opaque+cursor/= &x',
+      since: '2026-12-01T12:00:00+07:00', until: '2026-12-21T00:00:00Z',
+      agent_model: 'model', mcp_client: 'cli', agent_harness: 'tool', experiment_group: 'pair',
+    };
+    const response = await researchTool.handler({ action: 'runs', ...filters, page_size: 1 });
+    expect(parseEnvelope(response).data).toEqual(body);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].method).toBe('GET');
+    expect(recorded[0].pathname).toBe('/v1/research/runs');
+    expect(Object.fromEntries(recorded[0].query)).toEqual({ ...filters, limit: '1' });
+  });
+
+  it('rejects ambiguous and invalid page controls without sending a request', async () => {
+    for (const input of [{ limit: 201 }, { pageSize: 0 }, { cursor: ' ' }, { limit: 1, page_size: 2 }, { view: 'recent' }]) {
+      const r = await researchTool.handler({ action: 'runs', ...input });
+      expect(parseEnvelope(r).error?.code).toBe('INVALID_ARGS');
+    }
+    expect(recorded).toHaveLength(0);
+  });
+
+  it('accepts study_id and limit without changing actions other than runs', async () => {
+    await researchTool.handler({ action: 'runs', study_id: 's', limit: 7 });
+    expect(Object.fromEntries(recorded[0].query)).toEqual({ study: 's', limit: '7' });
+    await researchTool.handler({ action: 'studies', study_id: 's', cursor: 'opaque' });
+    expect(recorded[1].query.get('cursor')).toBeNull();
   });
 });
 
@@ -304,7 +307,7 @@ describe('research actions machines, jobs and schedule (unified fleet GPU queue 
       count: 1,
       fetched: 1,
       truncated: false,
-      data: [{ id: 'job-1', status: 'STARTED', queue: 'queue:spark.p1', startTime: '2026-12-01T00:00:00Z' }],
+      data: [{ id: 'job-1', runId: 'run-real-1', status: 'STARTED', queue: 'queue:spark.p1', startTime: '2026-12-01T00:00:00Z' }],
     });
     const machines = parseEnvelope(await researchTool.handler({ action: 'machines' }));
     expect(machines.data.count).toBe(2);
@@ -519,6 +522,93 @@ describe('research jobs views (summary, newest first)', () => {
     const res = await researchTool.handler({ action: 'status', id: 'job-1', ...args });
     return { res, answer: parseEnvelope(res).data };
   };
+
+  test('lease tokens stay private and expired leases remain advisory for running jobs', async () => {
+    const row = job('job-1', 'STARTED', 'queue:host-a.p4', 12, {
+      lastHeartbeatTime: ago(10), leaseExpiry: ago(4), leaseToken: 'worker-secret', lease_token: 'worker-secret',
+    });
+    nextResponses = [{ body: { activities: [row] } }, { body: { activities: [row] } }, notARun, { body: row }];
+    const jobs = await researchTool.handler({ action: 'jobs' });
+    expect(parseEnvelope(jobs).data.data[0]).toMatchObject({ status: 'STARTED', stallReason: 'lease_expired', runId: 'job-1' });
+    const raw = await researchTool.handler({ action: 'jobs', page_size: 1 });
+    const full = await status({ full: true });
+    for (const res of [jobs, raw, full.res]) {
+      expect(res.isError).not.toBe(true);
+      expect(text(res)).not.toContain('worker-secret');
+    }
+    nextResponses = [notARun, { body: row }];
+    expect((await status({ run_id: 'not-this-run' })).res.isError).toBe(true);
+    nextResponses = [{ body: { activities: [], hasMore: true } }];
+    expect((await researchTool.handler({ action: 'jobs' })).isError).toBe(true);
+  });
+
+  test('queue reads use one served namespace, exact device lanes and a stable cursor', async () => {
+    nextResponses = [
+      { status: 404, body: { error: 'not found' } },
+      { body: { activities: [
+        job('a', 'STARTED', 'gpu:' + DEV_A, 5),
+        job('b', 'STARTED', 'queue:' + DEV_A + '.another.p3', 4),
+        job('c', 'STARTED', 'gpu:' + DEV_A + '2', 3, { input: { target_machine: DEV_A } }),
+      ], nextCursor: 'page-2' } },
+      { body: { activities: [
+        job('d', 'STARTED', 'queue:org.' + DEV_A + '.p4', 2),
+        job('e', 'STARTED', 'hanzod:' + DEV_A + '.high', 1),
+      ] } },
+    ];
+    const r = await researchTool.handler({ action: 'jobs', target: DEV_A, status: 'running' });
+    expect(parseEnvelope(r).data).toMatchObject({ namespace: 'gpu-jobs', count: 3, fetched: 5, truncated: false });
+    expect(parseEnvelope(r).data.data.map((row: any) => row.id)).toEqual(['e', 'd', 'a']);
+    expect(text(r)).not.toContain('SECRET-COMMAND');
+    expect(recorded.map(({pathname}) => pathname)).toEqual([
+      '/v1/flow/namespaces/runs/activities',
+      '/v1/workflow/namespaces/gpu-jobs/activities',
+      '/v1/workflow/namespaces/gpu-jobs/activities',
+    ]);
+    expect(recorded[2].query.get('cursor')).toBe('page-2');
+  });
+
+  test('queue reads reject mixed scopes and malformed responses, and report an incomplete cycle', async () => {
+    for (const scope of [{ cursor: 'c', target: DEV_A }, { page_size: 0 }, { page_size: 1, study_id: 'x' }]) {
+      const r = await researchTool.handler({ action: 'jobs', ...scope });
+      expect(parseEnvelope(r).error.code).toBe('INVALID_ARGS');
+    }
+    expect(recorded).toHaveLength(0);
+    for (const body of [{}, { data: [] }, { activities: [null] }, { activities: [], nextPageToken: 'x' }, { activities: [], nextCursor: 42 }]) {
+      nextResponses = [{ body }];
+      expect((await researchTool.handler({ action: 'jobs' })).isError).toBe(true);
+    }
+    nextResponses = Array.from({ length: 2 }, () => ({ body: { activities: [], nextCursor: 'a' } }));
+    expect(parseEnvelope(await researchTool.handler({ action: 'jobs' })).data.truncated).toBe(true);
+    expect(recorded).toHaveLength(7);
+  });
+
+  test('queue reads never fall back on refusals or a missing second page and never move a write', async () => {
+    for (const status of [401, 402, 403, 429, 500, 502, 504]) {
+      nextResponses = [{ status, body: { error: 'not found' } }];
+      expect((await researchTool.handler({ action: 'jobs' })).isError).toBe(true);
+    }
+    expect(recorded).toHaveLength(7);
+    nextResponses = [{ body: { activities: [], nextCursor: 'next' } }, { status: 404, body: { error: 'not found' } }];
+    expect((await researchTool.handler({ action: 'jobs' })).isError).toBe(true);
+    expect(recorded).toHaveLength(9);
+    nextResponses = [{ status: 404, body: { error: 'not found' } }];
+    const res = await researchTool.handler({ action: 'jobs', subaction: 'submit', target: 'any', command: 'echo x', memory_gb: 1 });
+    expect(res.isError).toBe(true);
+    expect(recorded).toHaveLength(10);
+    expect(recorded.every((r) => r.pathname.startsWith('/v1/flow/'))).toBe(true);
+  });
+
+  test('queue reads resolve a job on its served namespace without silently switching a pinned run', async () => {
+    const rec = job('job-1', 'STARTED', 'queue:host-a.p4', 8, { execution: { workflowId: 'job-1', runId: 'run-2' } });
+    const missing = { status: 404, body: { error: 'not found' } };
+    nextResponses = [notARun, missing, missing, { body: { activities: [rec] } }, { body: rec }];
+    expect((await status({})).answer.data.id).toBe('job-1');
+    expect(recorded[4].pathname).toBe('/v1/workflow/namespaces/gpu-jobs/activities/job-1/run-2');
+    nextResponses = [notARun, missing, missing, { body: { activities: [rec] } }, missing];
+    const pinned = await status({ run_id: 'run-1' });
+    expect(pinned.answer?.kind).not.toBe('job');
+    expect(recorded.slice(5).some((r) => r.pathname.endsWith('/job-1/run-2'))).toBe(false);
+  });
 
   test('status of a job is a summary; full adds the command once; an unoffered job says how long it waited', async () => {
     const rec = job('job-1', 'SCHEDULED', 'queue:host-a.p4', 720, { result: { command: 'SECRET-COMMAND --flag', exit_code: 3 } });

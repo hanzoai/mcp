@@ -204,9 +204,135 @@ fn retries_and_unknowns() {
     assert!(report(&page, "s", "b").is_err());
 }
 
+fn candidate_ref(s: &str) -> bool {
+    s.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// This route reads complete registration sets. It never submits a run or
+/// treats a "missing" canonical score as permission to re-dispatch.
+pub(super) fn expected_filters(params: &Value) -> Result<Vec<(&'static str, String)>, String> {
+    let mut filters = Vec::new();
+    let mut fields = params.as_object().ok_or("expected an object")?.clone();
+    fields.remove("action");
+    for (name, aliases) in [
+        ("project", &["project"][..]),
+        ("study", &["study", "study_id", "studyId"][..]),
+        ("run_id", &["run_id", "runId", "id"][..]),
+        ("candidate", &["candidate"][..]),
+    ] {
+        let mut value = None;
+        for key in aliases {
+            if let Some(raw) = fields.remove(*key) {
+                let s = raw
+                    .as_str()
+                    .ok_or_else(|| format!("invalid {name}"))?
+                    .trim();
+                if s.is_empty()
+                    || s.chars().any(char::is_control)
+                    || (name == "candidate" && !candidate_ref(s))
+                    || value.as_deref().is_some_and(|old: &str| old != s)
+                {
+                    return Err(format!("invalid or conflicting {name}"));
+                }
+                value = Some(s.to_owned());
+            }
+        }
+        if let Some(v) = value {
+            filters.push((name, v));
+        }
+    }
+    if !fields.is_empty() || filters.is_empty() {
+        return Err(
+            "expected_runs reads a complete set scoped by project, study, run_id or candidate"
+                .into(),
+        );
+    }
+    Ok(filters)
+}
+
+pub(super) fn check_expected(body: &Value, query: &[(&str, String)]) -> Result<(), &'static str> {
+    let rows = body["data"].as_array().ok_or("missing registration data")?;
+    let mut seen = std::collections::HashSet::new();
+    let (mut complete, mut missing) = (0, 0);
+    for row in rows {
+        let project = row["project"].as_str().ok_or("missing project")?;
+        let candidate = row["candidate"].as_str().ok_or("missing candidate")?;
+        let run = row["run_id"].as_str().ok_or("missing run_id")?;
+        if !candidate_ref(candidate)
+            || ["run_id", "study", "benchmark"].iter().any(|key| {
+                row[*key]
+                    .as_str()
+                    .is_none_or(|s| s.is_empty() || s != s.trim())
+            })
+            || query
+                .iter()
+                .any(|(k, v)| row[*k].as_str() != Some(v.as_str()))
+            || !seen.insert((project, candidate, run))
+        {
+            return Err("invalid, duplicate or out-of-scope registration");
+        }
+        match row["status"].as_str() {
+            Some("complete") => complete += 1,
+            Some("missing") => missing += 1,
+            Some("partial" | "inconsistent" | "unknown" | "mismatched" | "untagged") => (),
+            _ => return Err("unknown registration status"),
+        }
+    }
+    let total = rows.len() as u64;
+    for (key, n) in [
+        ("total", total),
+        ("complete", complete),
+        ("missing", missing),
+        ("unresolved", total - complete),
+    ] {
+        if body[key].as_u64() != Some(n) {
+            return Err("truncated or inconsistent registration totals");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registrations_require_valid_status_counts_and_unique_scope() {
+        let filters = expected_filters(&json!({"runId":"r","study_id":"s"})).unwrap();
+        assert_eq!(filters, vec![("study", "s".into()), ("run_id", "r".into())]);
+        let statuses = [
+            "complete",
+            "missing",
+            "partial",
+            "inconsistent",
+            "unknown",
+            "mismatched",
+            "untagged",
+        ];
+        let rows: Vec<_> = statuses.iter().enumerate().map(|(i, status)| json!({
+            "project":format!("p{i}"), "run_id":"r", "study":"s", "benchmark":"b", "status":status,
+            "candidate":format!("sha256:{}", "1".repeat(64))
+        })).collect();
+        let body = json!({"total":7, "complete":1,"missing":1,"unresolved":6,"data":rows});
+        check_expected(&body, &filters).unwrap();
+        for k in ["total", "missing", "unresolved", "complete"] {
+            let mut bad = body.clone();
+            bad[k] = json!(false);
+            assert!(check_expected(&bad, &filters).is_err());
+        }
+        for (k, v) in [
+            ("status", "invalid"),
+            ("candidate", "sha256:abc"),
+            ("study", "other"),
+            ("benchmark", ""),
+        ] {
+            let mut bad = body.clone();
+            bad["data"][0][k] = json!(v);
+            assert!(check_expected(&bad, &filters).is_err());
+        }
+    }
+
     #[test]
     fn raw_study_and_wrapped_replay_match() {
         let study = json!({"id":"trial"});
