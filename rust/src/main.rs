@@ -20,7 +20,7 @@ enum Transport {
 #[clap(
     name = "hanzo-mcp",
     version = env!("CARGO_PKG_VERSION"),
-    about = "Hanzo MCP Server — 13 HIP-0300 tools over MCP (JSON-RPC)"
+    about = "Hanzo MCP Server — HIP-0300 tools over MCP (JSON-RPC)"
 )]
 struct Args {
     /// Path to configuration file
