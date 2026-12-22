@@ -6,6 +6,7 @@ pub(crate) use builtin::secretive;
 mod dev;
 mod files;
 mod git;
+mod hf;
 mod interp;
 mod net;
 mod ops;
@@ -315,6 +316,11 @@ impl Walker<'_> {
             .exact()
             .and_then(|p| p.rsplit(['/', '\\']).next())
             .map(|n| n.trim_end_matches(".exe").to_ascii_lowercase());
+        if base.as_deref() == Some("hf") {
+            // A workspace binary is not the installed CLI, even for a read-only verb.
+            self.ask(Kind::Code, "runs hf from a nonstandard path");
+            self.hf(args);
+        }
         let mut matched_hanzo = false;
         if let Some(name) = base.as_deref().filter(|n| matches!(*n, "hanzo" | "hanzo-mcp")) {
             self.hanzo(name, args, st);

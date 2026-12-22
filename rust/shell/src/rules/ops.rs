@@ -38,6 +38,7 @@ impl Walker<'_> {
             "terraform" | "tofu" | "terragrunt" | "pulumi" | "cdk" | "cdktf" | "packer" | "vagrant" | "ansible" | "ansible-playbook" | "ansible-galaxy" | "salt" | "salt-call" | "chef" | "puppet" | "crossplane" | "tfsec" | "tflint" | "terraform-docs" | "checkov" | "infracost" | "atlantis" | "spacectl" | "cloudformation_" | "sam" | "serverless" | "sls" | "copilot" | "cdk8s" => self.iac(name, args, st),
             "aws" | "gcloud" | "gsutil" | "az" | "doctl" | "flyctl" | "fly" | "vercel" | "netlify" | "wrangler" | "supabase" | "firebase" | "heroku" | "railway" | "render" | "ibmcloud" | "oci" | "linode-cli" | "scw" | "hcloud" | "civo" | "upctl" | "exoscale" | "aliyun" | "tccli" | "cf" | "oc-cloud_" | "mc" | "s3cmd" | "rclone" | "azcopy" | "bq" | "gcloud-storage_" | "stripe" | "twilio" | "sendgrid" | "cloudflared" | "ngrok" | "crane" | "gcrane" | "oras" | "regctl" | "cosign" => self.cloud(name, args, st),
             "gh" | "glab" | "hub" | "tea" | "bitbucket" | "jira" | "linear" => self.gh(name, args, st),
+            "hf" => self.hf(args),
             "systemctl" | "service" | "rc-service" | "sv" | "supervisorctl" | "initctl" | "chkconfig" | "update-rc.d" => self.service(name, args),
             "shutdown" | "reboot" | "poweroff" | "halt" | "telinit" | "init" | "killall5" | "kexec" => {
                 if name == "init" && !args.iter().any(|a| matches!(a.exact(), Some("0") | Some("6") | Some("1") | Some("s") | Some("S"))) {
