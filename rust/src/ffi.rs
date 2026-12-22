@@ -22,7 +22,7 @@ use std::ptr;
 use crate::ToolRegistry;
 
 /// Opaque handle wrapping a tokio runtime + tool registry.
-struct FFIContext {
+pub struct FFIContext {
     runtime: tokio::runtime::Runtime,
     registry: ToolRegistry,
 }

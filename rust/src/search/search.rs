@@ -355,7 +355,6 @@ fn generate_url(result: &InternalResult) -> String {
 struct DocumentInfo {
     doc_type: String,
     path: PathBuf,
-    id: String,
     line_number: Option<usize>,
     node_type: Option<String>,
 }
@@ -365,7 +364,6 @@ fn parse_document_id(id: &str) -> DocumentInfo {
     if id.starts_with("vector:") {
         DocumentInfo {
             doc_type: "vector".to_string(),
-            id: id[7..].to_string(),
             path: PathBuf::new(),
             line_number: None,
             node_type: None,
@@ -373,7 +371,6 @@ fn parse_document_id(id: &str) -> DocumentInfo {
     } else if id.starts_with("memory:") {
         DocumentInfo {
             doc_type: "memory".to_string(),
-            id: id[7..].to_string(),
             path: PathBuf::new(),
             line_number: None,
             node_type: None,
@@ -384,7 +381,6 @@ fn parse_document_id(id: &str) -> DocumentInfo {
         let mut info = DocumentInfo {
             doc_type: "file".to_string(),
             path: PathBuf::from(parts[0]),
-            id: id.to_string(),
             line_number: None,
             node_type: None,
         };

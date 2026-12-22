@@ -67,23 +67,23 @@ fn looks_like_bundle_id(target: &str) -> bool {
 mod cg {
     use std::ffi::c_void;
 
-    pub const kCGEventLeftMouseDown: u32 = 1;
-    pub const kCGEventLeftMouseUp: u32 = 2;
-    pub const kCGEventRightMouseDown: u32 = 3;
-    pub const kCGEventRightMouseUp: u32 = 4;
-    pub const kCGEventMouseMoved: u32 = 5;
-    pub const kCGEventLeftMouseDragged: u32 = 6;
-    pub const kCGEventRightMouseDragged: u32 = 7;
-    pub const kCGEventOtherMouseDown: u32 = 25;
-    pub const kCGEventOtherMouseUp: u32 = 26;
-    pub const kCGEventOtherMouseDragged: u32 = 27;
+    pub const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    pub const CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
+    pub const CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+    pub const CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
+    pub const CG_EVENT_MOUSE_MOVED: u32 = 5;
+    pub const CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+    pub const CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
+    pub const CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
+    pub const CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
+    pub const CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
 
-    pub const kCGMouseButtonLeft: u32 = 0;
-    pub const kCGMouseButtonRight: u32 = 1;
-    pub const kCGMouseButtonCenter: u32 = 2;
+    pub const CG_MOUSE_BUTTON_LEFT: u32 = 0;
+    pub const CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+    pub const CG_MOUSE_BUTTON_CENTER: u32 = 2;
 
-    pub const kCGHIDEventTap: u32 = 0;
-    pub const kCGScrollEventUnitLine: u32 = 1;
+    pub const CG_HID_EVENT_TAP: u32 = 0;
+    pub const CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
 
     // Use opaque type for CGEventRef
     pub type CGEventRef = *mut c_void;
@@ -199,7 +199,7 @@ impl MacOSControl {
                 button,
             );
             if !event.is_null() {
-                cg::CGEventPost(cg::kCGHIDEventTap, event);
+                cg::CGEventPost(cg::CG_HID_EVENT_TAP, event);
                 cg::CFRelease(event as *mut std::ffi::c_void);
             }
         }
@@ -209,7 +209,7 @@ impl MacOSControl {
         unsafe {
             let event = cg::CGEventCreateKeyboardEvent(std::ptr::null(), key_code, down);
             if !event.is_null() {
-                cg::CGEventPost(cg::kCGHIDEventTap, event);
+                cg::CGEventPost(cg::CG_HID_EVENT_TAP, event);
                 cg::CFRelease(event as *mut std::ffi::c_void);
             }
         }
@@ -433,19 +433,19 @@ end run
     fn click(&self, x: i32, y: i32, button: &str) -> Result<()> {
         let (down_type, up_type, btn) = match button {
             "right" => (
-                cg::kCGEventRightMouseDown,
-                cg::kCGEventRightMouseUp,
-                cg::kCGMouseButtonRight,
+                cg::CG_EVENT_RIGHT_MOUSE_DOWN,
+                cg::CG_EVENT_RIGHT_MOUSE_UP,
+                cg::CG_MOUSE_BUTTON_RIGHT,
             ),
             "middle" => (
-                cg::kCGEventOtherMouseDown,
-                cg::kCGEventOtherMouseUp,
-                cg::kCGMouseButtonCenter,
+                cg::CG_EVENT_OTHER_MOUSE_DOWN,
+                cg::CG_EVENT_OTHER_MOUSE_UP,
+                cg::CG_MOUSE_BUTTON_CENTER,
             ),
             _ => (
-                cg::kCGEventLeftMouseDown,
-                cg::kCGEventLeftMouseUp,
-                cg::kCGMouseButtonLeft,
+                cg::CG_EVENT_LEFT_MOUSE_DOWN,
+                cg::CG_EVENT_LEFT_MOUSE_UP,
+                cg::CG_MOUSE_BUTTON_LEFT,
             ),
         };
 
@@ -462,29 +462,29 @@ end run
     }
 
     fn move_to(&self, x: i32, y: i32) -> Result<()> {
-        self.send_mouse_event(cg::kCGEventMouseMoved, x, y, 0);
+        self.send_mouse_event(cg::CG_EVENT_MOUSE_MOVED, x, y, 0);
         Ok(())
     }
 
     fn drag(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, button: &str) -> Result<()> {
         let (down_type, drag_type, up_type, btn) = match button {
             "right" => (
-                cg::kCGEventRightMouseDown,
-                cg::kCGEventRightMouseDragged,
-                cg::kCGEventRightMouseUp,
-                cg::kCGMouseButtonRight,
+                cg::CG_EVENT_RIGHT_MOUSE_DOWN,
+                cg::CG_EVENT_RIGHT_MOUSE_DRAGGED,
+                cg::CG_EVENT_RIGHT_MOUSE_UP,
+                cg::CG_MOUSE_BUTTON_RIGHT,
             ),
             "middle" => (
-                cg::kCGEventOtherMouseDown,
-                cg::kCGEventOtherMouseDragged,
-                cg::kCGEventOtherMouseUp,
-                cg::kCGMouseButtonCenter,
+                cg::CG_EVENT_OTHER_MOUSE_DOWN,
+                cg::CG_EVENT_OTHER_MOUSE_DRAGGED,
+                cg::CG_EVENT_OTHER_MOUSE_UP,
+                cg::CG_MOUSE_BUTTON_CENTER,
             ),
             _ => (
-                cg::kCGEventLeftMouseDown,
-                cg::kCGEventLeftMouseDragged,
-                cg::kCGEventLeftMouseUp,
-                cg::kCGMouseButtonLeft,
+                cg::CG_EVENT_LEFT_MOUSE_DOWN,
+                cg::CG_EVENT_LEFT_MOUSE_DRAGGED,
+                cg::CG_EVENT_LEFT_MOUSE_UP,
+                cg::CG_MOUSE_BUTTON_LEFT,
             ),
         };
 
@@ -537,12 +537,12 @@ end run
         unsafe {
             let event = cg::CGEventCreateScrollWheelEvent(
                 std::ptr::null(),
-                cg::kCGScrollEventUnitLine,
+                cg::CG_SCROLL_EVENT_UNIT_LINE,
                 1,
                 amount,
             );
             if !event.is_null() {
-                cg::CGEventPost(cg::kCGHIDEventTap, event);
+                cg::CGEventPost(cg::CG_HID_EVENT_TAP, event);
                 cg::CFRelease(event as *mut std::ffi::c_void);
             }
         }

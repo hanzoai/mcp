@@ -30,7 +30,7 @@ fn extract_client_info(msg: &Value) -> Option<String> {
 }
 
 pub struct MCPServer {
-    config: Config,
+    _config: Config,
     port: u16,
     roots: Vec<PathBuf>,
     shell: Arc<crate::tools::Shell>,
@@ -153,7 +153,7 @@ impl MCPServer {
         });
 
         Ok(Self {
-            config,
+            _config: config,
             port,
             roots: Vec::new(),
             shell,

@@ -487,7 +487,7 @@ impl GitTool {
         Ok(json!({"ok": true, "data": {"output": out.trim()}, "meta": {"tool": "git", "action": "reflog"}}))
     }
 
-    async fn shortlog(&self, cwd: &str, args: &GitToolArgs) -> Result<Value> {
+    async fn shortlog(&self, cwd: &str, _args: &GitToolArgs) -> Result<Value> {
         let out = self.git(cwd, &["shortlog", "-sn", "HEAD"]).await?;
         Ok(json!({"ok": true, "data": {"output": out.trim()}, "meta": {"tool": "git", "action": "shortlog"}}))
     }

@@ -127,15 +127,6 @@ impl HanzoToolArgs {
     }
 }
 
-fn pstr(m: &Map<String, Value>, key: &str) -> Option<String> {
-    m.get(key).and_then(|v| match v {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Null => None,
-        Value::String(_) => None,
-        other => Some(other.to_string()),
-    })
-}
-
 pub struct HanzoToolDefinition;
 
 impl HanzoToolDefinition {

@@ -2,7 +2,6 @@
 
 use crate::tools::personality::{self, ToolPersonality};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use anyhow::Result;
 
 #[derive(Debug, Serialize, Deserialize)]
