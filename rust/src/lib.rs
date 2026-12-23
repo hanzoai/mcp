@@ -103,7 +103,7 @@ pub struct ToolWrapper<T> {
 /// One and only one tool per domain across Rust, TypeScript, and Python.
 pub const CANONICAL_TOOLS: &[&str] = &[
     "fs",
-    "exec",
+    "shell",
     "repl",
     "code",
     "git",
@@ -127,6 +127,7 @@ pub const CANONICAL_TOOLS: &[&str] = &[
 
 /// Silent `tools/call` legacy aliases kept for backward compatibility (NEVER advertised in default `tools/list`).
 pub const LEGACY_ALIASES: &[&str] = &[
+    "exec",
     "npx",
     "uvx",
     "mode",
@@ -255,7 +256,7 @@ fn discover_projects(root: &Path) -> Vec<Value> {
 /// is `destructiveHint`. `openWorldHint` is whether it reaches past this machine.
 fn built_in_hints(name: &str) -> Option<Value> {
     let (read_only, destructive, open_world) = match name {
-        "exec" | "repl" | "npx" | "uvx" => (false, true, true),
+        "shell" | "exec" | "repl" | "npx" | "uvx" => (false, true, true),
         "fs" | "code" | "rsi" => (false, true, false),
         "git" | "fetch" | "computer" | "browser" | "hanzo" => (false, true, true),
         "memory" => (false, true, false),
@@ -275,7 +276,7 @@ fn built_in_hints(name: &str) -> Option<Value> {
 /// The name a client shows a person for a built-in tool.
 fn built_in_title(name: &str) -> Option<&'static str> {
     Some(match name {
-        "exec" => "Run command",
+        "shell" | "exec" => "Run command",
         "repl" => "Workspace REPL",
         "fs" => "Files",
         "rsi" => "RSI toolkit (HIP-0369 §14)",
@@ -402,6 +403,15 @@ impl ToolRegistry {
             || self.tools.contains_key(name)
     }
 
+    /// Whether `name` may be invoked via `tools/call` or bridge `mcp.call`.
+    /// Includes silent `LEGACY_ALIASES` unless `--tools` restricted the server.
+    pub fn is_callable(&self, name: &str) -> bool {
+        match &self.allow {
+            Some(allow) => allow.contains(name),
+            None => self.known_name(name),
+        }
+    }
+
     /// Serves only `names`: `tools/list` shows them and nothing else answers.
     pub fn restrict<I, S>(&mut self, names: I) -> Result<()>
     where
@@ -435,6 +445,11 @@ impl ToolRegistry {
                 "name": "fs",
                 "description": tools::FsToolDefinition::new().description,
                 "inputSchema": tools::FsToolDefinition::new().input_schema
+            })),
+            "shell" => Some(json!({
+                "name": "shell",
+                "description": tools::ExecToolDefinition::new().description,
+                "inputSchema": tools::ExecToolDefinition::new().input_schema
             })),
             "exec" => Some(json!({
                 "name": "exec",
@@ -580,7 +595,7 @@ impl ToolRegistry {
         let act = params.get("action").and_then(Value::as_str).unwrap_or("");
 
         match name {
-            "exec" => {
+            "shell" | "exec" => {
                 if act == "npx" || act == "uvx" {
                     let args = tools::ExecToolArgs {
                         action: "exec".into(),
@@ -971,7 +986,7 @@ mod tests {
             let d = defs.iter().find(|d| d["name"] == *t).unwrap_or_else(|| panic!("{t} is not listed"));
             assert_eq!(d["annotations"]["readOnlyHint"], true, "{t}");
         }
-        for t in ["exec", "fs", "git", "kai", "skills", "tracker", "coding", "hanzo", "memory"] {
+        for t in ["shell", "repl", "fs", "git", "kai", "skills", "tracker", "coding", "hanzo", "memory"] {
             let d = defs.iter().find(|d| d["name"] == t).unwrap_or_else(|| panic!("{t} is not listed"));
             assert_ne!(d["annotations"]["readOnlyHint"], true, "{t} must not claim to be read-only");
         }
@@ -997,7 +1012,7 @@ mod tests {
     #[test]
     fn every_built_in_tool_is_titled_and_hinted() {
         let defs = ToolRegistry::with_defaults().get_definitions();
-        let builtins = ["exec", "fs", "code", "git", "fetch", "workspace", "plan", "think", "memory",
+        let builtins = ["shell", "repl", "fs", "code", "git", "fetch", "workspace", "plan", "think", "memory",
             "computer", "browser", "tasks", "hanzo"];
         for t in builtins {
             let d = defs.iter().find(|d| d["name"] == t).unwrap_or_else(|| panic!("{t} is not listed"));
@@ -1009,7 +1024,7 @@ mod tests {
             }
         }
         // Anything that can write or delete files, or run commands, must say it is destructive.
-        for t in ["exec", "fs", "code", "git", "memory"] {
+        for t in ["shell", "repl", "fs", "code", "git", "memory"] {
             let d = defs.iter().find(|d| d["name"] == t).unwrap();
             assert_eq!(d["annotations"]["destructiveHint"], true, "{t}");
         }
@@ -1043,8 +1058,8 @@ mod tests {
     #[tokio::test]
     async fn test_proc_execute() {
         let registry = ToolRegistry::new();
-        let result = registry.execute("exec", json!({ "action": "help" })).await;
-        assert!(result.is_ok());
+        assert!(registry.execute("shell", json!({ "action": "help" })).await.is_ok());
+        assert!(registry.execute("exec", json!({ "action": "help" })).await.is_ok());
     }
 
     #[tokio::test]

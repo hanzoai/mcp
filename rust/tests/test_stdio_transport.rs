@@ -428,7 +428,7 @@ fn errors_name_the_tool_and_what_to_do() {
         r["content"][0]["text"].as_str().unwrap().to_string()
     };
     let unknown = text(1);
-    assert!(unknown.starts_with("Unknown tool: nope. This server serves: ") && unknown.contains("exec"), "{unknown}");
+    assert!(unknown.starts_with("Unknown tool: nope. This server serves: ") && unknown.contains("shell") && unknown.contains("repl"), "{unknown}");
     let schema = text(2);
     assert!(schema.starts_with("Error: fs: ") && schema.contains("inputSchema"), "{schema}");
     let deny = text(3);

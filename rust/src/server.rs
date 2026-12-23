@@ -94,8 +94,8 @@ impl MCPServer {
                 let tool_params = params.get("arguments").cloned().unwrap_or(json!({}));
 
                 let tools = tools.read().await;
-                let served = tools.list();
-                if !served.iter().any(|n| n == tool_name) {
+                if !tools.is_callable(tool_name) {
+                    let served = tools.list();
                     return Ok(error_result(format!(
                         "Unknown tool: {tool_name}. This server serves: {}.",
                         served.join(", ")

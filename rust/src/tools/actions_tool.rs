@@ -209,6 +209,7 @@ mod tests {
         };
         sh(&["git", "config", "user.email", "a@b"]);
         sh(&["git", "config", "user.name", "a"]);
+        sh(&["git", "config", "core.hooksPath", "/dev/null"]);
         std::fs::write(ws.join("a.txt"), "1\n").unwrap();
         sh(&["git", "add", "-A"]);
         sh(&["git", "commit", "-q", "-m", "first"]);

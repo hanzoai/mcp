@@ -269,8 +269,8 @@ async fn run_local_tool(
     params: Value,
 ) -> (bool, Value, Option<(&'static str, String)>) {
     let reg = tools.read().await;
-    let served = reg.list();
-    if !served.iter().any(|n| n == tool_name) {
+    if !reg.is_callable(tool_name) {
+        let served = reg.list();
         return (
             false,
             Value::Null,

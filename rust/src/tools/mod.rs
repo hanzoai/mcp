@@ -175,7 +175,7 @@ pub struct ToolEntry {
 pub fn list_tools() -> Vec<ToolEntry> {
     vec![
         ToolEntry { name: "fs".into(), description: "Local filesystem & native tgrep search".into(), category: ToolCategory::FileSystem },
-        ToolEntry { name: "exec".into(), description: "Process execution, background jobs & npx/uvx runners".into(), category: ToolCategory::Execution },
+        ToolEntry { name: "shell".into(), description: "Process execution, background jobs & npx/uvx runners".into(), category: ToolCategory::Execution },
         ToolEntry { name: "repl".into(), description: "Persistent stateful multi-language workspace REPL (py default; ts, js, rs, go, cpp, sh)".into(), category: ToolCategory::Repl },
         ToolEntry { name: "code".into(), description: "AST symbols, LSP, refactoring, jq & Cloud RAG".into(), category: ToolCategory::Semantics },
         ToolEntry { name: "git".into(), description: "Git operations".into(), category: ToolCategory::VersionControl },

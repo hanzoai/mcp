@@ -53,7 +53,7 @@ async fn npx_runs_its_argv_through_exec() {
     for t in ["npx", "uvx", "jq"] {
         assert!(defs.iter().all(|d| d["name"] != t), "{t} must be hidden from tools/list");
     }
-    let exec_def = defs.iter().find(|d| d["name"] == "exec").unwrap();
+    let exec_def = defs.iter().find(|d| d["name"] == "shell").unwrap();
     let exec_actions = exec_def["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap();
     assert!(exec_actions.contains(&json!("npx")) && exec_actions.contains(&json!("uvx")));
 

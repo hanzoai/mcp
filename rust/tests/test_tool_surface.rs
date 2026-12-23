@@ -31,9 +31,9 @@ fn the_list_has_one_canonical_order_however_many_times_it_is_built() {
 #[test]
 fn restricting_lists_and_serves_only_what_was_named() {
     let mut registry = ToolRegistry::with_defaults();
-    registry.restrict(["fs", "code", "exec"]).unwrap();
-    assert_eq!(names(&registry), ["fs", "exec", "code"]);
-    assert_eq!(registry.list(), ["code", "exec", "fs"]);
+    registry.restrict(["fs", "code", "shell"]).unwrap();
+    assert_eq!(names(&registry), ["fs", "shell", "code"]);
+    assert_eq!(registry.list(), ["code", "fs", "shell"]);
 }
 
 #[tokio::test]
