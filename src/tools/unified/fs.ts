@@ -20,6 +20,15 @@ import * as crypto from 'crypto';
 import { execFile } from 'child_process';
 import { minimatch } from 'minimatch';
 import { Tool, ToolResult } from '../../types/index.js';
+import {
+  FsHardeningError,
+  assertSafeFileTarget,
+  formatBoundedRead,
+  formatEditContextWindow,
+  withPathLock,
+  writeTextAtomicHardened,
+} from '../../aci/fs-hardening.js';
+import { validateLanguageSyntax } from '../../aci/language-validators.js';
 
 const ACTIONS: Record<string, string> = {
   read: 'Read file contents (returns hash)',
@@ -70,20 +79,37 @@ const exists = (p: string) => fs.lstat(p).then(() => true, () => false);
 
 async function read(a: any) {
   const p = need(a.uri);
+  if (a.reject_symlinks || a.workspace_root) {
+    await assertSafeFileTarget(p, {
+      rejectSymlinks: Boolean(a.reject_symlinks),
+      workspaceRoot: typeof a.workspace_root === 'string' ? a.workspace_root : undefined,
+    });
+  }
   const st = await fs.stat(p).catch(() => { throw new Refused('NOT_FOUND', `File not found: ${p}`); });
   if (!st.isFile()) throw new Refused('INVALID_PARAMS', `Not a file: ${p}`);
   const raw = await fs.readFile(p);
   const mime = IMAGES[path.extname(p).toLowerCase()];
   // An image is pixels, not text: it goes back as an MCP image block.
   if (mime) return envelope('read', { uri: fileUri(p), hash: contentHash(raw), mime, size: raw.length }, { data: raw.toString('base64'), mimeType: mime });
-  const lines = raw.toString('utf8').split(/(?<=\n)/).filter((l, i, all) => l !== '' || i < all.length - 1);
   const offset = a.offset ?? 0, limit = a.limit ?? 2000;
-  const text = lines.slice(offset, offset + limit).map((l, i) => {
-    let s = l.replace(/\r?\n$/, '');
-    if (s.length > 2000) s = s.slice(0, 2000) + '...';
-    return `${String(offset + i + 1).padStart(6)}│${s}`;
-  }).join('\n');
-  return envelope('read', { uri: fileUri(p), text, hash: contentHash(raw), total_lines: lines.length, offset, limit });
+  const maxChars = typeof a.max_chars === 'number' && Number.isFinite(a.max_chars) ? a.max_chars : undefined;
+  const bounded = formatBoundedRead(raw.toString('utf8'), { offset, limit, maxChars });
+  const payload: Record<string, unknown> = {
+    uri: fileUri(p),
+    text: bounded.text,
+    hash: contentHash(raw),
+    total_lines: bounded.totalLines,
+    offset,
+    limit,
+  };
+  if (maxChars !== undefined) {
+    payload.truncated = bounded.truncated;
+    payload.returned_lines = bounded.returnedLines;
+    payload.omitted_lines = bounded.omittedLines;
+    payload.next_offset = bounded.nextOffset;
+    payload.estimated_tokens = bounded.estimatedTokens;
+  }
+  return envelope('read', payload);
 }
 
 async function write(a: any) {
@@ -142,20 +168,80 @@ async function applyPatch(a: any) {
       ? 'apply_patch takes uri, old_text and new_text; for a *** Begin Patch text use action "patch" with input'
       : 'apply_patch takes uri, old_text (must match exactly once) and new_text');
   }
-  // base_hash is optional (hanzo-inc/cloud#758): requiring a read first cost a model
-  // a refused call, a read and a retry per edit. Without it, the unique match below
-  // is the guard.
-  const content = await fs.readFile(p, 'utf8').catch(() => { throw new Refused('NOT_FOUND', `File not found: ${p}`); });
-  const current = contentHash(content);
-  if (a.base_hash && current !== a.base_hash) {
-    throw new Refused('CONFLICT', `File has changed since last read (base_hash mismatch): expected ${a.base_hash}, actual ${current}`);
-  }
-  const count = content.split(a.old_text).length - 1;
-  if (count === 0) throw new Refused('NOT_FOUND', 'old_text not found in file');
-  if (count > 1) throw new Refused('INVALID_PARAMS', `old_text found ${count} times. Make it more specific.`);
-  const next = content.replace(a.old_text, () => a.new_text);
-  await fs.writeFile(p, next, 'utf8');
-  return envelope('apply_patch', { uri: fileUri(p), hash: contentHash(next), previous_hash: current });
+  const symlinkOpts = {
+    rejectSymlinks: Boolean(a.reject_symlinks),
+    workspaceRoot: typeof a.workspace_root === 'string' ? a.workspace_root : undefined,
+  };
+  return withPathLock(p, async () => {
+    if (symlinkOpts.rejectSymlinks || symlinkOpts.workspaceRoot) {
+      await assertSafeFileTarget(p, symlinkOpts);
+    }
+    // base_hash is optional (hanzo-inc/cloud#758): requiring a read first cost a model
+    // a refused call, a read and a retry per edit. Without it, the unique match below
+    // is the guard.
+    const content = await fs.readFile(p, 'utf8').catch(() => { throw new Refused('NOT_FOUND', `File not found: ${p}`); });
+    const current = contentHash(content);
+    if (a.base_hash && current !== a.base_hash) {
+      throw new Refused('CONFLICT', `File has changed since last read (base_hash mismatch): expected ${a.base_hash}, actual ${current}`);
+    }
+    const count = content.split(a.old_text).length - 1;
+    if (count === 0) throw new Refused('NOT_FOUND', 'old_text not found in file');
+    if (count > 1) throw new Refused('INVALID_PARAMS', `old_text found ${count} times. Make it more specific.`);
+    const matchIdx = content.indexOf(a.old_text);
+    const next = content.replace(a.old_text, () => a.new_text);
+
+    let validationMeta: Record<string, unknown> | undefined;
+    if (a.validate_syntax === true) {
+      const check = await validateLanguageSyntax(next, {
+        filePath: p,
+        language: typeof a.language === 'string' ? a.language : undefined,
+      });
+      if (!check.ok) {
+        const first = check.diagnostics[0];
+        const summary = check.diagnostics
+          .slice(0, 3)
+          .map((d) => `L${d.line}:${d.column} [${d.code}] ${d.message}`)
+          .join('; ');
+        throw new Refused(
+          'SYNTAX_ERROR',
+          `Pre-write syntax validation failed (${check.engine}, ${check.language}): ${summary || first?.message || 'invalid syntax'}`
+        );
+      }
+      validationMeta = {
+        engine: check.engine,
+        language: check.language,
+        duration_ms: check.durationMs,
+      };
+    }
+
+    const written = await writeTextAtomicHardened(p, next, {
+      expectedHash: current,
+      preservePermissions: true,
+      ...symlinkOpts,
+    });
+
+    const data: Record<string, unknown> = {
+      uri: fileUri(p),
+      hash: written.hash,
+      previous_hash: current,
+    };
+    if (validationMeta) {
+      data.validation = validationMeta;
+    }
+    if (typeof a.context_lines === 'number' && Number.isFinite(a.context_lines) && a.context_lines >= 0) {
+      const prefix = content.slice(0, matchIdx);
+      const startLine = prefix.split('\n').length;
+      const newLineCount = Math.max(1, a.new_text.split('\n').length);
+      const win = formatEditContextWindow(next, startLine, startLine + newLineCount - 1, a.context_lines);
+      data.context_window = {
+        start_line: win.startLine,
+        end_line: win.endLine,
+        total_lines: win.totalLines,
+        text: win.text,
+      };
+    }
+    return envelope('apply_patch', data);
+  });
 }
 
 interface PatchFile { op: 'add' | 'update' | 'delete'; path: string; hunks: { old: string[]; new: string[] }[]; content: string }
@@ -211,8 +297,18 @@ async function patch(a: any) {
           if (o && content.includes(o)) content = content.replace(o, () => n);
           else if (!o && n) content += '\n' + n;
         }
-        await fs.writeFile(p, content, 'utf8');
-        results.push({ op: 'update', path: p, hash: contentHash(content), hunks_applied: f.hunks.length, success: true });
+        if (a.validate_syntax === true) {
+          const check = await validateLanguageSyntax(content, { filePath: p });
+          if (!check.ok) {
+            throw new Error(`Pre-write syntax validation failed (${check.engine}): ${check.diagnostics[0]?.message ?? 'invalid syntax'}`);
+          }
+        }
+        const written = await withPathLock(p, () => writeTextAtomicHardened(p, content, {
+          preservePermissions: true,
+          rejectSymlinks: Boolean(a.reject_symlinks),
+          workspaceRoot: typeof a.workspace_root === 'string' ? a.workspace_root : undefined,
+        }));
+        results.push({ op: 'update', path: p, hash: written.hash, hunks_applied: f.hunks.length, success: true });
       } else if (!(await exists(p))) {
         results.push({ op: 'delete', path: p, success: true, message: 'File already deleted' });
       } else {
@@ -419,6 +515,12 @@ patch supports Rust grammar format: *** Begin Patch / *** Update File: / @@ / -o
       input: { type: 'string', description: 'patch: *** Begin Patch … *** End Patch' },
       destination: { type: 'string', description: 'mv: where to' },
       confirm: { type: 'boolean', description: 'rm: required', default: false },
+      max_chars: { type: 'number', description: 'read: optional character budget to bound response size on line boundaries' },
+      validate_syntax: { type: 'boolean', description: 'apply_patch/patch: run real per-language parser before writing to disk', default: false },
+      context_lines: { type: 'number', description: 'apply_patch: optional post-edit numbered context lines to return inline' },
+      reject_symlinks: { type: 'boolean', description: 'read/apply_patch/patch: refuse symbolic link targets', default: false },
+      workspace_root: { type: 'string', description: 'read/apply_patch/patch: confine resolved targets inside this directory' },
+      language: { type: 'string', description: 'apply_patch: optional explicit language override for validate_syntax' },
     },
     required: ['action'],
   },
@@ -435,6 +537,7 @@ patch supports Rust grammar format: *** Begin Patch / *** Update File: / @@ / -o
       return await run(a);
     } catch (e: any) {
       if (e instanceof Refused) return fail(action, e.code, e.message);
+      if (e instanceof FsHardeningError) return fail(action, e.code, e.message);
       if (e.code === 'ENOENT') return fail(action, 'NOT_FOUND', e.message);
       return fail(action, 'INTERNAL_ERROR', e.message);
     }
