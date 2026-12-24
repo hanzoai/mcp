@@ -1210,7 +1210,7 @@ function inspectStructuredTool(call: ToolCallInput, context: SimulationContext):
   }
 
   // B. Shell execution tools (`exec`, `bash`, `bg`)
-  if (tool === 'exec' || tool === 'bash' || tool === 'bg' || tool === 'run_command') {
+  if (tool === 'shell' || tool === 'exec' || tool === 'bash' || tool === 'bg' || tool === 'run_command') {
     if (typeof args.command !== 'string' || args.command.trim().length === 0) {
       checks.push({
         category: 'unknown_effect',

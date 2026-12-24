@@ -56,6 +56,8 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec tsc --noEmit
           pnpm build
+          pnpm smoke
+          node --experimental-vm-modules node_modules/jest/bin/jest.js --ci --runInBand test/config/configuration.test.ts -t "returns HIP-0300|exec is silent|disables specific unified tools"
 
       - name: Fetch the npm token from KMS
         id: npmtok

@@ -3,7 +3,7 @@
  *
  * Exact same 21 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
  * and Python (`hanzo-mcp`):
- *   fs, exec, repl, code, git, fetch, workspace, browser, computer, ui,
+ *   fs, shell, repl, code, git, fetch, workspace, browser, computer, ui,
  *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, hanzo
  */
 
@@ -68,7 +68,7 @@ import { researchPlaneTools } from '../research-plane.js';
 
 export const CANONICAL_TOOL_NAMES = [
   'fs',
-  'exec',
+  'shell',
   'repl',
   'code',
   'git',
@@ -189,6 +189,7 @@ const systemAlias: Tool = {
 };
 
 export const legacyAliasTools: Tool[] = [
+  { ...execTool, name: 'exec' },
   ...kaiTools,
   ...kaiPurposeBuiltTools,
   ...kaiAgentTools,

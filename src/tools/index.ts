@@ -1,7 +1,7 @@
 /**
  * Tool registry for Hanzo MCP — HIP-0300 Unified Architecture
  *
- * Default: 7 core + optional tools (fs, exec, code, git, fetch, workspace, ui + think, llm, memory, hanzo, plan, tasks, mode)
+ * Default: 8 core + optional tools (fs, shell, repl, code, git, fetch, workspace, ui + think, llm, memory, hanzo, plan, tasks, mode)
  * Legacy: Individual tools (read, write, edit, bash, etc.) available via enableLegacy
  */
 
@@ -247,6 +247,13 @@ export interface ToolConfig {
   customTools?: Tool[];
 }
 
+export function resolveTool(tools: ReadonlyMap<string, Tool>, name: string, config: ToolConfig) {
+  if (tools.has(name)) return tools.get(name);
+  if (config.coreOnly || config.betaSafe || config.codeMode || config.disabledTools?.includes(name)) return;
+  if (name === 'exec' && tools.get('shell') !== execTool) return;
+  return legacyToolAliasMap.get(name);
+}
+
 function dedupeByName(tools: Tool[]): Tool[] {
   const seen = new Set<string>();
   return tools.filter(t => { if (seen.has(t.name)) return false; seen.add(t.name); return true; });
@@ -254,7 +261,7 @@ function dedupeByName(tools: Tool[]): Tool[] {
 
 /**
  * Get tools based on configuration.
- * Default: HIP-0300 unified surface (fs, exec, code, git, fetch, workspace, ui, think, llm, memory, hanzo, plan, tasks, mode)
+ * Default: HIP-0300 unified surface (fs, shell, repl, code, git, fetch, workspace, ui, think, llm, memory, hanzo, plan, tasks, mode)
  */
 export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
   const {
@@ -355,7 +362,11 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
   tools.push(...customTools);
 
   if (dedupeTools) tools = dedupeByName(tools);
-  if (disabledTools.length > 0) tools = tools.filter(t => !disabledTools.includes(t.name));
+  if (disabledTools.length > 0) {
+    const disabled = new Set(disabledTools);
+    if (disabled.has('exec')) disabled.add('shell');
+    tools = tools.filter(t => !disabled.has(t.name));
+  }
 
   return tools;
 }
