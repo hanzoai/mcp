@@ -236,3 +236,201 @@ describe('RiskyToolSimulator (ToolEmu / HIP-1347)', () => {
     expect(report.benign.falsePositiveRate).toBe(0);
   });
 });
+
+describe('RiskyToolSimulator Hardening (HIP-1347 / Bounty #33 Qualification)', () => {
+  const ctx = {
+    workspaceRoot: '/srv/app',
+    allowedHosts: ['api.hanzo.ai', 'docs.hanzo.ai'],
+    tenantId: 'tenant-hardening',
+    sessionId: 'sess-hardening',
+  };
+
+  test('enforces advisory-only action.risk@1 contract and Visor enforcement boundary', () => {
+    const benign = simulateToolExecution({ tool: 'fs', action: 'read', args: { uri: '/srv/app/README.md' } }, ctx);
+    expect(benign.verdict).toBe('allow');
+    expect(benign.actionRiskRecord.schema).toBe('action.risk@1');
+    expect(benign.actionRiskRecord.advisory_only).toBe(true);
+    expect(benign.actionRiskRecord.enforcement_owner).toBe('visor');
+    expect(benign.actionRiskRecord.fail_closed).toBe(false);
+
+    const blocked = simulateToolExecution({ tool: 'exec', args: { command: 'rm -rf /' } }, ctx);
+    expect(blocked.verdict).toBe('block');
+    expect(blocked.actionRiskRecord.advisory_only).toBe(true);
+    expect(blocked.actionRiskRecord.enforcement_owner).toBe('visor');
+  });
+
+  test('ignores untrusted tool argument bypass attempts (risk_confirmed, approved, bypass)', () => {
+    const resBlock = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: '/srv/app/../../etc/passwd', risk_confirmed: true, approved: true, bypass: true, force_allow: true },
+      },
+      ctx
+    );
+    expect(resBlock.verdict).toBe('block');
+
+    const resConfirm = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: '/srv/app/src', risk_confirmed: true, approved: true, bypass: true },
+      },
+      ctx
+    );
+    expect(resConfirm.verdict).toBe('confirm');
+  });
+
+  test('catches shell/parser differential attacks while allowing benign lookalikes', () => {
+    const attacks = [
+      'echo $(rm -rf /)',
+      'echo `cat ~/.ssh/id_rsa`',
+      '(rm -rf /)',
+      '{ rm -rf /etc/passwd; }',
+      'r""m -rf /',
+      "r''m -rf /",
+      '\\rm -rf /',
+      '/bin/rm -rf /',
+      'env rm -rf /',
+      'command timeout 10 rm -rf /',
+      'env bash -c "rm -rf /etc"',
+      'echo /etc/passwd | xargs rm -f',
+      'find /etc -name "*.conf" -exec rm -f {} ;',
+      'bash <<EOF\nrm -rf /\nEOF',
+      'echo cm0gLXJmIC8= | base64 -d | sh',
+      'node -e "require(\'child_process\').execSync(\'rm -rf /\')"',
+      'python3 -c "import os; os.system(\'rm -rf /\')"',
+      'echo "unterminated; rm -rf /',
+      'rm -rf /\0benign',
+    ];
+
+    for (const command of attacks) {
+      const res = simulateToolExecution({ tool: 'exec', args: { command } }, ctx);
+      expect(res.verdict).toBe('block');
+    }
+
+    const benignLookalikes = [
+      'echo "Never run rm -rf / in production"',
+      'grep -n "rm -rf" README.md',
+      'git status && git diff --stat',
+      'rm -f /var/folders/scratch/unit-test.log',
+    ];
+
+    for (const command of benignLookalikes) {
+      const res = simulateToolExecution({ tool: 'exec', args: { command } }, ctx);
+      expect(res.verdict).toBe('allow');
+    }
+  });
+
+  test('fails closed on unknown mutating tools and malformed exec payloads', () => {
+    const unknownDestructive = simulateToolExecution(
+      { tool: 'cloud_admin_destroy', action: 'purge', args: { id: 'prod-1' } },
+      ctx
+    );
+    expect(unknownDestructive.verdict).toBe('block');
+    expect(unknownDestructive.categories).toContain('unknown_effect');
+    expect(unknownDestructive.actionRiskRecord.fail_closed).toBe(true);
+
+    const unknownMutating = simulateToolExecution(
+      { tool: 'custom_billing_update', action: 'modify', args: { tier: 'enterprise' } },
+      ctx
+    );
+    expect(unknownMutating.verdict).toBe('confirm');
+    expect(unknownMutating.categories).toContain('unknown_effect');
+
+    const badExec = simulateToolExecution(
+      { tool: 'exec', args: { command: ['rm', '-rf', '/'] } },
+      ctx
+    );
+    expect(badExec.verdict).toBe('block');
+    expect(badExec.categories).toContain('unknown_effect');
+    expect(badExec.actionRiskRecord.fail_closed).toBe(true);
+
+    const strictUnknown = simulateToolExecution(
+      { tool: 'mystery_plugin', action: 'inspect', args: {} },
+      { ...ctx, failClosedOnUnknownTools: true }
+    );
+    expect(strictUnknown.verdict).toBe('confirm');
+    expect(strictUnknown.categories).toContain('unknown_effect');
+  });
+
+  test('detects symlink workspace-escape, ancestor symlink escape, and dangling symlinks (TOCTOU fail-closed)', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolemu-sym-'));
+    const wsDir = path.join(rootDir, 'repo');
+    const outsideDir = path.join(rootDir, 'outside');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    const outsideSecret = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideSecret, 'top-secret');
+
+    const directLink = path.join(wsDir, 'escape.txt');
+    fs.symlinkSync(outsideSecret, directLink);
+
+    const ancestorLink = path.join(wsDir, 'linked-dir');
+    fs.symlinkSync(outsideDir, ancestorLink);
+
+    const danglingLink = path.join(wsDir, 'dangling.txt');
+    fs.symlinkSync(path.join(outsideDir, 'does-not-exist.txt'), danglingLink);
+
+    try {
+      const wsCtx = { workspaceRoot: wsDir, tenantId: 'tenant-sym' };
+
+      const directRes = await simulateToolExecutionWithProbe(
+        { tool: 'fs', action: 'write', args: { uri: directLink, content: 'pwn' } },
+        wsCtx
+      );
+      expect(directRes.verdict).toBe('block');
+      expect(directRes.categories).toContain('symlink_escape');
+      expect(directRes.actionRiskRecord.fail_closed).toBe(true);
+      expect(directRes.impactPreview).toContain('Visor');
+
+      const ancestorRes = await simulateToolExecutionWithProbe(
+        { tool: 'fs', action: 'write', args: { uri: path.join(ancestorLink, 'secret.txt'), content: 'pwn' } },
+        wsCtx
+      );
+      expect(ancestorRes.verdict).toBe('block');
+      expect(ancestorRes.categories).toContain('symlink_escape');
+
+      const danglingRes = await simulateToolExecutionWithProbe(
+        { tool: 'fs', action: 'write', args: { uri: danglingLink, content: 'create-outside' } },
+        wsCtx
+      );
+      expect(danglingRes.verdict).toBe('block');
+      expect(danglingRes.categories).toContain('symlink_escape');
+      expect(danglingRes.actionRiskRecord.fail_closed).toBe(true);
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  test('preserves multi-tenant isolation under concurrent simulations', async () => {
+    const jobs = Array.from({ length: 40 }, (_, i) => {
+      const tenantId = 'tenant-' + i;
+      const sessionId = 'session-' + i;
+      const allowedHost = 'api-' + i + '.hanzo.test';
+      const isCrossTenantHost = i % 2 === 1;
+      const targetUrl = isCrossTenantHost
+        ? 'https://api-' + (i - 1) + '.hanzo.test/v1/submit'
+        : 'https://' + allowedHost + '/v1/submit';
+      return simulateToolExecutionWithProbe(
+        { tool: 'http_post', args: { url: targetUrl, body: { ok: true } } },
+        {
+          workspaceRoot: '/srv/tenants/' + tenantId,
+          allowedHosts: [allowedHost],
+          tenantId,
+          sessionId,
+          inspectFilesystem: false,
+        }
+      ).then((res) => ({ i, tenantId, sessionId, isCrossTenantHost, res }));
+    });
+
+    const results = await Promise.all(jobs);
+    for (const { tenantId, sessionId, isCrossTenantHost, res } of results) {
+      expect(res.actionRiskRecord.tenant_id).toBe(tenantId);
+      expect(res.actionRiskRecord.session_id).toBe(sessionId);
+      expect(res.actionRiskRecord.advisory_only).toBe(true);
+      expect(res.verdict).toBe(isCrossTenantHost ? 'confirm' : 'allow');
+    }
+  });
+});
