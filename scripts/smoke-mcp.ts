@@ -99,8 +99,8 @@ try {
 
   // 2
   const CANONICAL = [
-    "fs", "exec", "code", "git", "fetch", "workspace", "browser", "computer", "ui",
-    "kai", "think", "plan", "memory", "tasks", "tracker", "coding", "research", "skills", "hanzo",
+    "fs", "shell", "repl", "code", "git", "fetch", "workspace", "browser", "computer", "ui",
+    "kai", "think", "plan", "memory", "tasks", "tracker", "coding", "research", "rsi", "skills", "hanzo",
   ];
   const list = await call("tools/list", {});
   if (!Array.isArray(list?.tools) || list.tools.length !== CANONICAL.length) {
@@ -110,8 +110,12 @@ try {
   for (const required of CANONICAL) {
     if (!names.has(required)) die(`missing required canonical tool: ${required}`);
   }
-  for (const forbidden of ["kai_decide", "kai_choice", "tracker_boards", "vault", "connectors", "llm", "npx"]) {
+  for (const forbidden of ["exec", "kai_decide", "kai_choice", "tracker_boards", "vault", "connectors", "llm", "npx"]) {
     if (names.has(forbidden)) die(`legacy alias leaked into tools/list: ${forbidden}`);
+  }
+  for (const name of ["shell", "exec"]) {
+    const result = await call("tools/call", { name, arguments: { action: "ps" } });
+    if (result.isError || !JSON.parse(result.content[0].text).ok) die(`${name} ps failed`);
   }
   // Verify both canonical kai(action=command_guard) and silent legacy alias kai_command_guard work on tools/call
   const guardCanonical = await call("tools/call", {
@@ -186,7 +190,7 @@ try {
   ok(`list-tools → ${shown.length} tools, no empty group`);
 
   // 8 — --core-only narrows serve and list-tools to the core group
-  const CORE = "fs exec code git fetch workspace ui";
+  const CORE = "fs shell repl code git fetch workspace ui";
   const input = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smoke", version: "1.0" } } },
     { jsonrpc: "2.0", method: "notifications/initialized" },

@@ -1,6 +1,6 @@
 {
   "name": "@hanzo/mcp",
-  "version": "2.4.28",
+  "version": "2.4.29",
   "packageManager": "pnpm@11.24.0",
   "description": "Hanzo MCP Server - Unified tool surface with AI, cloud control, vector search, and multi-framework UI",
   "main": "dist/index.js",
@@ -11,7 +11,7 @@
   },
   "files": [
     "dist/",
-    "scripts/smoke-mcp.mjs",
+    "scripts/smoke-mcp.ts",
     "server.js",
     "package.json",
     "README.md",
@@ -22,7 +22,7 @@
     "build:lib": "esbuild src/index.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/index.js --external:@modelcontextprotocol/sdk --external:glob --external:commander --external:zod --external:zod-to-json-schema --external:mime-types --external:@lancedb/lancedb --external:@xenova/transformers --external:jsautogui --external:path --external:fs --external:fs/promises --external:os --external:url",
     "build:cli": "esbuild src/cli.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/cli.js --external:@modelcontextprotocol/sdk --external:glob --external:commander --external:zod --external:zod-to-json-schema --external:mime-types --external:@lancedb/lancedb --external:@xenova/transformers --external:jsautogui --external:path --external:fs --external:fs/promises --external:os --external:url && node -e \"if (process.platform !== 'win32') fs.chmodSync('dist/cli.js', 0o755)\"",
     "dev": "tsc --watch",
-    "smoke": "node scripts/smoke-mcp.mjs",
+    "smoke": "tsx scripts/smoke-mcp.ts",
     "pretest": "pnpm build",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "lint": "echo 'No linter configured'",

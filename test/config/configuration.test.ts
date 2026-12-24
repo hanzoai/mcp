@@ -1,11 +1,11 @@
 import { describe, test, expect } from '@jest/globals';
-import { getConfiguredTools, ToolConfig } from '../../src/tools/index.js';
+import { getConfiguredTools, resolveTool, ToolConfig } from '../../src/tools/index.js';
 import { createMCPServer } from '../../src/index.js';
 
-// HIP-0300 canonical 19-tool surface ("one and one way to do everything")
+// HIP-0300 canonical 21-tool surface ("one and one way to do everything")
 const UNIFIED_TOOLSET = [
-  'fs', 'exec', 'code', 'git', 'fetch', 'workspace', 'browser', 'computer', 'ui',
-  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'skills', 'hanzo',
+  'fs', 'shell', 'repl', 'code', 'git', 'fetch', 'workspace', 'browser', 'computer', 'ui',
+  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'rsi', 'skills', 'hanzo',
 ];
 
 describe('Configuration System', () => {
@@ -15,10 +15,22 @@ describe('Configuration System', () => {
       const names = tools.map((t) => t.name);
 
       expect(names).toEqual(UNIFIED_TOOLSET);
-      expect(names).toHaveLength(19);
-      expect(new Set(names).size).toBe(19);
-      for (const legacy of ['kai_decide', 'kai_choice', 'tracker_boards', 'code_search', 'web_search', 'vault', 'connectors', 'llm', 'npx', 'uvx']) {
+      expect(names).toHaveLength(21);
+      expect(new Set(names).size).toBe(21);
+      for (const legacy of ['exec', 'kai_decide', 'kai_choice', 'tracker_boards', 'code_search', 'web_search', 'vault', 'connectors', 'llm', 'npx', 'uvx']) {
         expect(names).not.toContain(legacy);
+      }
+    });
+
+    test('exec is silent and respects shell restrictions', () => {
+      const lookup = (config: ToolConfig) => {
+        const tools = new Map(getConfiguredTools(config).map(t => [t.name, t]));
+        return resolveTool(tools, 'exec', config);
+      };
+      expect(lookup({})?.handler).toBe(getConfiguredTools().find(t => t.name === 'shell')!.handler);
+      expect(lookup({ coreOnly: true })).toBeUndefined();
+      for (const name of ['exec', 'shell']) {
+        expect(lookup({ disabledTools: [name] })).toBeUndefined();
       }
     });
 
@@ -85,7 +97,7 @@ describe('Configuration System', () => {
       expect(names).not.toContain('fetch');
       expect(names).not.toContain('hanzo');
       expect(names).toContain('fs');
-      expect(names).toContain('exec');
+      expect(names).toContain('shell');
       expect(names).toContain('code');
     });
 
@@ -151,7 +163,7 @@ describe('Configuration System', () => {
 
       const names = server.tools.map((t) => t.name);
       expect(names).toContain('fs');
-      expect(names).toContain('exec');
+      expect(names).toContain('shell');
       expect(names).toContain('spawn_agent');
       expect(names).toContain('autogui_status');
     });
@@ -215,7 +227,7 @@ describe('Configuration System', () => {
       const withBadDisabled = getConfiguredTools({
         disabledTools: ['invalid-tool', 'exec'],
       });
-      expect(withBadDisabled.some((t) => t.name === 'exec')).toBe(false);
+      expect(withBadDisabled.some((t) => t.name === 'shell')).toBe(false);
       expect(withBadDisabled.some((t) => t.name === 'fs')).toBe(true);
     });
   });

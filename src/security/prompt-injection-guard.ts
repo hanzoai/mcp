@@ -674,7 +674,7 @@ export function inferCapabilities(request: ToolActionRequest): Capability[] {
   if (tool === 'rm' || tool === 'delete_file') return ['fs:delete'];
   if (tool === 'read' || tool === 'read_file' || tool === 'stat' || tool === 'list') return ['fs:read'];
 
-  if (tool === 'exec' || tool === 'bash' || tool === 'run_command' || tool === 'bg') {
+  if (tool === 'shell' || tool === 'exec' || tool === 'bash' || tool === 'run_command' || tool === 'bg') {
     const caps: Capability[] = ['exec:run'];
     const cmd = getShellCommandText(args);
     if (RETRIEVAL_SHELL_RE.test(cmd)) caps.push('net:fetch');

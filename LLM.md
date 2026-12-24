@@ -9,13 +9,10 @@ Guidance for AI agents working in this repo.
 - **Location**: `San Francisco, CA` (do not share street addresses publicly).
 
 ## What this is
-The canonical Model Context Protocol server for the Hanzo AI Cloud. Enforces the
-finalized **21-tool canonical HIP-0300 surface** ("one and one way to do everything")
-with 1-to-1 `tools/list` equivalence across Rust (`hanzo-mcp`), TypeScript
-(`@hanzo/mcp`), and Python (`hanzo-mcp`):
+The Rust and TypeScript servers advertise the same 21 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
-2. `exec` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
+2. `shell` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
 3. `repl` — Persistent stateful multi-language workspace REPL (`lang: "py" | "ts" | "js" | "rs" | "go" | "cpp" | "sh"`, default `"py"`, rejecting `"p"`)
 4. `code` — AST symbols, LSP, refactoring, JSON queries & Cloud RAG (`symbols`, `outline`, `definition`, `references`, `diagnostics`, `rename`, `refactor`, `lsp`, `jq`, `search`, `context`, `ask`, `index`)
 5. `git` — Git operations (`status`, `diff`, `log`, `commit`, `branch`, `checkout`, `blame`, `stash`, `worktree`)
@@ -681,31 +678,15 @@ vendors a copy under `packages/mcp` as a build input; it is marked `private` so
 a workspace-wide publish there can never ship a fork over this line. Leave it
 private.
 
-`.github/workflows/publish.yml` runs on push to `main`, on the hanzoai org
-runners on github.com (`linux-amd64`). git.hanzo.ai holds this repo as a pull
-mirror of GitHub with actions off, so a workflow under `.hanzo/workflows` runs
-nowhere; every pipeline here lives in `.github/workflows`. It asks the registry
-whether the tree is ahead, typechecks, bundles (`dist/` is gitignored, so this is
-also what fills the tarball), reads `NPM_TOKEN` from KMS, then `npm publish`. A
-version already on the registry is skipped, so re-runs are safe. Same shape as
-`@hanzo/logo`.
-
-The KMS read is the flat form, answering `{name, env, value}`:
-
-    GET https://kms.hanzo.ai/v1/kms/secrets/NPM_TOKEN?env=prod   -> .value
-
-The org is not a path segment — the read is scoped by the token's owner claim,
-and `NPM_TOKEN` sits at the org root. The only credential in GitHub is the
-machine identity (`KMS_CLIENT_ID`/`KMS_CLIENT_SECRET`, org-level secrets on
-`hanzoai`). `/hanzo.yml` stays a test gate; it publishes nothing.
+Hanzo Factory runs `.hanzo/workflows/publish.yml` on main. It checks the registry, typechecks and bundles the package, then publishes with the org-root KMS secret `prod/NPM_TOKEN`. The root `hanzo.yml` runs CI.
 
 Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 
 ## Key entry points
-- `src/tools/unified/` — HIP-0300 action-routed tools (fs, exec, code, fetch, workspace, hanzo)
+- `src/tools/unified/` — HIP-0300 action-routed tools (fs, shell, repl, code, fetch, workspace, hanzo)
 - `src/tools/` — individual/legacy tools (git, think, memory, tasks, plan, mode)
 - `rust/src/tools/` — Rust native tools (exec, git, fetch, code, computer)
-- `scripts/smoke-mcp.mjs` — protocol smoke test run in CI
+- `scripts/smoke-mcp.ts` — protocol smoke test run in CI
 
 ## Brand rules (hard — enforce in all docs/code)
 - Hanzo is a full **AI SDK / AI cloud**, never an "LLM gateway" or proxy; never
@@ -715,13 +696,12 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 - Voice: "Hanzo — the Open AI Cloud." Modern, crisp, developer-first. Hanzo AI is Techstars '17.
 
 ## Cross-Runtime Parity (TypeScript, Rust, Python)
-- All three runtimes (`@hanzo/mcp` v2.4.28, Rust `hanzo-mcp` v1.1.45, and Python `hanzo-mcp`) advertise the exact same **19 canonical HIP-0300 tools** in `tools/list`:
-  `fs`, `exec`, `code`, `git`, `fetch`, `workspace`, `browser`, `computer`, `ui`, `kai`, `think`, `plan`, `memory`, `tasks`, `tracker`, `coding`, `research`, `skills`, `hanzo`.
+- Rust and TypeScript share the 21 canonical names listed above. Pure Python has a separate registry.
 - Unified auth across Rust (`rust/src/hanzo_api.rs`), TypeScript (`src/tools/hanzo-auth.ts`), and Python (`hanzo_mcp/tools/canonical.py`):
   `HANZO_API_KEY` -> `HANZO_USER_KEY` -> `API_KEY` / `HANZO_TOKEN` -> active CLI login (`hanzo auth token`, never `/usr/bin/hanzo`; asked on every request, never held), respecting `HANZO_API_BASE` / `HANZO_API_URL` / `HANZO_CLOUD_API` (default `https://api.hanzo.ai`), `HANZO_ORG` (`X-Org-Id`), and `LOCAL_KAI_URL`.
 - Binaries:
   - Rust (primary native binary): `hanzo-mcp` v1.1.45 (`~/.local/bin/hanzo-mcp`, `~/.local/bin/mcp -> hanzo-mcp`)
-  - TypeScript: `@hanzo/mcp` v2.4.28 (`dist/cli.js`)
+  - TypeScript: `@hanzo/mcp` v2.4.29 (`dist/cli.js`)
   - Python: `hanzo-mcp` (`python-sdk/pkg/hanzo-mcp` — delegates `serve` to native Rust `hanzo-mcp` unless `HANZO_MCP_PURE_PYTHON=1`, and provides all 19 canonical tools in pure-Python mode)
 
 

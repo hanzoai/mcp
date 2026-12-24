@@ -47,7 +47,7 @@ describe('the default surface did not grow', () => {
     const names = getConfiguredTools({}).map((t) => t.name);
     expect(names).toContain('hanzo');
     expect(names).not.toContain('iam');
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(21);
   });
 
   it('reaches every subsystem, and describe, through that one tool', () => {

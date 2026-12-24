@@ -31,7 +31,7 @@ const __dirname = dirname(__filename);
 import {
   getConfiguredTools, ToolConfig, coreTools, optionalTools, codeIntelTools, trackerTools, kaiTools, uiTools,
   autoguiTools, orchestrationTools, uiRegistryTools, githubUITools, desktopTools, cryptuonCommunityTools,
-  legacyToolAliasMap,
+  resolveTool,
 } from './tools/index.js';
 import { Tool, listed } from './types/index.js';
 import { getSystemPrompt } from './prompts/system.js';
@@ -71,7 +71,7 @@ program
   .option('--disable-ui', 'Disable UI tools for component development')
   .option('--disable-autogui', 'Disable AutoGUI tools for computer control')
   .option('--disable-orchestration', 'Disable orchestration tools for agent management')
-  .option('--core-only', 'Offer only the core tools: fs, exec, code, git, fetch, workspace, ui')
+  .option('--core-only', 'Offer only the core tools: fs, shell, repl, code, git, fetch, workspace, ui')
   .option('--disable-tools <tools>', 'Comma-separated list of tools to disable')
   .option('--enable-categories <categories>', 'Comma-separated list of categories to enable (files,search,shell,edit)')
   .action(async (options) => {
@@ -668,8 +668,7 @@ function registerHandlers(
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => track((async () => {
     const name = request.params.name;
-    const allowAliases = !toolConfig.coreOnly && !toolConfig.betaSafe && !toolConfig.codeMode && !(toolConfig.disabledTools || []).includes(name);
-    const tool = toolMap.get(name) || (allowAliases ? legacyToolAliasMap.get(name) : undefined);
+    const tool = resolveTool(toolMap, name, toolConfig);
     if (!tool) {
       return {
         content: [{ type: 'text', text: `Unknown tool: ${name}` }],

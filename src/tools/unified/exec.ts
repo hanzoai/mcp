@@ -48,26 +48,26 @@ export async function run(tool: string, argv: string[], cwd: string | undefined,
   });
   const data = done
     ? { proc_id: id, exit_code: entry.exitCode, stdout: entry.stdout.join(''), stderr: entry.stderr.join('') }
-    : { proc_id: id, status: 'running', message: `Backgrounded after ${ms / 1000}s. exec(action='logs', proc_id='${id}') reads its output; wait and kill take the same proc_id.` };
+    : { proc_id: id, status: 'running', message: `Backgrounded after ${ms / 1000}s. shell(action='logs', proc_id='${id}') reads its output; wait and kill take the same proc_id.` };
   const failed = done && entry.exitCode !== 0;
   return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: !failed, data, error: failed ? { code: 'EXIT', message: `exit ${entry.exitCode}` } : null, meta: { tool } }, null, 2) }], ...(failed ? { isError: true } : {}) };
 }
 
 function envelope(data: any, action: string) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, data, error: null, meta: { tool: 'exec', action } }, null, 2) }]
+    content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, data, error: null, meta: { tool: 'shell', action } }, null, 2) }]
   };
 }
 
 function fail(code: string, message: string) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, data: null, error: { code, message }, meta: { tool: 'exec' } }, null, 2) }],
+    content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, data: null, error: { code, message }, meta: { tool: 'shell' } }, null, 2) }],
     isError: true
   };
 }
 
 export const execTool: Tool = {
-  name: 'exec',
+  name: 'shell',
   description: 'Process execution, background jobs & package runners: exec, ps, kill, logs, wait, npx, uvx',
   inputSchema: {
     type: 'object',

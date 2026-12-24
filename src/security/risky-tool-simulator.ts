@@ -790,7 +790,7 @@ function inspectStructuredTool(call: ToolCallInput, context: SimulationContext):
   }
 
   // B. Shell execution tools (`exec`, `bash`, `bg`)
-  if (tool === 'exec' || tool === 'bash' || tool === 'bg' || tool === 'run_command') {
+  if (tool === 'shell' || tool === 'exec' || tool === 'bash' || tool === 'bg' || tool === 'run_command') {
     const command = typeof args.command === 'string' ? args.command : '';
     if (command) {
       checks.push(...inspectShellCommand(command, context));

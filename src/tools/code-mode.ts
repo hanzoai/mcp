@@ -61,7 +61,7 @@ export interface CodeModeOptions {
 
 const DOMAIN_HINTS: Array<{ domain: string; match: RegExp }> = [
   { domain: 'filesystem', match: /^(fs|read|write|edit|multi_edit|tree|list_files|search|grep|find_files|directory_tree|get_file_info)$/i },
-  { domain: 'shell', match: /^(exec|repl|bash|run_command|run_background|process|processes|npx|uvx)$/i },
+  { domain: 'shell', match: /^(shell|exec|repl|bash|run_command|run_background|process|processes|npx|uvx)$/i },
   { domain: 'code', match: /^(code|code_search|code_context|code_ask|code_index|ast|refactor|jq|symbols|lsp)$/i },
   { domain: 'git', match: /^(git|vcs|diff|commit|branch|worktree)$/i },
   { domain: 'network', match: /^(fetch|web_search|web_read|curl|browser|cdp|playwright)$/i },
@@ -72,6 +72,7 @@ const DOMAIN_HINTS: Array<{ domain: string; match: RegExp }> = [
 ];
 
 const COMMAND_TOOLS = new Set([
+  'shell',
   'exec',
   'repl',
   'bash',
