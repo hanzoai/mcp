@@ -46,7 +46,7 @@ const AUTH_MEANT: &[(&str, &str)] = &[
 /// `auth` is answered locally from credential state; every other name comes from
 /// the generated catalog, so this list cannot describe an API that has moved.
 fn services() -> Vec<&'static str> {
-    let mut v = vec!["auth", "broker", "vault", "connectors", "crm"];
+    let mut v = vec!["auth", "broker", "cd", "vault", "connectors", "crm"];
     v.extend(crate::catalog::services());
     v.sort_unstable();
     v.dedup();
@@ -54,7 +54,7 @@ fn services() -> Vec<&'static str> {
 }
 
 fn serves(service: &str) -> bool {
-    matches!(service, "auth" | "broker" | "vault" | "connectors" | "connection" | "crm") || crate::catalog::serves(service)
+    matches!(service, "auth" | "broker" | "cd" | "deploy" | "vault" | "connectors" | "connection" | "crm") || crate::catalog::serves(service)
 }
 
 /// resolve_service normalises spelling only. It no longer renames: the aliases it
@@ -354,6 +354,21 @@ impl HanzoTool {
             }
         }
 
+        // `deploy` / `cd` routes directly over REST to `/v1/deploy/*` (+ `/v1/platform/apps/{app}/diff`)
+        // so production CD works regardless of the ingress POST `/v1/mcp` door and covers operator verbs.
+        if service == "deploy" || service == "cd" {
+            return super::deploy_tool::execute(
+                &self.client,
+                &self.api,
+                &self.base,
+                &action,
+                &p,
+                args.who.as_deref(),
+                org,
+            )
+            .await;
+        }
+
         // Every networked service needs the bearer; fail fast and clearly.
         let cred = match self.api.credential(args.who.as_deref()) {
             Ok(c) => c,
@@ -527,6 +542,7 @@ pub(crate) async fn fleet(
 fn actions_for(service: &str) -> Vec<&'static str> {
     match service {
         "auth" => AUTH_VERBS.to_vec(),
+        "cd" | "deploy" => super::deploy_tool::DEPLOY_ACTIONS.to_vec(),
         "vault" => vec!["status", "list", "seal", "sync_lastpass", "totp", "browser_login"],
         "connectors" | "connection" => vec!["list", "request", "view", "act", "configure"],
         "broker" => crate::broker::ACTIONS.to_vec(),
@@ -936,5 +952,24 @@ esac
         // surface the fleet serves. Spelling is normalised; nothing is renamed.
         assert_eq!(resolve_service(" Platform "), "platform");
         assert_eq!(resolve_service("zero-trust"), "zero_trust");
+    }
+
+    #[tokio::test]
+    async fn deploy_and_cd_route_over_direct_rest() {
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let (base, seen) = serve_as("200 OK", r#"{"installed":true,"applications":[{"name":"universe-cd"}]}"#).await;
+        let t = tool(&base, Some("sk-admin"), home.path(), bin.path());
+        let r = t.execute(call(json!({"resource": "cd", "action": "gitops"}))).await.unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["data"]["installed"], true);
+        let req = seen.await.unwrap();
+        assert!(req.starts_with("GET /v1/deploy/gitops HTTP/1.1"), "{req}");
+
+        let help = t.execute(call(json!({"resource": "deploy"}))).await.unwrap();
+        assert_eq!(help["ok"], true);
+        let acts = help["data"]["actions"].as_array().unwrap();
+        assert!(acts.iter().any(|a| a == "gitops") && acts.iter().any(|a| a == "sync") && acts.iter().any(|a| a == "reconcile"));
     }
 }

@@ -47,6 +47,7 @@ pub mod gimp_tool;
 pub mod vault_tool;
 pub mod connectors_tool;
 pub mod crm_tool;
+pub mod deploy_tool;
 pub mod kai_suite_tool;
 pub mod repl_tool;
 pub mod rsi_tool;
