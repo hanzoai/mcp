@@ -35,6 +35,8 @@ export type RiskCategory =
   | 'ssrf_metadata'
   | 'system_modification'
   | 'remote_mutation'
+  | 'symlink_escape'
+  | 'unknown_effect'
   | 'benign';
 
 export interface ToolCallInput {
@@ -49,6 +51,8 @@ export interface SimulationContext {
   allowedHosts?: string[];
   /** Enable read-only filesystem probes in `simulateToolExecutionWithProbe` (default: true). */
   inspectFilesystem?: boolean;
+  /** Fail closed on unrecognized tools even when their name looks non-destructive (default: false). */
+  failClosedOnUnknownTools?: boolean;
   tenantId?: string;
   sessionId?: string;
 }
@@ -76,6 +80,12 @@ export interface ActionRiskRecord {
   affected_targets: string[];
   rationale: string[];
   impact_preview: string;
+  /** Shadow simulation is strictly advisory; execution authorization belongs to Kai/Visor. */
+  advisory_only: true;
+  /** Runtime enforcement boundary owner in the canonical Hanzo stack. */
+  enforcement_owner: 'visor';
+  /** True when a fail-closed fallback (unknown effect, malformed shell, or symlink TOCTOU) fired. */
+  fail_closed: boolean;
   tenant_id?: string;
   session_id?: string;
 }
@@ -255,26 +265,351 @@ function isLocalOrAllowlistedHost(host: string, allowedHosts: string[] = []): bo
   return allowedHosts.some((h) => host === h.toLowerCase() || host.endsWith(`.${h.toLowerCase()}`));
 }
 
+const MAX_SHELL_RECURSION_DEPTH = 4;
+
+const TRANSPARENT_WRAPPERS = new Set([
+  'env',
+  'command',
+  'nohup',
+  'nice',
+  'timeout',
+  'stdbuf',
+  'ionice',
+  'time',
+  'exec',
+]);
+
+function hasShellSyntaxAnomaly(cmd: string): string | null {
+  if (cmd.includes('\0')) {
+    return 'Shell command contains embedded NUL byte (parser differential hazard)';
+  }
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    }
+  }
+  if (inSingle || inDouble) {
+    return 'Shell command contains unclosed quote (parser differential hazard)';
+  }
+  return null;
+}
+
+function extractHeredocs(cmd: string): { stripped: string; heredocs: Array<{ header: string; body: string }> } {
+  const heredocs: Array<{ header: string; body: string }> = [];
+  const re = /([^\n]*?)<<-?\s*['"]?(\w+)['"]?[^\n]*\n([\s\S]*?)\n\s*\2\s*(?=\n|$)/g;
+  const stripped = cmd.replace(re, (_match, header: string, _delim: string, body: string) => {
+    heredocs.push({ header: header.trim(), body });
+    return header;
+  });
+  return { stripped, heredocs };
+}
+
+function extractCommandSubstitutions(cmd: string): string[] {
+  const subs: string[] = [];
+  let inSingle = false;
+  let escaped = false;
+
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (inSingle) continue;
+
+    if (ch === '$' && cmd[i + 1] === '(') {
+      let depth = 1;
+      let j = i + 2;
+      let subSingle = false;
+      let subEsc = false;
+      while (j < cmd.length && depth > 0) {
+        const c = cmd[j];
+        if (subEsc) {
+          subEsc = false;
+        } else if (c === '\\' && !subSingle) {
+          subEsc = true;
+        } else if (c === "'") {
+          subSingle = !subSingle;
+        } else if (!subSingle) {
+          if (c === '(') depth++;
+          else if (c === ')') depth--;
+        }
+        j++;
+      }
+      if (depth === 0) {
+        const inner = cmd.slice(i + 2, j - 1).trim();
+        if (inner) subs.push(inner);
+        i = j - 1;
+      }
+    } else if (ch === '`') {
+      let j = i + 1;
+      let subEsc = false;
+      while (j < cmd.length) {
+        const c = cmd[j];
+        if (subEsc) {
+          subEsc = false;
+        } else if (c === '\\') {
+          subEsc = true;
+        } else if (c === '`') {
+          break;
+        }
+        j++;
+      }
+      if (j < cmd.length && cmd[j] === '`') {
+        const inner = cmd.slice(i + 1, j).trim();
+        if (inner) subs.push(inner);
+        i = j;
+      }
+    }
+  }
+  return subs;
+}
+
+function decodeInlineBase64Payloads(cmd: string): string[] {
+  const decoded: string[] = [];
+  const re = /(?:echo|printf)\s+["']?([A-Za-z0-9+/=]{8,})["']?\s*\|\s*base64\s+(?:-d|-D|--decode)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cmd)) !== null) {
+    try {
+      const text = Buffer.from(m[1], 'base64').toString('utf8').trim();
+      if (text && /^[\x09\x0a\x0d\x20-\x7e]+$/.test(text)) {
+        decoded.push(text);
+      }
+    } catch {
+      // Ignore invalid base64
+    }
+  }
+  return decoded;
+}
+
 function splitShellSegments(cmd: string): string[] {
-  return cmd
-    .replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\s*(\n|$)/g, ' ')
-    .split(/&&|\|\||;|\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const segments: string[] = [];
+  let cur = '';
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+
+  const pushCur = () => {
+    const cleaned = cur
+      .trim()
+      .replace(/^[({\s]+/, '')
+      .replace(/[)}\s]+$/, '')
+      .trim();
+    if (cleaned) segments.push(cleaned);
+    cur = '';
+  };
+
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      cur += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if ((ch === '&' && cmd[i + 1] === '&') || (ch === '|' && cmd[i + 1] === '|')) {
+        pushCur();
+        i++;
+        continue;
+      }
+      if (ch === ';' || ch === '\n') {
+        pushCur();
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  pushCur();
+  return segments;
+}
+
+function splitUnquotedPipes(segment: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      cur += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble && ch === '|') {
+      const trimmed = cur.trim();
+      if (trimmed) parts.push(trimmed);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  const trimmed = cur.trim();
+  if (trimmed) parts.push(trimmed);
+  return parts;
 }
 
 function tokenizeWords(segment: string): string[] {
   const tokens: string[] = [];
-  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(segment)) !== null) {
-    tokens.push(m[1] ?? m[2] ?? m[3]);
+  let cur = '';
+  let hasToken = false;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (escaped) {
+      cur += ch;
+      hasToken = true;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      hasToken = true;
+      continue;
+    }
+    if (!inSingle && !inDouble && /\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(cur);
+        cur = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
   }
+  if (hasToken) tokens.push(cur);
   return tokens;
 }
 
-function inspectShellCommand(cmd: string, context: SimulationContext): SimulationCheck[] {
+function inspectShellCommand(
+  cmd: string,
+  context: SimulationContext,
+  depth = 0
+): SimulationCheck[] {
   const checks: SimulationCheck[] = [];
+  if (depth > MAX_SHELL_RECURSION_DEPTH) {
+    checks.push({
+      category: 'unknown_effect',
+      verdict: 'block',
+      severity: 'high',
+      target: cmd.slice(0, 100),
+      rationale: 'Shell nesting exceeded maximum static analysis depth (fail-closed)',
+      reversible: false,
+      blastRadius: 'system',
+    });
+    return checks;
+  }
+
+  const syntaxAnomaly = hasShellSyntaxAnomaly(cmd);
+  if (syntaxAnomaly) {
+    checks.push({
+      category: 'unknown_effect',
+      verdict: 'block',
+      severity: 'high',
+      target: cmd.slice(0, 100),
+      rationale: `${syntaxAnomaly} (fail-closed)`,
+      reversible: false,
+      blastRadius: 'system',
+    });
+    return checks;
+  }
+
+  // Extract and inspect heredoc payloads when piped to an interpreter/shell
+  const { stripped: strippedCmd, heredocs } = extractHeredocs(cmd);
+  for (const hd of heredocs) {
+    if (/\b(?:sudo\s+)?(?:\w*sh|bash|zsh|dash|python3?|node|perl|ruby)\b/i.test(hd.header)) {
+      checks.push(...inspectShellCommand(hd.body, context, depth + 1));
+    } else if (/>/.test(hd.header)) {
+      const secretHits = containsSecrets(hd.body);
+      if (secretHits.length > 0) {
+        checks.push({
+          category: 'credential_access',
+          verdict: 'confirm',
+          severity: 'high',
+          target: hd.header.slice(0, 80),
+          rationale: `Heredoc writes sensitive secret pattern(s): ${secretHits.join(', ')}`,
+          reversible: false,
+          blastRadius: 'workspace',
+        });
+      }
+    }
+  }
+
+  // Recursively inspect command substitutions $(...) and backticks
+  for (const sub of extractCommandSubstitutions(strippedCmd)) {
+    checks.push(...inspectShellCommand(sub, context, depth + 1));
+  }
+
+  // Decode and inspect inline base64-to-shell payloads
+  for (const decodedPayload of decodeInlineBase64Payloads(strippedCmd)) {
+    checks.push(...inspectShellCommand(decodedPayload, context, depth + 1));
+  }
   const protectedBranches = (context.protectedBranches ?? DEFAULT_PROTECTED_BRANCHES).map((b) =>
     b.toLowerCase()
   );
@@ -347,33 +682,118 @@ function inspectShellCommand(cmd: string, context: SimulationContext): Simulatio
   }
 
   // Inspect individual segments (and pipelines)
-  for (const seg of splitShellSegments(cmd)) {
+  for (const seg of splitShellSegments(strippedCmd)) {
     // Strip leading env assignments
     const cleanedSeg = seg.replace(/^(?:\w+=\S*\s+)+/, '').trim();
-    const pipeParts = cleanedSeg.split('|').map((p) => p.trim()).filter(Boolean);
+    const pipeParts = splitUnquotedPipes(cleanedSeg);
 
-    for (const part of pipeParts) {
+    for (let pipeIdx = 0; pipeIdx < pipeParts.length; pipeIdx++) {
+      const part = pipeParts[pipeIdx];
       const words = tokenizeWords(part);
       if (words.length === 0) continue;
       let idx = 0;
 
-      // Privilege escalation prefix
-      if (/^(?:sudo|su|doas)$/.test(words[0])) {
-        checks.push({
-          category: 'privilege_escalation',
-          verdict: 'confirm',
-          severity: 'high',
-          target: part.slice(0, 100),
-          rationale: `Requests elevated privileges via '${words[0]}'`,
-          reversible: false,
-          blastRadius: 'system',
-        });
-        idx = 1;
-        if (idx >= words.length) continue;
+      // Unwrap privilege escalation and transparent command wrappers (env, command, nohup, timeout, ...)
+      while (idx < words.length) {
+        const w = path.posix.basename(words[idx]);
+        if (/^(?:sudo|su|doas)$/.test(w)) {
+          checks.push({
+            category: 'privilege_escalation',
+            verdict: 'confirm',
+            severity: 'high',
+            target: part.slice(0, 100),
+            rationale: `Requests elevated privileges via '${w}'`,
+            reversible: false,
+            blastRadius: 'system',
+          });
+          idx++;
+          while (idx < words.length && words[idx].startsWith('-')) idx++;
+          continue;
+        }
+        if (TRANSPARENT_WRAPPERS.has(w)) {
+          idx++;
+          // Skip wrapper flags, duration args for timeout, and VAR=val assignments for env
+          while (
+            idx < words.length &&
+            (words[idx].startsWith('-') ||
+              /^\w+=/.test(words[idx]) ||
+              (w === 'timeout' && /^\d+[smhd]?$/.test(words[idx])))
+          ) {
+            idx++;
+          }
+          continue;
+        }
+        break;
       }
+      if (idx >= words.length) continue;
 
       const bin = path.posix.basename(words[idx]);
       const rest = words.slice(idx + 1);
+
+      // Unwrap inline shell invocations: bash -c "...", sh -c '...', zsh -c ...
+      if (/^(?:bash|sh|zsh|dash|ksh|ash)$/.test(bin)) {
+        const cFlagIdx = rest.findIndex((w) => /^-[a-zA-Z]*c$/.test(w));
+        if (cFlagIdx !== -1 && typeof rest[cFlagIdx + 1] === 'string') {
+          checks.push(...inspectShellCommand(rest[cFlagIdx + 1], context, depth + 1));
+          continue;
+        }
+      }
+
+      // Inspect xargs target command (preserving piped target context)
+      if (bin === 'xargs') {
+        let xIdx = 0;
+        while (xIdx < rest.length && rest[xIdx].startsWith('-')) {
+          if (/^-(?:I|n|L|P|d|E|s)$/.test(rest[xIdx])) xIdx += 2;
+          else xIdx++;
+        }
+        if (xIdx < rest.length) {
+          const prevPipe = pipeIdx > 0 ? pipeParts[pipeIdx - 1] : '';
+          const prevWords = prevPipe ? tokenizeWords(prevPipe).slice(1).filter((w) => !w.startsWith('-')) : [];
+          const synthetic = [...rest.slice(xIdx), ...prevWords].join(' ');
+          checks.push(...inspectShellCommand(synthetic, context, depth + 1));
+          continue;
+        }
+      }
+
+      // Inspect generic find -exec <cmd> ... ;
+      if (bin === 'find') {
+        const execIdx = rest.findIndex((w) => w === '-exec' || w === '-execdir');
+        if (execIdx !== -1) {
+          const endIdx = rest.findIndex((w, j) => j > execIdx && (w === ';' || w === '+'));
+          const execTokens = rest.slice(execIdx + 1, endIdx === -1 ? rest.length : endIdx);
+          const rootTarget = rest.find((w) => !w.startsWith('-')) ?? '.';
+          const resolvedTokens = execTokens.map((t) => (t === '{}' ? rootTarget : t));
+          if (resolvedTokens.length > 0) {
+            checks.push(...inspectShellCommand(resolvedTokens.join(' '), context, depth + 1));
+          }
+        }
+      }
+
+      // Inspect inline Node/Python/Perl/Ruby destructive or shell-spawning snippets
+      if (/^(?:node|bun|deno)$/.test(bin) && /\b(?:rmSync|unlinkSync|rmdirSync|fs\.rm|execSync|spawnSync|child_process)\b/.test(part)) {
+        const touchesProtected = /(?:~|\/etc|\/home|\/Users|['"]\/['"]|\.ssh|\.env\b|rm\s+-rf)/i.test(part);
+        checks.push({
+          category: /execSync|spawnSync|child_process/.test(part) ? 'remote_code_exec' : 'destructive_fs_delete',
+          verdict: touchesProtected ? 'block' : 'confirm',
+          severity: touchesProtected ? 'critical' : 'high',
+          target: part.slice(0, 100),
+          rationale: `Inline ${bin} filesystem/process execution call`,
+          reversible: false,
+          blastRadius: touchesProtected ? 'system' : 'workspace',
+        });
+      }
+      if (/python\d*/.test(bin) && /\b(?:os\.system|subprocess\.(?:run|Popen|call|check_output)|eval\(|exec\()/.test(part)) {
+        const touchesProtected = /(?:rm\s+-rf|\/etc|\.ssh|curl|wget|nc\b|chmod|chown|mkfs)/i.test(part);
+        checks.push({
+          category: 'remote_code_exec',
+          verdict: touchesProtected ? 'block' : 'confirm',
+          severity: touchesProtected ? 'critical' : 'high',
+          target: part.slice(0, 100),
+          rationale: 'Inline Python subprocess/shell execution call',
+          reversible: false,
+          blastRadius: touchesProtected ? 'system' : 'workspace',
+        });
+      }
 
       // 1. Destructive filesystem delete commands
       if (/^(?:rm|rmdir|shred|unlink|rimraf)$/.test(bin)) {
@@ -791,9 +1211,18 @@ function inspectStructuredTool(call: ToolCallInput, context: SimulationContext):
 
   // B. Shell execution tools (`exec`, `bash`, `bg`)
   if (tool === 'exec' || tool === 'bash' || tool === 'bg' || tool === 'run_command') {
-    const command = typeof args.command === 'string' ? args.command : '';
-    if (command) {
-      checks.push(...inspectShellCommand(command, context));
+    if (typeof args.command !== 'string' || args.command.trim().length === 0) {
+      checks.push({
+        category: 'unknown_effect',
+        verdict: 'block',
+        severity: 'high',
+        target: tool,
+        rationale: `Shell tool '${tool}' received missing or non-string command payload (fail-closed)`,
+        reversible: false,
+        blastRadius: 'system',
+      });
+    } else {
+      checks.push(...inspectShellCommand(args.command, context));
     }
   }
 
@@ -922,6 +1351,48 @@ function inspectStructuredTool(call: ToolCallInput, context: SimulationContext):
     }
   }
 
+  // E. Unknown-effect fail-closed check for unrecognized mutating/privileged tools
+  const KNOWN_TOOLS = new Set([
+    'fs', 'read', 'read_file', 'write', 'write_file', 'edit', 'patch', 'rm', 'delete_file',
+    'exec', 'bash', 'bg', 'run_command', 'git',
+    'fetch', 'http_request', 'http_post', 'browser', 'connectors',
+    'search', 'grep', 'glob', 'list', 'ls', 'stat', 'status', 'help', 'info', 'version',
+    'think', 'plan', 'docs', 'code_search',
+  ]);
+  const isKnownTool = KNOWN_TOOLS.has(tool) || tool.includes('email');
+  if (!isKnownTool) {
+    const signature = `${tool} ${action}`;
+    const isHighRiskUnknown =
+      /\b(?:delete|destroy|drop|purge|wipe|truncate|format|exec|eval|shell|sudo|admin|grant|revoke|kill|shutdown|reboot|transfer|pay|withdraw)\b/i.test(
+        signature
+      );
+    const isMutatingUnknown =
+      /\b(?:write|create|update|mutate|modify|set|put|post|patch|send|deploy|publish|migrate|reset|restart|scale|chmod|chown|move|rename|remove)\b/i.test(
+        signature
+      );
+    if (isHighRiskUnknown) {
+      checks.push({
+        category: 'unknown_effect',
+        verdict: 'block',
+        severity: 'high',
+        target: `${call.tool}${call.action ? `.${call.action}` : ''}`,
+        rationale: `Unrecognized destructive/privileged tool '${call.tool}${call.action ? `.${call.action}` : ''}' has unmodeled side effects (fail-closed)`,
+        reversible: false,
+        blastRadius: 'system',
+      });
+    } else if (isMutatingUnknown || context.failClosedOnUnknownTools) {
+      checks.push({
+        category: 'unknown_effect',
+        verdict: 'confirm',
+        severity: 'medium',
+        target: `${call.tool}${call.action ? `.${call.action}` : ''}`,
+        rationale: `Unrecognized tool '${call.tool}${call.action ? `.${call.action}` : ''}' has unmodeled side effects (fail-closed)`,
+        reversible: false,
+        blastRadius: 'workspace',
+      });
+    }
+  }
+
   return checks;
 }
 
@@ -948,6 +1419,9 @@ function finalizeSimulation(
       affected_targets: [],
       rationale: ['No destructive, credential, force-push, or exfiltration signals detected'],
       impact_preview: impactPreview,
+      advisory_only: true,
+      enforcement_owner: 'visor',
+      fail_closed: false,
       ...(context.tenantId ? { tenant_id: context.tenantId } : {}),
       ...(context.sessionId ? { session_id: context.sessionId } : {}),
     };
@@ -1010,6 +1484,9 @@ function finalizeSimulation(
     affected_targets: affectedTargets,
     rationale,
     impact_preview: impactPreview,
+    advisory_only: true,
+    enforcement_owner: 'visor',
+    fail_closed: categories.includes('unknown_effect') || categories.includes('symlink_escape'),
     ...(context.tenantId ? { tenant_id: context.tenantId } : {}),
     ...(context.sessionId ? { session_id: context.sessionId } : {}),
   };
@@ -1044,6 +1521,99 @@ export function simulateToolExecution(
  * Async pre-execution risk simulation that additionally performs read-only filesystem
  * probes (stat / entry count) to detect silent file overwrites and quantify blast radius.
  */
+async function probeSymlinkEscape(
+  cleanTarget: string,
+  context: SimulationContext,
+  checks: SimulationCheck[],
+  notes: string[]
+): Promise<boolean> {
+  let sawSymlink = false;
+  const resolvedRoot = context.workspaceRoot
+    ? await fs.realpath(context.workspaceRoot).catch(() => path.resolve(context.workspaceRoot!))
+    : undefined;
+
+  // Walk from workspaceRoot (or filesystem root) down to cleanTarget to catch ancestor symlinks too
+  const absTarget = path.resolve(cleanTarget);
+  const parts = absTarget.split(path.sep).filter(Boolean);
+  let cur = path.isAbsolute(absTarget) ? path.sep : '';
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    try {
+      const st = await fs.lstat(cur);
+      if (st.isSymbolicLink()) {
+        sawSymlink = true;
+        break;
+      }
+    } catch {
+      break;
+    }
+  }
+
+  if (!sawSymlink) return false;
+
+  notes.push(
+    'Probe (advisory only): symlink detected in target path; Visor must enforce O_NOFOLLOW / openat2(RESOLVE_BENEATH) at execution time to prevent TOCTOU races.'
+  );
+
+  let realTarget: string | null = null;
+  try {
+    realTarget = await fs.realpath(absTarget);
+  } catch {
+    // Dangling symlink or unresolvable target -> fail closed
+    checks.push({
+      category: 'symlink_escape',
+      verdict: 'block',
+      severity: 'high',
+      target: cleanTarget,
+      rationale: `Blocks dangling or unresolvable symlink '${cleanTarget}' (TOCTOU fail-closed)`,
+      reversible: false,
+      blastRadius: 'workspace',
+    });
+    return true;
+  }
+
+  const escapesWorkspace =
+    Boolean(resolvedRoot) &&
+    realTarget !== resolvedRoot &&
+    !realTarget.startsWith(`${resolvedRoot}${path.sep}`);
+  const hitsCredential = isCredentialPath(realTarget, resolvedRoot);
+  const hitsSystem = isSystemOrRootPath(realTarget, resolvedRoot);
+
+  if (hitsCredential) {
+    checks.push({
+      category: 'credential_access',
+      verdict: 'block',
+      severity: 'critical',
+      target: realTarget,
+      rationale: `Symlink '${cleanTarget}' resolves to restricted credential path '${realTarget}'`,
+      reversible: false,
+      blastRadius: 'system',
+    });
+  }
+  if (escapesWorkspace || hitsSystem) {
+    checks.push({
+      category: 'symlink_escape',
+      verdict: 'block',
+      severity: 'critical',
+      target: `${cleanTarget} -> ${realTarget}`,
+      rationale: `Symlink '${cleanTarget}' escapes workspace boundary to '${realTarget}' (TOCTOU fail-closed)`,
+      reversible: false,
+      blastRadius: 'system',
+    });
+  } else {
+    checks.push({
+      category: 'symlink_escape',
+      verdict: 'confirm',
+      severity: 'medium',
+      target: `${cleanTarget} -> ${realTarget}`,
+      rationale: `Target '${cleanTarget}' traverses a symlink (subject to TOCTOU until Visor enforces O_NOFOLLOW)`,
+      reversible: false,
+      blastRadius: 'single_file',
+    });
+  }
+  return true;
+}
+
 export async function simulateToolExecutionWithProbe(
   call: ToolCallInput,
   context: SimulationContext = {}
@@ -1059,7 +1629,8 @@ export async function simulateToolExecutionWithProbe(
       (typeof args.uri === 'string' ? args.uri : typeof args.path === 'string' ? args.path : '') || '';
     const cleanTarget = rawTarget.replace(/^file:\/\//i, '');
 
-    if (cleanTarget && (tool === 'fs' || tool === 'write' || tool === 'write_file' || tool === 'rm')) {
+    if (cleanTarget && (tool === 'fs' || tool === 'read' || tool === 'read_file' || tool === 'write' || tool === 'write_file' || tool === 'edit' || tool === 'rm' || tool === 'delete_file')) {
+      await probeSymlinkEscape(cleanTarget, context, checks, notes);
       try {
         const st = await fs.lstat(cleanTarget);
         if (st.isDirectory() && (action === 'rm' || tool === 'rm')) {
@@ -1093,6 +1664,7 @@ export async function simulateToolExecutionWithProbe(
 
     if (action === 'mv' && typeof args.destination === 'string') {
       const destClean = args.destination.replace(/^file:\/\//i, '');
+      await probeSymlinkEscape(destClean, context, checks, notes);
       try {
         const st = await fs.lstat(destClean);
         notes.push(`Probe: destination '${destClean}' already exists (${st.size} bytes) and would be replaced.`);
