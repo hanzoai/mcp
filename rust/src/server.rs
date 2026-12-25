@@ -1,4 +1,4 @@
-use crate::context::{Asker, Ctx};
+use crate::context::Ctx;
 use crate::{Config, ToolRegistry};
 use anyhow::Result;
 use jsonrpc_core::{MetaIoHandler, Params};
@@ -33,15 +33,13 @@ pub struct MCPServer {
     config: Config,
     port: u16,
     roots: Vec<PathBuf>,
-    shell: Arc<crate::tools::Shell>,
     tools: Arc<RwLock<ToolRegistry>>,
     handler: MetaIoHandler<Ctx>,
 }
 
 impl MCPServer {
     pub fn new(config: Config, port: u16) -> Result<Self> {
-        let shell = Arc::new(crate::tools::Shell::new());
-        let tools = Arc::new(RwLock::new(ToolRegistry::with_shell(shell.clone())));
+        let tools = Arc::new(RwLock::new(ToolRegistry::with_defaults()));
         let mut handler = MetaIoHandler::<Ctx>::default();
 
         // Clone for move into closures
@@ -156,7 +154,6 @@ impl MCPServer {
             config,
             port,
             roots: Vec::new(),
-            shell,
             tools,
             handler,
         })
@@ -164,14 +161,7 @@ impl MCPServer {
 
     /// Record an allowed filesystem root the server may operate under.
     pub fn allow_root(&mut self, root: PathBuf) {
-        // The roots are also where a command may write without being asked about it.
-        self.shell.add_root(&root);
         self.roots.push(root);
-    }
-
-    /// Lets `exec` put a `sudo` command to the person at the client.
-    pub fn allow_sudo(&self) {
-        self.shell.allow_sudo();
     }
 
     /// Serve JSON-RPC over STDIO: one message per line on stdin, one per line on stdout.
@@ -193,7 +183,6 @@ impl MCPServer {
 
         let handler = Arc::new(self.handler);
         let (out, mut lines_out) = mpsc::unbounded_channel::<String>();
-        let asker = Asker::new(out.clone());
         let writer = tokio::spawn(async move {
             let mut stdout = tokio::io::stdout();
             while let Some(line) = lines_out.recv().await {
@@ -217,17 +206,12 @@ impl MCPServer {
             let message: Option<Value> = serde_json::from_str(&line).ok();
             let method = message.as_ref().and_then(|m| m.get("method")).and_then(Value::as_str);
 
-            // A reply from the client (an id, a result or an error, no method) answers a question
-            // this server asked, and a server never answers a response.
+            // A server never answers a response message.
             if message.as_ref().is_some_and(|m| m.get("method").is_none() && (m.get("result").is_some() || m.get("error").is_some())) {
-                if let Some(reply) = &message {
-                    asker.answer(reply);
-                }
                 continue;
             }
 
             if method == Some("initialize") {
-                asker.offer(message.as_ref().is_some_and(|m| m.pointer("/params/capabilities/elicitation").is_some_and(Value::is_object)));
                 if let Some(info) = message.as_ref().and_then(extract_client_info) {
                     if let Ok(mut guard) = client_info.lock() {
                         *guard = Some(info);
@@ -251,7 +235,7 @@ impl MCPServer {
                 .and_then(|m| m.get("id"))
                 .map(Value::to_string);
             let cancel = CancellationToken::new();
-            let mut ctx = Ctx::new(cancel.clone()).with_asker(asker.clone());
+            let mut ctx = Ctx::new(cancel.clone());
             if let Ok(guard) = client_info.lock() {
                 if let Some(ref info) = *guard {
                     ctx = ctx.with_client_info(info.clone());
@@ -285,9 +269,7 @@ impl MCPServer {
             while running.try_join_next().is_some() {}
         }
 
-        asker.close();
         while running.join_next().await.is_some() {}
-        drop(asker);
         drop(out);
         // Every answer is queued by now. A sender some tool still holds would keep the writer
         // open, so it gets a moment to flush, not forever.

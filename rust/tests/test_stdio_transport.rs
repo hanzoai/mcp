@@ -194,7 +194,9 @@ fn initialize_tells_the_model_how_to_use_the_server() {
     let answer = s.until(1, Duration::from_secs(5));
     let r = &answer.last().unwrap().1["result"];
     assert_eq!(r["capabilities"], json!({ "tools": {} }));
-    assert!(r["instructions"].as_str().is_some_and(|i| i.contains("approval_token")));
+    let instr = r["instructions"].as_str().unwrap_or_default();
+    assert!(instr.contains("shell") && instr.contains("repl"), "{instr}");
+    assert!(!instr.contains("approval_token"), "{instr}");
 }
 
 // ---- Cancellation edge cases ----------------------------------------------------------------
@@ -419,8 +421,7 @@ fn errors_name_the_tool_and_what_to_do() {
     let mut s = Server::start();
     s.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "nope", "arguments": {} } }));
     s.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "fs", "arguments": { "action": 5 } } }));
-    s.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "exec", "arguments": { "action": "exec", "command": "doas true" } } }));
-    s.send(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "exec", "arguments": { "action": "exec", "command": "git push origin main" } } }));
+    s.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "shell", "arguments": { "action": "exec" } } }));
     let got = s.collect(Duration::from_secs(4));
     let text = |id: u64| {
         let r = &got.iter().find(|(_, m)| m["id"] == id).unwrap_or_else(|| panic!("no answer to {id}")).1["result"];
@@ -431,13 +432,8 @@ fn errors_name_the_tool_and_what_to_do() {
     assert!(unknown.starts_with("Unknown tool: nope. This server serves: ") && unknown.contains("shell") && unknown.contains("repl"), "{unknown}");
     let schema = text(2);
     assert!(schema.starts_with("Error: fs: ") && schema.contains("inputSchema"), "{schema}");
-    let deny = text(3);
-    assert!(deny.starts_with("Error: exec: refused") && !deny.contains("inputSchema"), "{deny}");
-    let ask = text(4);
-    assert!(
-        ask.starts_with("Error: exec: approval required") && ask.contains("approval_request_id: req_"),
-        "{ask}"
-    );
+    let missing = text(3);
+    assert!(missing.starts_with("Error: shell: command required"), "{missing}");
 }
 
 #[test]

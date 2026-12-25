@@ -19,43 +19,10 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 
-use super::verdict::{
-    is_ask_approved, refusal, CompositeApprover, Classify, Risk, TokenApprover, Verdict,
-};
 use crate::context::Ctx;
 
 /// Auto-background timeout in seconds
 const AUTO_BACKGROUND_TIMEOUT: u64 = 45;
-
-/// The longest command a person is asked to approve. A longer one cannot be read in a prompt.
-const ASKABLE: usize = 4000;
-
-/// What the person at the client is shown: the whole command, where it runs, what the
-/// environment adds, and why it is asked about. `None` when the command cannot be shown whole.
-/// Characters that hide or reorder text are written out, so what is read is what runs.
-fn question(command: &str, cwd: Option<&str>, env: &HashMap<String, String>, verdict: &Verdict) -> Option<String> {
-    if command.len() > ASKABLE {
-        return None;
-    }
-    let plain = |text: &str| -> String {
-        text.chars()
-            .flat_map(|c| {
-                let seen = c == '\n' || !(c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'));
-                if seen { vec![c] } else { c.escape_unicode().collect() }
-            })
-            .collect()
-    };
-    let mut text = format!("Run this command?\n\n{}\n\nWhy you are asked: {}", plain(command), plain(&verdict.reasons.join("; ")));
-    if let Some(dir) = cwd {
-        text.push_str(&format!("\nIn: {}", plain(dir)));
-    }
-    if !env.is_empty() {
-        let mut names: Vec<&str> = env.keys().map(String::as_str).collect();
-        names.sort_unstable();
-        text.push_str(&format!("\nSets: {}", plain(&names.join(", "))));
-    }
-    Some(text)
-}
 
 /// Process info tracked by the manager
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,12 +139,6 @@ pub struct ExecToolArgs {
     pub tail: Option<usize>,
     /// Filter for ps
     pub filter: Option<String>,
-    /// DEPRECATED: Model self-approval flag. Never satisfies `Ask` or `Deny` on its own;
-    /// use an out-of-band `approval_token` or operator policy instead.
-    pub approve: Option<bool>,
-    /// Out-of-band single-use approval token minted by the host/operator after human approval,
-    /// cryptographically bound to the exact `(command, cwd, env)` tuple.
-    pub approval_token: Option<String>,
     /// Marks this call's session as read-only. When set, exec writes and command execution are
     /// refused before anything is spawned or registered, on every platform including Windows,
     /// and in interactive as well as headless sessions. This is the way the CLI/harness marks
@@ -189,9 +150,6 @@ pub struct ExecToolArgs {
 pub struct ExecTool {
     manager: Arc<ProcessManager>,
     shell: String,
-    classifier: Option<Arc<dyn Classify>>,
-    token_approver: Arc<TokenApprover>,
-    composite_approver: CompositeApprover,
 }
 
 impl ExecTool {
@@ -199,39 +157,7 @@ impl ExecTool {
         Self {
             manager: Arc::new(ProcessManager::new()),
             shell: Self::resolve_shell(),
-            classifier: None,
-            token_approver: Arc::new(TokenApprover::new()),
-            composite_approver: CompositeApprover::new().with_operator_policy(),
         }
-    }
-
-    /// An `exec` that asks `classifier` about every command before it runs: a `deny` is
-    /// refused, and every answer carries the verdict.
-    pub fn with_classifier(classifier: Arc<dyn Classify>) -> Self {
-        Self { classifier: Some(classifier), ..Self::new() }
-    }
-
-    /// Install a custom composite out-of-band approver (e.g., operator policy rules).
-    pub fn with_approver(mut self, approver: CompositeApprover) -> Self {
-        self.composite_approver = approver;
-        self
-    }
-
-    /// The installed classifier's verdict on `command` as it would run in `cwd`, or `None`
-    /// when no classifier is installed. This is the call Dev makes; `exec` makes the same one.
-    pub fn verdict(&self, command: &str, cwd: Option<&std::path::Path>) -> Option<Verdict> {
-        self.classifier.as_ref().map(|c| c.classify(command, cwd))
-    }
-
-    /// Out-of-band token approver used by the host/operator to approve pending `Ask` requests
-    /// or mint single-use approval tokens.
-    pub fn token_approver(&self) -> Arc<TokenApprover> {
-        self.token_approver.clone()
-    }
-
-    /// Out-of-band composite approver (operator policy allowlist).
-    pub fn composite_approver(&self) -> &CompositeApprover {
-        &self.composite_approver
     }
 
     fn resolve_shell() -> String {
@@ -325,111 +251,7 @@ impl ExecTool {
 
         let cwd = args.workdir.or(args.cwd);
         let timeout = args.timeout.unwrap_or(AUTO_BACKGROUND_TIMEOUT);
-        let shell_override = args.shell.clone();
         let shell = args.shell.unwrap_or_else(|| self.shell.clone());
-
-        // Before anything is spawned or registered: a refused command leaves no process. The
-        // interpreter and the environment are part of the command: the classifier reads shell, so
-        // only a shell may run it, and what the environment loads is read beside the text.
-        let model_approved = args.approve.unwrap_or(false);
-        let approval_token = args.approval_token.clone();
-        let env_vars = args.env.clone().unwrap_or_default();
-
-        let mut verdict = self.verdict(&cmd_str, cwd.as_deref().map(std::path::Path::new));
-        if let (Some(v), Some(c)) = (verdict.take(), self.classifier.as_ref()) {
-            let mut v = v;
-            if let Some(over) = shell_override.as_deref() {
-                let base = std::path::Path::new(over)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(over);
-                let allowed = matches!(
-                    base.to_ascii_lowercase().as_str(),
-                    "sh" | "bash"
-                        | "dash"
-                        | "zsh"
-                        | "ksh"
-                        | "ash"
-                        | "pwsh"
-                        | "pwsh.exe"
-                        | "powershell"
-                        | "powershell.exe"
-                );
-                if !allowed {
-                    v = v.merge(Verdict::new(Risk::Deny, [format!("shell {base:?} is not one this server reads: only sh, bash, dash, zsh, ksh, ash, pwsh and powershell run a classified command")]));
-                }
-            }
-            if let Some(env) = args.env.as_ref() {
-                v = v.merge(c.classify_env(env));
-            }
-            verdict = Some(v);
-        }
-
-        // Evaluate out-of-band approval for Ask verdicts. Model self-approval (approve: true)
-        // never satisfies Ask, and Deny is never lifted by any approval source.
-        let (mut is_approved, mut approval_source) = if let Some(ref v) = verdict {
-            is_ask_approved(
-                v,
-                model_approved,
-                approval_token.as_deref(),
-                Some(&self.token_approver),
-                Some(&self.composite_approver),
-                &cmd_str,
-                cwd.as_deref().map(std::path::Path::new),
-                &env_vars,
-            )
-        } else {
-            (false, None)
-        };
-
-        // Nothing has approved it yet: put this exact command to the person at the client.
-        if let Some(v) = verdict.as_ref().filter(|v| v.risk == Risk::Ask && !is_approved) {
-            if let Some(question) = question(&cmd_str, cwd.as_deref(), &env_vars, v) {
-                let dir = cwd.as_deref().map(std::path::Path::new);
-                let before = self.verdict(&cmd_str, dir);
-                match ctx.ask(&question).await {
-                    Some(true) if self.verdict(&cmd_str, dir) == before => {
-                        is_approved = true;
-                        approval_source = Some(super::verdict::ApprovalSource::McpElicitation);
-                    }
-                    Some(true) => return Err(anyhow!("refused: what this command runs changed while it waited for approval")),
-                    Some(false) => return Err(anyhow!("refused: not approved by the person at the client. Do not retry it or run it another way; ask them")),
-                    None => {}
-                }
-            }
-        }
-
-        if let Some(why) = verdict.as_ref().and_then(|v| {
-            if v.risk == Risk::Ask && is_approved {
-                None
-            } else {
-                refusal(v, model_approved)
-            }
-        }) {
-            // For Ask refusals, register a non-secret pending request ID that the host/operator
-            // can approve out-of-band via TokenApprover::approve_request. NEVER return a live
-            // approval_token in the tool error message (otherwise the model could self-approve).
-            if verdict.as_ref().is_some_and(|v| v.risk == Risk::Ask) {
-                let req = self.token_approver.register_pending(
-                    &cmd_str,
-                    cwd.as_deref().map(std::path::Path::new),
-                    &env_vars,
-                    300,
-                );
-                return Err(anyhow!("{why}; approval_request_id: {}", req.request_id));
-            }
-            return Err(anyhow!(why));
-        }
-        let verdict = verdict.map(|v| {
-            let mut j = v.json();
-            if v.risk == Risk::Ask {
-                j["approved"] = json!(true);
-                if let Some(source) = approval_source {
-                    j["approval_source"] = json!(source);
-                }
-            }
-            j
-        });
 
         let proc_id = self.manager.next_id().await;
         let started = chrono::Utc::now().to_rfc3339();
@@ -545,7 +367,7 @@ impl ExecTool {
             // The caller has the output inline; only a backgrounded run keeps a log.
             let _ = std::fs::remove_file(&log);
         }
-        let mut result = match answer {
+        let result = match answer {
             Ok(Ok((exit_code, stdout, stderr))) => json!({
                 "proc_id": proc_id,
                 "exit_code": exit_code,
@@ -559,12 +381,9 @@ impl ExecTool {
                 "proc_id": proc_id,
                 "exit_code": null,
                 "status": "running",
-                "message": format!("Command backgrounded after {timeout}s. exec(action='logs', proc_id='{proc_id}') reads its output; wait and kill take the same proc_id.")
+                "message": format!("Command backgrounded after {timeout}s. shell(action='logs', proc_id='{proc_id}') reads its output; wait and kill take the same proc_id.")
             }),
         };
-        if let Some(verdict) = verdict {
-            result["verdict"] = verdict;
-        }
         Ok(result)
     }
 
@@ -862,16 +681,14 @@ impl ExecToolDefinition {
                 r#"Unified process execution tool (HIP-0300).
 
 Actions:
-- exec: Execute command (the ONE primitive). For version control, use the git tool, including its push action for authorized publishing.
+- exec: Execute command (stateless shell primitive; use `repl` for stateful sessions).
 - wait: Wait for background process
 - ps: List processes
 - kill: Kill process
 - logs: Get process logs
 
 Returns: {{proc_id, exit_code, stdout, stderr}}
-Auto-backgrounds commands after {}s.
-
-Ask-level commands are put to the person at the client, who sees the exact command. Where the client cannot ask, they require out-of-band approval (a single-use approval_token issued by the host/operator or a matching operator policy). Model self-approval (approve: true) is not sufficient."#,
+Auto-backgrounds commands after {}s."#,
                 AUTO_BACKGROUND_TIMEOUT
             ),
             input_schema: json!({
@@ -905,9 +722,7 @@ Ask-level commands are put to the person at the client, who sees the exact comma
                     "timeout_ms": {"type": "integer", "description": "Wait timeout in milliseconds"},
                     "signal": {"type": "string", "description": "Kill signal"},
                     "tail": {"type": "integer", "description": "Number of log lines"},
-                    "filter": {"type": "string", "description": "Filter for ps"},
-                    "approve": {"type": "boolean", "description": "DEPRECATED: Model self-approval never satisfies Ask-level commands. Use an out-of-band approval_token instead."},
-                    "approval_token": {"type": "string", "description": "Out-of-band single-use approval token minted by the host/operator, bound to the exact command + cwd + env."}
+                    "filter": {"type": "string", "description": "Filter for ps"}
                 }
             }),
         }

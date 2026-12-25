@@ -43,9 +43,9 @@ pub fn negotiate_version(requested: Option<&str>) -> &'static str {
 /// otherwise learn by failing a call. Sent once per session, so it stays short.
 pub const INSTRUCTIONS: &str = "\
 Hanzo MCP: local development tools plus Hanzo Cloud. Each tool takes an `action`; `action: \"help\"` lists a tool's actions.
-- Read and search with fs and code, not exec: `fs search_text` and `code search_symbol` are ranked, in process and page with `cursor`.
-- exec asks a safety classifier first. `allow` runs. `ask` is put to the person at the client, who sees the exact command; where the client cannot ask, it is refused with an `approval_request_id` until approved out-of-band with a single-use `approval_token` (or operator policy). `deny` is final and never lifted. Writing outside the project roots is `ask`, and so is `sudo -n <command>` when the server was started with `--sudo` (denied otherwise).
-- A command still running after its timeout (45 s by default) keeps running in the background; read it with `exec action=logs proc_id=...`, and use wait or kill with the same proc_id.
+- Read and search with fs and code, not shell: `fs search_text` and `code search_symbol` are ranked, in process and page with `cursor`.
+- Use `shell` for stateless commands and `repl` for persistent stateful workspaces (`py`, `ts`, `js`, `rs`, `go`, `cpp`, `sh`).
+- A command still running after its timeout (45 s by default) keeps running in the background; read it with `shell action=logs proc_id=...`, and use wait or kill with the same proc_id.
 - Cloud tools use the person's hanzo login. To act as another identity, `hanzo service=auth action=use` changes this session only; `action=switch` changes it for every tool on the machine.";
 
 /// The answer to `initialize` in `version`. Only what is served is advertised: `resources/list`

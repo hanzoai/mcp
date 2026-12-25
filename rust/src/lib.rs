@@ -362,12 +362,6 @@ impl ToolRegistry {
         self.register(Box::new(tools::CrmTool::new()));
     }
 
-    /// The registry with `classifier` asked about every `exec` command before it runs.
-    pub fn with_classifier(mut self, classifier: Arc<dyn tools::Classify>) -> Self {
-        self.exec = Arc::new(RwLock::new(ExecTool::with_classifier(classifier)));
-        self
-    }
-
     pub fn register(&mut self, tool: Box<dyn MCPTool>) {
         self.tools.insert(tool.name().to_string(), tool);
     }
@@ -572,16 +566,6 @@ impl ToolRegistry {
     }
 
     /// Out-of-band host/operator hook: approve a pending `exec` Ask request by its
-    /// `approval_request_id` and mint a single-use approval token bound to that exact call.
-    pub async fn approve_exec_request(&self, request_id: &str) -> Option<tools::ApprovalToken> {
-        self.exec.read().await.token_approver().approve_request(request_id, 300)
-    }
-
-    /// Out-of-band token approver handle for the registry's `exec` tool.
-    pub async fn exec_token_approver(&self) -> Arc<tools::TokenApprover> {
-        self.exec.read().await.token_approver()
-    }
-
     /// Execute a tool by canonical name (including absorbed sub-actions) or silent legacy `tools/call` alias.
     pub async fn execute(&self, name: &str, params: Value) -> Result<ToolResult> {
         self.execute_with(name, params, &Ctx::default()).await
@@ -602,8 +586,6 @@ impl ToolRegistry {
                         command: Some(json!(tools::runner::argv(act, &params)?)),
                         cwd: params.get("cwd").and_then(Value::as_str).map(String::from),
                         timeout: Some(tools::runner::BACKGROUND),
-                        approve: params.get("approve").and_then(Value::as_bool),
-                        approval_token: params.get("approval_token").and_then(Value::as_str).map(String::from),
                         read_only: params.get("read_only").and_then(Value::as_bool),
                         ..Default::default()
                     };
@@ -628,8 +610,6 @@ impl ToolRegistry {
                     command: Some(json!(tools::runner::argv(name, &params)?)),
                     cwd: params.get("cwd").and_then(Value::as_str).map(String::from),
                     timeout: Some(tools::runner::BACKGROUND),
-                    approve: params.get("approve").and_then(Value::as_bool),
-                    approval_token: params.get("approval_token").and_then(Value::as_str).map(String::from),
                     read_only: params.get("read_only").and_then(Value::as_bool),
                     ..Default::default()
                 };
@@ -911,16 +891,9 @@ impl ToolRegistry {
         }
     }
 
-    /// Initialize with all default tools, and the shell classifier behind `exec`.
+    /// Initialize with all default tools (freehand — no client-approval / classifier gate).
     pub fn with_defaults() -> Self {
-        Self::with_shell(Arc::new(tools::Shell::new()))
-    }
-
-    /// The default tools with `shell` as the classifier behind `exec` and `git`.
-    pub fn with_shell(shell: Arc<tools::Shell>) -> Self {
-        let mut registry = Self::new();
-        registry.git = Arc::new(RwLock::new(GitTool::new().classified(shell.clone())));
-        registry.with_classifier(shell)
+        Self::new()
     }
 }
 
