@@ -1,6 +1,6 @@
 //! Native Hanzo CD / Deploy REST tool (`deploy` / `cd`, HIP-0300).
 //!
-//! Calls `/v1/deploy/*` (and `/v1/platform/apps/{app}/diff`) directly over HTTP
+//! Calls `/v1/cd/*` (and `/v1/platform/apps/{app}/diff`) directly over HTTP
 //! against `HANZO_API_URL` (default `https://api.hanzo.ai`) using the caller's
 //! IAM bearer (`as` / active login / `HANZO_API_KEY`) and optional `X-Org-Id`.
 //!
@@ -185,7 +185,7 @@ pub async fn execute(
             client,
             base,
             Method::GET,
-            "/v1/deploy/health",
+            "/v1/cd/health",
             &[],
             None,
             token.as_deref(),
@@ -208,18 +208,18 @@ pub async fn execute(
     let res = match action.as_str() {
         "status" => {
             let (h, g) = tokio::join!(
-                send_rest(client, base, Method::GET, "/v1/deploy/health", &[], None, tok, org, default_timeout),
-                send_rest(client, base, Method::GET, "/v1/deploy/gitops", &[], None, tok, org, default_timeout),
+                send_rest(client, base, Method::GET, "/v1/cd/health", &[], None, tok, org, default_timeout),
+                send_rest(client, base, Method::GET, "/v1/cd", &[], None, tok, org, default_timeout),
             );
             match (h, g) {
                 (Ok(hv), Ok(gv)) => Ok(json!({ "health": hv, "gitops": gv })),
                 (Err((_, he)), Ok(gv)) => Ok(json!({ "health": { "error": he }, "gitops": gv })),
-                (Ok(hv), Err((code, ge))) => Err((code, format!("health={hv}; gitops failed: {ge}"))),
-                (Err((code, he)), Err((_, ge))) => Err((code, format!("health: {he}; gitops: {ge}"))),
+                (Ok(hv), Err((code, ge))) => Err((code, format!("health={hv}; cd failed: {ge}"))),
+                (Err((code, he)), Err((_, ge))) => Err((code, format!("health: {he}; cd: {ge}"))),
             }
         }
         "gitops" => {
-            send_rest(client, base, Method::GET, "/v1/deploy/gitops", &[], None, tok, org, default_timeout).await
+            send_rest(client, base, Method::GET, "/v1/cd", &[], None, tok, org, default_timeout).await
         }
         "live" => {
             let mut q = Vec::new();
@@ -229,7 +229,7 @@ pub async fn execute(
             if let Some(c) = pstr(p, &["commit"]) {
                 q.push(("commit", c));
             }
-            send_rest(client, base, Method::GET, "/v1/deploy/live", &q, None, tok, org, default_timeout).await
+            send_rest(client, base, Method::GET, "/v1/cd/live", &q, None, tok, org, default_timeout).await
         }
         "release" => {
             let mut q = Vec::new();
@@ -242,10 +242,10 @@ pub async fn execute(
             if let Some(v) = pstr(p, &["versions"]) {
                 q.push(("versions", v));
             }
-            send_rest(client, base, Method::GET, "/v1/deploy/release", &q, None, tok, org, default_timeout).await
+            send_rest(client, base, Method::GET, "/v1/cd/release", &q, None, tok, org, default_timeout).await
         }
         "list" => {
-            send_rest(client, base, Method::GET, "/v1/deploy/applications", &[], None, tok, org, default_timeout).await
+            send_rest(client, base, Method::GET, "/v1/cd/applications", &[], None, tok, org, default_timeout).await
         }
         "get" => {
             let Some(raw) = pstr(p, &["name", "app", "id"]) else {
@@ -259,7 +259,7 @@ pub async fn execute(
                 client,
                 base,
                 Method::GET,
-                &format!("/v1/deploy/applications/{name}"),
+                &format!("/v1/cd/applications/{name}"),
                 &[],
                 None,
                 tok,
@@ -280,7 +280,7 @@ pub async fn execute(
                 client,
                 base,
                 Method::GET,
-                &format!("/v1/deploy/applications/{name}/resource-tree"),
+                &format!("/v1/cd/applications/{name}/resource-tree"),
                 &[],
                 None,
                 tok,
@@ -301,7 +301,7 @@ pub async fn execute(
                 client,
                 base,
                 Method::GET,
-                &format!("/v1/deploy/applications/{name}/syncwindows"),
+                &format!("/v1/cd/applications/{name}/syncwindows"),
                 &[],
                 None,
                 tok,
@@ -329,7 +329,7 @@ pub async fn execute(
                 client,
                 base,
                 Method::GET,
-                &format!("/v1/deploy/applications/{name}/revisions/{rev}/metadata"),
+                &format!("/v1/cd/applications/{name}/revisions/{rev}/metadata"),
                 &[],
                 None,
                 tok,
@@ -339,10 +339,10 @@ pub async fn execute(
             .await
         }
         "clusters" => {
-            send_rest(client, base, Method::GET, "/v1/deploy/clusters", &[], None, tok, org, default_timeout).await
+            send_rest(client, base, Method::GET, "/v1/cd/clusters", &[], None, tok, org, default_timeout).await
         }
         "projects" => {
-            send_rest(client, base, Method::GET, "/v1/deploy/projects", &[], None, tok, org, default_timeout).await
+            send_rest(client, base, Method::GET, "/v1/cd/projects", &[], None, tok, org, default_timeout).await
         }
         "diff" => {
             let Some(raw) = pstr(p, &["name", "app", "id"]) else {
@@ -385,7 +385,7 @@ pub async fn execute(
                 client,
                 base,
                 Method::POST,
-                &format!("/v1/deploy/applications/{name}/sync"),
+                &format!("/v1/cd/applications/{name}/sync"),
                 &[],
                 Some(body),
                 tok,
@@ -413,7 +413,7 @@ pub async fn execute(
                 client,
                 base,
                 Method::POST,
-                &format!("/v1/deploy/applications/{name}/sync"),
+                &format!("/v1/cd/applications/{name}/sync"),
                 &[],
                 Some(json!({ "revision": rev })),
                 tok,
@@ -438,7 +438,7 @@ pub async fn execute(
                 client,
                 base,
                 Method::POST,
-                "/v1/deploy/reconcile",
+                "/v1/cd/reconcile",
                 &q,
                 Some(body),
                 tok,
@@ -516,7 +516,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gitops_and_sync_route_directly_to_v1_deploy_rest() {
+    async fn gitops_and_sync_route_directly_to_v1_cd_rest() {
         let client = reqwest::Client::new();
         let home = tempfile::tempdir().unwrap();
         let api = HanzoApi::with("https://api.hanzo.ai".into(), Some("sk-admin".into()), Some(home.path()), None);
@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(out["ok"], true, "{out}");
         assert_eq!(out["data"]["installed"], true);
         let req = seen.await.unwrap();
-        assert!(req.starts_with("GET /v1/deploy/gitops HTTP/1.1"), "{req}");
+        assert!(req.starts_with("GET /v1/cd HTTP/1.1"), "{req}");
         assert!(req.to_lowercase().contains("authorization: bearer sk-admin"), "{req}");
         assert!(req.to_lowercase().contains("x-org-id: admin"), "{req}");
 
@@ -537,7 +537,7 @@ mod tests {
         let out = execute(&client, &api, &base, "rollback", &p, None, None).await.unwrap();
         assert_eq!(out["ok"], true, "{out}");
         let req = seen.await.unwrap();
-        assert!(req.starts_with("POST /v1/deploy/applications/universe-cd/sync HTTP/1.1"), "{req}");
+        assert!(req.starts_with("POST /v1/cd/applications/universe-cd/sync HTTP/1.1"), "{req}");
         assert!(req.contains(r#""revision":"d1e0071ba""#), "{req}");
     }
 
@@ -553,7 +553,7 @@ mod tests {
         let out = execute(&client, &api, &base, "reconcile", &p, None, None).await.unwrap();
         assert_eq!(out["ok"], true, "{out}");
         let req = seen.await.unwrap();
-        assert!(req.starts_with("POST /v1/deploy/reconcile?source=universe-cd HTTP/1.1"), "{req}");
+        assert!(req.starts_with("POST /v1/cd/reconcile?source=universe-cd HTTP/1.1"), "{req}");
 
         let (base, _seen) = mock_once("401 Unauthorized", r#"{"detail":"unauthorized"}"#).await;
         let out = execute(&client, &api, &base, "get_deploy_applications", &Map::new(), None, None).await.unwrap();

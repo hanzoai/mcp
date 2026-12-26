@@ -354,7 +354,7 @@ impl HanzoTool {
             }
         }
 
-        // `deploy` / `cd` routes directly over REST to `/v1/deploy/*` (+ `/v1/platform/apps/{app}/diff`)
+        // `cd` / `deploy` routes directly over REST to `/v1/cd/*` (+ `/v1/platform/apps/{app}/diff`)
         // so production CD works regardless of the ingress POST `/v1/mcp` door and covers operator verbs.
         if service == "deploy" || service == "cd" {
             return super::deploy_tool::execute(
@@ -965,7 +965,7 @@ esac
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(r["data"]["installed"], true);
         let req = seen.await.unwrap();
-        assert!(req.starts_with("GET /v1/deploy/gitops HTTP/1.1"), "{req}");
+        assert!(req.starts_with("GET /v1/cd HTTP/1.1"), "{req}");
 
         let help = t.execute(call(json!({"resource": "deploy"}))).await.unwrap();
         assert_eq!(help["ok"], true);
