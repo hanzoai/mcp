@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use super::{envelope_err, envelope_ok};
 use crate::hanzo_api::{HanzoApi, SignedOut, SIGNED_OUT_TEXT};
@@ -108,12 +107,7 @@ impl SkillsTool {
 
     /// The tool over the public catalogue at `public` and the org's behind `api`.
     pub(crate) fn at(public: String, api: HanzoApi) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        Self { client, public, api }
+        Self { client: crate::hanzo_api::shared_http_client(), public, api }
     }
 
     pub fn schema() -> Value {

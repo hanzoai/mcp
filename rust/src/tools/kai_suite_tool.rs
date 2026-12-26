@@ -98,7 +98,7 @@ fn is_local_url(u: &str) -> bool {
 
 async fn post_decisions(api: &HanzoApi, body: Value) -> Result<Value> {
     if let Some(local) = kai_base_override() {
-        let client = reqwest::Client::new();
+        let client = crate::hanzo_api::shared_http_client();
         let url = format!("{}/v1/decisions", local.strip_suffix("/v1").unwrap_or(&local));
         let mut req = client.post(&url).json(&body);
         if let Some(k) = api.key() {
@@ -1094,7 +1094,7 @@ async fn run_agent_step(api: &HanzoApi, tool: &str, params: &Value) -> Result<To
     });
 
     if let Some(local) = kai_base_override() {
-        let client = reqwest::Client::new();
+        let client = crate::hanzo_api::shared_http_client();
         let url = format!("{}/v1/agent/step", local.strip_suffix("/v1").unwrap_or(&local));
         let mut req = client.post(&url).json(&body);
         if let Some(k) = api.key() {

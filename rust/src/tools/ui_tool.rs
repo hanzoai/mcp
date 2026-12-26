@@ -108,11 +108,7 @@ pub struct UiTool {
 
 impl UiTool {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .user_agent("Hanzo-MCP-UI-Tool")
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = crate::hanzo_api::shared_http_client();
         let github_token = std::env::var("GITHUB_TOKEN")
             .or_else(|_| std::env::var("GITHUB_PERSONAL_ACCESS_TOKEN"))
             .ok()
