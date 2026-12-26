@@ -52,7 +52,7 @@ const CANDIDATES_MEANT: Record<string, string> = {
   ls: 'use `list`',
   propose: 'use `create`',
 };
-const JOBS_VERBS = ['list', 'cancel', 'submit'];
+const JOBS_VERBS = ['list', 'cancel', 'submit', 'priority', 'pause', 'resume', 'retry', 'drain', 'resume_worker'];
 const SCHEDULE_VERBS = ['list', 'create', 'describe', 'trigger', 'pause', 'resume', 'delete'];
 const SCHEDULE_MEANT: Record<string, string> = {
   ls: 'use `list`',
@@ -452,7 +452,7 @@ export const researchTool: Tool = {
       subaction: {
         type: 'string',
         description:
-          'Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list, cancel, submit) or schedule (list, create, describe, trigger, pause, resume, delete)',
+          'Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list, cancel, submit, priority, pause, resume, retry, drain, resume_worker) or schedule (list, create, describe, trigger, pause, resume, delete)',
       },
       query: { type: 'string', description: 'Question to research (action=search; alias: q)' },
       mode: {
@@ -777,6 +777,29 @@ export const researchTool: Tool = {
                 ),
                 'jobs',
               );
+            }
+
+            case 'priority':
+            case 'pause':
+            case 'resume':
+            case 'retry':
+            case 'drain':
+            case 'resume_worker': {
+              const id = nonEmpty(args.id);
+              if (!id || id === '.' || id === '..') return fail('jobs', 'INVALID_ARGS', `id required for jobs ${sub}`);
+              const worker = sub === 'drain' || sub === 'resume_worker';
+              const verb = worker ? (sub === 'drain' ? 'pause' : 'resume') : sub;
+              const path = `/v1/compute/fleet/${worker ? 'workers' : 'jobs'}/${encodeURIComponent(id)}/${verb}`;
+              const body = {
+                reason: nonEmpty(args.reason) ?? nonEmpty(args.body?.reason),
+                run: worker ? undefined : nonEmpty(args.run_id) ?? nonEmpty(args.runId),
+                ...(sub === 'priority' && {
+                  priority: args.body?.priority,
+                  tier: args.body?.tier,
+                  delta: args.body?.delta,
+                }),
+              };
+              return envelope(await jsonReq(path, key, 'POST', body, idempotencyKey), 'jobs');
             }
 
             case 'submit': {

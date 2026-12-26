@@ -157,7 +157,7 @@ no verb is refused in one line that names the right one (`tools::no_verb`:
 | one id | `science status ID` | `status ID` | `research status id=` | `{kind: run\|study\|job, id, data}` |
 | cloud evidence | `science ledger` | `ledger` | `research ledger` | `{data, total}` |
 | machines | `science machines` | `machines` | `research machines` | `{count, data}` |
-| GPU jobs | `science jobs`, `science jobs cancel ID` | `jobs`, `jobs cancel`, `jobs submit` | `research jobs` (`list`, `cancel`, `submit`) | `{namespace, count, data}` |
+| GPU jobs | `science jobs`, `science jobs cancel ID` | `jobs`, `jobs cancel`, `jobs submit` | `research jobs` (`list`, `cancel`, `submit`, `priority`, `pause`, `resume`, `retry`, `drain`, `resume_worker`) | `{namespace, count, data}` |
 | recurring jobs | | `schedule list\|create\|describe\|trigger\|pause\|resume\|delete` | `research schedule` (same subactions) | |
 | create | `science start program\|study\|hypothesis\|run` | `post` | `research start` | |
 | managed job | `science dispatch`, `science cancel ID` | `dispatch`, `cancel ID` | `research dispatch`, `research cancel` | the receipt |

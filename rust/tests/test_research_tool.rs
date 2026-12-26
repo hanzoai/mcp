@@ -746,6 +746,8 @@ async fn research_rejects_invalid_subactions_and_missing_required_args() {
         (json!({ "action": "schedule", "subaction": "create" }), "schedule"),
         (json!({ "action": "jobs", "subaction": "get" }), "jobs"),
         (json!({ "action": "jobs", "subaction": "cancel" }), "jobs"),
+        (json!({ "action": "jobs", "subaction": "drain" }), "jobs"),
+        (json!({ "action": "jobs", "subaction": "priority", "id": ".." }), "jobs"),
         (
             json!({ "action": "jobs", "subaction": "submit", "class": "p9", "command": "echo hi" }),
             "jobs",

@@ -251,7 +251,7 @@ const CANDIDATES_MEANT: &[(&str, &str)] = &[
     ("propose", "use `create`"),
 ];
 
-const JOBS_VERBS: &[&str] = &["list", "cancel", "submit"];
+const JOBS_VERBS: &[&str] = &["list", "cancel", "submit", "priority", "pause", "resume", "retry", "drain", "resume_worker"];
 const JOBS_MEANT: &[(&str, &str)] = &[
     ("ls", "use `list`"),
     ("get", "use `status` (the action)"),
@@ -874,7 +874,7 @@ impl ResearchTool {
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list [default], cancel, submit) or schedule (list [default], create, describe, trigger, pause, resume, delete)"
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list [default], cancel, submit, priority, pause, resume, retry, drain, resume_worker) or schedule (list [default], create, describe, trigger, pause, resume, delete)"
                     },
                     "query": { "type": "string", "description": "Question to research (action=search)" },
                     "mode": {
@@ -1403,6 +1403,35 @@ impl ResearchTool {
                     Ok(body) => ToolResult::ok(envelope_ok("research", A, body)),
                     Err(e) => upstream(e),
                 }
+            }
+
+            "priority" | "pause" | "resume" | "retry" | "drain" | "resume_worker" => {
+                let Some(id) = non_empty(&args.id).filter(|id| !matches!(*id, "." | "..")) else {
+                    return invalid(format!("id required for jobs {sub}"));
+                };
+                let (resource, verb) = match sub.as_str() {
+                    "drain" => ("workers", "pause"),
+                    "resume_worker" => ("workers", "resume"),
+                    verb => ("jobs", verb),
+                };
+                let mut body = Map::new();
+                if let Some(reason) = non_empty(&args.reason).or_else(|| args.body.as_ref()?.get("reason")?.as_str()) {
+                    body.insert("reason".into(), json!(reason));
+                }
+                if resource == "jobs" {
+                    if let Some(run) = non_empty(&args.run_id) {
+                        body.insert("run".into(), json!(run));
+                    }
+                    if verb == "priority" {
+                        for field in ["priority", "tier", "delta"] {
+                            if let Some(value) = args.body.as_ref().and_then(|b| b.get(field)) {
+                                body.insert(field.into(), value.clone());
+                            }
+                        }
+                    }
+                }
+                let path = format!("/v1/compute/fleet/{resource}/{}/{verb}", encode_component(id));
+                self.call_json(A, Method::POST, &path, Some(Value::Object(body)), idem).await
             }
 
             "submit" => {

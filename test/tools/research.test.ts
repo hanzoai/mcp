@@ -264,6 +264,19 @@ describe('research action=compare (paired run delta comparison)', () => {
 });
 
 describe('research actions machines, jobs and schedule (unified fleet GPU queue & scheduler)', () => {
+  test('jobs controls send only the chosen job or worker and operation fields', async () => {
+    nextResponses = [{ body: { ok: true } }, { body: { ok: true } }];
+    await researchTool.handler({
+      action: 'jobs', subaction: 'priority', id: 'job-1', run_id: 'r1',
+      body: { tier: 'p2', id: 'other' },
+    });
+    await researchTool.handler({ action: 'jobs', subaction: 'drain', id: DEV_A, reason: 'maintenance' });
+    expect(recorded.map(r => [r.method, r.pathname, JSON.parse(r.body)])).toEqual([
+      ['POST', '/v1/compute/fleet/jobs/job-1/priority', { run: 'r1', tier: 'p2' }],
+      ['POST', `/v1/compute/fleet/workers/${DEV_A}/pause`, { reason: 'maintenance' }],
+    ]);
+  });
+
   test('machines, jobs (list by default, submit P1-P4, cancel) and schedule', async () => {
     nextResponses = [
       // 1. jobs (default list)
