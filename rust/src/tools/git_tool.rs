@@ -106,7 +106,7 @@ impl GitToolDefinition {
                     },
                     "path": { "type": "string", "description": "Repository path", "default": "." },
                     "message": { "type": "string", "description": "Commit message or tag message" },
-                    "branch": { "type": "string", "description": "Branch name" },
+                    "branch": { "type": "string", "description": "Branch name. To publish an authorized branch, use git action push with path, remote and branch. The output contains Git porcelain ref updates." },
                     "patch": { "type": "string", "description": "Patch content for apply" },
                     "count": { "type": "number", "description": "Number of entries", "default": 10 },
                     "staged": { "type": "boolean", "description": "Show staged changes only" },
@@ -450,11 +450,11 @@ impl GitTool {
 
     async fn push(&self, cwd: &str, args: &GitToolArgs) -> Result<Value> {
         let remote = args.remote.as_deref().unwrap_or("origin");
-        let mut cmd = vec!["push", remote];
+        let mut cmd = vec!["push", "--porcelain", remote];
         if let Some(branch) = args.branch.as_deref() { cmd.push(branch); }
         if args.force.unwrap_or(false) { cmd.push("--force"); }
         let out = self.git(cwd, &cmd).await?;
-        Ok(json!({"ok": true, "data": {"output": out.trim()}, "meta": {"tool": "git", "action": "push"}}))
+        Ok(json!({"ok": true, "data": {"output": push_updates(&out)}, "meta": {"tool": "git", "action": "push"}}))
     }
 
     async fn config(&self, cwd: &str, args: &GitToolArgs) -> Result<Value> {
@@ -533,8 +533,20 @@ impl GitTool {
     }
 }
 
+// Porcelain sends ref updates to stdout. Omit the remote URL, which can
+// contain credentials, and preserve the leading fast-forward status space.
+fn push_updates(output: &str) -> String {
+    output.lines().filter(|line| matches!(line.as_bytes(), [b' ' | b'*' | b'+' | b'=' | b'-' | b'!', b'\t', ..]))
+        .collect::<Vec<_>>().join("\n")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn push_receipt_keeps_ref_status_without_remote_url() {
+        let refs = "*\trefs/heads/a:refs/heads/a\t[new branch]\n \ta:a\t123..456\n=\tb:b\t[up to date]";
+        assert_eq!(super::push_updates(&format!("To https://example.invalid\n{refs}\nDone\n")), refs);
+    }
     use super::*;
 
     #[test]

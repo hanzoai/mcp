@@ -408,6 +408,9 @@ async fn run_compact(api: &HanzoApi, tool: &str, params: &Value) -> Result<ToolR
     )))
 }
 
+#[path = "local_select.rs"]
+mod local_select;
+
 fn run_tool_select(tool: &str, params: &Value) -> Result<ToolResult> {
     let Some(task) = params.get("task").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
         return Ok(ToolResult::ok(envelope_err(tool, "tool_select", "INVALID_ARGS", "task required (string)")));
@@ -1148,7 +1151,11 @@ pub async fn dispatch(api: &HanzoApi, tool: &str, action: &str, params: &Value) 
         "score" => run_single_question(api, tool, "score", params).await,
         "noul" => run_single_question(api, tool, "noul", params).await,
         "compact" => run_compact(api, tool, params).await,
-        "tool_select" => run_tool_select(tool, params),
+        "tool_select" => match params.get("selector").and_then(Value::as_str) {
+            None | Some("lexical") => run_tool_select(tool, params),
+            Some("local_kai") => local_select::select(tool,params).await,
+            _ => Ok(ToolResult::ok(envelope_err(tool, action, "INVALID_ARGS", "unknown selector"))),
+        },
         "next_action" => run_next_action(tool, params),
         "command_guard" => run_command_guard(tool, params),
         "injection_screen" => run_injection_screen(api, tool, params).await,

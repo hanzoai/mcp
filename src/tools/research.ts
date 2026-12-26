@@ -11,7 +11,7 @@
  *   search         POST /v1/ask (mode="research", Accept: text/event-stream)
  *   candidates     GET/POST /v1/research/candidates (list, frontier, create/propose, qualify, retract)
  *   compare        GET  /v1/research/compare (baseline/run_a vs candidate/run_b)
- *   queue          GET/POST /v1/workflow/namespaces/{gpu-jobs|fleet}/{activities|schedules}
+ *   queue          GET/POST /v1/flow/namespaces/{gpu-jobs|fleet}/{activities|schedules}
  *   lineage        GET  /v1/research/evidence/:id/dependents | /v1/research/experiments[/:id]/versions
  *   evaluations    GET/POST /v1/research/evaluations | GET /v1/research/compare
  *   replicate      POST /v1/research/claims/:id/replicate | GET/POST /v1/research/claims
@@ -22,9 +22,9 @@
 import { Tool, ToolResult } from '../types/index.js';
 import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
 
-const GPU_ACTIVITIES_PATH = '/v1/workflow/namespaces/gpu-jobs/activities';
+const GPU_ACTIVITIES_PATH = '/v1/flow/namespaces/gpu-jobs/activities';
 const FLEET_WORKERS_PATH = '/v1/compute/fleet/workers';
-const GPU_SCHEDULES_PATH = '/v1/workflow/namespaces/gpu-jobs/schedules';
+const GPU_SCHEDULES_PATH = '/v1/flow/namespaces/gpu-jobs/schedules';
 const RESEARCH_DISPATCH_PATH = '/v1/research/dispatch';
 const VALID_GPU_CLASSES = new Set(['p1', 'p2', 'p3', 'p4']);
 const VALID_DISPATCH_KINDS = new Set(['build', 'test', 'train', 'bench']);
@@ -289,7 +289,7 @@ async function jsonReq(
 export const researchTool: Tool = {
   name: 'research',
   description:
-    'Hanzo Science & Research tool (/v1/research evidence, managed dispatch & Model Zoo plane + /v1/workflow fleet GPU queue + /v1/ask deep cited synthesis): ' +
+    'Hanzo Science & Research tool (/v1/research evidence, managed dispatch & Model Zoo plane + /v1/flow fleet GPU queue + /v1/ask deep cited synthesis): ' +
     'studies, runs, start, status, ledger, artifacts, search, candidates, compare, queue, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
@@ -334,7 +334,7 @@ export const researchTool: Tool = {
       content_b64: { type: 'string', description: 'Base64-encoded artifact bytes to upload (artifacts)' },
       kind: {
         type: 'string',
-        description: 'Target kind for start/artifacts/lineage/release_status/queue submit/dispatch (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard, gpu.run; or build, test, train, bench for action=dispatch)',
+        description: 'Target kind for start/artifacts/lineage/release_status/queue submit/dispatch (study, experiment, run, snapshot, report, evidence, decisions, commitments, standard; queue submit activity type, default hanzod.run; or build, test, train, bench for action=dispatch)',
       },
       idempotency_key: { type: 'string', description: 'Idempotency key header (and body field for action=dispatch) for mutating Research API requests' },
       repo: { type: 'string', description: 'Repository slug or path for managed science dispatch (action=dispatch)' },
@@ -601,7 +601,7 @@ export const researchTool: Tool = {
               const activityId = nonEmpty(args.id) ?? nextGpuJobId();
               const runId = nonEmpty(args.run_id) ?? nonEmpty(args.runId) ?? activityId;
               const taskQueue = `queue:${tgt.value}.${cls.value}`;
-              const activityType = nonEmpty(args.kind) ?? 'gpu.run';
+              const activityType = nonEmpty(args.kind) ?? 'hanzod.run';
 
               const input: Record<string, unknown> =
                 args.body && typeof args.body === 'object' && !Array.isArray(args.body)
@@ -612,6 +612,10 @@ export const researchTool: Tool = {
               input.target = tgt.value;
               if (nonEmpty(args.required_backend)) input.required_backend = nonEmpty(args.required_backend);
               if (args.memory_gb !== undefined) input.memory_gb = args.memory_gb;
+              // The worker runs hanzod.run only with a whole-GiB memory_gb; refuse here, not after claim.
+              if (activityType === 'hanzod.run' && !(Number.isInteger(input.memory_gb) && (input.memory_gb as number) > 0)) {
+                return fail('queue', 'INVALID_ARGS', 'memory_gb (whole GiB, > 0) is required for hanzod.run queue submit');
+              }
               if (args.disk_gb !== undefined) input.disk_gb = args.disk_gb;
               if (args.max_compute_seconds !== undefined) input.max_compute_seconds = args.max_compute_seconds;
               if (nonEmpty(args.candidate_id)) input.candidate_id = nonEmpty(args.candidate_id);

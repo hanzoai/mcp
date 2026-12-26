@@ -2,7 +2,7 @@
 //! - `/v1/ask` (deep cited SSE synthesis)
 //! - `/v1/research/candidates` (Model Zoo specimen lineage, frontier, create, qualify, retract)
 //! - `/v1/research/compare` (side-by-side paired run delta comparison)
-//! - `/v1/workflow/namespaces/{gpu-jobs|fleet}` (unified fleet GPU queue & schedules)
+//! - `/v1/flow/namespaces/{gpu-jobs|fleet}` (unified fleet GPU queue & schedules)
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -255,12 +255,20 @@ async fn research_is_advertised_with_its_schema_and_preserves_19_canonical_tools
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for expected in ["candidates", "compare", "queue", "dispatch", "cancel"] {
+    for expected in ["jobs", "candidates", "compare", "queue", "dispatch", "cancel"] {
         assert!(
             actions.contains(&expected),
             "missing action {expected} in {actions:?}"
         );
     }
+    assert_eq!(
+        def["inputSchema"]["properties"]["limit"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        def["inputSchema"]["properties"]["limit"]["minimum"],
+        1
+    );
 }
 
 #[tokio::test]
@@ -540,7 +548,8 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
             "subaction": "submit",
             "id": "job-p3",
             "class": "p3",
-            "command": "python train.py"
+            "command": "python train.py",
+            "memory_gb": 8
         }))
         .await
         .unwrap();
@@ -581,7 +590,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     assert_eq!(seen.len(), 10);
     assert_eq!(
         seen[0].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[1].start,
@@ -589,16 +598,16 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     );
     assert_eq!(
         seen[2].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[3].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1 HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1 HTTP/1.1"
     );
 
     assert_eq!(
         seen[4].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[4].headers.get("idempotency-key").map(String::as_str),
@@ -607,7 +616,7 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
     assert_eq!(seen[4].body["activityId"], "job-p1");
     assert_eq!(seen[4].body["runId"], "job-p1");
     assert_eq!(seen[4].body["taskQueue"], "queue:spark.p1");
-    assert_eq!(seen[4].body["activityType"]["name"], "gpu.run");
+    assert_eq!(seen[4].body["activityType"]["name"], "hanzod.run");
     assert_eq!(seen[4].body["startToCloseTimeout"], "3600s");
     assert_eq!(
         seen[4].body["input"]["command"],
@@ -626,28 +635,29 @@ async fn research_queue_ls_fleet_get_submit_cancel_and_schedules() {
 
     assert_eq!(
         seen[5].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(seen[5].body["taskQueue"], "queue:any.p3");
     assert_eq!(seen[5].body["input"]["command"], "python train.py");
+    assert_eq!(seen[5].body["activityType"]["name"], "hanzod.run");
 
     assert_eq!(
         seen[6].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
     );
     assert_eq!(
         seen[7].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel HTTP/1.1"
     );
     assert_eq!(seen[7].body, json!({ "reason": "superseded" }));
 
     assert_eq!(
         seen[8].start,
-        "GET /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
+        "GET /v1/flow/namespaces/gpu-jobs/schedules HTTP/1.1"
     );
     assert_eq!(
         seen[9].start,
-        "POST /v1/workflow/namespaces/gpu-jobs/schedules HTTP/1.1"
+        "POST /v1/flow/namespaces/gpu-jobs/schedules HTTP/1.1"
     );
     assert_eq!(seen[9].body["id"], "hourly-bench");
 
@@ -703,6 +713,18 @@ async fn research_rejects_invalid_subactions_and_missing_required_args() {
         ),
         (
             json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "target": "../bad" }),
+            "queue",
+        ),
+        (
+            json!({ "action": "queue", "subaction": "submit", "command": "echo hi" }),
+            "queue",
+        ),
+        (
+            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "memory_gb": 1.5 }),
+            "queue",
+        ),
+        (
+            json!({ "action": "queue", "subaction": "submit", "command": "echo hi", "kind": "hanzod.run" }),
             "queue",
         ),
     ];
@@ -864,6 +886,7 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
                 "target": "any",
                 "class": "p2",
                 "command": "python eval.py",
+                "memory_gb": 8,
                 "benchmark": "swe_bench_verified"
             }),
             &ctx,
@@ -1174,6 +1197,215 @@ async fn research_rereads_credential_file_on_rotation_and_fails_closed_when_miss
 }
 
 #[tokio::test]
+async fn research_status_resolves_run_then_study_then_job_in_order() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        // Case 1: run hit -> stops immediately without touching studies or jobs
+        (
+            200,
+            json!({ "data": [{ "id": "run-1", "completion": "complete" }], "total": 1 }),
+        ),
+        // Case 2: run empty -> falls back to study hit
+        (200, json!({ "data": [], "total": 0 })),
+        (
+            200,
+            json!({ "data": [{ "id": "study-7", "title": "Parity Study" }] }),
+        ),
+        // Case 3: run 404, study empty -> falls back to job list + describe
+        (404, json!({ "error": "not found" })),
+        (200, json!({ "data": [] })),
+        (
+            200,
+            json!({ "activities": [{ "activityId": "job-9", "runId": "wf-run-9" }] }),
+        ),
+        (
+            200,
+            json!({ "activityId": "job-9", "runId": "wf-run-9", "status": "RUNNING" }),
+        ),
+        // Case 4: all three miss -> NOT_FOUND
+        (404, json!({ "error": "not found" })),
+        (404, json!({ "error": "not found" })),
+        (200, json!({ "activities": [] })),
+        (404, json!({ "error": "not found" })),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "sk-status-token");
+
+    // 1. Run resolution preserves existing fields and tags kind="run"
+    let r_run = tool
+        .execute(json!({ "action": "status", "id": "run-1", "project": "zen" }))
+        .await
+        .unwrap();
+    assert_eq!(r_run.content["ok"], true, "{}", r_run.content);
+    assert_eq!(r_run.content["data"]["kind"], "run");
+    assert_eq!(r_run.content["data"]["total"], 1);
+    assert_eq!(r_run.content["data"]["data"][0]["id"], "run-1");
+
+    // 2. Study fallback
+    let r_study = tool
+        .execute(json!({ "action": "status", "id": "study-7" }))
+        .await
+        .unwrap();
+    assert_eq!(r_study.content["ok"], true, "{}", r_study.content);
+    assert_eq!(r_study.content["data"]["kind"], "study");
+    assert_eq!(r_study.content["data"]["data"][0]["id"], "study-7");
+
+    // 3. Job fallback
+    let r_job = tool
+        .execute(json!({ "action": "status", "id": "job-9" }))
+        .await
+        .unwrap();
+    assert_eq!(r_job.content["ok"], true, "{}", r_job.content);
+    assert_eq!(r_job.content["data"]["kind"], "job");
+    assert_eq!(r_job.content["data"]["activityId"], "job-9");
+    assert_eq!(r_job.content["data"]["runId"], "wf-run-9");
+    assert_eq!(r_job.content["data"]["status"], "RUNNING");
+
+    // 4. Not found across all three
+    let r_miss = tool
+        .execute(json!({ "action": "status", "id": "missing-id" }))
+        .await
+        .unwrap();
+    assert_eq!(r_miss.content["ok"], false, "{}", r_miss.content);
+    assert_eq!(r_miss.content["error"]["code"], "NOT_FOUND");
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 11);
+    assert_eq!(
+        seen[0].start,
+        "GET /v1/research/runs?id=run-1&project=zen HTTP/1.1"
+    );
+    assert_eq!(seen[1].start, "GET /v1/research/runs?id=study-7 HTTP/1.1");
+    assert_eq!(
+        seen[2].start,
+        "GET /v1/research/studies?id=study-7 HTTP/1.1"
+    );
+    assert_eq!(seen[3].start, "GET /v1/research/runs?id=job-9 HTTP/1.1");
+    assert_eq!(seen[4].start, "GET /v1/research/studies?id=job-9 HTTP/1.1");
+    assert_eq!(
+        seen[5].start,
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
+    );
+    assert_eq!(
+        seen[6].start,
+        "GET /v1/flow/namespaces/gpu-jobs/activities/job-9/wf-run-9 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[7].start,
+        "GET /v1/research/runs?id=missing-id HTTP/1.1"
+    );
+    assert_eq!(
+        seen[8].start,
+        "GET /v1/research/studies?id=missing-id HTTP/1.1"
+    );
+    assert_eq!(
+        seen[9].start,
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
+    );
+    assert_eq!(
+        seen[10].start,
+        "GET /v1/flow/namespaces/gpu-jobs/activities/missing-id/missing-id HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn research_limit_applies_to_runs_studies_jobs_and_ledger() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        (
+            200,
+            json!({ "data": [{"id":"r1"},{"id":"r2"},{"id":"r3"},{"id":"r4"}], "total": 4 }),
+        ),
+        (
+            200,
+            json!({ "data": [{"id":"s1"},{"id":"s2"},{"id":"s3"}] }),
+        ),
+        (
+            200,
+            json!({ "activities": [{"activityId":"j1"},{"activityId":"j2"},{"activityId":"j3"}] }),
+        ),
+        (
+            200,
+            json!({ "activities": [{"activityId":"j1"},{"activityId":"j2"}] }),
+        ),
+        (
+            200,
+            json!({ "data": [{"id":"e1"},{"id":"e2"},{"id":"e3"}] }),
+        ),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "sk-limit-token");
+
+    let runs = tool
+        .execute(json!({ "action": "runs", "limit": 2 }))
+        .await
+        .unwrap();
+    assert_eq!(runs.content["ok"], true, "{}", runs.content);
+    assert_eq!(runs.content["data"]["data"].as_array().unwrap().len(), 2);
+
+    let studies = tool
+        .execute(json!({ "action": "studies", "limit": 2 }))
+        .await
+        .unwrap();
+    assert_eq!(studies.content["ok"], true, "{}", studies.content);
+    assert_eq!(studies.content["data"]["data"].as_array().unwrap().len(), 2);
+
+    // jobs defaults cleanly to listing jobs and honors limit
+    let jobs = tool
+        .execute(json!({ "action": "jobs", "limit": 2 }))
+        .await
+        .unwrap();
+    assert_eq!(jobs.content["ok"], true, "{}", jobs.content);
+    assert_eq!(jobs.content["meta"]["action"], "jobs");
+    assert_eq!(
+        jobs.content["data"]["activities"].as_array().unwrap().len(),
+        2
+    );
+
+    // jobs with no subaction and no limit lists all jobs
+    let jobs_default = tool.execute(json!({ "action": "jobs" })).await.unwrap();
+    assert_eq!(jobs_default.content["ok"], true, "{}", jobs_default.content);
+    assert_eq!(
+        jobs_default.content["data"]["activities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let ledger = tool
+        .execute(json!({ "action": "ledger", "limit": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(ledger.content["ok"], true, "{}", ledger.content);
+    assert_eq!(ledger.content["data"]["data"].as_array().unwrap().len(), 1);
+
+    // limit=0 rejected locally without network
+    let bad = tool
+        .execute(json!({ "action": "runs", "limit": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(bad.content["ok"], false);
+    assert_eq!(bad.content["error"]["code"], "INVALID_ARGS");
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 5);
+    assert_eq!(seen[0].start, "GET /v1/research/runs?limit=2 HTTP/1.1");
+    assert_eq!(seen[1].start, "GET /v1/research/studies?limit=2 HTTP/1.1");
+    assert_eq!(
+        seen[2].start,
+        "GET /v1/flow/namespaces/gpu-jobs/activities?pageSize=2 HTTP/1.1"
+    );
+    assert_eq!(
+        seen[3].start,
+        "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1"
+    );
+    assert_eq!(seen[4].start, "GET /v1/research/evidence?limit=1 HTTP/1.1");
+}
+
+#[tokio::test]
 async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
     let _guard = env_guard().await;
     let (base, served) = serve_json(vec![
@@ -1203,7 +1435,8 @@ async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
             200,
             json!({ "id": "job-1", "status": "ACTIVITY_TASK_STATE_COMPLETED" }),
         ),
-    ]);
+    ])
+    .await;
 
     let tool = tool_for(&base, "sk-research-test");
 
@@ -1253,7 +1486,7 @@ async fn research_queue_capacity_filtering_schedule_describe_and_job_aliases() {
     let seen = served.await.expect("server");
     assert_eq!(seen.len(), 4);
     assert_eq!(seen[0].start, "GET /v1/compute/fleet/workers HTTP/1.1");
-    assert_eq!(seen[1].start, "GET /v1/workflow/namespaces/gpu-jobs/schedules/zen7-gen-science-v1-dgx HTTP/1.1");
-    assert_eq!(seen[2].start, "GET /v1/workflow/namespaces/gpu-jobs/activities HTTP/1.1");
-    assert_eq!(seen[3].start, "GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-1 HTTP/1.1");
+    assert_eq!(seen[1].start, "GET /v1/flow/namespaces/gpu-jobs/schedules/zen7-gen-science-v1-dgx HTTP/1.1");
+    assert_eq!(seen[2].start, "GET /v1/flow/namespaces/gpu-jobs/activities HTTP/1.1");
+    assert_eq!(seen[3].start, "GET /v1/flow/namespaces/gpu-jobs/activities/job-1/run-1 HTTP/1.1");
 }

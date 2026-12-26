@@ -298,6 +298,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
       id: 'job-p4',
       class: 'p4',
       command: 'python sweep.py',
+      memory_gb: 8,
     });
     expect(sub2.isError).toBeFalsy();
 
@@ -321,16 +322,16 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     ).toBeFalsy();
 
     expect(recorded.map((r) => `${r.method} ${r.pathname}`)).toEqual([
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
+      'GET /v1/flow/namespaces/gpu-jobs/activities',
       'GET /v1/compute/fleet/workers',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities',
-      'GET /v1/workflow/namespaces/gpu-jobs/activities',
-      'POST /v1/workflow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel',
-      'GET /v1/workflow/namespaces/gpu-jobs/schedules',
-      'POST /v1/workflow/namespaces/gpu-jobs/schedules',
+      'GET /v1/flow/namespaces/gpu-jobs/activities',
+      'GET /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1',
+      'POST /v1/flow/namespaces/gpu-jobs/activities',
+      'POST /v1/flow/namespaces/gpu-jobs/activities',
+      'GET /v1/flow/namespaces/gpu-jobs/activities',
+      'POST /v1/flow/namespaces/gpu-jobs/activities/job-1/run-real-1/cancel',
+      'GET /v1/flow/namespaces/gpu-jobs/schedules',
+      'POST /v1/flow/namespaces/gpu-jobs/schedules',
     ]);
 
     const submitPayload = JSON.parse(recorded[4].body);
@@ -338,7 +339,7 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
     expect(submitPayload).toEqual({
       activityId: 'job-p1',
       runId: 'job-p1',
-      activityType: { name: 'gpu.run' },
+      activityType: { name: 'hanzod.run' },
       taskQueue: 'queue:spark.p1',
       startToCloseTimeout: '3600s',
       input: {
@@ -376,12 +377,26 @@ describe('research action=queue (unified fleet GPU queue & scheduler)', () => {
       { action: 'queue', subaction: 'submit', class: 'p1' },
       { action: 'queue', subaction: 'submit', command: 'echo hi', max_compute_seconds: 0 },
       { action: 'queue', subaction: 'submit', command: 'echo hi', target: '../bad' },
+      { action: 'queue', subaction: 'submit', command: 'echo hi' },
+      { action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 1.5 },
+      { action: 'queue', subaction: 'submit', command: 'echo hi', kind: 'hanzod.run' },
     ]) {
       const res = await researchTool.handler(args);
       expect(res.isError).toBe(true);
       expect(parseEnvelope(res).error.code).toBe('INVALID_ARGS');
     }
     expect(recorded).toHaveLength(0);
+  });
+});
+
+describe('research queue submit activity type', () => {
+  test('defaults to hanzod.run and keeps an explicit kind without requiring memory_gb', async () => {
+    process.env.HANZO_API_KEY = 'sk-ts-research';
+    recorded.length = 0;
+    expect((await researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', memory_gb: 4 })).isError).toBeFalsy();
+    expect((await researchTool.handler({ action: 'queue', subaction: 'submit', command: 'echo hi', kind: 'echo' })).isError).toBeFalsy();
+    expect(JSON.parse(recorded[0].body).activityType).toEqual({ name: 'hanzod.run' });
+    expect(JSON.parse(recorded[1].body).activityType).toEqual({ name: 'echo' });
   });
 });
 
