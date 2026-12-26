@@ -701,7 +701,7 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
   `HANZO_API_KEY` -> `HANZO_USER_KEY` -> `API_KEY` / `HANZO_TOKEN` -> active CLI login (`hanzo auth token`, never `/usr/bin/hanzo`; asked on every request, never held), respecting `HANZO_API_BASE` / `HANZO_API_URL` / `HANZO_CLOUD_API` (default `https://api.hanzo.ai`), `HANZO_ORG` (`X-Org-Id`), and `LOCAL_KAI_URL`.
 - Binaries:
   - Rust (primary native binary): `hanzo-mcp` v1.1.45 (`~/.local/bin/hanzo-mcp`, `~/.local/bin/mcp -> hanzo-mcp`)
-  - TypeScript: `@hanzo/mcp` v2.4.29 (`dist/cli.js`)
+  - TypeScript: `@hanzo/mcp` v2.4.30 (`dist/cli.js`)
   - Python: `hanzo-mcp` (`python-sdk/pkg/hanzo-mcp` — delegates `serve` to native Rust `hanzo-mcp` unless `HANZO_MCP_PURE_PYTHON=1`, and provides all 19 canonical tools in pure-Python mode)
 
 

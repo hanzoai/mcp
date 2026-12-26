@@ -21,6 +21,7 @@ test:
       pnpm install --frozen-lockfile
       pnpm exec tsc --noEmit
       pnpm build
+      pnpm run test:flow
 
   - name: ts-security-tests
     run: |
@@ -29,7 +30,7 @@ test:
       export NO_PROXY=127.0.0.1,localhost
       node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/security/
 
-  - name: rust-broker-security-tests
+  - name: rust-broker-and-tools
     run: |
       set -euo pipefail
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
@@ -38,5 +39,9 @@ test:
       export ZCCACHE_DISABLE=1
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
-      cargo test --manifest-path rust/Cargo.toml --lib broker
-      cargo test --manifest-path rust/Cargo.toml --test test_broker --test test_broker_red_review
+      cargo test --manifest-path rust/Cargo.toml --lib -j 4
+      cargo test --manifest-path rust/Cargo.toml -j 4 \
+        --test test_broker --test test_broker_red_review \
+        --test test_tool_surface --test test_shell_packages --test test_stdio_transport \
+        --test test_exec_verdict --test test_shell_classifier --test test_crm_tool \
+        --test test_research_tool --test test_repl_rsi_tools
