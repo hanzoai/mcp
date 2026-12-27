@@ -26,19 +26,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+/// Process-wide pooled HTTP/2 + TLS client reference, lazily initialized on first network use.
+pub(crate) fn shared_http_client_ref() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 /// Process-wide pooled HTTP/2 + TLS client shared across `HanzoApi`, `ZapClient`,
 /// and cloud-backed MCP tools (eliminating per-call TCP+TLS handshake churn).
 pub fn shared_http_client() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(120))
-                .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        })
-        .clone()
+    shared_http_client_ref().clone()
 }
 
 /// Process-wide pooled HTTP/2 + TLS client with redirects disabled (for secret
@@ -154,7 +157,17 @@ pub struct HanzoApi {
     key_file: Option<PathBuf>,
     /// The `hanzo` CLI whose login answers.
     login: Option<PathBuf>,
-    client: reqwest::Client,
+}
+
+fn current_exe_dir() -> Option<&'static Path> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.canonicalize().ok().or(Some(e)))
+            .and_then(|e| e.parent().map(Path::to_path_buf))
+    })
+    .as_deref()
 }
 
 impl HanzoApi {
@@ -165,11 +178,7 @@ impl HanzoApi {
     pub fn from_env() -> Self {
         let base_url = env_base_url(|k| std::env::var(k).ok());
         let env_key = env_api_key(|k| std::env::var(k).ok());
-        let beside = std::env::current_exe()
-            .ok()
-            .and_then(|e| e.canonicalize().ok().or(Some(e)))
-            .and_then(|e| e.parent().map(Path::to_path_buf));
-        let mut api = Self::with(base_url, env_key, dirs::home_dir().as_deref(), beside.as_deref());
+        let mut api = Self::with(base_url, env_key, dirs::home_dir().as_deref(), current_exe_dir());
         api.key_file = std::env::var_os("HANZO_API_KEY_FILE").map(PathBuf::from);
         api
     }
@@ -177,7 +186,12 @@ impl HanzoApi {
     /// The same, from what `from_env` reads: the environment's key, the home
     /// directory and the directory of this binary.
     pub(crate) fn with(base_url: String, env_key: Option<String>, home: Option<&Path>, beside: Option<&Path>) -> Self {
-        Self { base_url, env_key, key_file: None, login: hanzo_cli(beside, home), client: shared_http_client() }
+        Self { base_url, env_key, key_file: None, login: hanzo_cli(beside, home) }
+    }
+
+    #[inline]
+    fn client(&self) -> &'static reqwest::Client {
+        shared_http_client_ref()
     }
 
     /// Process-wide shared native binary `/v1/zap` client bound to this API base.
@@ -276,7 +290,7 @@ impl HanzoApi {
 
     /// GET `path` with query params, returning the parsed JSON body.
     pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        let mut req = self.client.get(join_url(&self.base_url, path));
+        let mut req = self.client().get(join_url(&self.base_url, path));
         if !query.is_empty() {
             req = req.query(query);
         }
@@ -289,13 +303,13 @@ impl HanzoApi {
 
     /// POST `path` with a JSON body, returning the parsed JSON body.
     pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
-        let req = self.client.post(join_url(&self.base_url, path)).json(&body);
+        let req = self.client().post(join_url(&self.base_url, path)).json(&body);
         self.send(req).await
     }
 
     /// PATCH `path` with a JSON body, returning the parsed JSON body.
     pub async fn patch(&self, path: &str, body: Value) -> Result<Value> {
-        let req = self.client.patch(join_url(&self.base_url, path)).json(&body);
+        let req = self.client().patch(join_url(&self.base_url, path)).json(&body);
         self.send(req).await
     }
 
@@ -309,7 +323,7 @@ impl HanzoApi {
     /// an empty stream.
     pub async fn events(&self, path: &str, body: Value) -> Result<Vec<Value>> {
         let req = self
-            .client
+            .client()
             .post(join_url(&self.base_url, path))
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .json(&body);
@@ -339,7 +353,7 @@ impl HanzoApi {
         headers: &[(&str, String)],
     ) -> Result<Answer> {
         let research_read = method == reqwest::Method::GET && path.starts_with("/v1/research/");
-        let mut req = self.client.request(method, join_url(&self.base_url, path));
+        let mut req = self.client().request(method, join_url(&self.base_url, path));
         for (k, v) in headers {
             req = req.header(*k, v);
         }
@@ -479,7 +493,7 @@ impl HanzoApi {
         }
         let expected = expected.to_ascii_lowercase();
         let path = format!("/v1/research/artifacts/{expected}");
-        let req = self.client.get(join_url(&self.base_url, &path));
+        let req = self.client().get(join_url(&self.base_url, &path));
         let mut resp = self.response(Self::artifact_scope(req, project)?, true).await?;
         if resp.status() != reqwest::StatusCode::OK {
             return Err(anyhow!("artifact read failed: {}", resp.status()));

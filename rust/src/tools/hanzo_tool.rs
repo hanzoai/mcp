@@ -127,15 +127,6 @@ impl HanzoToolArgs {
     }
 }
 
-fn pstr(m: &Map<String, Value>, key: &str) -> Option<String> {
-    m.get(key).and_then(|v| match v {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Null => None,
-        Value::String(_) => None,
-        other => Some(other.to_string()),
-    })
-}
-
 pub struct HanzoToolDefinition;
 
 impl HanzoToolDefinition {
@@ -171,7 +162,6 @@ impl HanzoToolDefinition {
 /// Per-service base URL, honoring the same env overrides as the Python clients.
 
 pub struct HanzoTool {
-    client: reqwest::Client,
     api: HanzoApi,
     /// Where `/v1/mcp` is: `HANZO_API_URL`, else api.hanzo.ai.
     base: String,
@@ -190,7 +180,6 @@ impl Default for HanzoTool {
 impl HanzoTool {
     pub fn new() -> Self {
         Self {
-            client: crate::hanzo_api::shared_http_client(),
             api: HanzoApi::from_env(),
             base: std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into()),
             broker_paths: None,
@@ -205,7 +194,6 @@ impl HanzoTool {
         agent: String,
     ) -> Self {
         Self {
-            client: crate::hanzo_api::shared_http_client(),
             api: HanzoApi::from_env(),
             base,
             broker_paths: Some(paths),
@@ -348,7 +336,7 @@ impl HanzoTool {
         // so production CD works regardless of the ingress POST `/v1/mcp` door and covers operator verbs.
         if service == "deploy" || service == "cd" {
             return super::deploy_tool::execute(
-                &self.client,
+                crate::hanzo_api::shared_http_client_ref(),
                 &self.api,
                 &self.base,
                 &action,
@@ -471,7 +459,7 @@ impl HanzoTool {
     /// `platform`, `storage` had become `s3`, and `iam` carried 97 operations
     /// against the handful reachable here.
     async fn ask(&self, service: &str, action: &str, p: &Map<String, Value>, cred: &Credential, org: Option<&str>) -> Result<Value> {
-        Ok(match fleet(&self.client, &self.base, service, action, p, &cred.token, org).await? {
+        Ok(match fleet(crate::hanzo_api::shared_http_client_ref(), &self.base, service, action, p, &cred.token, org).await? {
             Ok(result) => envelope_ok("hanzo", action, result),
             Err(msg) => envelope_err("hanzo", action, "REFUSED", msg),
         })
@@ -727,7 +715,6 @@ esac
 
     fn tool(base: &str, env: Option<&str>, home: &std::path::Path, beside: &std::path::Path) -> HanzoTool {
         HanzoTool {
-            client: reqwest::Client::new(),
             api: HanzoApi::with("https://api.hanzo.ai".into(), env.map(str::to_string), Some(home), Some(beside)),
             base: base.to_string(),
             broker_paths: None,

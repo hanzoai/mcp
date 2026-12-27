@@ -130,12 +130,12 @@ impl FsTool {
         Self
     }
 
-    pub async fn execute(&self, args: FsToolArgs) -> Result<String> {
-        let action = if args.action.is_empty() { "help".to_string() } else { args.action.clone() };
-        if let Some(Refused(code, msg)) = protected(&action, &args) {
-            return Ok(envelope_err("fs", &action, code, msg).to_string());
+    pub async fn execute_value(&self, args: FsToolArgs) -> Result<Value> {
+        let action = if args.action.is_empty() { "help" } else { args.action.as_str() };
+        if let Some(Refused(code, msg)) = protected(action, &args) {
+            return Ok(envelope_err("fs", action, code, msg));
         }
-        let answer = match action.as_str() {
+        let answer = match action {
             "read" => read(&args),
             "write" => write(&args),
             "stat" => stat(&args),
@@ -156,10 +156,13 @@ impl FsTool {
             ))),
         };
         Ok(match answer {
-            Ok(data) => envelope_ok("fs", &action, data),
-            Err(Refused(code, msg)) => envelope_err("fs", &action, code, msg),
-        }
-        .to_string())
+            Ok(data) => envelope_ok("fs", action, data),
+            Err(Refused(code, msg)) => envelope_err("fs", action, code, msg),
+        })
+    }
+
+    pub async fn execute(&self, args: FsToolArgs) -> Result<String> {
+        Ok(self.execute_value(args).await?.to_string())
     }
 }
 
@@ -204,11 +207,17 @@ impl Default for FsTool {
 }
 
 fn read(a: &FsToolArgs) -> Answer {
+    use std::fmt::Write as _;
+
     let p = path(a.uri.as_deref())?;
-    if !p.exists() {
-        return Err(Refused("NOT_FOUND", format!("File not found: {}", p.display())));
-    }
-    if !p.is_file() {
+    let meta = match std::fs::metadata(&p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Refused("NOT_FOUND", format!("File not found: {}", p.display())));
+        }
+        Err(e) => return Err(io(e)),
+    };
+    if !meta.is_file() {
         return Err(invalid(format!("Not a file: {}", p.display())));
     }
     let raw = std::fs::read(&p).map_err(io)?;
@@ -220,22 +229,34 @@ fn read(a: &FsToolArgs) -> Answer {
         }));
     }
     let text = String::from_utf8_lossy(&raw);
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let (offset, limit) = (a.offset.unwrap_or(0), a.limit.unwrap_or(2000));
-    let shown: Vec<String> = lines
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(limit)
-        .map(|(i, l)| {
-            let l = l.trim_end_matches(['\n', '\r']);
-            let l = if l.chars().count() > 2000 { format!("{}...", l.chars().take(2000).collect::<String>()) } else { l.to_string() };
-            format!("{:6}│{l}", i + 1)
-        })
-        .collect();
+    let mut total_lines = 0usize;
+    let mut rendered = String::with_capacity(raw.len().min(limit.saturating_mul(128)) + 64);
+    let mut shown_count = 0usize;
+    for l in text.split_inclusive('\n') {
+        let line_idx = total_lines;
+        total_lines += 1;
+        if line_idx < offset || shown_count >= limit {
+            continue;
+        }
+        if shown_count > 0 {
+            rendered.push('\n');
+        }
+        let l = l.trim_end_matches(['\n', '\r']);
+        let _ = write!(rendered, "{:6}│", line_idx + 1);
+        if l.len() <= 2000 {
+            rendered.push_str(l);
+        } else if let Some((cut, _)) = l.char_indices().nth(2000) {
+            rendered.push_str(&l[..cut]);
+            rendered.push_str("...");
+        } else {
+            rendered.push_str(l);
+        }
+        shown_count += 1;
+    }
     Ok(json!({
-        "uri": file_uri(&p), "text": shown.join("\n"), "hash": content_hash(&raw),
-        "total_lines": lines.len(), "offset": offset, "limit": limit,
+        "uri": file_uri(&p), "text": rendered, "hash": content_hash(&raw),
+        "total_lines": total_lines, "offset": offset, "limit": limit,
     }))
 }
 

@@ -339,14 +339,6 @@ async fn main() -> Result<()> {
         Config::default()
     };
 
-    // Stand for this user's ZAP router and take our seat on it, as every
-    // hanzo-mcp does: the browser tools reach the extension through it.
-    hanzo_mcp::zap::seat();
-    match hanzo_mcp::native::install() {
-        Ok(written) => written.iter().for_each(|m| info!("[ZAP] native host registered: {}", m.display())),
-        Err(e) => log::warn!("[ZAP] native host not registered: {e}"),
-    }
-
     let mut server = MCPServer::new(config, args.port)?;
     for root in args.project_dir {
         server.allow_root(root);
@@ -355,12 +347,31 @@ async fn main() -> Result<()> {
         server.only(&args.tools).await?;
     }
 
-    match args.transport {
-        Transport::Stdio => server.run_stdio().await?,
-        Transport::Http | Transport::Sse => {
-            info!("[MCP] JSON-RPC HTTP on http://127.0.0.1:{}", args.port);
-            server.run().await?;
+    // Stand for this user's ZAP router and register the native messaging host.
+    // On stdio, run asynchronously so browser manifest scans and router join
+    // never add latency to the initial `initialize` / `tools/list` handshake;
+    // browser tool calls still synchronize through `zap::seat()`'s `OnceLock`.
+    if args.transport == Transport::Stdio {
+        tokio::task::spawn_blocking(|| {
+            hanzo_mcp::zap::seat();
+            match hanzo_mcp::native::install() {
+                Ok(written) => written
+                    .iter()
+                    .for_each(|m| info!("[ZAP] native host registered: {}", m.display())),
+                Err(e) => log::warn!("[ZAP] native host not registered: {e}"),
+            }
+        });
+        server.run_stdio().await?;
+    } else {
+        hanzo_mcp::zap::seat();
+        match hanzo_mcp::native::install() {
+            Ok(written) => written
+                .iter()
+                .for_each(|m| info!("[ZAP] native host registered: {}", m.display())),
+            Err(e) => log::warn!("[ZAP] native host not registered: {e}"),
         }
+        info!("[MCP] JSON-RPC HTTP on http://127.0.0.1:{}", args.port);
+        server.run().await?;
     }
 
     Ok(())

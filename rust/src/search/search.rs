@@ -355,6 +355,7 @@ fn generate_url(result: &InternalResult) -> String {
 struct DocumentInfo {
     doc_type: String,
     path: PathBuf,
+    #[allow(dead_code)]
     id: String,
     line_number: Option<usize>,
     node_type: Option<String>,

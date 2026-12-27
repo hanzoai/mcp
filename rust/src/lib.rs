@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::RwLock;
 
 /// MCP Tool trait that all tools must implement
@@ -203,6 +203,10 @@ pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn MCPTool>>,
     /// When set, the only tools listed and callable (`--tools`).
     allow: Option<BTreeSet<String>>,
+    /// Lazily cached MCP `tools/list` definitions (invalidated on `register` / `restrict`).
+    cached_defs: OnceLock<Vec<Value>>,
+    /// Pre-serialized `{"tools":[...]}` JSON string for zero-reparse STDIO `tools/list`.
+    cached_list_json: OnceLock<Arc<str>>,
     exec: Arc<RwLock<ExecTool>>,
     fs: Arc<RwLock<FsTool>>,
     code: Arc<RwLock<CodeTool>>,
@@ -304,6 +308,8 @@ impl ToolRegistry {
         let mut reg = Self {
             tools: HashMap::new(),
             allow: None,
+            cached_defs: OnceLock::new(),
+            cached_list_json: OnceLock::new(),
             exec: Arc::new(RwLock::new(ExecTool::new())),
             fs: Arc::new(RwLock::new(FsTool::new())),
             code: Arc::new(RwLock::new(CodeTool::new())),
@@ -364,6 +370,8 @@ impl ToolRegistry {
 
     pub fn register(&mut self, tool: Box<dyn MCPTool>) {
         self.tools.insert(tool.name().to_string(), tool);
+        self.cached_defs = OnceLock::new();
+        self.cached_list_json = OnceLock::new();
     }
 
     pub fn get(&self, name: &str) -> Option<&Box<dyn MCPTool>> {
@@ -430,83 +438,119 @@ impl ToolRegistry {
             return Err(anyhow::anyhow!("--tools names no tool"));
         }
         self.allow = Some(allow);
+        self.cached_defs = OnceLock::new();
+        self.cached_list_json = OnceLock::new();
         Ok(())
     }
 
-    fn canonical_definition(&self, name: &str) -> Option<Value> {
-        match name {
-            "fs" => Some(json!({
-                "name": "fs",
-                "description": tools::FsToolDefinition::new().description,
-                "inputSchema": tools::FsToolDefinition::new().input_schema
-            })),
-            "shell" => Some(json!({
-                "name": "shell",
-                "description": tools::ExecToolDefinition::new().description,
-                "inputSchema": tools::ExecToolDefinition::new().input_schema
-            })),
-            "exec" => Some(json!({
-                "name": "exec",
-                "description": tools::ExecToolDefinition::new().description,
-                "inputSchema": tools::ExecToolDefinition::new().input_schema
-            })),
-            "code" => Some(tools::CodeToolDefinition::schema()),
-            "git" => Some(tools::GitToolDefinition::schema()),
-            "fetch" => Some(tools::FetchToolDefinition::schema()),
-            "workspace" => Some(tools::WorkspaceToolDefinition::schema()),
-            "browser" => Some(json!({
-                "name": "browser",
-                "description": tools::BrowserToolDefinition::new().description,
-                "inputSchema": tools::BrowserToolDefinition::new().input_schema
-            })),
-            "browser_read" => Some(json!({
-                "name": "browser_read",
-                "description": tools::BrowserReadToolDefinition::new().description,
-                "inputSchema": tools::BrowserReadToolDefinition::new().input_schema
-            })),
-            "computer" => Some(json!({
-                "name": "computer",
-                "description": tools::ComputerToolDefinition::new().description,
-                "inputSchema": tools::ComputerToolDefinition::new().input_schema
-            })),
-            "think" => Some(json!({
-                "name": "think",
-                "description": tools::ThinkToolDefinition::new().description,
-                "inputSchema": tools::ThinkToolDefinition::new().input_schema
-            })),
-            "plan" => Some(json!({
-                "name": "plan",
-                "description": tools::PlanToolDefinition::new().description,
-                "inputSchema": tools::PlanToolDefinition::new().input_schema
-            })),
-            "memory" => Some(json!({
-                "name": "memory",
-                "description": tools::MemoryToolDefinition::new().description,
-                "inputSchema": tools::MemoryToolDefinition::new().input_schema
-            })),
-            "tasks" => Some(tools::TasksToolDefinition::schema()),
-            "hanzo" => Some(tools::HanzoToolDefinition::schema()),
-            "npx" => Some(tools::runner::definition("npx")),
-            "uvx" => Some(tools::runner::definition("uvx")),
-            "mode" => Some(json!({
-                "name": "mode",
-                "description": tools::ModeToolDefinition::new().description,
-                "inputSchema": tools::ModeToolDefinition::new().input_schema
-            })),
-            other => self.tools.get(other).map(|t| {
-                json!({
-                    "name": t.name(),
-                    "description": t.description(),
-                    "inputSchema": t.parameters()
-                })
-            }),
+    fn decorate_definition(mut d: Value) -> Value {
+        let name = d["name"].as_str().unwrap_or_default().to_string();
+        if READ_ONLY.contains(&name.as_str()) || LEGACY_READ_ONLY.contains(&name.as_str()) {
+            d["annotations"] = json!({ "readOnlyHint": true, "openWorldHint": true });
+        } else if let Some(hints) = built_in_hints(&name) {
+            d["annotations"] = hints;
         }
+        // `get_mut`, not `d["annotations"]`: indexing would write `"annotations": null` into
+        // every tool without hints, and clients reject the whole list over it.
+        if let (Some(title), Some(a)) = (
+            built_in_title(&name),
+            d.get_mut("annotations").and_then(Value::as_object_mut),
+        ) {
+            a.insert("title".into(), json!(title));
+        }
+        d
     }
 
-    /// Get tool definitions for MCP `tools/list`.
-    /// By default (`--tools` unset), advertises ONLY the 21 canonical HIP-0300 tools in fixed order!
-    pub fn get_definitions(&self) -> Vec<Value> {
-        let mut definitions = Vec::new();
+    fn builtin_definitions_cache() -> &'static HashMap<&'static str, Value> {
+        static CACHE: OnceLock<HashMap<&'static str, Value>> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            let mut m = HashMap::with_capacity(20);
+            let fs_def = tools::FsToolDefinition::new();
+            m.insert("fs", Self::decorate_definition(json!({
+                "name": "fs",
+                "description": fs_def.description,
+                "inputSchema": fs_def.input_schema
+            })));
+            let exec_def = tools::ExecToolDefinition::new();
+            m.insert("shell", Self::decorate_definition(json!({
+                "name": "shell",
+                "description": exec_def.description.clone(),
+                "inputSchema": exec_def.input_schema.clone()
+            })));
+            m.insert("exec", Self::decorate_definition(json!({
+                "name": "exec",
+                "description": exec_def.description,
+                "inputSchema": exec_def.input_schema
+            })));
+            m.insert("code", Self::decorate_definition(tools::CodeToolDefinition::schema()));
+            m.insert("git", Self::decorate_definition(tools::GitToolDefinition::schema()));
+            m.insert("fetch", Self::decorate_definition(tools::FetchToolDefinition::schema()));
+            m.insert("workspace", Self::decorate_definition(tools::WorkspaceToolDefinition::schema()));
+            let browser_def = tools::BrowserToolDefinition::new();
+            m.insert("browser", Self::decorate_definition(json!({
+                "name": "browser",
+                "description": browser_def.description,
+                "inputSchema": browser_def.input_schema
+            })));
+            let browser_read_def = tools::BrowserReadToolDefinition::new();
+            m.insert("browser_read", Self::decorate_definition(json!({
+                "name": "browser_read",
+                "description": browser_read_def.description,
+                "inputSchema": browser_read_def.input_schema
+            })));
+            let computer_def = tools::ComputerToolDefinition::new();
+            m.insert("computer", Self::decorate_definition(json!({
+                "name": "computer",
+                "description": computer_def.description,
+                "inputSchema": computer_def.input_schema
+            })));
+            let think_def = tools::ThinkToolDefinition::new();
+            m.insert("think", Self::decorate_definition(json!({
+                "name": "think",
+                "description": think_def.description,
+                "inputSchema": think_def.input_schema
+            })));
+            let plan_def = tools::PlanToolDefinition::new();
+            m.insert("plan", Self::decorate_definition(json!({
+                "name": "plan",
+                "description": plan_def.description,
+                "inputSchema": plan_def.input_schema
+            })));
+            let memory_def = tools::MemoryToolDefinition::new();
+            m.insert("memory", Self::decorate_definition(json!({
+                "name": "memory",
+                "description": memory_def.description,
+                "inputSchema": memory_def.input_schema
+            })));
+            m.insert("tasks", Self::decorate_definition(tools::TasksToolDefinition::schema()));
+            m.insert("hanzo", Self::decorate_definition(tools::HanzoToolDefinition::schema()));
+            m.insert("npx", Self::decorate_definition(tools::runner::definition("npx")));
+            m.insert("uvx", Self::decorate_definition(tools::runner::definition("uvx")));
+            let mode_def = tools::ModeToolDefinition::new();
+            m.insert("mode", Self::decorate_definition(json!({
+                "name": "mode",
+                "description": mode_def.description,
+                "inputSchema": mode_def.input_schema
+            })));
+            m
+        })
+    }
+
+    fn canonical_definition(&self, name: &str) -> Option<Value> {
+        if let Some(cached) = Self::builtin_definitions_cache().get(name) {
+            return Some(cached.clone());
+        }
+        self.tools.get(name).map(|t| {
+            Self::decorate_definition(json!({
+                "name": t.name(),
+                "description": t.description(),
+                "inputSchema": t.parameters()
+            }))
+        })
+    }
+
+    fn build_definitions(&self) -> Vec<Value> {
+        let mut definitions = Vec::with_capacity(CANONICAL_TOOLS.len());
 
         if let Some(allow) = &self.allow {
             // Preserve canonical order first, then any explicitly requested legacy/custom names sorted.
@@ -538,31 +582,35 @@ impl ToolRegistry {
                 .collect();
             extra.sort_by(|a, b| a.name().cmp(b.name()));
             for tool in extra {
-                definitions.push(json!({
+                definitions.push(Self::decorate_definition(json!({
                     "name": tool.name(),
                     "description": tool.description(),
                     "inputSchema": tool.parameters()
-                }));
+                })));
             }
         }
 
-        for d in &mut definitions {
-            let name = d["name"].as_str().unwrap_or_default().to_string();
-            if READ_ONLY.contains(&name.as_str()) || LEGACY_READ_ONLY.contains(&name.as_str()) {
-                d["annotations"] = json!({ "readOnlyHint": true, "openWorldHint": true });
-            } else if let Some(hints) = built_in_hints(&name) {
-                d["annotations"] = hints;
-            }
-            // `get_mut`, not `d["annotations"]`: indexing would write `"annotations": null` into
-            // every tool without hints, and clients reject the whole list over it.
-            if let (Some(title), Some(a)) = (
-                built_in_title(&name),
-                d.get_mut("annotations").and_then(Value::as_object_mut),
-            ) {
-                a.insert("title".into(), json!(title));
-            }
-        }
         definitions
+    }
+
+    /// Borrowed cached slice of tool definitions for MCP `tools/list`.
+    pub fn definitions_cached(&self) -> &[Value] {
+        self.cached_defs.get_or_init(|| self.build_definitions())
+    }
+
+    /// Pre-serialized `{"tools":[...]}` JSON string for zero-reparse `tools/list` responses.
+    pub fn tools_list_json(&self) -> Arc<str> {
+        Arc::clone(self.cached_list_json.get_or_init(|| {
+            let defs = self.definitions_cached();
+            let s = serde_json::to_string(&json!({ "tools": defs })).unwrap_or_else(|_| r#"{"tools":[]}"#.to_string());
+            Arc::from(s.into_boxed_str())
+        }))
+    }
+
+    /// Get tool definitions for MCP `tools/list`.
+    /// By default (`--tools` unset), advertises ONLY the 21 canonical HIP-0300 tools in fixed order!
+    pub fn get_definitions(&self) -> Vec<Value> {
+        self.definitions_cached().to_vec()
     }
 
     /// Out-of-band host/operator hook: approve a pending `exec` Ask request by its
@@ -589,20 +637,21 @@ impl ToolRegistry {
                         read_only: params.get("read_only").and_then(Value::as_bool),
                         ..Default::default()
                     };
-                    let result = self.exec.read().await.execute_with(args, ctx).await?;
-                    return Ok(ToolResult::ok(serde_json::from_str(&result)?));
+                    let result = self.exec.read().await.execute_with_value(args, ctx).await?;
+                    return Ok(ToolResult::ok(result));
                 }
-                let mut args: tools::ExecToolArgs = serde_json::from_value(params.clone())?;
+                let read_only = params.get("read_only").and_then(Value::as_bool);
+                let mut args: tools::ExecToolArgs = serde_json::from_value(params)?;
                 if args.read_only.is_none() {
-                    args.read_only = params.get("read_only").and_then(Value::as_bool);
+                    args.read_only = read_only;
                 }
-                let result = self.exec.read().await.execute_with(args, ctx).await?;
-                Ok(ToolResult::ok(serde_json::from_str(&result)?))
+                let result = self.exec.read().await.execute_with_value(args, ctx).await?;
+                Ok(ToolResult::ok(result))
             }
             "fs" => {
                 let args: tools::FsToolArgs = serde_json::from_value(params)?;
-                let result = self.fs.read().await.execute(args).await?;
-                Ok(ToolResult::ok(serde_json::from_str(&result)?))
+                let result = self.fs.read().await.execute_value(args).await?;
+                Ok(ToolResult::ok(result))
             }
             "npx" | "uvx" => {
                 let args = tools::ExecToolArgs {
@@ -613,8 +662,8 @@ impl ToolRegistry {
                     read_only: params.get("read_only").and_then(Value::as_bool),
                     ..Default::default()
                 };
-                let result = self.exec.read().await.execute_with(args, ctx).await?;
-                Ok(ToolResult::ok(serde_json::from_str(&result)?))
+                let result = self.exec.read().await.execute_with_value(args, ctx).await?;
+                Ok(ToolResult::ok(result))
             }
             "plan" => {
                 let args: tools::PlanToolArgs = serde_json::from_value(params)?;
@@ -1046,5 +1095,19 @@ mod tests {
     fn test_version() {
         let v = version();
         assert_eq!(v["tools"], 21);
+    }
+
+    #[test]
+    fn tools_list_json_cache_matches_definitions_and_invalidates_on_restrict() {
+        let mut registry = ToolRegistry::with_defaults();
+        let full_defs = registry.get_definitions();
+        let full_json: Value = serde_json::from_str(&registry.tools_list_json()).unwrap();
+        assert_eq!(full_json["tools"], Value::Array(full_defs));
+
+        registry.restrict(["fs", "shell"]).unwrap();
+        let restricted_defs = registry.get_definitions();
+        let restricted_json: Value = serde_json::from_str(&registry.tools_list_json()).unwrap();
+        assert_eq!(restricted_defs.len(), 2);
+        assert_eq!(restricted_json["tools"], Value::Array(restricted_defs));
     }
 }

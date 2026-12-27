@@ -43,7 +43,8 @@ pub fn seat() -> &'static zapd::Node {
 /// Little-endian: `method` (u16 len + bytes), u16 param count, then each param
 /// `key` (u16 len + bytes) + `value` (u32 len + bytes).
 pub fn encode(method: &str, params: &[(String, String)]) -> Vec<u8> {
-    let mut b = Vec::new();
+    let cap = 2 + method.len() + 2 + params.iter().map(|(k, v)| 2 + k.len() + 4 + v.len()).sum::<usize>();
+    let mut b = Vec::with_capacity(cap);
     zapd::frame::put_str(&mut b, method);
     b.extend_from_slice(&(params.len() as u16).to_le_bytes());
     for (k, v) in params {
@@ -339,7 +340,7 @@ pub fn decode_graphql_req_bin(raw: &[u8]) -> io::Result<(&str, &str, &[u8])> {
 
 #[derive(Debug, Clone)]
 struct CachedZapTicket {
-    raw: Vec<u8>,
+    raw: Arc<[u8]>,
     expires_at: Instant,
     bearer: String,
 }
@@ -350,7 +351,7 @@ struct CachedZapTicket {
 /// tracks monotonic `AtomicU32` promise IDs, and transparently mints, caches,
 /// refreshes, and falls back from stateless `"ZPT1"` binary session tickets.
 pub struct ZapClient {
-    api_base: String,
+    zap_url: Result<String, (io::ErrorKind, String)>,
     http: reqwest::Client,
     next_promise: AtomicU32,
     ticket: Mutex<Option<CachedZapTicket>>,
@@ -363,12 +364,14 @@ impl ZapClient {
     /// Returns the process-wide shared `ZapClient` for `api_base` (one per origin).
     pub fn shared(api_base: &str) -> Arc<Self> {
         static POOL: OnceLock<Mutex<HashMap<String, Arc<ZapClient>>>> = OnceLock::new();
-        let key = api_base.trim().trim_end_matches('/').to_string();
+        let trimmed = api_base.trim().trim_end_matches('/');
         let mut map = POOL.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            map.entry(key.clone())
-                .or_insert_with(|| Arc::new(Self::new(key))),
-        )
+        if let Some(existing) = map.get(trimmed) {
+            return Arc::clone(existing);
+        }
+        let client = Arc::new(Self::new(trimmed));
+        map.insert(trimmed.to_string(), Arc::clone(&client));
+        client
     }
 
     pub fn new(api_base: impl Into<String>) -> Self {
@@ -386,14 +389,26 @@ impl ZapClient {
         ticket_ttl: Duration,
         ticket_refresh_margin: Duration,
     ) -> Self {
+        let raw_base = api_base.into();
+        let zap_url = match http_base_for(&raw_base) {
+            Ok(base) => Ok(format!("{base}{CANONICAL_ZAP_PATH}")),
+            Err(e) => Err((e.kind(), e.to_string())),
+        };
         Self {
-            api_base: api_base.into(),
+            zap_url,
             http,
             next_promise: AtomicU32::new(1),
             ticket: Mutex::new(None),
             ticket_unsupported: AtomicBool::new(false),
             ticket_ttl,
             ticket_refresh_margin,
+        }
+    }
+
+    fn endpoint_url(&self) -> io::Result<&str> {
+        match &self.zap_url {
+            Ok(u) => Ok(u.as_str()),
+            Err((kind, msg)) => Err(io::Error::new(*kind, msg.clone())),
         }
     }
 
@@ -406,21 +421,17 @@ impl ZapClient {
         }
     }
 
-    fn active_ticket_for(&self, bearer: &str) -> Option<Vec<u8>> {
-        let now = Instant::now();
-        let guard = self.ticket.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .filter(|t| t.bearer == bearer && t.expires_at > now)
-            .map(|t| t.raw.clone())
-    }
-
-    fn ticket_needs_refresh(&self, bearer: &str) -> bool {
+    /// Inspects the cached ticket under a single lock, returning `(active_ticket, needs_refresh)`.
+    fn ticket_state(&self, bearer: &str) -> (Option<Arc<[u8]>>, bool) {
         let now = Instant::now();
         let guard = self.ticket.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
-            Some(t) if t.bearer == bearer => now + self.ticket_refresh_margin >= t.expires_at,
-            _ => true,
+            Some(t) if t.bearer == bearer => {
+                let active = (t.expires_at > now).then(|| Arc::clone(&t.raw));
+                let needs_refresh = now + self.ticket_refresh_margin >= t.expires_at;
+                (active, needs_refresh)
+            }
+            _ => (None, true),
         }
     }
 
@@ -430,7 +441,7 @@ impl ZapClient {
         }
         let mut guard = self.ticket.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedZapTicket {
-            raw: raw.to_vec(),
+            raw: Arc::from(raw),
             expires_at: Instant::now() + self.ticket_ttl,
             bearer: bearer.to_string(),
         });
@@ -465,12 +476,11 @@ impl ZapClient {
         org: Option<&str>,
         payload: &[u8],
     ) -> io::Result<(u32, Vec<u8>)> {
-        let base = http_base_for(&self.api_base)?;
-        let url = format!("{base}{CANONICAL_ZAP_PATH}");
+        let url = self.endpoint_url()?;
 
         if method == METHOD_ZAP_TICKET {
             let env = router_request(method, self.next_promise(), bearer.as_bytes(), payload);
-            let (st, body) = self.post_envelope(&url, org, env).await?;
+            let (st, body) = self.post_envelope(url, org, env).await?;
             if st == 200 && is_session_ticket(&body) {
                 self.store_ticket(bearer, &body);
                 self.ticket_unsupported.store(false, Ordering::Relaxed);
@@ -478,29 +488,32 @@ impl ZapClient {
             return Ok((st, body));
         }
 
-        if !bearer.is_empty()
-            && !self.ticket_unsupported.load(Ordering::Relaxed)
-            && self.ticket_needs_refresh(bearer)
-        {
+        let (mut ticket, needs_refresh) = if bearer.is_empty() {
+            (None, false)
+        } else {
+            self.ticket_state(bearer)
+        };
+
+        if needs_refresh && !self.ticket_unsupported.load(Ordering::Relaxed) {
             let t_env = router_request(METHOD_ZAP_TICKET, self.next_promise(), bearer.as_bytes(), &[]);
-            if let Ok((st, body)) = self.post_envelope(&url, org, t_env).await {
+            if let Ok((st, body)) = self.post_envelope(url, org, t_env).await {
                 if st == 200 && is_session_ticket(&body) {
                     self.store_ticket(bearer, &body);
+                    ticket = Some(Arc::from(body));
                 } else if matches!(st, 404 | 405 | 501) {
                     self.ticket_unsupported.store(true, Ordering::Relaxed);
                 }
             }
         }
 
-        let ticket = self.active_ticket_for(bearer);
         let used_ticket = ticket.is_some();
         let cap = ticket.as_deref().unwrap_or(bearer.as_bytes());
         let env = router_request(method, self.next_promise(), cap, payload);
-        let (st, body) = self.post_envelope(&url, org, env).await?;
+        let (st, body) = self.post_envelope(url, org, env).await?;
         if used_ticket && st == 401 {
             *self.ticket.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let retry_env = router_request(method, self.next_promise(), bearer.as_bytes(), payload);
-            return self.post_envelope(&url, org, retry_env).await;
+            return self.post_envelope(url, org, retry_env).await;
         }
         Ok((st, body))
     }

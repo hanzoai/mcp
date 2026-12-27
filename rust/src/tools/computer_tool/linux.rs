@@ -5,34 +5,37 @@
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::process::Command;
-use std::thread;
-use std::time::Duration;
+use std::sync::OnceLock;
 
 use super::{NativeControl, PlatformInfo, WindowInfo};
 
 fn check_command(cmd: &str) -> bool {
-    Command::new("which")
-        .arg(cmd)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    which::which(cmd).is_ok()
 }
 
 pub struct LinuxControl {
-    has_xdotool: bool,
-    has_scrot: bool,
+    has_xdotool: OnceLock<bool>,
+    has_scrot: OnceLock<bool>,
 }
 
 impl LinuxControl {
     pub fn new() -> Self {
         Self {
-            has_xdotool: check_command("xdotool"),
-            has_scrot: check_command("scrot"),
+            has_xdotool: OnceLock::new(),
+            has_scrot: OnceLock::new(),
         }
     }
 
+    fn has_xdotool(&self) -> bool {
+        *self.has_xdotool.get_or_init(|| check_command("xdotool"))
+    }
+
+    fn has_scrot(&self) -> bool {
+        *self.has_scrot.get_or_init(|| check_command("scrot"))
+    }
+
     fn run_xdotool(&self, args: &[&str]) -> Result<String> {
-        if !self.has_xdotool {
+        if !self.has_xdotool() {
             return Err(anyhow!("xdotool not available"));
         }
 
@@ -51,21 +54,23 @@ impl LinuxControl {
 
 impl NativeControl for LinuxControl {
     fn platform_info(&self) -> PlatformInfo {
+        let has_xdotool = self.has_xdotool();
+        let has_scrot = self.has_scrot();
         let mut backends = HashMap::new();
         backends.insert("quartz".to_string(), false);
-        backends.insert("xdotool".to_string(), self.has_xdotool);
-        backends.insert("scrot".to_string(), self.has_scrot);
+        backends.insert("xdotool".to_string(), has_xdotool);
+        backends.insert("scrot".to_string(), has_scrot);
         backends.insert("win32".to_string(), false);
 
         PlatformInfo {
             platform: "linux".to_string(),
-            native_available: self.has_xdotool,
+            native_available: has_xdotool,
             backends,
         }
     }
 
     fn get_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8)> {
-        if !self.has_scrot {
+        if !self.has_scrot() {
             return Err(anyhow!("scrot not available for pixel reading"));
         }
 
@@ -312,7 +317,7 @@ impl NativeControl for LinuxControl {
     }
 
     fn screenshot(&self, region: Option<&[i32]>) -> Result<Vec<u8>> {
-        if !self.has_scrot {
+        if !self.has_scrot() {
             return Err(anyhow!("scrot not available"));
         }
 

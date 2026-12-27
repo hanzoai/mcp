@@ -5,7 +5,9 @@
 //! Mail is strictly draft-only: it composes and saves/displays a draft and NEVER
 //! invokes `send`. Non-macOS targets compile cleanly and return a structured error.
 
-use anyhow::{anyhow, Result};
+#[cfg(target_os = "macos")]
+use anyhow::anyhow;
+use anyhow::Result;
 use serde_json::{json, Value};
 
 #[cfg(target_os = "macos")]
