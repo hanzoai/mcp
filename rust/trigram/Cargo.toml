@@ -3,7 +3,7 @@ name = "hanzo-trigram"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/hanzoai/mcp"
+repository = "https://git.hanzo.ai/hanzoai/mcp"
 description = "Text, symbol and document search over tgrep-core, in process: the engine behind hanzo-mcp's fs search_text and code search_symbol, light enough for Dev to link."
 
 [dependencies]

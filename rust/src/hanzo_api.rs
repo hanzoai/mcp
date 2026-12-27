@@ -199,6 +199,80 @@ impl HanzoApi {
         crate::zap::ZapClient::shared(&self.base_url)
     }
 
+    /// Call local `hanzod` (or a configured Pure-PQ ZAP endpoint) for node/chain/mine/validate
+    /// operations:
+    /// 1. Explicit `HANZO_ZAP_ENDPOINT` / `HANZO_ZAP_URL` via native ZAP-HTTP (loopback TCP or TLS 1.3 Pure-PQ).
+    /// 2. Local `hanzod.zap.sock` over Unix domain ZAP-HTTP (zero HTTP overhead).
+    /// 3. Clean fallback to local `hanzod` loopback HTTP (`HANZOD_HTTP_ADDR` / `127.0.0.1:3690`).
+    pub async fn local_node_call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        org: Option<&str>,
+    ) -> Result<Value> {
+        let token = self.key();
+        if let Some(ep) = crate::zap::configured_zap_endpoint() {
+            let (status, val) = crate::zap::send_endpoint_zap_http(
+                &ep,
+                method,
+                path,
+                token.as_deref(),
+                org,
+                body,
+            )
+            .await
+            .map_err(|e| anyhow!("ZAP endpoint {ep} failed for {method} {path}: {e}"))?;
+            if !(200..300).contains(&status) {
+                return Err(anyhow!("hanzod ZAP refused {method} {path} ({status}): {val}"));
+            }
+            return Ok(val);
+        }
+        #[cfg(unix)]
+        if let Some(sock) = crate::zap::hanzod_zap_socket() {
+            if let Ok((status, val)) =
+                crate::zap::send_local_zap_http(&sock, method, path, token.as_deref(), org, body)
+                    .await
+            {
+                if !(200..300).contains(&status) {
+                    return Err(anyhow!("hanzod ZAP refused {method} {path} ({status}): {val}"));
+                }
+                return Ok(val);
+            }
+        }
+        let addr = std::env::var("HANZOD_HTTP_ADDR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "127.0.0.1:3690".to_string());
+        let url = format!("http://{addr}{path}");
+        let req_method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| anyhow!("invalid HTTP method {method}: {e}"))?;
+        let mut req = self.client().request(req_method, &url);
+        if let Some(tok) = token.as_deref().filter(|s| !s.is_empty()) {
+            req = req.bearer_auth(tok);
+        }
+        if let Some(o) = org.filter(|s| !s.is_empty()) {
+            req = req.header("X-Org-Id", o);
+        }
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let resp = req.send().await.map_err(|e| {
+            anyhow!(
+                "local hanzod unavailable (tried hanzod.zap.sock and {url}): {e}. Start it with `hanzo host start` or set HANZO_ZAP_ENDPOINT"
+            )
+        })?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await?;
+        let val = serde_json::from_str::<Value>(&text)
+            .unwrap_or_else(|_| Value::String(text.trim().to_string()));
+        if !(200..300).contains(&status) {
+            return Err(anyhow!("hanzod refused {method} {path} ({status}): {val}"));
+        }
+        Ok(val)
+    }
+
     /// The credential a request carries, with how it was found. `who` names a
     /// login identity for this call; without it the one `auth use` chose applies.
     /// A named identity is always the login's, whatever key is set: asking for it

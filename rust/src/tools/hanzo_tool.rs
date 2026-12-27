@@ -46,7 +46,9 @@ const AUTH_MEANT: &[(&str, &str)] = &[
 /// `auth` is answered locally from credential state; every other name comes from
 /// the generated catalog, so this list cannot describe an API that has moved.
 fn services() -> Vec<&'static str> {
-    let mut v = vec!["auth", "broker", "cd", "vault", "connectors", "crm"];
+    let mut v = vec![
+        "auth", "broker", "cd", "chain", "connectors", "crm", "mine", "node", "validate", "vault",
+    ];
     v.extend(crate::catalog::services());
     v.sort_unstable();
     v.dedup();
@@ -54,7 +56,21 @@ fn services() -> Vec<&'static str> {
 }
 
 fn serves(service: &str) -> bool {
-    matches!(service, "auth" | "broker" | "cd" | "deploy" | "vault" | "connectors" | "connection" | "crm") || crate::catalog::serves(service)
+    matches!(
+        service,
+        "auth"
+            | "broker"
+            | "cd"
+            | "chain"
+            | "connection"
+            | "connectors"
+            | "crm"
+            | "deploy"
+            | "mine"
+            | "node"
+            | "validate"
+            | "vault"
+    ) || crate::catalog::serves(service)
 }
 
 /// resolve_service normalises spelling only. It no longer renames: the aliases it
@@ -332,6 +348,11 @@ impl HanzoTool {
             }
         }
 
+        // Local `hanzod.zap.sock` / Pure-PQ ZAP dispatch for `node`/`chain`/`mine`/`validate`.
+        if matches!(service.as_str(), "node" | "chain" | "mine" | "validate") {
+            return Ok(self.dispatch_local_node(&service, &action, &p, org).await);
+        }
+
         // `cd` / `deploy` routes directly over REST to `/v1/cd/*` (+ `/v1/platform/apps/{app}/diff`)
         // so production CD works regardless of the ingress POST `/v1/mcp` door and covers operator verbs.
         if service == "deploy" || service == "cd" {
@@ -448,6 +469,68 @@ impl HanzoTool {
         out
     }
 
+    // -- local hanzod ZAP dispatch (`node`/`chain`/`mine`/`validate`) --------
+
+    async fn dispatch_local_node(
+        &self,
+        service: &str,
+        action: &str,
+        p: &Map<String, Value>,
+        org: Option<&str>,
+    ) -> Value {
+        let act = action.trim().to_ascii_lowercase().replace('-', "_");
+        let mut payload = p.clone();
+        payload.remove("action");
+
+        let route: Option<(&'static str, &'static str, bool)> = match (service, act.as_str()) {
+            ("node", "status") => Some(("GET", "/v1/node", false)),
+            ("node", "health") => Some(("GET", "/healthz", false)),
+            ("node", "share_policy") => Some(("GET", "/v1/node/share-policy", false)),
+            ("node", "set_share_policy") => Some(("PUT", "/v1/node/share-policy", true)),
+            ("node", "contribute") => Some(("GET", "/v1/node/contribute", false)),
+            ("node", "set_contribute") => Some(("PUT", "/v1/node/contribute", true)),
+            ("node", "worker") => Some(("GET", "/v1/hanzod/worker", false)),
+            ("chain", "status") => Some(("GET", "/v1/chain", false)),
+            ("chain", "start") => Some(("PUT", "/v1/chain", true)),
+            ("chain", "stop") => Some(("DELETE", "/v1/chain", false)),
+            ("chain", "stake") => Some(("POST", "/v1/chain/stake", true)),
+            ("mine", "status") => Some(("GET", "/v1/node/mine", false)),
+            ("mine", "start") => Some(("PUT", "/v1/node/mine", true)),
+            ("mine", "stop") => Some(("DELETE", "/v1/node/mine", false)),
+            ("validate", "status") => Some(("GET", "/v1/chain", false)),
+            ("validate", "start") => {
+                payload.entry("validator".to_string()).or_insert_with(|| json!(true));
+                Some(("PUT", "/v1/chain", true))
+            }
+            ("validate", "stop") => Some(("DELETE", "/v1/chain", false)),
+            ("validate", "stake") => Some(("POST", "/v1/chain/stake", true)),
+            _ => None,
+        };
+
+        let Some((method, path, has_body)) = route else {
+            return envelope_err(
+                "hanzo",
+                action,
+                "UNKNOWN_ACTION",
+                format!(
+                    "{service}: unknown action `{action}`. Verbs: {}",
+                    actions_for(service).join(", ")
+                ),
+            );
+        };
+
+        let body_val = if has_body {
+            Some(Value::Object(payload))
+        } else {
+            None
+        };
+
+        match self.api.local_node_call(method, path, body_val.as_ref(), org).await {
+            Ok(data) => envelope_ok("hanzo", action, data),
+            Err(e) => envelope_err("hanzo", action, "UPSTREAM", e.to_string()),
+        }
+    }
+
     // -- the fleet ------------------------------------------------------------
 
     /// call hands one operation to the fleet and returns what it answered.
@@ -486,7 +569,16 @@ pub(crate) async fn fleet(
             "fail-closed: plain zap:// is forbidden ({trimmed}); use zap+pq://"
         ));
     }
+    let zap_override = crate::zap::configured_zap_endpoint();
+    if let Some(ref ep) = zap_override {
+        if ep.to_ascii_lowercase().starts_with("zap://") {
+            return Err(anyhow::anyhow!(
+                "fail-closed: plain zap:// is forbidden ({ep}); use zap+pq://"
+            ));
+        }
+    }
     let use_zap = trimmed.to_ascii_lowercase().starts_with("zap+pq://")
+        || zap_override.is_some()
         || std::env::var("HANZO_ZAP_TRANSPORT")
             .ok()
             .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
@@ -498,7 +590,8 @@ pub(crate) async fn fleet(
 
     let text = if use_zap {
         let params_bytes = serde_json::to_vec(&params)?;
-        let (status, body) = crate::zap::ZapClient::shared(trimmed)
+        let zap_target = zap_override.as_deref().unwrap_or(trimmed);
+        let (status, body) = crate::zap::ZapClient::shared(zap_target)
             .call_mcp(token, org, "tools/call", &params_bytes)
             .await?;
         if status == 401 {
@@ -552,6 +645,18 @@ fn actions_for(service: &str) -> Vec<&'static str> {
     match service {
         "auth" => AUTH_VERBS.to_vec(),
         "cd" | "deploy" => super::deploy_tool::DEPLOY_ACTIONS.to_vec(),
+        "node" => vec![
+            "status",
+            "health",
+            "share_policy",
+            "set_share_policy",
+            "contribute",
+            "set_contribute",
+            "worker",
+        ],
+        "chain" => vec!["status", "start", "stop", "stake"],
+        "mine" => vec!["status", "start", "stop"],
+        "validate" => vec!["status", "start", "stop", "stake"],
         "vault" => vec!["status", "list", "seal", "sync_lastpass", "totp", "browser_login"],
         "connectors" | "connection" => vec!["list", "request", "view", "act", "configure"],
         "broker" => crate::broker::ACTIONS.to_vec(),
@@ -979,5 +1084,73 @@ esac
         assert_eq!(help["ok"], true);
         let acts = help["data"]["actions"].as_array().unwrap();
         assert!(acts.iter().any(|a| a == "gitops") && acts.iter().any(|a| a == "sync") && acts.iter().any(|a| a == "reconcile"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_chain_mine_validate_dispatch_over_local_hanzod_zap_sock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixListener;
+
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        const GOLDEN_OK: &[u8] = &[
+            0x5a, 0x41, 0x50, 0x00, 0x01, 0x00, 0x00, 0x02, 0x10, 0x00, 0x00, 0x00, 0x81, 0x00, 0x00,
+            0x00, 0xc8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x02, 0x00,
+            0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x28,
+            0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x4f, 0x4b, 0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x01,
+            0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d,
+            0x54, 0x79, 0x70, 0x65, 0x10, 0x00, 0x00, 0x00, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61,
+            0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x6a, 0x73, 0x6f, 0x6e, 0x7b, 0x22, 0x73, 0x74, 0x61, 0x74,
+            0x75, 0x73, 0x22, 0x3a, 0x22, 0x6f, 0x6b, 0x22, 0x7d,
+        ];
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hanzod.zap.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let srv = tokio::spawn(async move {
+            let mut seen_frames = Vec::new();
+            for _ in 0..4 {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut pfx = [0u8; 4];
+                conn.read_exact(&mut pfx).await.unwrap();
+                let len = u32::from_be_bytes(pfx) as usize;
+                let mut req = vec![0u8; len];
+                conn.read_exact(&mut req).await.unwrap();
+                seen_frames.push(String::from_utf8_lossy(&req).into_owned());
+                conn.write_all(&(GOLDEN_OK.len() as u32).to_be_bytes()).await.unwrap();
+                conn.write_all(GOLDEN_OK).await.unwrap();
+            }
+            seen_frames
+        });
+
+        let prev = std::env::var("HANZO_DATA_DIR").ok();
+        std::env::set_var("HANZO_DATA_DIR", dir.path());
+
+        let t = HanzoTool::new();
+        for (svc, act) in [
+            ("node", "status"),
+            ("chain", "status"),
+            ("mine", "status"),
+            ("validate", "start"),
+        ] {
+            let r = t
+                .execute(call(json!({ "resource": svc, "action": act })))
+                .await
+                .unwrap();
+            assert_eq!(r["ok"], true, "{svc}/{act}: {r}");
+            assert_eq!(r["data"]["status"], "ok");
+        }
+
+        match prev {
+            Some(v) => std::env::set_var("HANZO_DATA_DIR", v),
+            None => std::env::remove_var("HANZO_DATA_DIR"),
+        }
+
+        let frames = srv.await.unwrap();
+        assert!(frames[0].contains("/v1/node"), "{}", frames[0]);
+        assert!(frames[1].contains("/v1/chain"), "{}", frames[1]);
+        assert!(frames[2].contains("/v1/node/mine"), "{}", frames[2]);
+        assert!(frames[3].contains("/v1/chain") && frames[3].contains("\"validator\":true"), "{}", frames[3]);
     }
 }

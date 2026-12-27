@@ -83,10 +83,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/hanzoai/mcp.git"
+    "url": "https://git.hanzo.ai/hanzoai/mcp.git"
   },
   "homepage": "https://hanzo.ai",
   "bugs": {
-    "url": "https://github.com/hanzoai/mcp/issues"
+    "url": "https://git.hanzo.ai/hanzoai/mcp/issues"
   }
 }
