@@ -10,6 +10,12 @@
 //!   generation        GET  /v1/zoo/families/:family/generations/:gen
 //!   update_generation PUT  /v1/zoo/families/:family/generations/:gen
 //!   post_update       POST /v1/zoo/families/:family/generations/:gen/updates
+//!   claim             POST /v1/zoo/families/:family/generations/:gen/claim
+//!   renew             POST /v1/zoo/families/:family/generations/:gen/renew
+//!   release           POST /v1/zoo/families/:family/generations/:gen/release
+//!   release_index     GET  /v1/zoo/release-index
+//!   audit             POST /v1/zoo/families/:family/generations/:gen/audits
+//!   confirm           POST /v1/zoo/families/:family/generations/:gen/confirm
 //!   updates           GET  /v1/zoo/updates
 //!   models            GET  /v1/zoo/models
 //!   model             GET  /v1/zoo/models/:id
@@ -27,35 +33,12 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 
+use super::zoo_schema::{zoo_schema, ZOO_DESCRIPTION};
 use super::{envelope_err, envelope_ok};
 use crate::hanzo_api::{self, HanzoApi, NO_KEY};
 use crate::{MCPTool, ToolResult};
 
-/// The 10 canonical AI species in the Hanzo Model Zoo.
-pub const ZOO_SPECIES: &[&str] = &[
-    "zen", "kai", "enso", "sekai", "jin", "satori", "zoo", "search", "guard", "agents",
-];
-
-/// All 17 actions supported by the `zoo` tool.
-pub const ZOO_ACTIONS: &[&str] = &[
-    "overview",
-    "families",
-    "family",
-    "generation",
-    "update_generation",
-    "post_update",
-    "updates",
-    "models",
-    "model",
-    "runs",
-    "datasets",
-    "commons",
-    "memory_banks",
-    "federated",
-    "chain",
-    "health",
-    "dashboard_url",
-];
+pub use super::zoo_schema::{ZOO_ACTIONS, ZOO_SPECIES};
 
 fn encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -126,6 +109,14 @@ fn str_param<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a str> {
     None
 }
 
+fn copy_str_fields(params: &Value, body: &mut Map<String, Value>, fields: &[&str]) {
+    for field in fields {
+        if let Some(s) = str_param(params, &[field]) {
+            body.insert((*field).into(), json!(s));
+        }
+    }
+}
+
 fn opt_bool(params: &Value, key: &str) -> std::result::Result<Option<bool>, String> {
     let Some(v) = params.get(key) else {
         return Ok(None);
@@ -168,6 +159,59 @@ fn opt_u64(params: &Value, key: &str) -> std::result::Result<Option<u64>, String
     Err(format!("{key} must be a non-negative integer"))
 }
 
+fn opt_f64(params: &Value, key: &str) -> std::result::Result<Option<f64>, String> {
+    let Some(v) = params.get(key) else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    if let Some(n) = v.as_f64() {
+        if n.is_finite() && n >= 0.0 {
+            return Ok(Some(n));
+        }
+    } else if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        if let Ok(n) = t.parse::<f64>() {
+            if n.is_finite() && n >= 0.0 {
+                return Ok(Some(n));
+            }
+        }
+    }
+    Err(format!("{key} must be a non-negative number"))
+}
+
+fn opt_fencing_token(params: &Value) -> std::result::Result<Option<Value>, String> {
+    let Some(v) = params.get("fencing_token") else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    if let Some(n) = v.as_u64() {
+        return Ok(Some(json!(n)));
+    }
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(json!(t)));
+    }
+    Err("fencing_token must be a non-negative integer or non-empty string".into())
+}
+
+fn resolve_family_gen(params: &Value) -> std::result::Result<(String, String), String> {
+    let fam_raw = str_param(params, &["family", "species"]).unwrap_or("");
+    let gen_raw = str_param(params, &["generation", "gen"]).unwrap_or("");
+    let fam = validate_segment(fam_raw, "family")?;
+    let gen = validate_segment(gen_raw, "generation")?;
+    Ok((fam, gen))
+}
+
 fn extract_error_message(body: &Value, raw_text: &str) -> String {
     for candidate in [
         &body["error"]["message"],
@@ -198,6 +242,262 @@ fn push_scope_query(
     if let Some(p) = include_private {
         query.push(("include_private", p.to_string()));
     }
+}
+
+fn build_update_generation(
+    params: &Value,
+    explicit_org: Option<&str>,
+) -> std::result::Result<(Method, String, Option<Value>), String> {
+    let (fam, gen) = resolve_family_gen(params)?;
+    let mut body = Map::new();
+    if let Some(o) = explicit_org {
+        body.insert("org".into(), json!(o));
+    }
+    for field in ["stage", "summary", "owner", "visibility", "gate_program", "notes"] {
+        if let Some(v) = params.get(field) {
+            if !v.is_null() {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| format!("{field} must be a string"))?;
+                body.insert(field.into(), json!(s));
+            }
+        }
+    }
+    if let Some(v) = params.get("holder") {
+        if !v.is_null() {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "holder must be a string".to_string())?
+                .trim();
+            if !s.is_empty() {
+                body.insert("holder".into(), json!(s));
+            }
+        }
+    }
+    if let Some(tok) = opt_fencing_token(params)? {
+        body.insert("fencing_token".into(), tok);
+    }
+    for field in ["bf16_gates_passed", "quant_gates_passed", "gate_total"] {
+        if let Some(n) = opt_u64(params, field)? {
+            body.insert(field.into(), json!(n));
+        }
+    }
+    if let Some(b) = opt_bool(params, "sha256_verified")? {
+        body.insert("sha256_verified".into(), json!(b));
+    }
+    if let Some(v) = params.get("blockers") {
+        if !v.is_null() {
+            let arr = v
+                .as_array()
+                .ok_or_else(|| "blockers must be an array of strings".to_string())?;
+            if !arr.iter().all(Value::is_string) {
+                return Err("blockers must be an array of strings".into());
+            }
+            body.insert("blockers".into(), Value::Array(arr.clone()));
+        }
+    }
+    if let Some(v) = params.get("formats") {
+        if !v.is_null() {
+            if !v.is_array() && !v.is_object() {
+                return Err("formats must be an array or object".into());
+            }
+            body.insert("formats".into(), v.clone());
+        }
+    }
+    if let Some(v) = params.get("links") {
+        if !v.is_null() {
+            if !v.is_object() {
+                return Err("links must be an object".into());
+            }
+            body.insert("links".into(), v.clone());
+        }
+    }
+    let update_keys = body
+        .keys()
+        .filter(|k| !matches!(k.as_str(), "org" | "fencing_token" | "holder"))
+        .count();
+    if update_keys == 0 {
+        return Err("update_generation requires at least one updatable field".into());
+    }
+    Ok((
+        Method::PUT,
+        format!("/v1/zoo/families/{fam}/generations/{gen}"),
+        Some(Value::Object(body)),
+    ))
+}
+
+fn build_post_update(
+    params: &Value,
+    explicit_org: Option<&str>,
+) -> std::result::Result<(Method, String, Option<Value>), String> {
+    let (fam, gen) = resolve_family_gen(params)?;
+    let mut body = Map::new();
+    if let Some(o) = explicit_org {
+        body.insert("org".into(), json!(o));
+    }
+    copy_str_fields(
+        params,
+        &mut body,
+        &["kind", "title", "body", "commit_sha", "receipt_url", "visibility"],
+    );
+    if let Some(v) = params.get("metrics") {
+        if !v.is_null() {
+            if !v.is_object() {
+                return Err("metrics must be an object".into());
+            }
+            body.insert("metrics".into(), v.clone());
+        }
+    }
+    if !body.contains_key("title") && !body.contains_key("body") {
+        return Err("post_update requires title or body".into());
+    }
+    Ok((
+        Method::POST,
+        format!("/v1/zoo/families/{fam}/generations/{gen}/updates"),
+        Some(Value::Object(body)),
+    ))
+}
+
+fn build_claim(
+    params: &Value,
+    explicit_org: Option<&str>,
+) -> std::result::Result<(Method, String, Option<Value>), String> {
+    let (fam, gen) = resolve_family_gen(params)?;
+    let mut body = Map::new();
+    if let Some(o) = explicit_org {
+        body.insert("org".into(), json!(o));
+    }
+    copy_str_fields(params, &mut body, &["holder", "work", "node", "job_id", "track"]);
+    if let Some(ttl) = opt_u64(params, "ttl_seconds")? {
+        body.insert("ttl_seconds".into(), json!(ttl));
+    }
+    if let Some(force) = opt_bool(params, "force")? {
+        body.insert("force".into(), json!(force));
+    }
+    Ok((
+        Method::POST,
+        format!("/v1/zoo/families/{fam}/generations/{gen}/claim"),
+        Some(Value::Object(body)),
+    ))
+}
+
+fn build_renew(
+    params: &Value,
+    explicit_org: Option<&str>,
+) -> std::result::Result<(Method, String, Option<Value>), String> {
+    let (fam, gen) = resolve_family_gen(params)?;
+    let tok = opt_fencing_token(params)?.ok_or_else(|| "renew requires fencing_token".to_string())?;
+    let mut body = Map::new();
+    body.insert("fencing_token".into(), tok);
+    if let Some(o) = explicit_org {
+        body.insert("org".into(), json!(o));
+    }
+    copy_str_fields(params, &mut body, &["holder", "work", "job_id", "track"]);
+    if let Some(ttl) = opt_u64(params, "ttl_seconds")? {
+        body.insert("ttl_seconds".into(), json!(ttl));
+    }
+    Ok((
+        Method::POST,
+        format!("/v1/zoo/families/{fam}/generations/{gen}/renew"),
+        Some(Value::Object(body)),
+    ))
+}
+
+fn build_release(
+    params: &Value,
+    explicit_org: Option<&str>,
+) -> std::result::Result<(Method, String, Option<Value>), String> {
+    let (fam, gen) = resolve_family_gen(params)?;
+    let mut body = Map::new();
+    if let Some(o) = explicit_org {
+        body.insert("org".into(), json!(o));
+    }
+    copy_str_fields(params, &mut body, &["holder", "track"]);
+    if let Some(tok) = opt_fencing_token(params)? {
+        body.insert("fencing_token".into(), tok);
+    }
+    if let Some(force) = opt_bool(params, "force")? {
+        body.insert("force".into(), json!(force));
+    }
+    Ok((
+        Method::POST,
+        format!("/v1/zoo/families/{fam}/generations/{gen}/release"),
+        Some(Value::Object(body)),
+    ))
+}
+
+fn build_audit(
+    params: &Value,
+    explicit_org: Option<&str>,
+) -> std::result::Result<(Method, String, Option<Value>), String> {
+    let (fam, gen) = resolve_family_gen(params)?;
+    let artifact_key =
+        str_param(params, &["artifact_key"]).ok_or_else(|| "artifact_key required".to_string())?;
+    let weight_sha256 =
+        str_param(params, &["weight_sha256"]).ok_or_else(|| "weight_sha256 required".to_string())?;
+    let mut body = Map::new();
+    body.insert("artifact_key".into(), json!(artifact_key));
+    body.insert("weight_sha256".into(), json!(weight_sha256));
+    if let Some(o) = explicit_org {
+        body.insert("org".into(), json!(o));
+    }
+    copy_str_fields(
+        params,
+        &mut body,
+        &["format", "hf_repo", "hf_revision", "gate_program", "track"],
+    );
+    if let Some(b) = opt_bool(params, "hf_sha256_match")? {
+        body.insert("hf_sha256_match".into(), json!(b));
+    }
+    for field in ["gates_passed", "gates_total"] {
+        if let Some(n) = opt_u64(params, field)? {
+            body.insert(field.into(), json!(n));
+        }
+    }
+    for field in ["decode_tok_s", "ttft_ms", "peak_vram_gib"] {
+        if let Some(n) = opt_f64(params, field)? {
+            body.insert(field.into(), json!(n));
+        }
+    }
+    if let Some(v) = params.get("checks") {
+        if !v.is_null() {
+            if !v.is_array() && !v.is_object() {
+                return Err("checks must be an array or object".into());
+            }
+            body.insert("checks".into(), v.clone());
+        }
+    }
+    Ok((
+        Method::POST,
+        format!("/v1/zoo/families/{fam}/generations/{gen}/audits"),
+        Some(Value::Object(body)),
+    ))
+}
+
+fn build_confirm(
+    params: &Value,
+    explicit_org: Option<&str>,
+) -> std::result::Result<(Method, String, Option<Value>), String> {
+    let (fam, gen) = resolve_family_gen(params)?;
+    let artifact_key =
+        str_param(params, &["artifact_key"]).ok_or_else(|| "artifact_key required".to_string())?;
+    let weight_sha256 =
+        str_param(params, &["weight_sha256"]).ok_or_else(|| "weight_sha256 required".to_string())?;
+    let mut body = Map::new();
+    body.insert("artifact_key".into(), json!(artifact_key));
+    body.insert("weight_sha256".into(), json!(weight_sha256));
+    if let Some(o) = explicit_org {
+        body.insert("org".into(), json!(o));
+    }
+    if let Some(b) = opt_bool(params, "confirmed")? {
+        body.insert("confirmed".into(), json!(b));
+    }
+    copy_str_fields(params, &mut body, &["note"]);
+    Ok((
+        Method::POST,
+        format!("/v1/zoo/families/{fam}/generations/{gen}/confirm"),
+        Some(Value::Object(body)),
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -238,155 +538,7 @@ impl ZooTool {
     }
 
     pub fn schema() -> Value {
-        json!({
-            "name": "zoo",
-            "description": "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation (PUT), post_update (POST), updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ZOO_ACTIONS,
-                        "description": "Zoo action: overview | families | family | generation | update_generation | post_update | updates | models | model | runs | datasets | commons | memory_banks | federated | chain | health | dashboard_url"
-                    },
-                    "species": {
-                        "type": "string",
-                        "description": "AI species filter or family alias (zen, kai, enso, sekai, jin, satori, zoo, search, guard, agents)"
-                    },
-                    "family": {
-                        "type": "string",
-                        "description": "Model family / species slug (e.g. zen, kai, enso, sekai, jin, satori, zoo, search, guard, agents)"
-                    },
-                    "generation": {
-                        "type": "string",
-                        "description": "Generation identifier (e.g. zen7, zen8, kai-1)"
-                    },
-                    "gen": {
-                        "type": "string",
-                        "description": "Alias for generation"
-                    },
-                    "id": {
-                        "type": "string",
-                        "description": "Resource identifier (required for model; optional for commons and memory_banks)"
-                    },
-                    "org": {
-                        "type": "string",
-                        "description": "Optional organization slug (forwarded as X-Org-Id header and query/body scope)"
-                    },
-                    "include_private": {
-                        "type": "boolean",
-                        "description": "Include private/internal species, generations, models, runs, or updates (requires auth)"
-                    },
-                    "q": {
-                        "type": "string",
-                        "description": "Free-text search query (families, models)"
-                    },
-                    "status": {
-                        "type": "string",
-                        "description": "Model status filter (models)"
-                    },
-                    "kind": {
-                        "type": "string",
-                        "description": "Update kind filter (updates) or update kind to post (post_update)"
-                    },
-                    "study": {
-                        "type": "string",
-                        "description": "Study filter (runs)"
-                    },
-                    "system": {
-                        "type": "string",
-                        "description": "System filter (runs)"
-                    },
-                    "benchmark": {
-                        "type": "string",
-                        "description": "Benchmark filter (runs)"
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Maximum number of records to return (updates, runs)"
-                    },
-                    "cursor": {
-                        "type": "string",
-                        "description": "Pagination cursor (runs)"
-                    },
-                    "stage": {
-                        "type": "string",
-                        "description": "Generation lifecycle stage (update_generation)"
-                    },
-                    "summary": {
-                        "type": "string",
-                        "description": "Generation summary text (update_generation)"
-                    },
-                    "owner": {
-                        "type": "string",
-                        "description": "Generation owner handle/team (update_generation)"
-                    },
-                    "visibility": {
-                        "type": "string",
-                        "description": "Visibility scope: public | private | internal (update_generation, post_update)"
-                    },
-                    "bf16_gates_passed": {
-                        "type": "integer",
-                        "description": "Number of BF16 master gates passed (update_generation)"
-                    },
-                    "quant_gates_passed": {
-                        "type": "integer",
-                        "description": "Number of quantized/QAT gates passed (update_generation)"
-                    },
-                    "gate_total": {
-                        "type": "integer",
-                        "description": "Total gate checks in the release program (update_generation)"
-                    },
-                    "gate_program": {
-                        "type": "string",
-                        "description": "Gate verification program identifier, e.g. hanzo-gate (update_generation)"
-                    },
-                    "sha256_verified": {
-                        "type": "boolean",
-                        "description": "Whether release artifact SHA-256 checksums are verified (update_generation)"
-                    },
-                    "blockers": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Active release blockers (update_generation)"
-                    },
-                    "formats": {
-                        "type": ["array", "object"],
-                        "items": {},
-                        "description": "Serving formats list or format map (update_generation)"
-                    },
-                    "links": {
-                        "type": "object",
-                        "description": "Key-value reference links such as repo, hf, paper, dashboard (update_generation)"
-                    },
-                    "notes": {
-                        "type": "string",
-                        "description": "Additional engineering notes (update_generation)"
-                    },
-                    "title": {
-                        "type": "string",
-                        "description": "Status update headline (post_update)"
-                    },
-                    "body": {
-                        "type": "string",
-                        "description": "Status update markdown/text body (post_update)"
-                    },
-                    "metrics": {
-                        "type": "object",
-                        "description": "Structured metrics payload for the update (post_update)"
-                    },
-                    "commit_sha": {
-                        "type": "string",
-                        "description": "Associated git commit SHA (post_update)"
-                    },
-                    "receipt_url": {
-                        "type": "string",
-                        "description": "Verification receipt or Science artifact URL (post_update)"
-                    }
-                },
-                "required": ["action"]
-            }
-        })
+        zoo_schema()
     }
 
     fn resolve_base_url(&self) -> String {
@@ -546,7 +698,7 @@ impl MCPTool for ZooTool {
     }
 
     fn description(&self) -> &str {
-        "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation, post_update, updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url."
+        ZOO_DESCRIPTION
     }
 
     fn parameters(&self) -> Value {
@@ -592,7 +744,10 @@ impl MCPTool for ZooTool {
             Err(e) => return Ok(ToolResult::ok(envelope_err("zoo", action, "INVALID_ARGS", e))),
         };
 
-        let is_write = matches!(action, "update_generation" | "post_update");
+        let is_write = matches!(
+            action,
+            "update_generation" | "post_update" | "claim" | "renew" | "release" | "audit" | "confirm"
+        );
         let (base_url, token, explicit_org, header_org) =
             match self.resolve_context(&params, is_write || include_private == Some(true)) {
                 Ok(v) => v,
@@ -627,119 +782,37 @@ impl MCPTool for ZooTool {
                     (Method::GET, format!("/v1/zoo/families/{fam}"), None)
                 })
             }
-            "generation" => {
-                let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
-                let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
-                validate_segment(fam_raw, "family").and_then(|fam| {
-                    validate_segment(gen_raw, "generation").map(|gen| {
-                        push_scope_query(&mut query, explicit_org.as_deref(), include_private);
-                        (
-                            Method::GET,
-                            format!("/v1/zoo/families/{fam}/generations/{gen}"),
-                            None,
-                        )
-                    })
-                })
-            }
-            "update_generation" => {
-                let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
-                let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
-                (|| -> std::result::Result<(Method, String, Option<Value>), String> {
-                    let fam = validate_segment(fam_raw, "family")?;
-                    let gen = validate_segment(gen_raw, "generation")?;
-                    let mut body = Map::new();
-                    if let Some(ref o) = explicit_org {
-                        body.insert("org".into(), json!(o));
-                    }
-                    for field in ["stage", "summary", "owner", "visibility", "gate_program", "notes"] {
-                        if let Some(v) = params.get(field) {
-                            if !v.is_null() {
-                                let s = v
-                                    .as_str()
-                                    .ok_or_else(|| format!("{field} must be a string"))?;
-                                body.insert(field.into(), json!(s));
-                            }
-                        }
-                    }
-                    for field in ["bf16_gates_passed", "quant_gates_passed", "gate_total"] {
-                        if let Some(n) = opt_u64(&params, field)? {
-                            body.insert(field.into(), json!(n));
-                        }
-                    }
-                    if let Some(b) = opt_bool(&params, "sha256_verified")? {
-                        body.insert("sha256_verified".into(), json!(b));
-                    }
-                    if let Some(v) = params.get("blockers") {
-                        if !v.is_null() {
-                            let arr = v
-                                .as_array()
-                                .ok_or_else(|| "blockers must be an array of strings".to_string())?;
-                            if !arr.iter().all(Value::is_string) {
-                                return Err("blockers must be an array of strings".into());
-                            }
-                            body.insert("blockers".into(), Value::Array(arr.clone()));
-                        }
-                    }
-                    if let Some(v) = params.get("formats") {
-                        if !v.is_null() {
-                            if !v.is_array() && !v.is_object() {
-                                return Err("formats must be an array or object".into());
-                            }
-                            body.insert("formats".into(), v.clone());
-                        }
-                    }
-                    if let Some(v) = params.get("links") {
-                        if !v.is_null() {
-                            if !v.is_object() {
-                                return Err("links must be an object".into());
-                            }
-                            body.insert("links".into(), v.clone());
-                        }
-                    }
-                    let update_keys = body.keys().filter(|k| k.as_str() != "org").count();
-                    if update_keys == 0 {
-                        return Err("update_generation requires at least one updatable field".into());
-                    }
-                    Ok((
-                        Method::PUT,
-                        format!("/v1/zoo/families/{fam}/generations/{gen}"),
-                        Some(Value::Object(body)),
-                    ))
-                })()
-            }
-            "post_update" => {
-                let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
-                let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
-                (|| -> std::result::Result<(Method, String, Option<Value>), String> {
-                    let fam = validate_segment(fam_raw, "family")?;
-                    let gen = validate_segment(gen_raw, "generation")?;
-                    let mut body = Map::new();
-                    if let Some(ref o) = explicit_org {
-                        body.insert("org".into(), json!(o));
-                    }
-                    for field in ["kind", "title", "body", "commit_sha", "receipt_url", "visibility"] {
-                        if let Some(s) = str_param(&params, &[field]) {
-                            body.insert(field.into(), json!(s));
-                        }
-                    }
-                    if let Some(v) = params.get("metrics") {
-                        if !v.is_null() {
-                            if !v.is_object() {
-                                return Err("metrics must be an object".into());
-                            }
-                            body.insert("metrics".into(), v.clone());
-                        }
-                    }
-                    if !body.contains_key("title") && !body.contains_key("body") {
-                        return Err("post_update requires title or body".into());
-                    }
-                    Ok((
-                        Method::POST,
-                        format!("/v1/zoo/families/{fam}/generations/{gen}/updates"),
-                        Some(Value::Object(body)),
-                    ))
-                })()
-            }
+            "generation" => resolve_family_gen(&params).map(|(fam, gen)| {
+                push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                (
+                    Method::GET,
+                    format!("/v1/zoo/families/{fam}/generations/{gen}"),
+                    None,
+                )
+            }),
+            "update_generation" => build_update_generation(&params, explicit_org.as_deref()),
+            "post_update" => build_post_update(&params, explicit_org.as_deref()),
+            "claim" => build_claim(&params, explicit_org.as_deref()),
+            "renew" => build_renew(&params, explicit_org.as_deref()),
+            "release" => build_release(&params, explicit_org.as_deref()),
+            "release_index" => opt_bool(&params, "confirmed").map(|confirmed| {
+                if let Some(s) = str_param(&params, &["species"]) {
+                    query.push(("species", s.to_string()));
+                }
+                if let Some(f) = str_param(&params, &["family"]) {
+                    query.push(("family", f.to_string()));
+                }
+                if let Some(st) = str_param(&params, &["status"]) {
+                    query.push(("status", st.to_string()));
+                }
+                if let Some(c) = confirmed {
+                    query.push(("confirmed", c.to_string()));
+                }
+                push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                (Method::GET, "/v1/zoo/release-index".to_string(), None)
+            }),
+            "audit" => build_audit(&params, explicit_org.as_deref()),
+            "confirm" => build_confirm(&params, explicit_org.as_deref()),
             "updates" => opt_u64(&params, "limit").map(|limit| {
                 if let Some(s) = str_param(&params, &["species"]) {
                     query.push(("species", s.to_string()));

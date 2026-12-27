@@ -140,13 +140,13 @@ fn zoo_is_registered_in_canonical_22_tool_surface() {
         .filter_map(Value::as_str)
         .collect();
     assert_eq!(actions.as_slice(), ZOO_ACTIONS);
-    assert_eq!(ZOO_ACTIONS.len(), 17);
+    assert_eq!(ZOO_ACTIONS.len(), 23);
     assert_eq!(ZOO_SPECIES.len(), 10);
     assert_eq!(def["inputSchema"]["required"], json!(["action"]));
 }
 
 #[tokio::test]
-async fn zoo_executes_all_17_actions_against_mock_server() {
+async fn zoo_executes_all_23_actions_against_mock_server() {
     let (base, seen) = spawn_mock(|req| MockReply {
         status: 200,
         body: json!({
@@ -208,13 +208,15 @@ async fn zoo_executes_all_17_actions_against_mock_server() {
         "/v1/zoo/families/zen/generations/zen7?org=hanzo&include_private=true"
     );
 
-    // 5. update_generation (PUT)
+    // 5. update_generation (PUT, including optional fencing_token & holder)
     let r = tool
         .execute(json!({
             "action": "update_generation",
             "family": "zen",
             "generation": "zen7",
             "org": "hanzo",
+            "holder": "agent-dgx-1",
+            "fencing_token": 7,
             "stage": "gating",
             "summary": "BF16 master verified",
             "owner": "zen-team",
@@ -234,6 +236,8 @@ async fn zoo_executes_all_17_actions_against_mock_server() {
     assert_eq!(r.content["ok"], true);
     assert_eq!(r.content["data"]["method"], "PUT");
     assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7");
+    assert_eq!(r.content["data"]["received"]["holder"], "agent-dgx-1");
+    assert_eq!(r.content["data"]["received"]["fencing_token"], 7);
     assert_eq!(r.content["data"]["received"]["bf16_gates_passed"], 12);
     assert_eq!(r.content["data"]["received"]["sha256_verified"], true);
 
@@ -258,6 +262,196 @@ async fn zoo_executes_all_17_actions_against_mock_server() {
     assert_eq!(r.content["data"]["method"], "POST");
     assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7/updates");
     assert_eq!(r.content["data"]["received"]["title"], "12/12 hanzo-gate PASS");
+
+    // 6b. claim (POST)
+    let r = tool
+        .execute(json!({
+            "action": "claim",
+            "family": "zen",
+            "generation": "zen7",
+            "org": "hanzo",
+            "holder": "agent-dgx-1",
+            "work": "bf16-gate-eval",
+            "node": "dgx",
+            "job_id": "job_901",
+            "ttl_seconds": 1800,
+            "track": "weight_only",
+            "force": false
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], true);
+    assert_eq!(r.content["data"]["method"], "POST");
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7/claim");
+    assert_eq!(
+        r.content["data"]["received"],
+        json!({
+            "org": "hanzo",
+            "holder": "agent-dgx-1",
+            "work": "bf16-gate-eval",
+            "node": "dgx",
+            "job_id": "job_901",
+            "ttl_seconds": 1800,
+            "track": "weight_only",
+            "force": false
+        })
+    );
+
+    // 6c. renew (POST)
+    let r = tool
+        .execute(json!({
+            "action": "renew",
+            "family": "zen",
+            "generation": "zen7",
+            "org": "hanzo",
+            "holder": "agent-dgx-1",
+            "fencing_token": 7,
+            "ttl_seconds": 3600,
+            "work": "bf16-gate-eval",
+            "job_id": "job_901",
+            "track": "weight_only"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], true);
+    assert_eq!(r.content["data"]["method"], "POST");
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7/renew");
+    assert_eq!(
+        r.content["data"]["received"],
+        json!({
+            "org": "hanzo",
+            "holder": "agent-dgx-1",
+            "fencing_token": 7,
+            "ttl_seconds": 3600,
+            "work": "bf16-gate-eval",
+            "job_id": "job_901",
+            "track": "weight_only"
+        })
+    );
+
+    // 6d. release (POST)
+    let r = tool
+        .execute(json!({
+            "action": "release",
+            "family": "zen",
+            "generation": "zen7",
+            "org": "hanzo",
+            "holder": "agent-dgx-1",
+            "fencing_token": 7,
+            "track": "weight_only",
+            "force": true
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], true);
+    assert_eq!(r.content["data"]["method"], "POST");
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7/release");
+    assert_eq!(
+        r.content["data"]["received"],
+        json!({
+            "org": "hanzo",
+            "holder": "agent-dgx-1",
+            "fencing_token": 7,
+            "track": "weight_only",
+            "force": true
+        })
+    );
+
+    // 6e. release_index (GET)
+    let r = tool
+        .execute(json!({
+            "action": "release_index",
+            "species": "zen",
+            "family": "zen",
+            "status": "released",
+            "confirmed": true,
+            "org": "hanzo",
+            "include_private": true
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], true);
+    assert_eq!(r.content["data"]["method"], "GET");
+    assert_eq!(
+        r.content["data"]["target"],
+        "/v1/zoo/release-index?species=zen&family=zen&status=released&confirmed=true&org=hanzo&include_private=true"
+    );
+
+    // 6f. audit (POST)
+    let r = tool
+        .execute(json!({
+            "action": "audit",
+            "family": "zen",
+            "generation": "zen7",
+            "org": "hanzo",
+            "artifact_key": "zen7-35b-a3b-nvfp4",
+            "format": "nvfp4",
+            "hf_repo": "zenlm/zen7-35b-a3b-nvfp4",
+            "hf_revision": "abc123def",
+            "weight_sha256": "deadbeef0123456789abcdef",
+            "hf_sha256_match": true,
+            "gate_program": "hanzo-gate",
+            "gates_passed": 12,
+            "gates_total": 12,
+            "decode_tok_s": 148.5,
+            "ttft_ms": 42.3,
+            "peak_vram_gib": 19.25,
+            "track": "weight_only",
+            "checks": [{ "name": "identity", "passed": true }]
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], true);
+    assert_eq!(r.content["data"]["method"], "POST");
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7/audits");
+    assert_eq!(
+        r.content["data"]["received"],
+        json!({
+            "org": "hanzo",
+            "artifact_key": "zen7-35b-a3b-nvfp4",
+            "format": "nvfp4",
+            "hf_repo": "zenlm/zen7-35b-a3b-nvfp4",
+            "hf_revision": "abc123def",
+            "weight_sha256": "deadbeef0123456789abcdef",
+            "hf_sha256_match": true,
+            "gate_program": "hanzo-gate",
+            "gates_passed": 12,
+            "gates_total": 12,
+            "decode_tok_s": 148.5,
+            "ttft_ms": 42.3,
+            "peak_vram_gib": 19.25,
+            "track": "weight_only",
+            "checks": [{ "name": "identity", "passed": true }]
+        })
+    );
+
+    // 6g. confirm (POST)
+    let r = tool
+        .execute(json!({
+            "action": "confirm",
+            "family": "zen",
+            "generation": "zen7",
+            "org": "hanzo",
+            "artifact_key": "zen7-35b-a3b-nvfp4",
+            "weight_sha256": "deadbeef0123456789abcdef",
+            "confirmed": true,
+            "note": "Verified paired BF16 + NVFP4 12/12 hanzo-gate"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r.content["ok"], true);
+    assert_eq!(r.content["data"]["method"], "POST");
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7/confirm");
+    assert_eq!(
+        r.content["data"]["received"],
+        json!({
+            "org": "hanzo",
+            "artifact_key": "zen7-35b-a3b-nvfp4",
+            "weight_sha256": "deadbeef0123456789abcdef",
+            "confirmed": true,
+            "note": "Verified paired BF16 + NVFP4 12/12 hanzo-gate"
+        })
+    );
 
     // 7. updates
     let r = tool
@@ -365,7 +559,7 @@ async fn zoo_executes_all_17_actions_against_mock_server() {
 
     // Every HTTP call carried Bearer auth; first call carried X-Org-Id: hanzo
     let reqs = seen.lock().unwrap();
-    assert_eq!(reqs.len(), 18);
+    assert_eq!(reqs.len(), 24);
     assert_eq!(
         reqs[0].headers.get("authorization").map(String::as_str),
         Some("Bearer sk-rust-zoo")
@@ -389,6 +583,11 @@ async fn zoo_enforces_auth_validation_and_error_envelopes() {
                 status: 500,
                 body: json!({ "error": { "message": "zoo offline" } }),
             }
+        } else if req.target.starts_with("/v1/zoo/release-index") {
+            MockReply {
+                status: 200,
+                body: json!({ "items": [], "target": req.target }),
+            }
         } else {
             MockReply {
                 status: 429,
@@ -401,19 +600,20 @@ async fn zoo_enforces_auth_validation_and_error_envelopes() {
     let unauth = ZooTool::with_endpoint(&base, None, None);
 
     // Unauthenticated writes and include_private fail closed locally
-    let w = unauth
-        .execute(json!({ "action": "post_update", "family": "zen", "generation": "zen7", "title": "hi" }))
-        .await
-        .unwrap();
-    assert_eq!(w.content["ok"], false);
-    assert_eq!(w.content["error"]["code"], "NO_API_KEY");
-
-    let p = unauth
-        .execute(json!({ "action": "overview", "include_private": true }))
-        .await
-        .unwrap();
-    assert_eq!(p.content["ok"], false);
-    assert_eq!(p.content["error"]["code"], "NO_API_KEY");
+    for denied in [
+        json!({ "action": "post_update", "family": "zen", "generation": "zen7", "title": "hi" }),
+        json!({ "action": "claim", "family": "zen", "generation": "zen7", "holder": "a1" }),
+        json!({ "action": "renew", "family": "zen", "generation": "zen7", "fencing_token": 1 }),
+        json!({ "action": "release", "family": "zen", "generation": "zen7", "fencing_token": 1 }),
+        json!({ "action": "audit", "family": "zen", "generation": "zen7", "artifact_key": "bf16", "weight_sha256": "abc" }),
+        json!({ "action": "confirm", "family": "zen", "generation": "zen7", "artifact_key": "bf16", "weight_sha256": "abc" }),
+        json!({ "action": "release_index", "include_private": true }),
+        json!({ "action": "overview", "include_private": true }),
+    ] {
+        let res = unauth.execute(denied).await.unwrap();
+        assert_eq!(res.content["ok"], false);
+        assert_eq!(res.content["error"]["code"], "NO_API_KEY");
+    }
 
     // Validation rejects path traversal and invalid inputs before network
     for bad in [
@@ -422,12 +622,42 @@ async fn zoo_enforces_auth_validation_and_error_envelopes() {
         json!({ "action": "generation", "family": "zen", "generation": "a/b" }),
         json!({ "action": "model" }),
         json!({ "action": "overview", "org": "bad org!" }),
+        json!({ "action": "release_index", "confirmed": "maybe" }),
     ] {
         let r = unauth.execute(bad).await.unwrap();
         assert_eq!(r.content["ok"], false);
         assert_eq!(r.content["error"]["code"], "INVALID_ARGS");
     }
     assert_eq!(seen.lock().unwrap().len(), 0);
+
+    // Authenticated validation checks reject missing/malformed lease & audit fields before network
+    let auth_tool = ZooTool::with_endpoint(&base, Some("sk-val".into()), None);
+    for bad in [
+        json!({ "action": "update_generation", "family": "zen", "generation": "zen7", "holder": "a1", "fencing_token": 2 }),
+        json!({ "action": "claim", "family": "zen", "generation": "zen7", "ttl_seconds": -5 }),
+        json!({ "action": "renew", "family": "zen", "generation": "zen7" }),
+        json!({ "action": "renew", "family": "zen", "generation": "zen7", "fencing_token": -1 }),
+        json!({ "action": "release", "family": "zen", "generation": "zen7", "fencing_token": true }),
+        json!({ "action": "audit", "family": "zen", "generation": "zen7", "weight_sha256": "abc" }),
+        json!({ "action": "audit", "family": "zen", "generation": "zen7", "artifact_key": "bf16" }),
+        json!({ "action": "audit", "family": "zen", "generation": "zen7", "artifact_key": "bf16", "weight_sha256": "abc", "decode_tok_s": -1.0 }),
+        json!({ "action": "audit", "family": "zen", "generation": "zen7", "artifact_key": "bf16", "weight_sha256": "abc", "checks": "bad" }),
+        json!({ "action": "confirm", "family": "zen", "generation": "zen7", "artifact_key": "bf16" }),
+        json!({ "action": "confirm", "family": "zen", "generation": "zen7", "weight_sha256": "abc" }),
+    ] {
+        let r = auth_tool.execute(bad).await.unwrap();
+        assert_eq!(r.content["ok"], false);
+        assert_eq!(r.content["error"]["code"], "INVALID_ARGS");
+    }
+    assert_eq!(seen.lock().unwrap().len(), 0);
+
+    // Public release_index works without auth
+    let pub_idx = unauth
+        .execute(json!({ "action": "release_index", "family": "zen", "confirmed": true }))
+        .await
+        .unwrap();
+    assert_eq!(pub_idx.content["ok"], true);
+    assert_eq!(pub_idx.content["data"]["target"], "/v1/zoo/release-index?family=zen&confirmed=true");
 
     // 401 -> SIGNED_OUT
     let r401 = unauth.execute(json!({ "action": "overview" })).await.unwrap();
