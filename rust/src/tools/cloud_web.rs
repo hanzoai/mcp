@@ -209,6 +209,8 @@ impl MCPTool for WebReadTool {
 /// as the server resolves it (cloud `apps/answer/mode.go`).
 #[path = "science.rs"]
 mod science;
+#[path = "research_runs.rs"]
+mod research_runs;
 const RESEARCH: &str = "research";
 
 const DEFAULT_RUNS_NAMESPACE: &str = "runs";
@@ -272,6 +274,9 @@ const SCHEDULE_MEANT: &[(&str, &str)] = &[
 
 #[derive(Debug, Default, Deserialize)]
 struct ResearchArgs {
+    key: Option<String>,
+    view: Option<String>,
+    until: Option<String>,
     action: Option<String>,
     subaction: Option<String>,
     #[serde(alias = "q")]
@@ -938,11 +943,14 @@ impl ResearchTool {
                     "artifact_paths": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "Workspace-relative files the job leaves, uploaded as artifacts of the run: at most 16, no leading /, no .. (action=jobs, subaction=submit)" },
                     "status": { "type": "string", "description": "Only this state: scheduled | started | completed | failed | canceled (action=jobs, subaction=list)" },
                     "queue": { "type": "string", "description": "Only this queue, e.g. queue:host-a.p3 (action=jobs, subaction=list)" },
-                    "since": { "type": "string", "description": "For jobs list, a duration (30m, 2h, 7d) or start date. For artifacts, Unix seconds as a string." },
+                    "since": { "type": "string", "description": "For runs, RFC3339 lower bound on start time. For jobs list, a duration or start date. For artifacts, Unix seconds as a string." },
+                    "until": { "type": "string", "description": "RFC3339 upper bound on run start time." },
+                    "key": { "type": "string", "description": "Measurement identity for the runs listing." },
+                    "view": { "type": "string", "enum": ["summary","attribution"], "description": "Run summary or attribution only. Recorded provenance does not imply live execution." },
                     "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of items to return (runs, studies, machines, jobs, ledger); jobs list newest first, 20 by default" },
                     "full": { "type": "boolean", "description": "Return the complete raw job record, input and result included, instead of the summary (action=status, for a job id)" },
-                    "cursor": { "type": "string", "description": "Return the server's raw page {activities,nextCursor} from this cursor (action=jobs, subaction=list)" },
-                    "page_size": { "type": "integer", "description": "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size a list is the compact view (action=jobs, subaction=list)" },
+                    "cursor": { "type": "string", "description": "Resume runs with the previous next value and the same filters, or jobs with nextCursor." },
+                    "page_size": { "type": "integer", "description": "Server page size. For runs, 1–200, at most 50 pages per call. For jobs, return raw activities." },
                     "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, jobs submit, schedule create)" }
                 }
             }
@@ -1872,38 +1880,7 @@ impl MCPTool for ResearchTool {
                 })
             }
 
-            "scientists" => {
-                let (Some(study),Some(benchmark)) = (non_empty(&args.study_id),non_empty(&args.benchmark)) else {
-                    return Ok(ToolResult::ok(envelope_err("research","scientists","INVALID_ARGS","study_id and benchmark required")));
-                };
-                let mut query = vec![("benchmark",benchmark.to_owned())];
-                if let Some(project)=non_empty(&args.project){query.push(("project",project.to_owned()));}
-                let path = with_query("/v1/research/runs", &query);
-                Ok(match self.api.call(Method::GET,&path,None,&[]).await {
-                    Ok(a) => match science::report(&a.body,study,benchmark) {
-                        Ok(v) => ToolResult::ok(envelope_ok("research","scientists",v)),
-                        Err(e) => ToolResult::ok(envelope_err("research","scientists","INCOMPLETE",e)),
-                    },
-                    Err(e) => ToolResult::ok(envelope_err("research","scientists","UPSTREAM",e.to_string())),
-                })
-            }
-            "runs" => {
-                let mut q = qparams.clone();
-                if let Some(lim) = args.limit {
-                    q.push(("limit", lim.to_string()));
-                }
-                let path = with_query("/v1/research/runs", &q);
-                Ok(match self.api.call(Method::GET, &path, None, &[]).await {
-                    Ok(answer) => ToolResult::ok(envelope_ok(
-                        "research",
-                        "runs",
-                        apply_limit(answer.body, args.limit),
-                    )),
-                    Err(e) => refused("research", "runs", &e).unwrap_or_else(|| {
-                        ToolResult::ok(envelope_err("research", "runs", "UPSTREAM", e.to_string()))
-                    }),
-                })
-            }
+            "scientists" | "runs" => Ok(research_runs::read(&self.api, &action, &args, qparams).await),
 
             "status" => Ok(self.execute_status(&args).await),
 

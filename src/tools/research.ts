@@ -23,6 +23,7 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
+import { listScienceRuns, ScienceListingError } from './research-runs.js';
 import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
 import {
   artifactPaths,
@@ -515,11 +516,16 @@ export const researchTool: Tool = {
       },
       status: { type: 'string', description: 'Only this state: scheduled | started | completed | failed | canceled (action=jobs, subaction=list)' },
       queue: { type: 'string', description: 'Only this queue, e.g. queue:host-a.p3 (action=jobs, subaction=list)' },
-      since: { type: 'string', description: 'Only jobs started within this long (30m, 2h, 7d) or after this date (action=jobs, subaction=list)' },
+      key: { type: 'string', description: 'Measurement identity for the runs listing' },
+      category: { type: 'string', description: 'Narrow measures by category (action=runs)' },
+      study: { type: 'string', description: 'Study ID for runs or correlation' },
+      view: { type: 'string', enum: ['summary', 'attribution'], description: 'Run summary or attribution only. Recorded provenance does not imply live execution.' },
+      since: { type: 'string', description: 'RFC3339 lower bound on run start time. For jobs, a duration or start date.' },
+      until: { type: 'string', description: 'RFC3339 upper bound on run start time' },
       limit: { type: 'integer', minimum: 1, description: 'Maximum number of items to return (runs, studies, machines, jobs, ledger); jobs list newest first, 20 by default' },
       full: { type: 'boolean', description: 'Return the complete raw job record, input and result included, instead of the summary (action=status, for a job id)' },
-      cursor: { type: 'string', description: "Return the server's raw page {activities,nextCursor} from this cursor (action=jobs, subaction=list)" },
-      page_size: { type: 'integer', description: "Return the server's raw page of this size {activities,nextCursor}; without cursor or page_size a list is the compact view (action=jobs, subaction=list)" },
+      cursor: { type: 'string', description: 'Resume runs with the previous next value and the same filters, or jobs with nextCursor.' },
+      page_size: { type: 'integer', description: 'Server page size. For runs, 1–200, at most 50 pages per call. For jobs, return raw activities.' },
       body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, jobs submit, schedule create)' },
     },
   },
@@ -548,8 +554,15 @@ export const researchTool: Tool = {
         case 'studies':
           return envelope(await jsonReq(`/v1/research/studies${qstr}`, key), 'studies');
 
-        case 'runs':
-          return envelope(await jsonReq(`/v1/research/runs${qstr}`, key), 'runs');
+        case 'runs': {
+          try {
+            const data = await listScienceRuns(args, query => jsonReq('/v1/research/runs?' + query, key));
+            return envelope(data, 'runs');
+          } catch (error) {
+            if (error instanceof ScienceListingError) return fail('runs', error.code, error.message);
+            throw error;
+          }
+        }
 
         case 'status': {
           const targetId = String(args.id ?? args.run_id ?? '').trim();
