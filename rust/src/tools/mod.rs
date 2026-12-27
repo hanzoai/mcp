@@ -51,6 +51,7 @@ pub mod deploy_tool;
 pub mod kai_suite_tool;
 pub mod repl_tool;
 pub mod rsi_tool;
+pub mod zoo_tool;
 
 // Re-export tools — HIP-0300 canonical names
 pub use fs_tool::{FsTool, FsToolArgs, FsToolDefinition};
@@ -96,6 +97,7 @@ pub use refactor_tool::RefactorTool;
 pub use system_tool::SystemTool;
 pub use repl_tool::{ReplLang, ReplTool};
 pub use rsi_tool::RsiTool;
+pub use zoo_tool::{ZooTool, ZOO_ACTIONS, ZOO_SPECIES};
 
 /// Standard success envelope shared by cloud-backed tools: `{ok,data,error,meta}`.
 pub(crate) fn envelope_ok(tool: &str, action: &str, data: Value) -> Value {
@@ -137,7 +139,7 @@ pub(crate) fn refused(tool: &str, action: &str, e: &anyhow::Error) -> Option<cra
 /// Tool category for organization
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolCategory {
-    /// Core & Canonical HIP-0300 tools (21 orthogonal tools)
+    /// Core & Canonical HIP-0300 tools (22 orthogonal tools)
     FileSystem,    // fs
     Execution,     // exec
     Repl,          // repl
@@ -158,6 +160,7 @@ pub enum ToolCategory {
     Research,      // research
     Rsi,           // rsi
     Skills,        // skills
+    Zoo,           // zoo
     Platform,      // hanzo
     Configuration, // legacy alias category
 }
@@ -169,7 +172,7 @@ pub struct ToolEntry {
     pub category: ToolCategory,
 }
 
-/// Get all available tools (HIP-0300 canonical 21-tool surface)
+/// Get all available tools (HIP-0300 canonical 22-tool surface)
 pub fn list_tools() -> Vec<ToolEntry> {
     vec![
         ToolEntry { name: "fs".into(), description: "Local filesystem & native tgrep search".into(), category: ToolCategory::FileSystem },
@@ -192,6 +195,7 @@ pub fn list_tools() -> Vec<ToolEntry> {
         ToolEntry { name: "research".into(), description: "Hanzo Science /v1/research, /v1/flow runs & /v1/fleet workers".into(), category: ToolCategory::Research },
         ToolEntry { name: "rsi".into(), description: "Pure-Rust Recursive Self-Improvement (RSI) toolkit enforcing HIP-0369 §14 boundaries".into(), category: ToolCategory::Rsi },
         ToolEntry { name: "skills".into(), description: "Hanzo Skills search, detection & SKILL.md installer".into(), category: ToolCategory::Skills },
+        ToolEntry { name: "zoo".into(), description: "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species".into(), category: ToolCategory::Zoo },
         ToolEntry { name: "hanzo".into(), description: "Unified Hanzo Cloud router (auth, iam, kms/vault, connectors, 120+ services)".into(), category: ToolCategory::Platform },
     ]
 }
@@ -208,7 +212,7 @@ pub fn parity_status() -> serde_json::Value {
             "backend": "https://api.hanzo.ai",
             "auth": "HANZO_API_KEY / HANZO_USER_KEY, else hanzo auth token"
         },
-        "notes": "Canonical 21-tool HIP-0300 surface (one and one way to do everything) identical across Rust, TypeScript, and Python."
+        "notes": "Canonical 22-tool HIP-0300 surface (one and one way to do everything) identical across Rust, TypeScript, and Python."
     })
 }
 
@@ -219,7 +223,7 @@ mod tests {
     #[test]
     fn test_list_tools() {
         let tools = list_tools();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
 
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names.as_slice(), crate::CANONICAL_TOOLS);
@@ -228,7 +232,7 @@ mod tests {
     #[test]
     fn test_parity_status() {
         let status = parity_status();
-        assert_eq!(status["tools_implemented"], 21);
+        assert_eq!(status["tools_implemented"], 22);
         assert_eq!(status["hip"], "0300");
     }
 }

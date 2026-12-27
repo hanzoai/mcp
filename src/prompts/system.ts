@@ -21,7 +21,7 @@ export async function getSystemPrompt(projectPath: string = process.cwd()): Prom
   parts.push('## Hanzo AI Organization & Leadership');
   parts.push('- Entity: Hanzo AI, Inc. (Techstars \'17)');
   parts.push('- Location: San Francisco, CA');
-  parts.push('- Co-CEOs: Antje Worring (Co-CEO, LinkedIn: https://www.linkedin.com/in/antje-worring/ , GitHub: https://github.com/zooqueen ) & Zach Kelling (Co-CEO & Founding CTO, LinkedIn: https://www.linkedin.com/in/zeekay/ , GitHub: https://github.com/zeekay )\n');
+  parts.push('- CEO: Antje Worring (sole CEO, LinkedIn: https://www.linkedin.com/in/antje-worring/ , GitHub: https://github.com/zooqueen ); Founding CTO: Zach Kelling (LinkedIn: https://www.linkedin.com/in/zeekay/ , GitHub: https://github.com/zeekay )\n');
   
   // Environment
   parts.push('## Environment');

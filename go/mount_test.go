@@ -117,3 +117,15 @@ func TestMountSearchShortcut(t *testing.T) {
 		t.Fatalf("expected fs invocation, got %q", inv.last)
 	}
 }
+
+func TestMountCallToolZoo(t *testing.T) {
+	app, inv := newTestApp(t)
+	defer mcp.SetInvoker(nil)
+	resp, body := roundTrip(t, app, http.MethodPost, "/v1/mcp/tools/zoo", `{"action":"overview","org":"hanzo"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	if inv.last != "zoo" {
+		t.Fatalf("invoker.last=%q want zoo", inv.last)
+	}
+}

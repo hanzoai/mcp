@@ -95,8 +95,8 @@ beforeEach(() => {
 
 
 describe('canonical research tool surface', () => {
-  test('preserves exact 21 canonical tools and exposes canonical /v1/flow + /v1/fleet + /v1/research actions', () => {
-    expect(CANONICAL_TOOL_NAMES).toHaveLength(21);
+  test('preserves exact 22 canonical tools and exposes canonical /v1/flow + /v1/fleet + /v1/research actions', () => {
+    expect(CANONICAL_TOOL_NAMES).toHaveLength(22);
     expect(CANONICAL_TOOL_NAMES).toContain('research');
     expect(CANONICAL_TOOL_NAMES).toContain('repl');
     expect(CANONICAL_TOOL_NAMES).toContain('rsi');

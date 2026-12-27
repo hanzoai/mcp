@@ -1,10 +1,10 @@
 /**
- * HIP-0300: Canonical 21-Tool MCP Surface ("One and One Way to Do Everything")
+ * HIP-0300: Canonical 22-Tool MCP Surface ("One and One Way to Do Everything")
  *
- * Exact same 21 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
+ * Exact same 22 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
  * and Python (`hanzo-mcp`):
  *   fs, shell, repl, code, git, fetch, workspace, browser, computer, ui,
- *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, hanzo
+ *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, zoo, hanzo
  */
 
 import { Tool } from '../../types/index.js';
@@ -32,6 +32,7 @@ import { codingTool } from '../coding.js';
 import { researchTool } from '../research.js';
 import { rsiTool } from '../rsi.js';
 import { skillsTool } from '../skills.js';
+import { zooTool } from '../zoo.js';
 import { hanzoTool } from './hanzo.js';
 
 // Absorbed tools kept as silent `tools/call` aliases & library exports (never advertised in `tools/list`)
@@ -87,6 +88,7 @@ export const CANONICAL_TOOL_NAMES = [
   'research',
   'rsi',
   'skills',
+  'zoo',
   'hanzo',
 ] as const;
 
@@ -116,10 +118,11 @@ export const optionalTools: Tool[] = [
   researchTool,
   rsiTool,
   skillsTool,
+  zooTool,
   hanzoTool,
 ];
 
-// The exact 21-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
+// The exact 22-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
 export const allUnifiedTools: Tool[] = [
   fsTool,
   execTool,
@@ -141,6 +144,7 @@ export const allUnifiedTools: Tool[] = [
   researchTool,
   rsiTool,
   skillsTool,
+  zooTool,
   hanzoTool,
 ];
 
@@ -233,6 +237,7 @@ export { researchTool, researchTools, FLOW_EVENTS_PATH } from '../research.js';
 export { replTool, replTools, REPL_LANGS, parseReplLang, resetReplSession, resetAllReplSessions } from '../repl.js';
 export { rsiTool, rsiTools, RSI_ACTIONS, exactMcNemarPValue } from '../rsi.js';
 export { skillsTool, skillsTools } from '../skills.js';
+export { zooTool, zooTools, ZOO_ACTIONS, ZOO_SPECIES } from '../zoo.js';
 export { codeIntelTools, codeSearchTool, codeContextTool, codeAskTool, codeIndexTool } from '../code-intel.js';
 export { trackerTool, trackerTools, trackerBoardsTool, trackerIssuesTool, trackerCreateTool, trackerUpdateTool } from '../tracker.js';
 export {

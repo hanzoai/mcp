@@ -125,6 +125,10 @@ export {
   rsiTools,
   skillsTool,
   skillsTools,
+  zooTool,
+  zooTools,
+  ZOO_ACTIONS,
+  ZOO_SPECIES,
   trackerTool,
 } from './unified/index.js';
 
