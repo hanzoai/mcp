@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/hanzoai/mcp"
+repository = "https://git.hanzo.ai/hanzoai/mcp"
 description = "Reads a shell command as a shell does and says allow, ask or deny: the classifier behind hanzo-mcp's exec, in pure Rust, with a wasm build."
 
 [lib]

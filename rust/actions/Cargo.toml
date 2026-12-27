@@ -3,7 +3,7 @@ name = "hanzo-actions"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/hanzoai/mcp"
+repository = "https://git.hanzo.ai/hanzoai/mcp"
 description = "Kai Actions: typed, verified operations run without a model call. Kai selects an action and binds its inputs over the Decisions API; the action's verifier, not the model, says it is done. Light enough for Dev to link."
 
 [dependencies]

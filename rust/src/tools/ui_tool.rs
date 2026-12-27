@@ -100,7 +100,6 @@ struct UiArgs {
 
 pub struct UiTool {
     api: HanzoApi,
-    http: reqwest::Client,
     github_token: Option<String>,
     cache: Mutex<HashMap<String, (Value, Instant)>>,
     current: Mutex<String>,
@@ -108,14 +107,12 @@ pub struct UiTool {
 
 impl UiTool {
     pub fn new() -> Self {
-        let http = crate::hanzo_api::shared_http_client();
         let github_token = std::env::var("GITHUB_TOKEN")
             .or_else(|_| std::env::var("GITHUB_PERSONAL_ACCESS_TOKEN"))
             .ok()
             .filter(|s| !s.trim().is_empty());
         Self {
             api: HanzoApi::from_env(),
-            http,
             github_token,
             cache: Mutex::new(HashMap::new()),
             current: Mutex::new(DEFAULT_FRAMEWORK.to_string()),
@@ -179,7 +176,7 @@ impl UiTool {
         if let Some(cached) = self.cache_get(url) {
             return Ok(cached);
         }
-        let mut req = self.http.get(url).header("Accept", "application/vnd.github.v3+json");
+        let mut req = crate::hanzo_api::shared_http_client_ref().get(url).header("Accept", "application/vnd.github.v3+json");
         if let Some(tok) = &self.github_token {
             req = req.header("Authorization", format!("token {}", tok));
         }
@@ -204,7 +201,7 @@ impl UiTool {
                 return Ok(s.to_string());
             }
         }
-        let resp = self.http.get(url).send().await?;
+        let resp = crate::hanzo_api::shared_http_client_ref().get(url).send().await?;
         let status = resp.status().as_u16();
         match status {
             200 => {

@@ -4,7 +4,7 @@ members = ["trigram", "actions", "shell"]
 [package]
 name = "hanzo-mcp"
 version = "1.1.45"
-repository = "https://github.com/hanzoai/mcp"
+repository = "https://git.hanzo.ai/hanzoai/mcp"
 homepage = "https://hanzo.ai"
 keywords = ["mcp", "ai", "tools", "hanzo", "llm"]
 categories = ["development-tools", "command-line-utilities"]

@@ -43,7 +43,8 @@ pub fn seat() -> &'static zapd::Node {
 /// Little-endian: `method` (u16 len + bytes), u16 param count, then each param
 /// `key` (u16 len + bytes) + `value` (u32 len + bytes).
 pub fn encode(method: &str, params: &[(String, String)]) -> Vec<u8> {
-    let mut b = Vec::new();
+    let cap = 2 + method.len() + 2 + params.iter().map(|(k, v)| 2 + k.len() + 4 + v.len()).sum::<usize>();
+    let mut b = Vec::with_capacity(cap);
     zapd::frame::put_str(&mut b, method);
     b.extend_from_slice(&(params.len() as u16).to_le_bytes());
     for (k, v) in params {
@@ -339,7 +340,7 @@ pub fn decode_graphql_req_bin(raw: &[u8]) -> io::Result<(&str, &str, &[u8])> {
 
 #[derive(Debug, Clone)]
 struct CachedZapTicket {
-    raw: Vec<u8>,
+    raw: Arc<[u8]>,
     expires_at: Instant,
     bearer: String,
 }
@@ -350,7 +351,7 @@ struct CachedZapTicket {
 /// tracks monotonic `AtomicU32` promise IDs, and transparently mints, caches,
 /// refreshes, and falls back from stateless `"ZPT1"` binary session tickets.
 pub struct ZapClient {
-    api_base: String,
+    zap_url: Result<String, (io::ErrorKind, String)>,
     http: reqwest::Client,
     next_promise: AtomicU32,
     ticket: Mutex<Option<CachedZapTicket>>,
@@ -363,12 +364,14 @@ impl ZapClient {
     /// Returns the process-wide shared `ZapClient` for `api_base` (one per origin).
     pub fn shared(api_base: &str) -> Arc<Self> {
         static POOL: OnceLock<Mutex<HashMap<String, Arc<ZapClient>>>> = OnceLock::new();
-        let key = api_base.trim().trim_end_matches('/').to_string();
+        let trimmed = api_base.trim().trim_end_matches('/');
         let mut map = POOL.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            map.entry(key.clone())
-                .or_insert_with(|| Arc::new(Self::new(key))),
-        )
+        if let Some(existing) = map.get(trimmed) {
+            return Arc::clone(existing);
+        }
+        let client = Arc::new(Self::new(trimmed));
+        map.insert(trimmed.to_string(), Arc::clone(&client));
+        client
     }
 
     pub fn new(api_base: impl Into<String>) -> Self {
@@ -386,14 +389,26 @@ impl ZapClient {
         ticket_ttl: Duration,
         ticket_refresh_margin: Duration,
     ) -> Self {
+        let raw_base = api_base.into();
+        let zap_url = match http_base_for(&raw_base) {
+            Ok(base) => Ok(format!("{base}{CANONICAL_ZAP_PATH}")),
+            Err(e) => Err((e.kind(), e.to_string())),
+        };
         Self {
-            api_base: api_base.into(),
+            zap_url,
             http,
             next_promise: AtomicU32::new(1),
             ticket: Mutex::new(None),
             ticket_unsupported: AtomicBool::new(false),
             ticket_ttl,
             ticket_refresh_margin,
+        }
+    }
+
+    fn endpoint_url(&self) -> io::Result<&str> {
+        match &self.zap_url {
+            Ok(u) => Ok(u.as_str()),
+            Err((kind, msg)) => Err(io::Error::new(*kind, msg.clone())),
         }
     }
 
@@ -406,21 +421,17 @@ impl ZapClient {
         }
     }
 
-    fn active_ticket_for(&self, bearer: &str) -> Option<Vec<u8>> {
-        let now = Instant::now();
-        let guard = self.ticket.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .filter(|t| t.bearer == bearer && t.expires_at > now)
-            .map(|t| t.raw.clone())
-    }
-
-    fn ticket_needs_refresh(&self, bearer: &str) -> bool {
+    /// Inspects the cached ticket under a single lock, returning `(active_ticket, needs_refresh)`.
+    fn ticket_state(&self, bearer: &str) -> (Option<Arc<[u8]>>, bool) {
         let now = Instant::now();
         let guard = self.ticket.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
-            Some(t) if t.bearer == bearer => now + self.ticket_refresh_margin >= t.expires_at,
-            _ => true,
+            Some(t) if t.bearer == bearer => {
+                let active = (t.expires_at > now).then(|| Arc::clone(&t.raw));
+                let needs_refresh = now + self.ticket_refresh_margin >= t.expires_at;
+                (active, needs_refresh)
+            }
+            _ => (None, true),
         }
     }
 
@@ -430,7 +441,7 @@ impl ZapClient {
         }
         let mut guard = self.ticket.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedZapTicket {
-            raw: raw.to_vec(),
+            raw: Arc::from(raw),
             expires_at: Instant::now() + self.ticket_ttl,
             bearer: bearer.to_string(),
         });
@@ -465,12 +476,11 @@ impl ZapClient {
         org: Option<&str>,
         payload: &[u8],
     ) -> io::Result<(u32, Vec<u8>)> {
-        let base = http_base_for(&self.api_base)?;
-        let url = format!("{base}{CANONICAL_ZAP_PATH}");
+        let url = self.endpoint_url()?;
 
         if method == METHOD_ZAP_TICKET {
             let env = router_request(method, self.next_promise(), bearer.as_bytes(), payload);
-            let (st, body) = self.post_envelope(&url, org, env).await?;
+            let (st, body) = self.post_envelope(url, org, env).await?;
             if st == 200 && is_session_ticket(&body) {
                 self.store_ticket(bearer, &body);
                 self.ticket_unsupported.store(false, Ordering::Relaxed);
@@ -478,29 +488,32 @@ impl ZapClient {
             return Ok((st, body));
         }
 
-        if !bearer.is_empty()
-            && !self.ticket_unsupported.load(Ordering::Relaxed)
-            && self.ticket_needs_refresh(bearer)
-        {
+        let (mut ticket, needs_refresh) = if bearer.is_empty() {
+            (None, false)
+        } else {
+            self.ticket_state(bearer)
+        };
+
+        if needs_refresh && !self.ticket_unsupported.load(Ordering::Relaxed) {
             let t_env = router_request(METHOD_ZAP_TICKET, self.next_promise(), bearer.as_bytes(), &[]);
-            if let Ok((st, body)) = self.post_envelope(&url, org, t_env).await {
+            if let Ok((st, body)) = self.post_envelope(url, org, t_env).await {
                 if st == 200 && is_session_ticket(&body) {
                     self.store_ticket(bearer, &body);
+                    ticket = Some(Arc::from(body));
                 } else if matches!(st, 404 | 405 | 501) {
                     self.ticket_unsupported.store(true, Ordering::Relaxed);
                 }
             }
         }
 
-        let ticket = self.active_ticket_for(bearer);
         let used_ticket = ticket.is_some();
         let cap = ticket.as_deref().unwrap_or(bearer.as_bytes());
         let env = router_request(method, self.next_promise(), cap, payload);
-        let (st, body) = self.post_envelope(&url, org, env).await?;
+        let (st, body) = self.post_envelope(url, org, env).await?;
         if used_ticket && st == 401 {
             *self.ticket.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let retry_env = router_request(method, self.next_promise(), bearer.as_bytes(), payload);
-            return self.post_envelope(&url, org, retry_env).await;
+            return self.post_envelope(url, org, retry_env).await;
         }
         Ok((st, body))
     }
@@ -534,6 +547,323 @@ impl ZapClient {
         let payload = encode_graphql_req_bin(query, operation_name, variables);
         self.call_http(METHOD_ZAP_GRAPHQL, bearer, org, &payload).await
     }
+}
+
+// ---- Local `hanzod.zap.sock` & Pure-PQ ZAP-HTTP Transport (v1/v2) -----------
+
+const ZAP_HTTP_VERSION: u16 = 1;
+const ZAP_HTTP_VERSION_HARDENED: u16 = 2;
+const ZAP_HTTP_FRAME_REQUEST: u16 = 0x01;
+const ZAP_HTTP_FRAME_RESPONSE: u16 = 0x02;
+const ZAP_HTTP_SLOTS: usize = 48;
+const ZAP_HTTP_REQ_METHOD: usize = 0;
+const ZAP_HTTP_REQ_TARGET: usize = 8;
+const ZAP_HTTP_REQ_PROTO: usize = 16;
+const ZAP_HTTP_REQ_HEADERS: usize = 24;
+const ZAP_HTTP_REQ_BODY: usize = 32;
+const ZAP_HTTP_RESP_STATUS: usize = 0;
+const ZAP_HTTP_RESP_BODY: usize = 32;
+const ZAP_HTTP_MAX_FRAME: u32 = 64 << 20;
+const DEFAULT_ZAP_TLS_PORT: u16 = 9651;
+const DEFAULT_ZAP_TCP_PORT: u16 = 9650;
+
+/// Resolve an existing local `hanzod.zap.sock` path (checking `HANZO_DATA_DIR`,
+/// `HANZO_HOME/node`, `~/.hanzo/node`, `~/.hanzo`, and `~/.local/share/hanzo`).
+#[cfg(unix)]
+pub fn hanzod_zap_socket() -> Option<std::path::PathBuf> {
+    if let Ok(dir) = std::env::var("HANZO_DATA_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed).join("hanzod.zap.sock");
+            return p.exists().then_some(p);
+        }
+    }
+    let home = std::env::var("HANZO_HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".hanzo")));
+    let mut candidates = Vec::new();
+    if let Some(ref h) = home {
+        candidates.push(h.join("node").join("hanzod.zap.sock"));
+        candidates.push(h.join("hanzod.zap.sock"));
+    }
+    if std::env::var("HANZO_HOME").ok().is_none_or(|s| s.trim().is_empty()) {
+        if let Some(d) = dirs::data_local_dir() {
+            candidates.push(d.join("hanzo").join("hanzod.zap.sock"));
+        }
+        if let Some(h) = dirs::home_dir() {
+            candidates.push(h.join(".local").join("share").join("hanzo").join("hanzod.zap.sock"));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+/// Configured ZAP endpoint from `HANZO_ZAP_ENDPOINT` or `HANZO_ZAP_URL`, if set.
+pub fn configured_zap_endpoint() -> Option<String> {
+    for var in ["HANZO_ZAP_ENDPOINT", "HANZO_ZAP_URL"] {
+        if let Ok(v) = std::env::var(var) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn patch_slot(f: &mut [u8], slot: usize, start: usize) {
+    let rel = (start - slot) as u32;
+    let len = (f.len() - start) as u32;
+    f[slot..slot + 4].copy_from_slice(&rel.to_le_bytes());
+    f[slot + 4..slot + 8].copy_from_slice(&len.to_le_bytes());
+}
+
+/// Encode a ZAP-HTTP request frame (byte-identical to `zap-proto.io/http` & `hanzod`).
+pub fn encode_http_request(
+    method: &str,
+    target: &str,
+    headers: &[(&str, String)],
+    body: &[u8],
+) -> Vec<u8> {
+    let mut f = Vec::with_capacity(HEADER + ZAP_HTTP_SLOTS + target.len() + body.len() + 64);
+    f.extend_from_slice(MAGIC);
+    f.extend_from_slice(&ZAP_HTTP_VERSION.to_le_bytes());
+    f.extend_from_slice(&(ZAP_HTTP_FRAME_REQUEST << 8).to_le_bytes());
+    f.extend_from_slice(&(HEADER as u32).to_le_bytes());
+    f.extend_from_slice(&0u32.to_le_bytes());
+
+    let obj = f.len();
+    f.resize(obj + ZAP_HTTP_SLOTS, 0);
+
+    put_var(&mut f, obj + ZAP_HTTP_REQ_METHOD, method.as_bytes());
+    put_var(&mut f, obj + ZAP_HTTP_REQ_TARGET, target.as_bytes());
+    put_var(&mut f, obj + ZAP_HTTP_REQ_PROTO, b"HTTP/1.1");
+
+    if !headers.is_empty() {
+        let start = f.len();
+        f.extend_from_slice(&(headers.len() as u32).to_le_bytes());
+        for (k, v) in headers {
+            f.extend_from_slice(&(k.len() as u32).to_le_bytes());
+            f.extend_from_slice(k.as_bytes());
+            f.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            f.extend_from_slice(v.as_bytes());
+        }
+        patch_slot(&mut f, obj + ZAP_HTTP_REQ_HEADERS, start);
+    }
+    put_var(&mut f, obj + ZAP_HTTP_REQ_BODY, body);
+
+    let size = f.len() as u32;
+    f[12..16].copy_from_slice(&size.to_le_bytes());
+    f
+}
+
+/// Decode a ZAP-HTTP response frame into `(status, body_slice)`.
+pub fn decode_http_response(f: &[u8]) -> io::Result<(u16, &[u8])> {
+    if f.len() < HEADER || &f[0..4] != MAGIC {
+        return Err(bad_wire("not a ZAP-HTTP frame"));
+    }
+    let version = u16::from_le_bytes([f[4], f[5]]);
+    if version != ZAP_HTTP_VERSION && version != ZAP_HTTP_VERSION_HARDENED {
+        return Err(bad_wire("unsupported ZAP-HTTP wire version"));
+    }
+    let ftype = u16::from_le_bytes([f[6], f[7]]) >> 8;
+    if ftype != ZAP_HTTP_FRAME_RESPONSE {
+        return Err(bad_wire("expected ZAP-HTTP response frame"));
+    }
+    let root = u32::from_le_bytes(f[8..12].try_into().unwrap()) as usize;
+    let size = u32::from_le_bytes(f[12..16].try_into().unwrap()) as usize;
+    if size < HEADER || size > f.len() || root < HEADER || root + ZAP_HTTP_SLOTS > size {
+        return Err(bad_wire("ZAP-HTTP response geometry"));
+    }
+    let status = u16::from_le_bytes([f[root + ZAP_HTTP_RESP_STATUS], f[root + ZAP_HTTP_RESP_STATUS + 1]]);
+    let body = read_var(f, size, root + ZAP_HTTP_RESP_BODY)?;
+    Ok((status, body))
+}
+
+async fn exchange_be_frame<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    frame: &[u8],
+) -> io::Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream.write_all(&(frame.len() as u32).to_be_bytes()).await?;
+    stream.write_all(frame).await?;
+    stream.flush().await?;
+    let mut prefix = [0u8; 4];
+    stream.read_exact(&mut prefix).await?;
+    let n = u32::from_be_bytes(prefix);
+    if n == 0 || n > ZAP_HTTP_MAX_FRAME {
+        return Err(bad_wire("invalid ZAP-HTTP reply frame length"));
+    }
+    let mut buf = vec![0u8; n as usize];
+    stream.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+fn build_http_frame(
+    method: &str,
+    target: &str,
+    token: Option<&str>,
+    org: Option<&str>,
+    body: Option<&serde_json::Value>,
+) -> io::Result<Vec<u8>> {
+    let payload = match body {
+        Some(v) => serde_json::to_vec(v).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
+        None => Vec::new(),
+    };
+    let mut headers: Vec<(&str, String)> = Vec::new();
+    if let Some(tok) = token.filter(|s| !s.is_empty()) {
+        headers.push(("Authorization", format!("Bearer {tok}")));
+    }
+    if let Some(o) = org.filter(|s| !s.is_empty()) {
+        headers.push(("X-Org-Id", o.to_string()));
+    }
+    if !payload.is_empty() {
+        headers.push(("Content-Type", "application/json".to_string()));
+    }
+    Ok(encode_http_request(method, target, &headers, &payload))
+}
+
+fn decode_json_reply(reply: &[u8]) -> io::Result<(u16, serde_json::Value)> {
+    let (status, body) = decode_http_response(reply)?;
+    if body.is_empty() {
+        return Ok((status, serde_json::Value::Null));
+    }
+    let val = serde_json::from_slice(body)
+        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(body).into_owned()));
+    Ok((status, val))
+}
+
+/// Send one ZAP-HTTP request over a local Unix socket (`hanzod.zap.sock`).
+#[cfg(unix)]
+pub async fn send_local_zap_http(
+    sock: &std::path::Path,
+    method: &str,
+    target: &str,
+    token: Option<&str>,
+    org: Option<&str>,
+    body: Option<&serde_json::Value>,
+) -> io::Result<(u16, serde_json::Value)> {
+    let frame = build_http_frame(method, target, token, org, body)?;
+    let mut conn = tokio::net::UnixStream::connect(sock).await?;
+    let reply = exchange_be_frame(&mut conn, &frame).await?;
+    decode_json_reply(&reply)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn parse_zap_host_port(authority: &str, default_port: u16) -> io::Result<(String, u16)> {
+    let authority = authority.split('/').next().unwrap_or(authority).trim();
+    if authority.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "ZAP endpoint missing host"));
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest
+            .split_once(']')
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "malformed IPv6 ZAP host"))?;
+        let port = if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid ZAP port"))?
+        } else if after.is_empty() {
+            default_port
+        } else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "malformed ZAP authority"));
+        };
+        return Ok((host.to_string(), port));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if !host.contains(':') {
+            let port = port_str
+                .parse::<u16>()
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid ZAP port"))?;
+            return Ok((host.to_string(), port));
+        }
+    }
+    Ok((authority.to_string(), default_port))
+}
+
+fn zap_tls_connector() -> tokio_rustls::TlsConnector {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
+        rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(
+            ta.subject,
+            ta.spki,
+            ta.name_constraints,
+        )
+    }));
+    let mut cfg = rustls::ClientConfig::builder()
+        .with_safe_defaults()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"zap/2".to_vec(), b"zap/1".to_vec()];
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+}
+
+/// Send one ZAP-HTTP request over a configured ZAP endpoint (`unix://`, loopback
+/// `zap://127.0.0.1:PORT`, or TLS `zap+pq://host[:port]` / `zaps://host[:port]`).
+/// Remote plaintext `zap://` is rejected fail-closed.
+pub async fn send_endpoint_zap_http(
+    endpoint: &str,
+    method: &str,
+    target: &str,
+    token: Option<&str>,
+    org: Option<&str>,
+    body: Option<&serde_json::Value>,
+) -> io::Result<(u16, serde_json::Value)> {
+    let s = endpoint.trim();
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("unix://") || lower.starts_with("zap+unix://") || s.starts_with('/') {
+        let path = s.split_once("://").map(|(_, r)| r).unwrap_or(s);
+        #[cfg(unix)]
+        {
+            return send_local_zap_http(std::path::Path::new(path), method, target, token, org, body).await;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unix ZAP sockets are not supported on this platform",
+            ));
+        }
+    }
+    let frame = build_http_frame(method, target, token, org, body)?;
+    if lower.starts_with("zap+pq://") || lower.starts_with("zaps://") || lower.starts_with("zap+tls://") {
+        let rest = s.split_once("://").map(|(_, r)| r).unwrap_or_default();
+        let (host, port) = parse_zap_host_port(rest, DEFAULT_ZAP_TLS_PORT)?;
+        let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+        let _ = tcp.set_nodelay(true);
+        let server_name = rustls::ServerName::try_from(host.as_str())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid TLS host {host}")))?;
+        let mut tls = zap_tls_connector().connect(server_name, tcp).await?;
+        let reply = exchange_be_frame(&mut tls, &frame).await?;
+        return decode_json_reply(&reply);
+    }
+    if lower.starts_with("zap://") || lower.starts_with("zap+tcp://") {
+        let rest = s.split_once("://").map(|(_, r)| r).unwrap_or_default();
+        let (host, port) = parse_zap_host_port(rest, DEFAULT_ZAP_TCP_PORT)?;
+        if !is_loopback_host(&host) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("fail-closed: remote plaintext zap:// is forbidden ({s}); use zap+pq://"),
+            ));
+        }
+        let mut tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+        let _ = tcp.set_nodelay(true);
+        let reply = exchange_be_frame(&mut tcp, &frame).await?;
+        return decode_json_reply(&reply);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("unsupported ZAP endpoint `{s}`"),
+    ))
 }
 
 #[cfg(test)]
@@ -714,5 +1044,54 @@ mod tests {
         assert!(is_session_ticket(&caps[2].1), "call 2 must present cached ZPT1 ticket");
         assert_eq!(caps[3].0, METHOD_ZAP_MCP);
         assert_eq!(caps[3].1, b"sk-test-bearer", "401 retry must fall back to IAM bearer");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn send_local_zap_http_roundtrips_with_hanzod_wire() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixListener;
+
+        const GOLDEN_RESP: &[u8] = &[
+            0x5a, 0x41, 0x50, 0x00, 0x01, 0x00, 0x00, 0x02, 0x10, 0x00, 0x00, 0x00, 0x81, 0x00, 0x00,
+            0x00, 0xc8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x02, 0x00,
+            0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x28,
+            0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x4f, 0x4b, 0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x01,
+            0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d,
+            0x54, 0x79, 0x70, 0x65, 0x10, 0x00, 0x00, 0x00, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61,
+            0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x6a, 0x73, 0x6f, 0x6e, 0x7b, 0x22, 0x73, 0x74, 0x61, 0x74,
+            0x75, 0x73, 0x22, 0x3a, 0x22, 0x6f, 0x6b, 0x22, 0x7d,
+        ];
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("hanzod.zap.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut pfx = [0u8; 4];
+            conn.read_exact(&mut pfx).await.unwrap();
+            let len = u32::from_be_bytes(pfx) as usize;
+            let mut req = vec![0u8; len];
+            conn.read_exact(&mut req).await.unwrap();
+            conn.write_all(&(GOLDEN_RESP.len() as u32).to_be_bytes()).await.unwrap();
+            conn.write_all(GOLDEN_RESP).await.unwrap();
+            req
+        });
+        let (st, body) = send_local_zap_http(&sock, "GET", "/v1/node", None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body["status"], "ok");
+        let req = srv.await.unwrap();
+        assert_eq!(&req[0..4], MAGIC);
+    }
+
+    #[tokio::test]
+    async fn send_endpoint_zap_http_rejects_remote_plaintext_fail_closed() {
+        let err = send_endpoint_zap_http("zap://remote.hanzo.ai:9650", "GET", "/v1/node", None, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("fail-closed"), "{err}");
     }
 }

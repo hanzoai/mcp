@@ -13,9 +13,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 
@@ -166,42 +165,47 @@ impl ExecTool {
             return shell;
         }
 
-        #[cfg(windows)]
-        {
-            for ps in ["pwsh.exe", "powershell.exe"] {
-                if let Ok(found) = which::which(ps) {
-                    return found.to_string_lossy().to_string();
-                }
-            }
-            return "powershell.exe".to_string();
-        }
-
-        #[cfg(not(windows))]
-        {
-            // Prefer zsh, fallback to others
-            for shell in ["zsh", "bash", "fish", "dash", "sh"] {
-                for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/bin", "/usr/bin"] {
-                    let path = format!("{}/{}", prefix, shell);
-                    if std::path::Path::new(&path).exists() {
-                        return path;
+        static DEFAULT_SHELL: OnceLock<String> = OnceLock::new();
+        DEFAULT_SHELL
+            .get_or_init(|| {
+                #[cfg(windows)]
+                {
+                    for ps in ["pwsh.exe", "powershell.exe"] {
+                        if let Ok(found) = which::which(ps) {
+                            return found.to_string_lossy().to_string();
+                        }
                     }
+                    "powershell.exe".to_string()
                 }
-                if let Ok(found) = which::which(shell) {
-                    return found.to_string_lossy().to_string();
-                }
-            }
 
-            "sh".to_string()
-        }
+                #[cfg(not(windows))]
+                {
+                    // Prefer zsh, fallback to others
+                    for shell in ["zsh", "bash", "fish", "dash", "sh"] {
+                        for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/bin", "/usr/bin"] {
+                            let path = format!("{}/{}", prefix, shell);
+                            if std::path::Path::new(&path).exists() {
+                                return path;
+                            }
+                        }
+                        if let Ok(found) = which::which(shell) {
+                            return found.to_string_lossy().to_string();
+                        }
+                    }
+
+                    "sh".to_string()
+                }
+            })
+            .clone()
     }
 
     pub async fn execute(&self, args: ExecToolArgs) -> Result<String> {
         self.execute_with(args, &Ctx::default()).await
     }
 
-    /// `execute` with the request's [`Ctx`]: a cancel kills the command's process group, and a
-    /// client that asked for progress hears the seconds elapsed and the last line printed.
-    pub async fn execute_with(&self, args: ExecToolArgs, ctx: &Ctx) -> Result<String> {
+    /// `execute` with the request's [`Ctx`], returning the structured JSON [`Value`] directly
+    /// without a serialize-then-reparse round-trip.
+    pub async fn execute_with_value(&self, args: ExecToolArgs, ctx: &Ctx) -> Result<Value> {
         let action: ProcAction = if args.action.trim().is_empty() {
             if args.command.is_some() {
                 ProcAction::Exec
@@ -212,15 +216,20 @@ impl ExecTool {
             args.action.parse()?
         };
 
-        let result = match action {
-            ProcAction::Exec => self.exec(args, ctx).await?,
-            ProcAction::Wait => self.wait(args).await?,
-            ProcAction::Ps => self.ps(args).await?,
-            ProcAction::Kill => self.kill(args).await?,
-            ProcAction::Logs => self.logs(args).await?,
-            ProcAction::Help => self.help()?,
-        };
+        match action {
+            ProcAction::Exec => self.exec(args, ctx).await,
+            ProcAction::Wait => self.wait(args).await,
+            ProcAction::Ps => self.ps(args).await,
+            ProcAction::Kill => self.kill(args).await,
+            ProcAction::Logs => self.logs(args).await,
+            ProcAction::Help => self.help(),
+        }
+    }
 
+    /// `execute` with the request's [`Ctx`]: a cancel kills the command's process group, and a
+    /// client that asked for progress hears the seconds elapsed and the last line printed.
+    pub async fn execute_with(&self, args: ExecToolArgs, ctx: &Ctx) -> Result<String> {
+        let result = self.execute_with_value(args, ctx).await?;
         Ok(serde_json::to_string(&result)?)
     }
 
