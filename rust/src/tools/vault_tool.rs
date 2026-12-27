@@ -107,13 +107,11 @@ pub async fn kms_get_secret(api: &HanzoApi, full_key: &str, env: &str) -> Option
         .or_else(|_| std::env::var("KMS_URL"))
         .unwrap_or_else(|_| "https://kms.hanzo.ai".into());
     let bearer = api.key()?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .ok()?;
+    let client = crate::hanzo_api::shared_no_redirect_client();
     let url = format!("{}/v1/kms/secrets/{}", kms_base.trim_end_matches('/'), full_key.trim_start_matches('/'));
     let resp = client
         .get(&url)
+        .timeout(std::time::Duration::from_secs(10))
         .query(&[("env", env)])
         .bearer_auth(bearer)
         .send()
@@ -139,12 +137,11 @@ pub async fn kms_set_secret(api: &HanzoApi, path: &str, key: &str, value: &str, 
         .or_else(|_| std::env::var("KMS_URL"))
         .unwrap_or_else(|_| "https://kms.hanzo.ai".into());
     let bearer = api.key().ok_or_else(|| anyhow!(crate::hanzo_api::NO_KEY))?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
+    let client = crate::hanzo_api::shared_no_redirect_client();
     let url = format!("{}/v1/kms/secrets/{}", kms_base.trim_end_matches('/'), full);
     let resp = client
         .post(&url)
+        .timeout(std::time::Duration::from_secs(15))
         .bearer_auth(bearer)
         .json(&json!({ "env": env, "value": value }))
         .send()
@@ -182,23 +179,22 @@ pub async fn kms_list_secret_groups(api: &HanzoApi, env: &str) -> Vec<Value> {
         let kms_base = std::env::var("HANZO_KMS_URL")
             .or_else(|_| std::env::var("KMS_URL"))
             .unwrap_or_else(|_| "https://kms.hanzo.ai".into());
-        if let Ok(client) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build() {
-            let url = format!("{}/v1/kms/secrets", kms_base.trim_end_matches('/'));
-            if let Ok(resp) = client.get(&url).query(&[("env", env)]).bearer_auth(bearer).send().await {
-                if let Ok(v) = resp.json::<Value>().await {
-                    let items = v
-                        .get("secrets")
-                        .and_then(Value::as_array)
-                        .or_else(|| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    for item in items {
-                        let name = item.get("name").or_else(|| item.get("key")).and_then(Value::as_str).unwrap_or("");
-                        if let Some((dir, k)) = name.rsplit_once('/') {
-                            by_path.entry(dir.to_string()).or_default().push(k.to_string());
-                        } else if !name.is_empty() {
-                            by_path.entry("root".into()).or_default().push(name.to_string());
-                        }
+        let client = crate::hanzo_api::shared_no_redirect_client();
+        let url = format!("{}/v1/kms/secrets", kms_base.trim_end_matches('/'));
+        if let Ok(resp) = client.get(&url).timeout(std::time::Duration::from_secs(10)).query(&[("env", env)]).bearer_auth(bearer).send().await {
+            if let Ok(v) = resp.json::<Value>().await {
+                let items = v
+                    .get("secrets")
+                    .and_then(Value::as_array)
+                    .or_else(|| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for item in items {
+                    let name = item.get("name").or_else(|| item.get("key")).and_then(Value::as_str).unwrap_or("");
+                    if let Some((dir, k)) = name.rsplit_once('/') {
+                        by_path.entry(dir.to_string()).or_default().push(k.to_string());
+                    } else if !name.is_empty() {
+                        by_path.entry("root".into()).or_default().push(name.to_string());
                     }
                 }
             }

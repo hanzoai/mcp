@@ -84,12 +84,10 @@ pub struct ConnectorsTool {
 
 impl ConnectorsTool {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        Self { api: HanzoApi::from_env(), client }
+        Self {
+            api: HanzoApi::from_env(),
+            client: crate::hanzo_api::shared_http_client(),
+        }
     }
 
     pub fn schema() -> Value {

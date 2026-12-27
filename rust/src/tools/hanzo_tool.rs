@@ -189,13 +189,8 @@ impl Default for HanzoTool {
 
 impl HanzoTool {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client,
+            client: crate::hanzo_api::shared_http_client(),
             api: HanzoApi::from_env(),
             base: std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into()),
             broker_paths: None,
@@ -209,13 +204,8 @@ impl HanzoTool {
         paths: crate::broker::state::Paths,
         agent: String,
     ) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client,
+            client: crate::hanzo_api::shared_http_client(),
             api: HanzoApi::from_env(),
             base,
             broker_paths: Some(paths),
@@ -489,10 +479,10 @@ impl HanzoTool {
 
 }
 
-/// One fleet operation over `POST {base}/v1/mcp`: `Ok(Ok(result))`, or `Ok(Err(sentence))` when
-/// the fleet refused. A refusal is the fleet declining, and it is reported as one. Folding it
-/// into a success whose body happens to say it failed is a refusal the caller cannot see, which
-/// is worse than no answer because it is acted on.
+/// One fleet operation over native binary `POST {base}/v1/zap` (`MethodMCP = 0x0021`,
+/// when `base` uses `zap+pq://` or `HANZO_ZAP_TRANSPORT=1`) or `POST {base}/v1/mcp`
+/// over the shared pooled HTTP/2 client: `Ok(Ok(result))`, or `Ok(Err(sentence))` when
+/// the fleet refused. Plain `zap://` is rejected fail-closed.
 pub(crate) async fn fleet(
     client: &reqwest::Client,
     base: &str,
@@ -502,21 +492,52 @@ pub(crate) async fn fleet(
     token: &str,
     org: Option<&str>,
 ) -> Result<std::result::Result<Value, String>> {
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": { "name": service, "arguments": { "op": op, "input": Value::Object(input.clone()) } },
+    let trimmed = base.trim();
+    if trimmed.to_ascii_lowercase().starts_with("zap://") {
+        return Err(anyhow::anyhow!(
+            "fail-closed: plain zap:// is forbidden ({trimmed}); use zap+pq://"
+        ));
+    }
+    let use_zap = trimmed.to_ascii_lowercase().starts_with("zap+pq://")
+        || std::env::var("HANZO_ZAP_TRANSPORT")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+
+    let params = json!({
+        "name": service,
+        "arguments": { "op": op, "input": Value::Object(input.clone()) }
     });
-    let mut req = client.post(format!("{}/v1/mcp", base.trim_end_matches('/'))).json(&body).bearer_auth(token);
-    if let Some(org) = org {
-        req = req.header("X-Org-Id", org);
-    }
-    let resp = req.send().await?;
-    if resp.status().as_u16() == 401 {
-        return Ok(Err(hanzo_api::SIGNED_OUT_TEXT.to_string()));
-    }
-    let text = resp.text().await?;
+
+    let text = if use_zap {
+        let params_bytes = serde_json::to_vec(&params)?;
+        let (status, body) = crate::zap::ZapClient::shared(trimmed)
+            .call_mcp(token, org, "tools/call", &params_bytes)
+            .await?;
+        if status == 401 {
+            return Ok(Err(hanzo_api::SIGNED_OUT_TEXT.to_string()));
+        }
+        String::from_utf8_lossy(&body).into_owned()
+    } else {
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": params,
+        });
+        let mut req = client
+            .post(format!("{}/v1/mcp", trimmed.trim_end_matches('/')))
+            .json(&body)
+            .bearer_auth(token);
+        if let Some(org) = org {
+            req = req.header("X-Org-Id", org);
+        }
+        let resp = req.send().await?;
+        if resp.status().as_u16() == 401 {
+            return Ok(Err(hanzo_api::SIGNED_OUT_TEXT.to_string()));
+        }
+        resp.text().await?
+    };
+
     let answer: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "error": { "message": text } }));
     if let Some(e) = answer.get("error") {
         return Ok(Err(e.get("message").and_then(Value::as_str).unwrap_or("refused").to_string()));
