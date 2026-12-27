@@ -1,5 +1,7 @@
 # Kai tools cookbook
 
+[简体中文](./README.zh-CN.md)
+
 Fifteen runnable recipes for the `kai_*` MCP tools in Claude Code, Codex, Cursor and Hanzo Dev.
 
 Most of these tools make no model call: where kai-1.2 read a task at or near chance, rules and BM25 decide it,
