@@ -33,13 +33,8 @@ impl Cloud {
 
     /// The cloud at `base` (`https://api.hanzo.ai`), with this process's Hanzo credential.
     pub fn at(base: &str) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client,
+            client: crate::hanzo_api::shared_http_client(),
             base: base.to_string(),
             api: HanzoApi::from_env(),
         }

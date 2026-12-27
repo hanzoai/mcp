@@ -24,7 +24,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
-use std::time::Duration;
 
 use super::{envelope_err, envelope_ok};
 use crate::hanzo_api::{self, HanzoApi, NO_KEY};
@@ -246,13 +245,8 @@ pub struct CrmTool {
 
 impl CrmTool {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client,
+            client: crate::hanzo_api::shared_http_client(),
             override_cfg: None,
         }
     }

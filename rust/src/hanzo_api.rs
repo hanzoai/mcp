@@ -23,8 +23,39 @@
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+/// Process-wide pooled HTTP/2 + TLS client shared across `HanzoApi`, `ZapClient`,
+/// and cloud-backed MCP tools (eliminating per-call TCP+TLS handshake churn).
+pub fn shared_http_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
+
+/// Process-wide pooled HTTP/2 + TLS client with redirects disabled (for secret
+/// reads and private artifact uploads that must never replay to a redirect target).
+pub fn shared_no_redirect_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(120))
+                .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
 
 /// Default base URL for the Hanzo cloud API.
 pub const DEFAULT_BASE_URL: &str = "https://api.hanzo.ai";
@@ -146,12 +177,12 @@ impl HanzoApi {
     /// The same, from what `from_env` reads: the environment's key, the home
     /// directory and the directory of this binary.
     pub(crate) fn with(base_url: String, env_key: Option<String>, home: Option<&Path>, beside: Option<&Path>) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        Self { base_url, env_key, key_file: None, login: hanzo_cli(beside, home), client }
+        Self { base_url, env_key, key_file: None, login: hanzo_cli(beside, home), client: shared_http_client() }
+    }
+
+    /// Process-wide shared native binary `/v1/zap` client bound to this API base.
+    pub fn zap(&self) -> Arc<crate::zap::ZapClient> {
+        crate::zap::ZapClient::shared(&self.base_url)
     }
 
     /// The credential a request carries, with how it was found. `who` names a
@@ -378,11 +409,7 @@ impl HanzoApi {
         }
         let url = join_url(&self.base_url, "/v1/research/artifacts");
         // Never replay a private request body to a redirect target.
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(120))
-            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = shared_no_redirect_client();
         let req = Self::artifact_scope(client.post(url).json(&body), project)?;
         let mut resp = self.response(req, false).await?;
         if !resp.status().is_success() {

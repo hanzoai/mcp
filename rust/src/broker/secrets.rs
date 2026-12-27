@@ -77,14 +77,11 @@ pub async fn resolve(app: &str, name: &str, mode: Mode, api: &HanzoApi) -> Resul
         let Some(bearer) = api.key() else {
             return Err("sovereign KMS requires a credential (HANZO_API_KEY)".into());
         };
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| format!("sovereign KMS client: {e}"))?;
+        let client = crate::hanzo_api::shared_no_redirect_client();
         let url = format!("{}/v1/kms/secrets/{}", validated.as_str().trim_end_matches('/'), key.trim_start_matches('/'));
         let resp = client
             .get(&url)
+            .timeout(std::time::Duration::from_secs(10))
             .query(&[("env", env)])
             .bearer_auth(bearer)
             .send()
