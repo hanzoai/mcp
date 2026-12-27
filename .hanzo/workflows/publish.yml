@@ -18,11 +18,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
 jobs:
   publish:
-    runs-on: [linux-amd64]
+    if: github.ref == 'refs/heads/main'
+    runs-on: linux-any
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -30,39 +37,42 @@ jobs:
 
       - name: Skip if already published
         id: check
+        shell: bash
         run: |
-          NAME=$(jq -r .name package.json)
-          VER=$(jq -r .version package.json)
-          if curl -fsSL "https://registry.npmjs.org/$NAME/$VER" > /dev/null 2>&1; then
-            echo "$NAME@$VER already on registry; skipping"
+          set -euo pipefail
+          name=$(jq -er .name package.json)
+          version=$(jq -er .version package.json)
+          latest=$(curl --retry 3 -fsSL "https://registry.npmjs.org/$name/latest" | jq -er .version)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected stable release versions"
+            exit 1
+          fi
+          if [[ $(printf '%s\n' "$version" "$latest" | sort -V | tail -1) == "$latest" ]]; then
+            echo "$name@$latest is already current or newer"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
-            echo "npm serves something older than $VER — shipping."
+            echo "Publishing $name@$version after $latest"
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Typecheck, then bundle, and the order is the point: esbuild does not
       # typecheck, so the bundle alone cannot go red for the defect this tree is
       # most likely to have. dist/ is gitignored, so this is also what puts the
-      # entry points in the tarball. Same three commands /hanzo.yml declares.
+      # entry points in the tarball. The package checks are shared with hanzo.yml.
       #
       # Not `pnpm test`: five of the jest suites reach a network or a live tool
       # surface, which belongs in an integration lane with the services it needs,
       # not in front of a publish.
       - name: Typecheck and build
-        if: steps.check.outputs.skip != 'true'
+        if: steps.check.outputs.skip == 'false'
         run: |
           corepack enable
           pnpm install --frozen-lockfile
-          pnpm exec tsc --noEmit
-          pnpm build
-          pnpm smoke
-          pnpm run test:flow
-          node --experimental-vm-modules node_modules/jest/bin/jest.js --ci --runInBand test/config/configuration.test.ts -t "returns HIP-0300|exec is silent|disables specific unified tools"
+          pnpm run verify:package
 
       - name: Fetch the npm token from KMS
         id: npmtok
-        if: steps.check.outputs.skip != 'true'
+        if: steps.check.outputs.skip == 'false'
         # KMS is where a secret lives. The token is read at run time with the
         # same machine identity the rest of the fleet uses, so there is nothing
         # new to rotate and no npm credential is stored on the forge.
@@ -125,9 +135,10 @@ jobs:
           echo "token=${npm_token}" >> "$GITHUB_OUTPUT"
 
       - name: Publish
-        if: steps.check.outputs.skip != 'true'
+        if: steps.check.outputs.skip == 'false'
         # npm, not pnpm: pnpm publish adds git checks a CI checkout fails.
         # --no-provenance: a token publish 422s without it.
-        run: npm publish --access public --no-provenance
+        # Publish the tested bundle without rebuilding after KMS access.
+        run: npm publish --ignore-scripts --access public --no-provenance
         env:
           NODE_AUTH_TOKEN: ${{ steps.npmtok.outputs.token }}

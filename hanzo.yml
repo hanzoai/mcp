@@ -19,9 +19,7 @@ test:
       set -e
       export COREPACK_NPM_REGISTRY=https://registry.npmjs.org
       pnpm install --frozen-lockfile
-      pnpm exec tsc --noEmit
-      pnpm build
-      pnpm run test:flow
+      pnpm run verify:package
 
   - name: ts-security-tests
     run: |

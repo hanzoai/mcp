@@ -678,7 +678,7 @@ vendors a copy under `packages/mcp` as a build input; it is marked `private` so
 a workspace-wide publish there can never ship a fork over this line. Leave it
 private.
 
-Hanzo Factory runs `.hanzo/workflows/publish.yml` on main. It checks the registry, typechecks and bundles the package, then publishes with the org-root KMS secret `prod/NPM_TOKEN`. The root `hanzo.yml` runs CI.
+Hanzo Factory runs `.hanzo/workflows/publish.yml` on main using either Linux architecture. It serializes publishes and skips versions at or below the registry's stable latest version. Both CI architectures and the publish job run `pnpm run verify:package` for typechecking, bundling, protocol smoke, Flow and tool configuration. Publishing uses the org-root KMS path `prod/NPM_TOKEN`.
 
 Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 

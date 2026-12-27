@@ -18,6 +18,8 @@
     "LICENSE"
   ],
   "scripts": {
+    "verify:package": "pnpm exec tsc --noEmit && pnpm build && pnpm smoke && pnpm run test:flow && pnpm run test:surface",
+    "test:surface": "node --experimental-vm-modules node_modules/jest/bin/jest.js --ci --runInBand --runTestsByPath test/config/configuration.test.ts -t \"returns HIP-0300|exec is silent|disables specific unified tools\"",
     "test:flow": "node --experimental-vm-modules node_modules/jest/bin/jest.js --ci --runInBand --runTestsByPath test/tools/research.test.ts",
     "build": "pnpm build:lib && pnpm build:cli",
     "build:lib": "esbuild src/index.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/index.js --external:@modelcontextprotocol/sdk --external:glob --external:commander --external:zod --external:zod-to-json-schema --external:mime-types --external:@lancedb/lancedb --external:@xenova/transformers --external:jsautogui --external:path --external:fs --external:fs/promises --external:os --external:url",
