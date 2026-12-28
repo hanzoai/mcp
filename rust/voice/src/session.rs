@@ -20,6 +20,7 @@ use crate::{
     mel::Resampler,
     mic::{level, Capture, Deaf, Refusal, Signal},
     say::{sentences, Manner, Mouth, Speech},
+    sound::{self, Source},
     speaker::{Played, Speaker},
     turn::{Turn, Turns, FRAME},
     vad::Vad,
@@ -41,6 +42,8 @@ pub struct Settings {
     /// Wait for the wake phrase. Off, the microphone is open only while the
     /// key is held.
     pub wake: bool,
+    /// Keep the microphone closed, whatever `wake` and the key say.
+    pub muted: bool,
     pub manner: Manner,
 }
 
@@ -537,6 +540,7 @@ impl Core {
 
 enum Command {
     Hold(bool),
+    Mute(bool),
     Busy(bool),
     Names(Vec<String>),
     Fed(Vec<f32>),
@@ -554,6 +558,8 @@ enum Message {
     Command(Command),
     Mic(u64, Signal),
     Played(Played),
+    /// What this computer is playing, at 16 kHz.
+    System(Vec<f32>),
     Words(u64, Result<String>),
     Spoken(u64, Result<Option<Speech>>),
 }
@@ -623,6 +629,11 @@ impl Voice {
         self.send(Command::Hold(held));
     }
 
+    /// Close the microphone until unmuted. Replies are still spoken.
+    pub fn mute(&self, muted: bool) {
+        self.send(Command::Mute(muted));
+    }
+
     pub fn busy(&self, busy: bool) {
         self.send(Command::Busy(busy));
     }
@@ -684,6 +695,9 @@ const MUTE: Duration = Duration::from_secs(2);
 
 struct Open {
     _capture: Capture,
+    /// Everything this computer plays, so none of it is heard as the person.
+    /// Absent where the system does not give it.
+    _system: Option<cpal::Stream>,
     resampler: Resampler,
     id: u64,
     last: Instant,
@@ -739,6 +753,11 @@ struct Running {
     making: usize,
     asking: Option<(u64, bool)>,
     held: bool,
+    muted: bool,
+    /// The system's own sound has been heard, so it is the echo reference and
+    /// the reply on its way to the speaker is not. A system that refuses the
+    /// tap hands out silence, which leaves the reply as the reference.
+    system: bool,
     metered: usize,
 }
 
@@ -781,6 +800,8 @@ impl Running {
             }
         });
         Running {
+            muted: settings.muted,
+            system: false,
             settings,
             core,
             to,
@@ -839,7 +860,7 @@ impl Running {
     }
 
     fn listening(&self) -> bool {
-        self.settings.wake || self.held
+        !self.muted && (self.settings.wake || self.held)
     }
 
     fn open(&mut self) {
@@ -859,7 +880,13 @@ impl Running {
                         }
                     }
                 });
+                let back = self.to.clone();
+                let system = sound::played(Source::Microphone, move |heard| {
+                    let _ = back.send(Message::System(heard));
+                });
+                self.system = false;
                 self.open = Some(Open {
+                    _system: system.ok(),
                     resampler: Resampler::new(capture.rate, RATE),
                     _capture: capture,
                     id,
@@ -979,6 +1006,18 @@ impl Running {
                             self.close();
                         }
                     }
+                    Command::Mute(muted) => {
+                        self.muted = muted;
+                        if muted {
+                            self.held = false;
+                            let effects = self.core.hold(false, now);
+                            self.apply(effects);
+                            self.close();
+                            self.refusal = None;
+                        } else {
+                            self.open();
+                        }
+                    }
                     Command::Busy(busy) => self.core.busy(busy),
                     Command::Names(names) => self.names = names,
                     Command::Fed(sound) => {
@@ -1019,7 +1058,17 @@ impl Running {
                         }
                     }
                 }
-                Ok(Message::Played(Played::Sound(sound))) => self.core.played(&sound),
+                Ok(Message::Played(Played::Sound(sound))) => {
+                    if !(self.system && self.open.is_some()) {
+                        self.core.played(&sound);
+                    }
+                }
+                Ok(Message::System(sound)) => {
+                    self.system |= sound.iter().any(|&s| s != 0.0);
+                    if self.system && self.open.is_some() {
+                        self.core.played(&sound);
+                    }
+                }
                 Ok(Message::Played(Played::Lost(refusal))) => {
                     self.quiet();
                     self.speaker = None;

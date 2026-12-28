@@ -5,6 +5,9 @@ Hears and speaks on the device. Text goes in to be spoken, text comes out as hea
 - `session::Voice` is the whole thing: `start(Settings)`, `stop`, `hold`, `say`, `hush`, `ask`, `busy`,
   `names`, `state`; events on a channel. `Early` is heard so far, `Said` is final and goes to `Pilot::ask`.
 - `session::Core` is everything but the devices and models threads, so it runs on recorded sound.
+- While the microphone is open, everything the computer plays is the echo reference (`sound::played`);
+  where the system refuses that, the reply alone is.
+- `mute` keeps the microphone closed; replies are still spoken.
 - While a reply plays, or in wake mode without the phrase, only stop, yes and no are taken (a yes
   heard over a reply is not). Speech cuts the reply; the request is said after. Over speakers a
   reply heard back must never be carried out. After a request in wake mode another needs no phrase

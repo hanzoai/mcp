@@ -203,7 +203,7 @@ fn lock<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// What the default speaker plays, shaped as `source` carries it.
-fn played(
+pub(crate) fn played(
     source: Source,
     take: impl FnMut(Vec<f32>) + Send + 'static,
 ) -> Result<cpal::Stream, Refusal> {
