@@ -2,9 +2,12 @@
 //! zero-trust network. One circuit per computer: opened on first use, kept, and
 //! opened again after it drops.
 //!
-//! `hanzo-zt` listens on a loopback port and carries each connection to the
-//! computer's service; the daemon there joins it to the seat, and the seat's
-//! own frames follow.
+//! A computer is named by the person and addressed by its device id from
+//! `/v1/devices`. `hanzo-zt` listens on a loopback port and carries each
+//! connection to the computer's service; the daemon there checks the id is its
+//! own, joins the stream to the seat, and the seat's own frames follow. One
+//! login's computers share a network identity, so a connection may land on
+//! another of them: that one refuses, and the next is tried.
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine as _;
@@ -27,6 +30,8 @@ const ANSWER: Duration = Duration::from_secs(15);
 /// One computer's circuit.
 #[derive(Default)]
 struct Link {
+    /// The computer's device id.
+    id: String,
     /// Where the tunnel to it listens.
     at: Option<SocketAddr>,
     tunnel: Option<Child>,
@@ -38,14 +43,6 @@ type Links = Mutex<HashMap<String, Arc<tokio::sync::Mutex<Link>>>>;
 /// Does `action` on the computer named `machine` and gives back its data.
 pub async fn ask(machine: &str, action: &str, args: &Value) -> Result<Value> {
     static LINKS: OnceLock<Links> = OnceLock::new();
-    let label = !machine.is_empty()
-        && machine.len() <= 63
-        && machine
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if !label {
-        bail!("`{machine}` is not a computer's name");
-    }
     let link = LINKS
         .get_or_init(Default::default)
         .lock()
@@ -76,14 +73,16 @@ impl Link {
             }
         }
         if self.at.is_none() {
-            let (child, at) = tunnel(machine).await?;
+            let token = token().await?;
+            self.id = pick(&devices(&token).await?, machine)?;
+            let (child, at) = tunnel(&self.id, &organisation(&token)?)?;
             self.tunnel = Some(child);
             self.at = Some(at);
         }
         let at = self.at.context("no tunnel")?;
         let end = Instant::now() + OPEN;
         loop {
-            match tokio::time::timeout(ANSWER, dial(at)).await {
+            match tokio::time::timeout(ANSWER, dial(at, &self.id)).await {
                 Ok(Ok(stream)) => {
                     self.stream = Some(stream);
                     return Ok(());
@@ -150,10 +149,10 @@ fn opened(action: &str, payload: &[u8]) -> Result<Value> {
 }
 
 /// Asks the daemon on the far side for its seat.
-async fn dial(at: SocketAddr) -> Result<TcpStream> {
+async fn dial(at: SocketAddr, id: &str) -> Result<TcpStream> {
     let mut stream = TcpStream::connect(at).await?;
     stream.set_nodelay(true)?;
-    let ask = "GET /v1/computer/dial HTTP/1.1\r\nUpgrade: zapd\r\nConnection: Upgrade\r\nCaller: agent\r\n\r\n";
+    let ask = format!("GET /v1/computer/dial HTTP/1.1\r\nUpgrade: zapd\r\nConnection: Upgrade\r\nCaller: agent\r\nComputer: {id}\r\n\r\n");
     stream.write_all(ask.as_bytes()).await?;
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -181,25 +180,76 @@ fn organisation(token: &str) -> Result<String> {
         .to_string())
 }
 
-/// A `hanzo-zt` that carries a loopback port to the computer's service.
-async fn tunnel(machine: &str) -> Result<(Child, SocketAddr)> {
-    let token = Command::new("hanzo")
+/// The signed-in person's token.
+async fn token() -> Result<String> {
+    let out = Command::new("hanzo")
         .args(["auth", "token"])
         .output()
         .await
         .context("run `hanzo auth token`")?;
-    if !token.status.success() {
+    if !out.status.success() {
         bail!(
             "not signed in: {}",
-            String::from_utf8_lossy(&token.stderr).trim()
+            String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let org = organisation(&String::from_utf8_lossy(&token.stdout))?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The linked devices, as `/v1/devices` lists them.
+async fn devices(token: &str) -> Result<Value> {
+    let api = std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into());
+    let answer = reqwest::Client::new()
+        .get(format!("{api}/v1/devices"))
+        .bearer_auth(token)
+        .timeout(ANSWER)
+        .send()
+        .await
+        .context("list the computers")?;
+    if !answer.status().is_success() {
+        bail!("list the computers: HTTP {}", answer.status().as_u16());
+    }
+    Ok(serde_json::from_slice(&answer.bytes().await?)?)
+}
+
+/// The device id of the computer called `machine`, by name or by id.
+fn pick(list: &Value, machine: &str) -> Result<String> {
+    let all = list["devices"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let field = |d: &Value, key: &str| d[key].as_str().unwrap_or_default().to_string();
+    let found: Vec<String> = all
+        .iter()
+        .filter(|d| field(d, "id") == machine || field(d, "name").eq_ignore_ascii_case(machine))
+        .map(|d| field(d, "id"))
+        .filter(|id| id.starts_with("dev_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric()))
+        .collect();
+    match found.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => {
+            let names: Vec<String> = all.iter().map(|d| field(d, "name")).collect();
+            bail!("no computer `{machine}`; there are: {}", names.join(", "))
+        }
+        many => bail!(
+            "{} computers are called `{machine}`; name one of: {}",
+            many.len(),
+            many.join(", ")
+        ),
+    }
+}
+
+/// A `hanzo-zt` that carries a loopback port to the computer's service.
+fn tunnel(id: &str, org: &str) -> Result<(Child, SocketAddr)> {
     // A port that is free now; the tunnel takes it next.
     let at = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let child = Command::new("hanzo-zt")
         .args(["tunnel", "proxy"])
-        .arg(format!("{machine}-computer.{org}:{}", at.port()))
+        .arg(format!(
+            "{}-computer.{org}:{}",
+            id.replace('_', "-"),
+            at.port()
+        ))
         .args(["--bind", "127.0.0.1", "--dial-only", "--cli-agent=false"])
         .args([
             "--controller",
@@ -265,6 +315,7 @@ mod tests {
     #[tokio::test]
     async fn one_circuit_serves_requests_and_opens_again_after_it_drops() {
         let mut link = Link {
+            id: "dev_a".into(),
             at: Some(far(3).await),
             ..Link::default()
         };
@@ -277,6 +328,65 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(run(&mut link, "type").await.unwrap()["did"], "type");
         assert_ne!(link.stream.as_ref().unwrap().local_addr().unwrap(), first);
+    }
+
+    /// Two computers of one login behind one name on the network: connections
+    /// land on each in turn, and each answers only for itself.
+    async fn shared() -> SocketAddr {
+        let on = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = on.local_addr().unwrap();
+        tokio::spawn(async move {
+            for mine in ["dev_b", "dev_a"].into_iter().cycle() {
+                let (mut s, _) = on.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(s.read_u8().await.unwrap());
+                }
+                if !String::from_utf8_lossy(&head).contains(&format!("\r\nComputer: {mine}\r\n")) {
+                    s.write_all(b"HTTP/1.1 421 Misdirected Request\r\n\r\n")
+                        .await
+                        .unwrap();
+                    continue;
+                }
+                s.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                    .await
+                    .unwrap();
+                let f = Frame::read(&mut s).await.unwrap().unwrap();
+                let envelope = json!({"ok": true, "data": {"on": mine}}).to_string();
+                let reply = Frame::new(frame::RESPONSE, "", f.from, envelope.into_bytes());
+                s.write_all(&reply.encode()).await.unwrap();
+            }
+        });
+        at
+    }
+
+    #[tokio::test]
+    async fn an_act_reaches_only_the_computer_it_names() {
+        let at = shared().await;
+        for id in ["dev_a", "dev_b"] {
+            let mut link = Link {
+                id: id.into(),
+                at: Some(at),
+                ..Link::default()
+            };
+            assert_eq!(run(&mut link, "click").await.unwrap()["on"], id);
+        }
+    }
+
+    #[test]
+    fn a_computer_is_named_by_the_person_and_found_by_its_id() {
+        let list = json!({"devices": [
+            {"id": "dev_a1", "name": "isis"},
+            {"id": "dev_b2", "name": "Studio"},
+            {"id": "dev_c3", "name": "studio"},
+        ]});
+        assert_eq!(pick(&list, "ISIS").unwrap(), "dev_a1");
+        assert_eq!(pick(&list, "dev_b2").unwrap(), "dev_b2");
+        assert!(pick(&list, "studio")
+            .unwrap_err()
+            .to_string()
+            .contains("dev_b2, dev_c3"));
+        assert!(pick(&list, "ra").unwrap_err().to_string().contains("isis"));
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub use code_tool::{CodeTool, CodeToolArgs, CodeToolDefinition};
 pub use git_tool::{GitTool, GitToolArgs, GitToolDefinition};
 pub use fetch_tool::{FetchTool, FetchToolArgs, FetchToolDefinition};
 pub use workspace_tool::{WorkspaceTool, WorkspaceToolArgs, WorkspaceToolDefinition};
-pub use computer_tool::{ComputerTool, ComputerToolArgs, ComputerToolDefinition};
+pub use computer_tool::{ComputerTool, ComputerToolArgs, ComputerToolDefinition, ACTS, READS};
 pub use think_tool::{ThinkTool, ThinkToolArgs, ThinkToolDefinition};
 pub use memory_tool::{MemoryTool, MemoryToolArgs, MemoryToolDefinition};
 pub use hanzo_tool::{HanzoTool, HanzoToolArgs, HanzoToolDefinition};
