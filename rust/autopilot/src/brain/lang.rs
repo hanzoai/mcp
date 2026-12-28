@@ -696,6 +696,9 @@ pub(super) fn corrected(request: &str) -> String {
     if after.is_empty() || quotes % 2 == 1 {
         return request.to_string();
     }
+    if is("w.cancel", &plain(after)) {
+        return String::new();
+    }
     let Some(earlier) = read(&before) else {
         return request.to_string();
     };
@@ -819,6 +822,11 @@ fn placed(part: String) -> Vec<String> {
 /// message for an agent is taken whole.
 pub fn split(request: &str) -> Vec<String> {
     let mut rest = corrected(request.trim());
+    // A sound made while thinking, or a request taken back, asks for nothing.
+    let said = plain(&rest);
+    if is("w.filler", &said) || is("w.cancel", &said) {
+        return Vec::new();
+    }
     let mut parts = Vec::new();
     // Verb-linking forms become two imperatives.
     for pair in all("w.chain") {

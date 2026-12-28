@@ -279,6 +279,10 @@ impl Brain {
         screen: &Screen,
         candidates: &[&Element],
     ) -> Result<Option<Option<Plan>>> {
+        // Screen order, not rank: the same window is then the same beginning for
+        // every request, which a model's prefix cache keeps.
+        let mut candidates = candidates.to_vec();
+        candidates.sort_by_key(|e| (e.rect.y, e.rect.x, e.id));
         let ids: Vec<String> = (1..=candidates.len()).map(|i| format!("c{i}")).collect();
         let list: String = candidates
             .iter()
