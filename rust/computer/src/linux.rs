@@ -550,11 +550,6 @@ impl Native for Linux {
     }
 
     fn act(&mut self, act: &Act) -> Result<()> {
-        // No live listener, no acting: the person could not be seen to take
-        // over. A held key can still be let go.
-        if !matches!(act, Act::Release { .. }) {
-            self.ears.watch.idle()?;
-        }
         if matches!(act, Act::Click { .. } | Act::Move { .. } | Act::Drag { .. } | Act::Scroll { .. }) {
             self.seat("the pointer")?;
         }

@@ -234,16 +234,6 @@ impl Watch {
     }
 }
 
-/// Says the watcher stopped, however its thread ended, a panic included.
-struct Gone(Arc<Watch>);
-
-impl Drop for Gone {
-    fn drop(&mut self) {
-        self.0.lock().dead.get_or_insert_with(|| "the watcher stopped".into());
-        self.0.bell.notify_all();
-    }
-}
-
 /// The X side: a connection of its own that lives on its own thread.
 pub(super) struct Ears {
     pub watch: Arc<Watch>,
@@ -302,7 +292,6 @@ impl Ears {
         x.flush()?;
         let heard = watch.clone();
         std::thread::Builder::new().name("watch".into()).spawn(move || {
-            let gone = Gone(heard.clone());
             let why = loop {
                 let event = match x.wait_for_event() {
                     Ok(event) => event,
@@ -358,7 +347,9 @@ impl Ears {
                     _ => {}
                 }
             };
-            gone.0.lock().dead = Some(why);
+            let mut s = heard.lock();
+            s.dead = Some(why);
+            heard.bell.notify_all();
         })?;
         Ok(Self { watch, door })
     }
