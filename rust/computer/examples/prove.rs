@@ -82,7 +82,32 @@ mod prove {
             }
         }
 
+        /// A window of ours that lies under the point comes to the front if
+        /// something else is over it.
+        fn raise(&mut self, (x, y): (i32, i32)) -> Result<()> {
+            if matches!(self.desktop.over(x, y)?, Some(id) if self.ours.contains(&id)) {
+                return Ok(());
+            }
+            let beneath = self
+                .desktop
+                .windows()?
+                .into_iter()
+                .find(|w| self.ours.contains(&w.id) && w.rect.holds(x, y));
+            if let Some(window) = beneath {
+                self.desktop.act(&Act::Focus { window: window.id })?;
+                let started = Instant::now();
+                while self.desktop.over(x, y)? != Some(window.id)
+                    && started.elapsed() < Duration::from_secs(2)
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                println!("raised {:?} to reach ({x}, {y})", window.app);
+            }
+            Ok(())
+        }
+
         fn point(&mut self, (x, y): (i32, i32)) -> Result<()> {
+            self.raise((x, y))?;
             match self.desktop.over(x, y)? {
                 Some(id) if self.ours.contains(&id) => Ok(()),
                 other => {

@@ -64,6 +64,7 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
 }
 
 /// UTF-16 units in runs of at most `max` (at least 2), never splitting a pair.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn chunks(text: &str, max: usize) -> Vec<Vec<u16>> {
     let max = max.max(2);
     let mut out = Vec::new();
@@ -280,6 +281,7 @@ impl<K: Copy + Eq + Hash> Subscriptions<K> {
         self.asked.get(&key) == Some(&true)
     }
     /// Nothing is listened to or about to be.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn none(&self) -> bool {
         self.asked.is_empty()
     }
