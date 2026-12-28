@@ -5,8 +5,8 @@ use super::*;
 use crate::apps::App;
 use crate::brain::stub::Stub;
 use crate::brain::Config;
-use crate::Caller;
 use crate::memory::Store;
+use crate::Caller;
 use crate::{Act, Element, Rect, Risk, Role, Source, State, Verdict, Window};
 use hanzo_computer::{Shot, Tree};
 use serde_json::json;
@@ -29,6 +29,7 @@ struct Tab {
     output: String,
     question: Option<String>,
     input: String,
+    busy: bool,
 }
 
 impl Tab {
@@ -40,6 +41,7 @@ impl Tab {
             output: PROMPT.into(),
             question: None,
             input: String::new(),
+            busy: false,
         }
     }
 
@@ -51,6 +53,7 @@ impl Tab {
             output: "working".into(),
             question: Some(question),
             input: String::new(),
+            busy: false,
         }
     }
 
@@ -340,7 +343,9 @@ impl Scan for Fake {
                 cwd: Some("/home/z/work".into()),
                 program: t.program.into(),
                 agent: t.agent,
-                state: if t.question.is_some() {
+                state: if t.busy {
+                    State::Working
+                } else if t.question.is_some() {
                     State::Asking
                 } else {
                     State::Idle
@@ -358,7 +363,7 @@ struct Rig {
     pilot: Pilot,
     desk: Fake,
     events: Receiver<Event>,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 const NONE: &str = "http://127.0.0.1:1/v1";
@@ -366,6 +371,11 @@ const NONE: &str = "http://127.0.0.1:1/v1";
 fn rig_with(desk: Desk, local: &str, habits: &[(&str, &str)]) -> Rig {
     let desk = Fake(Arc::new(Mutex::new(desk)));
     let home = tempfile::tempdir().expect("dir");
+    start(desk, home, local, habits)
+}
+
+/// A pilot over a desk and a memory that may both have been used before.
+fn start(desk: Fake, home: tempfile::TempDir, local: &str, habits: &[(&str, &str)]) -> Rig {
     let path = home.path().join("memory/autopilot.db");
     let config = Config {
         local: local.into(),
@@ -409,7 +419,7 @@ fn rig_with(desk: Desk, local: &str, habits: &[(&str, &str)]) -> Rig {
         pilot,
         desk,
         events,
-        _home: home,
+        home,
     }
 }
 
@@ -859,7 +869,10 @@ fn always_is_one_command_in_one_folder_and_can_be_taken_back() {
     assert_eq!(command, "cargo test");
     r.pilot.answer(first.step.id, true, true);
     assert!(r.ran().1);
-    assert_eq!(r.pilot.snapshot().grants, first.grant.clone().into_iter().collect::<Vec<_>>());
+    assert_eq!(
+        r.pilot.snapshot().grants,
+        first.grant.clone().into_iter().collect::<Vec<_>>()
+    );
     // Another command is still asked about.
     held(&r, 51);
     // The same question is new only once the pilot has seen it gone.
@@ -897,7 +910,8 @@ fn stop_ends_typing_between_two_characters() {
     d.slow = Duration::from_millis(30);
     let r = rig(d);
     r.pilot.set_mode(Mode::Autopilot);
-    r.pilot.ask("run echo abcdefghijklmnopqrstuvwxyz in terminal 1");
+    r.pilot
+        .ask("run echo abcdefghijklmnopqrstuvwxyz in terminal 1");
     let typed = |r: &Rig| {
         r.desk
             .sent()
@@ -915,7 +929,10 @@ fn stop_ends_typing_between_two_characters() {
     }
     let start = Instant::now();
     r.pilot.stop();
-    assert!(start.elapsed() < Duration::from_millis(200), "stop waited for the text");
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "stop waited for the text"
+    );
     let count = typed(&r);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(typed(&r), count);
@@ -946,7 +963,10 @@ fn a_held_step_keeps_its_number_until_its_question_changes() {
 #[test]
 fn a_redirect_is_not_the_cursor() {
     let asked = |q: &str| super::run::same(&Some(q.into()));
-    assert_eq!(asked("Run?\n❯ 1. Yes\n  2. No"), asked("Run?\n  1. Yes\n❯ 2. No"));
+    assert_eq!(
+        asked("Run?\n❯ 1. Yes\n  2. No"),
+        asked("Run?\n  1. Yes\n❯ 2. No")
+    );
     assert_ne!(asked("cat a x"), asked("cat a > x"));
     assert_ne!(asked("cat a\n> x"), asked("cat a\nx"));
 }
@@ -959,8 +979,12 @@ fn a_question_from_any_door_gets_words_and_nothing_else() {
     r.pilot.set_mode(Mode::Autopilot);
     let doors = [
         Caller::Person,
-        Caller::Agent { name: "mcp/box/p1".into() },
-        Caller::Agent { name: "cli/box/p2".into() },
+        Caller::Agent {
+            name: "mcp/box/p1".into(),
+        },
+        Caller::Agent {
+            name: "cli/box/p2".into(),
+        },
         Caller::Remote {
             person: "z".into(),
             device: "phone".into(),
@@ -982,4 +1006,268 @@ fn a_question_from_any_door_gets_words_and_nothing_else() {
         assert!(r.desk.sent().is_empty(), "{door:?}");
         assert!(r.pilot.snapshot().pending.is_empty(), "{door:?}");
     }
+}
+
+impl Rig {
+    /// The goal once it is in `state`.
+    fn goal(&self, id: u64, state: &str) -> serde_json::Value {
+        self.until(state, |e| match e {
+            Event::Goal { goal } if goal["id"] == id && goal["state"] == state => {
+                Some(goal.clone())
+            }
+            _ => None,
+        })
+    }
+}
+
+/// Zen for long work: `review` answers a plan or a judgement from what it was
+/// told is left to do.
+fn zen(review: impl Fn(&str) -> serde_json::Value + Send + 'static) -> Stub {
+    Stub::on("127.0.0.1", move |r| {
+        use crate::brain::stub::{chat, ok};
+        if r.line.contains("/engine/status") {
+            ok(json!({"active_models": [{"id": "zen7"}]}))
+        } else if r.line.contains("/models") {
+            ok(json!({"data": []}))
+        } else {
+            let user = r.body["messages"][1]["content"]
+                .as_str()
+                .unwrap_or_default();
+            let left = user.split_once("To do:\n").map_or("", |(_, rest)| rest);
+            chat(review(left))
+        }
+    })
+}
+
+fn judged(done: bool, parts: &[&str], wait: &str, name: &str) -> serde_json::Value {
+    json!({"done": done, "parts": parts, "wait": wait, "name": name, "seconds": 0})
+}
+
+fn parts(goal: &serde_json::Value) -> Vec<(String, String)> {
+    goal["parts"]
+        .as_array()
+        .expect("parts")
+        .iter()
+        .map(|p| {
+            let text = |k: &str| p[k].as_str().unwrap_or_default().to_string();
+            (text("text"), text("state"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_goal_survives_a_restart_and_repeats_nothing() {
+    let r = rig(desk());
+    let id = r.pilot.ask("open notes and add 2 and 2");
+    let (step, _) = r.proposed();
+    r.pilot.answer(step.id, true, false);
+    assert!(r.ran().1);
+    // The second step is held when the process ends.
+    r.proposed();
+    let Rig {
+        pilot, desk, home, ..
+    } = r;
+    drop(pilot);
+    let r = start(desk, home, NONE, &[]);
+    let (step, verdict) = loop {
+        match r.pilot.snapshot().pending.first() {
+            Some(p) => break (p.step.clone(), p.reason.clone()),
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    assert!(!verdict.is_empty());
+    r.pilot.answer(step.id, true, false);
+    let done = r.goal(id, "done");
+    assert!(
+        parts(&done).iter().all(|(_, state)| state == "done"),
+        "{done}"
+    );
+    let mut want = vec![Act::Open {
+        target: "notes".into(),
+    }];
+    want.extend(presses(&[3, 11, 3, 12]));
+    assert_eq!(r.desk.sent(), want);
+    // The record and its steps are still there to read.
+    let (goal, log) = r.pilot.goal(id, 50).expect("read").expect("goal");
+    assert_eq!(
+        (goal.text.as_str(), goal.steps),
+        ("open notes and add 2 and 2", 3)
+    );
+    assert!(log
+        .iter()
+        .any(|r| matches!(r.event, Event::Ran { ok: true, .. })));
+    assert_eq!(r.pilot.ask("press 7"), id + 1);
+}
+
+#[test]
+fn zen_writes_the_parts_and_rewrites_what_is_left() {
+    let stub = zen(|left| {
+        if left.contains("tidy") {
+            judged(false, &["press 7", "press 8"], "nothing", "")
+        } else if left.contains("press 8") {
+            judged(true, &["press 9"], "nothing", "")
+        } else {
+            judged(true, &[], "nothing", "")
+        }
+    });
+    let r = rig_with(desk(), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("tidy the desk");
+    let done = r.goal(id, "done");
+    assert_eq!(
+        parts(&done),
+        [
+            ("press 7".into(), "done".into()),
+            ("press 9".into(), "done".into())
+        ]
+    );
+    assert_eq!(r.desk.sent(), presses(&[8, 10]));
+    // One plan and one judgement a part.
+    assert_eq!(stub.chats().len(), 3);
+}
+
+#[test]
+fn a_part_not_shown_done_twice_asks_the_person() {
+    let stub = zen(|left| {
+        if left.contains("tidy") {
+            judged(false, &["press 7"], "nothing", "")
+        } else {
+            judged(false, &[], "nothing", "")
+        }
+    });
+    let r = rig_with(desk(), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("tidy the desk");
+    let held = r.goal(id, "held");
+    assert!(held["ask"].is_string(), "{held}");
+    // Judged not done, the press is not simply sent again.
+    assert_eq!(r.desk.sent(), presses(&[8]));
+}
+
+#[test]
+fn a_goal_waits_for_a_terminal_without_a_model() {
+    let stub = zen(|left| {
+        if left.contains("tidy") {
+            judged(false, &["press 7"], "terminal", "cargo")
+        } else {
+            judged(true, &[], "nothing", "")
+        }
+    });
+    let mut tab = Tab::shell(70);
+    tab.program = "cargo";
+    tab.busy = true;
+    let r = rig_with(with(tab), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("tidy up after the build");
+    let waiting = r.until("wait", |e| match e {
+        Event::Goal { goal } if !goal["wait"].is_null() => Some(goal.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        (&waiting["state"], &waiting["wait"]["for"]),
+        (&json!("waiting"), &json!("terminal"))
+    );
+    r.quiet();
+    assert_eq!((stub.chats().len(), r.desk.sent().len()), (1, 0));
+    {
+        let mut desk = r.desk.desk();
+        let tab = desk.tab(70).expect("tab");
+        tab.busy = false;
+        tab.output = format!("Finished\n{PROMPT}");
+    }
+    r.goal(id, "done");
+    assert_eq!(r.desk.sent(), presses(&[8]));
+    assert_eq!(stub.chats().len(), 2);
+}
+
+#[test]
+fn a_held_goal_goes_on_with_the_answer() {
+    let r = rig(desk());
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("press frobnicate");
+    let held = r.goal(id, "held");
+    assert!(held["ask"].is_string(), "{held}");
+    r.pilot.reply(id, "press 7");
+    r.goal(id, "done");
+    assert_eq!(r.desk.sent().last(), Some(&Act::Press { element: 8 }));
+}
+
+#[test]
+fn one_goal_is_stopped_and_the_other_goes_on() {
+    let r = rig(desk());
+    let first = r.pilot.ask("press 7");
+    r.goal(first, "held");
+    r.pilot.halt(first);
+    r.goal(first, "stopped");
+    assert!(r.pilot.snapshot().pending.is_empty());
+    r.pilot.set_mode(Mode::Autopilot);
+    let second = r.pilot.ask("press 8");
+    r.goal(second, "done");
+    assert_eq!(r.desk.sent(), presses(&[9]));
+    let states: Vec<_> = r
+        .pilot
+        .goals(10)
+        .expect("goals")
+        .iter()
+        .map(|g| g.id)
+        .collect();
+    assert_eq!(states, [second, first]);
+}
+
+#[test]
+fn two_screen_goals_take_the_screen_one_after_the_other() {
+    let r = rig(desk());
+    r.pilot.set_mode(Mode::Autopilot);
+    let first = r.pilot.ask("press 1 then press 2");
+    let second = r.pilot.ask("press 3 then press 4");
+    r.goal(first, "done");
+    r.goal(second, "done");
+    assert_eq!(r.desk.sent(), presses(&[2, 3, 4, 5]));
+}
+
+#[test]
+fn two_goals_in_different_terminals_go_side_by_side() {
+    let mut d = with(Tab::shell(60));
+    d.tabs.push(Tab::shell(61));
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    let first = r
+        .pilot
+        .ask("run echo a in terminal 1 then run echo b in terminal 1");
+    let second = r
+        .pilot
+        .ask("run echo c in terminal 2 then run echo d in terminal 2");
+    r.goal(first, "done");
+    r.goal(second, "done");
+    let typed: Vec<String> = r
+        .desk
+        .sent()
+        .into_iter()
+        .filter_map(|a| match a {
+            Act::Type { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(typed, ["echo a", "echo c", "echo b", "echo d"]);
+}
+
+#[test]
+fn a_step_in_hand_when_the_process_ends_is_not_sent_again() {
+    let mut d = desk();
+    d.slow = Duration::from_millis(100);
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("press 1 then press 2 then press 3");
+    assert!(r.ran().1);
+    let Rig {
+        pilot, desk, home, ..
+    } = r;
+    drop(pilot);
+    let r = start(desk, home, NONE, &[]);
+    let end = Instant::now() + HUNG;
+    while r.pilot.goal(id, 1).expect("read").expect("goal").0.state != crate::brain::Status::Done {
+        assert!(Instant::now() < end, "not done: {:?}", r.pilot.goal(id, 20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(r.desk.sent(), presses(&[2, 3, 4]));
 }

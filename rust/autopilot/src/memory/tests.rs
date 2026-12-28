@@ -270,7 +270,11 @@ fn logs_changes_and_sums_up_what_happened() {
     // A question too long to read whole still says what it showed last.
     s.log_at(&terminal(5, State::Asking, None, "? [y/N]"), start + 5)
         .unwrap();
-    assert_eq!(s.summary(start).unwrap().stuck[1].detail, "", "no screen is stored");
+    assert_eq!(
+        s.summary(start).unwrap().stuck[1].detail,
+        "",
+        "no screen is stored"
+    );
     assert_eq!(
         ids(&s.summary(now() + 10).unwrap().stuck),
         [4, 5],
@@ -412,7 +416,44 @@ fn typed_text_is_never_stored() {
         bytes.extend(std::fs::read(file.unwrap().path()).unwrap());
     }
     let all = String::from_utf8_lossy(&bytes);
-    for secret in ["993311", "hunter2", "correct horse", "swordfish", "trombone", "lovelace"] {
+    for secret in [
+        "993311",
+        "hunter2",
+        "correct horse",
+        "swordfish",
+        "trombone",
+        "lovelace",
+    ] {
         assert!(!all.contains(secret), "{secret} is stored");
     }
+}
+
+#[test]
+fn saving_a_goal_costs_under_a_millisecond() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("m/a.db"), 30).unwrap();
+    let request = (1..=12)
+        .map(|i| format!("press button number {i}"))
+        .collect::<Vec<_>>()
+        .join(" then ");
+    let mut goal = crate::brain::Goal::new(&request);
+    goal.id = 1;
+    let mut took: Vec<_> = (0..500)
+        .map(|i| {
+            goal.updated = i;
+            goal.last = format!("Press \"Save\" for step {i}.");
+            let start = std::time::Instant::now();
+            store.keep(&goal).unwrap();
+            start.elapsed()
+        })
+        .collect();
+    took.sort();
+    println!(
+        "keep: median {:?}, p95 {:?}, {} parts",
+        took[250],
+        took[475],
+        goal.parts.len()
+    );
+    assert!(took[250] < std::time::Duration::from_millis(1));
+    assert_eq!(store.goal(1).unwrap().unwrap(), goal);
 }

@@ -399,8 +399,7 @@ impl Store {
                     let state = state.as_deref();
                     // Still waiting counts however long ago it began to.
                     if state == Some("asking") && latest == Some(true) {
-                        out.stuck
-                            .push(item(t.question.clone().unwrap_or_default()));
+                        out.stuck.push(item(t.question.clone().unwrap_or_default()));
                     }
                     if at < since {
                         continue;
@@ -529,7 +528,9 @@ impl Store {
         let mut body = serde_json::to_value(goal)?;
         scrub(&mut body);
         self.db
-            .prepare_cached("INSERT OR REPLACE INTO goals(id, over, updated, body) VALUES(?1, ?2, ?3, ?4)")?
+            .prepare_cached(
+                "INSERT OR REPLACE INTO goals(id, over, updated, body) VALUES(?1, ?2, ?3, ?4)",
+            )?
             .execute(params![
                 goal.id as i64,
                 goal.state.over(),
@@ -542,7 +543,9 @@ impl Store {
     fn read_goals(&self, filter: &str, values: &[i64]) -> Result<Vec<Goal>> {
         let sql = format!("SELECT body FROM goals {filter}");
         let mut query = self.db.prepare(&sql)?;
-        let rows = query.query_map(rusqlite::params_from_iter(values), |r| r.get::<_, String>(0))?;
+        let rows = query.query_map(rusqlite::params_from_iter(values), |r| {
+            r.get::<_, String>(0)
+        })?;
         rows.map(|body| serde_json::from_str(&body?).context("a saved goal"))
             .collect()
     }

@@ -89,7 +89,11 @@ impl Core {
                 goal.ask = Some("A secret in it was not saved; say that part again.".into());
             }
             let id = goal.id;
-            let run = Run::new(goal, Instant::now(), self.shared.epoch.load(Ordering::SeqCst));
+            let run = Run::new(
+                goal,
+                Instant::now(),
+                self.shared.epoch.load(Ordering::SeqCst),
+            );
             self.goals.insert(id, run);
             self.save(id);
         }
@@ -178,7 +182,11 @@ impl Core {
 
     /// A held step went away unanswered: the goal chooses again.
     pub(super) fn released(&mut self, id: u64, step: u64) {
-        if self.goals.get(&id).is_some_and(|r| r.goal.step == Some(step)) {
+        if self
+            .goals
+            .get(&id)
+            .is_some_and(|r| r.goal.step == Some(step))
+        {
             self.change(id, |run| {
                 run.goal.step = None;
                 run.goal.state = Status::Waiting;

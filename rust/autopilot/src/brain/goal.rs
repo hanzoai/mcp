@@ -456,6 +456,10 @@ impl Goal {
         } else if let Some(then) = last.then {
             self.rewrite(then);
         } else if last.finishes {
+            // Judged not done, it is not simply sent again.
+            if self.memo.planned {
+                self.memo.failed.insert(last.key);
+            }
             self.reached();
         }
     }

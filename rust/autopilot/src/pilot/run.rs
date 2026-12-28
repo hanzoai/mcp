@@ -540,11 +540,14 @@ impl Core {
         let (by, epoch) = (job.by.clone(), job.epoch);
         self.held.insert(job.step.id, job);
         if !unasked {
-            self.question(Question {
-                caller: by,
-                app,
-                pending,
-            }, epoch);
+            self.question(
+                Question {
+                    caller: by,
+                    app,
+                    pending,
+                },
+                epoch,
+            );
         }
     }
 
@@ -697,7 +700,11 @@ impl Core {
             });
             return self.end(goal, Status::Stopped, "you turned it down");
         }
-        if let Some(grant) = job.grant.clone().filter(|g| always && !self.grants.contains(g)) {
+        if let Some(grant) = job
+            .grant
+            .clone()
+            .filter(|g| always && !self.grants.contains(g))
+        {
             self.grants.push(grant);
             lock(&self.shared.state).grants.clone_from(&self.grants);
         }

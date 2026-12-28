@@ -152,9 +152,7 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
                 return Ok(json!({}));
             }
             if args.get("allow") != Some(&Value::Bool(false)) {
-                return Err(
-                    "only the person allows a step, on this computer's own screen".into(),
-                );
+                return Err("only the person allows a step, on this computer's own screen".into());
             }
             pilot.answer(step()?, false, false);
             Ok(json!({}))
@@ -181,7 +179,10 @@ fn envelope(result: Result<Value, String>) -> Vec<u8> {
 #[cfg(unix)]
 async fn dial() -> io::Result<tokio::net::UnixStream> {
     let stream = tokio::net::UnixStream::connect(zapd::socket_path()).await?;
-    let peer = stream.peer_cred()?.pid().and_then(|p| u32::try_from(p).ok());
+    let peer = stream
+        .peer_cred()?
+        .pid()
+        .and_then(|p| u32::try_from(p).ok());
     trusted(peer)?;
     Ok(stream)
 }
@@ -190,8 +191,7 @@ async fn dial() -> io::Result<tokio::net::UnixStream> {
 async fn dial() -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
-    let pipe =
-        tokio::net::windows::named_pipe::ClientOptions::new().open(zapd::socket_path())?;
+    let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(zapd::socket_path())?;
     let mut pid = 0;
     // SAFETY: the handle is the open pipe's, and `pid` outlives the call.
     let found = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as _, &mut pid) };
@@ -304,13 +304,10 @@ fn take(path: &Path) -> Result<Option<File>> {
 /// The seat's id on the router, if someone holds it.
 pub async fn find(node: &zapd::Node) -> io::Result<Option<String>> {
     let nodes = node.nodes(LEAVE).await?;
-    Ok(nodes
-        .into_iter()
-        .map(|n| n.id)
-        .find(|id| {
-            let mut parts = id.split('/');
-            parts.next() == Some("desktop") && parts.next_back() == Some("computer")
-        }))
+    Ok(nodes.into_iter().map(|n| n.id).find(|id| {
+        let mut parts = id.split('/');
+        parts.next() == Some("desktop") && parts.next_back() == Some("computer")
+    }))
 }
 
 /// Calls the holder of the seat and gives its envelope; `None` when nobody is
@@ -544,9 +541,8 @@ where
             }
             frame::ROUTE => {
                 let from = frame.from;
-                let answer = |result| {
-                    Frame::new(frame::RESPONSE, "", from.clone(), envelope(result))
-                };
+                let answer =
+                    |result| Frame::new(frame::RESPONSE, "", from.clone(), envelope(result));
                 // A web page is never a caller.
                 let response = match decode(&frame.payload) {
                     _ if from.starts_with("browser/") => {
@@ -581,8 +577,7 @@ where
                             })
                             .await
                             .unwrap_or_else(|_| Err("the request failed".into()));
-                            let response =
-                                Frame::new(frame::RESPONSE, "", from, envelope(result));
+                            let response = Frame::new(frame::RESPONSE, "", from, envelope(result));
                             // The connection may have gone; then nobody is waiting.
                             let _ = out.send(response);
                         });

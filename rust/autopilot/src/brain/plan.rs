@@ -35,7 +35,11 @@ fn seen(screen: &Screen) -> String {
         .filter(|e| e.showing && !e.secret && !e.name.trim().is_empty());
     for e in shown.take(SHOWN) {
         let value: String = e.value.iter().flat_map(|v| v.chars()).take(200).collect();
-        out.push_str(&format!("control {} {}\n", json!(short(&e.name, 80)), json!(value)));
+        out.push_str(&format!(
+            "control {} {}\n",
+            json!(short(&e.name, 80)),
+            json!(value)
+        ));
     }
     for t in &screen.terminals {
         let lines: Vec<&str> = t.tail.lines().collect();
@@ -52,7 +56,11 @@ fn seen(screen: &Screen) -> String {
 
 /// The wait a model named, bound to something on the screen.
 fn wait(value: &Value, screen: &Screen) -> Option<Wait> {
-    let name = value["name"].as_str().unwrap_or_default().trim().to_string();
+    let name = value["name"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     match value["wait"].as_str()? {
         "terminal" => {
             let want = name.to_lowercase();
