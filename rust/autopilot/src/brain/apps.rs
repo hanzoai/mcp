@@ -29,6 +29,20 @@ impl Apps {
 /// Menus nest applications one or two folders down.
 const DEPTH: u8 = 3;
 
+/// The browser and the mail application each system comes with, then others.
+const BROWSERS: &[&str] = if cfg!(target_os = "macos") {
+    &["safari", "google chrome", "chrome", "firefox"]
+} else if cfg!(windows) {
+    &["microsoft edge", "google chrome", "firefox"]
+} else {
+    &["firefox", "google chrome", "chromium", "chrome"]
+};
+const MAIL: &[&str] = if cfg!(windows) {
+    &["outlook", "mail", "thunderbird"]
+} else {
+    &["mail", "thunderbird", "outlook"]
+};
+
 impl Apps {
     /// The applications of this system.
     pub fn system() -> Apps {
@@ -123,11 +137,24 @@ impl Apps {
                 app.keys.iter().any(|k| near(&want.bare, k)).then_some(4)
             };
         let best = self.list.iter().filter_map(tier).min();
-        self.list
+        let found: Vec<App> = self
+            .list
             .iter()
             .filter(|a| best.is_some() && tier(a) == best)
             .cloned()
-            .collect()
+            .collect();
+        // "the browser" is one of those installed: the system's own first.
+        for (kind, order) in [("browser", BROWSERS), ("mail", MAIL)] {
+            if meant.contains(&kind) && (found.len() > 1 || found.is_empty()) {
+                let pick = order
+                    .iter()
+                    .find_map(|name| self.list.iter().find(|a| a.keys.iter().any(|k| k == name)));
+                if let Some(app) = pick {
+                    return vec![app.clone()];
+                }
+            }
+        }
+        found
     }
 }
 

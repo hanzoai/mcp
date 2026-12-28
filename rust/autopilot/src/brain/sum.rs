@@ -67,10 +67,82 @@ fn spaced(text: &str, joiner: Option<&str>) -> String {
     spaced
 }
 
+/// Numbers said in words, written in digits: "a hundred and five" is 105.
+/// "and" belongs to a number only after its hundreds or thousands.
+fn spelled(text: &str) -> String {
+    let words: Vec<String> = lang::folded(text)
+        .split_whitespace()
+        .flat_map(|w| {
+            let parts: Vec<&str> = w.split('-').collect();
+            let numbers = parts.len() == 2 && parts.iter().all(|p| value(p).is_some());
+            if numbers {
+                parts.iter().map(|p| p.to_string()).collect()
+            } else {
+                vec![w.to_string()]
+            }
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let (mut total, mut group, mut at) = (0u64, None::<u64>, i);
+        while at < words.len() {
+            let word = words[at].as_str();
+            let next = words.get(at + 1).map(String::as_str);
+            if lang::is("w.hundred", word) && group.is_none_or(|g| g < 100) {
+                group = Some(group.unwrap_or(1) * 100);
+            } else if lang::is("w.thousand", word) && total == 0 {
+                total = group.take().unwrap_or(1) * 1000;
+            } else if (word == "a" || word == "an")
+                && group.is_none()
+                && next.is_some_and(|n| lang::is("w.hundred", n) || lang::is("w.thousand", n))
+            {
+                group = Some(1);
+            } else if word == "and"
+                && at > i
+                && group.map_or(total > 0, |g| g % 100 == 0)
+                && next.is_some_and(|n| value(n).is_some())
+            {
+            } else if let Some(v) = value(word) {
+                match group {
+                    None => group = Some(v),
+                    Some(g) if g % 100 == 0 && v < 100 => group = Some(g + v),
+                    Some(g) if g % 10 == 0 && g % 100 >= 20 && v < 10 => group = Some(g + v),
+                    Some(_) => break,
+                }
+            } else {
+                break;
+            }
+            at += 1;
+        }
+        if at > i && (total > 0 || group.is_some()) {
+            out.push((total + group.unwrap_or(0)).to_string());
+            i = at;
+        } else {
+            out.push(words[i].clone());
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
+/// A number word below a hundred.
+fn value(word: &str) -> Option<u64> {
+    if let Some(at) = lang::all("w.tens").position(|w| w == word) {
+        // Every language lists the same eight, in order.
+        return Some((at as u64 % 8) * 10 + 20);
+    }
+    if word.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    lang::number(word).and_then(|n| u64::try_from(n).ok())
+}
+
 /// The keys of a sum, in order, ending in `=`. `joiner` is what "and" means
 /// after "add" or "multiply".
 pub(super) fn sum(text: &str, joiner: Option<&str>) -> Option<Vec<String>> {
-    let spaced = spaced(text.trim_end_matches(['?', '.', '=', '？', '。']), joiner);
+    let text = spelled(text.trim_end_matches(['?', '.', '=', '？', '。']));
+    let spaced = spaced(&text, joiner);
     let mut keys = Vec::new();
     let mut numbers = 0;
     let mut operator = false;

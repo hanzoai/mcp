@@ -9,6 +9,7 @@ mod find;
 mod goal;
 mod lang;
 mod model;
+mod refer;
 mod rules;
 #[cfg(test)]
 pub(crate) mod stub;
@@ -88,6 +89,9 @@ pub trait Eyes {
     }
     /// Whether a switch, check box or radio is on; `None` when it cannot be told.
     fn on(&self, element: &Element) -> Option<bool> {
+        if element.on.is_some() {
+            return element.on;
+        }
         let value = lang::plain(element.value.as_deref()?);
         let is = |key| lang::is(key, &value);
         matches!(
@@ -98,8 +102,8 @@ pub trait Eyes {
         .and_then(|(on, off)| (on != off).then_some(on))
     }
     /// The names of what holds a control, outermost first.
-    fn within(&self, _element: &Element) -> Vec<String> {
-        Vec::new()
+    fn within(&self, element: &Element) -> Vec<String> {
+        element.within.clone()
     }
 }
 
