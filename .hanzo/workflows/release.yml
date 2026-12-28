@@ -11,8 +11,8 @@
 # Tagged rust-v*, because the binary is the Rust crate in rust/ — its
 # Cargo.toml is the one that calls itself hanzo-mcp.
 #
-# .github/workflows, with every other pipeline in this repository: github.com
-# reads only this directory, and git.hanzo.ai mirrors the repo with actions off.
+# The Factory runs this and builds everything; GitHub holds only the finished
+# files, because that is where hanzo.sh downloads from.
 name: release
 
 on:
@@ -31,27 +31,10 @@ env:
   MACOS_SDK_SHA256: 'cd4f08a75577145b8f05245a2975f7c81401d75e9535dcffbb879ee1deefcbf4'
 
 jobs:
-  # The release has to exist before anything can be attached to it, and five
-  # matrix jobs racing to create it is four failures and a coin toss. One job,
-  # first, and the builds wait on it.
-  open:
-    runs-on: linux-amd64
-    steps:
-      # The runner image carries no gh CLI; the release action speaks the API.
-      - uses: softprops/action-gh-release@v2
-        env:
-          GITHUB_API_URL: https://api.github.com
-        with:
-          token: ${{ secrets.GH_PAT }}
-          name: hanzo-mcp ${{ github.ref_name }}
-          generate_release_notes: true
-
   build:
-    needs: open
     strategy:
-      # One target failing leaves the others published rather than the release
-      # empty. A missing target is a missing file somebody can chase; a missing
-      # release is an install that breaks for everyone.
+      # One target failing leaves the others uploaded to the draft, so a re-run
+      # builds what is missing.
       fail-fast: false
       # One at a time: five cross-builds on one runner host's disk at once is
       # what the CLI's matrix measured taking the host down.
@@ -120,12 +103,60 @@ jobs:
           sha256sum "$asset" > "$asset.sha256"
           ls -l "$asset" "$asset.sha256"
 
-      - name: Attach
-        uses: softprops/action-gh-release@v2
+      # Into a draft, over the REST API: the runner carries curl and jq and no gh.
+      # A draft is invisible to the installer, so a target that fails leaves no
+      # half-built release where it looks for the newest one.
+      #
+      # GH_PAT, because `github.token` here is the Factory's own and hanzo.sh
+      # downloads from the GitHub release.
+      - name: Upload
+        if: startsWith(github.ref, 'refs/tags/rust-v')
         env:
-          GITHUB_API_URL: https://api.github.com
-        with:
-          token: ${{ secrets.GH_PAT }}
-          files: |
-            hanzo-mcp-${{ matrix.target }}.tar.gz
-            hanzo-mcp-${{ matrix.target }}.tar.gz.sha256
+          TOKEN: ${{ secrets.GH_PAT }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$REPO"
+          uploads="https://uploads.github.com/repos/$REPO"
+          auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
+          # /releases/tags/<tag> does not answer for a draft, so read the list.
+          release_id() {
+            curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
+              | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty'
+          }
+          id="$(release_id)"
+          if [ -z "$id" ]; then
+            id="$(curl -fsS -X POST "${auth[@]}" \
+              -d "$(jq -nc --arg t "$TAG" '{tag_name:$t,name:("hanzo-mcp " + $t),draft:true,generate_release_notes:true}')" \
+              "$api/releases" | jq -r '.id // empty')"
+          fi
+          [ -n "$id" ] || { echo "::error::could not create or find release $TAG"; exit 1; }
+          for f in "hanzo-mcp-${{ matrix.target }}.tar.gz" "hanzo-mcp-${{ matrix.target }}.tar.gz.sha256"; do
+            # The same name twice is refused, so a re-run replaces its own file.
+            old="$(curl -fsS "${auth[@]}" "$api/releases/$id/assets" | jq -r --arg n "$f" '.[] | select(.name==$n) | .id')"
+            [ -z "$old" ] || curl -fsS -X DELETE "${auth[@]}" "$api/releases/assets/$old"
+            curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/octet-stream" \
+              --data-binary @"$f" "$uploads/releases/$id/assets?name=$f" | jq -r '"uploaded \(.name)"'
+          done
+
+  # Published once every target is on it: a release is whole or absent.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/rust-v')
+    runs-on: linux-amd64
+    steps:
+      - name: Publish the draft
+        env:
+          TOKEN: ${{ secrets.GH_PAT }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$REPO"
+          auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
+          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
+            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
+          [ -n "$id" ] || { echo "::error::no release for $TAG; the builds create it"; exit 1; }
+          curl -fsS -X PATCH "${auth[@]}" -d '{"draft":false}' "$api/releases/$id" \
+            | jq -r '"published \(.tag_name): \(.html_url)"'
