@@ -104,12 +104,19 @@ pub(super) fn name(said: &str, tongue: usize) -> Name {
 
 /// A control's name as it is compared: without a key hint or trailing dots.
 pub(super) fn label(text: &str) -> String {
-    let t = plain(text);
-    let t = match t.rfind(" (") {
-        Some(at) if t.ends_with(')') && t[at..].contains('+') => t[..at].to_string(),
-        _ => t,
-    };
-    t.trim_end_matches(['.', '…', ':']).trim().to_string()
+    let mut out = String::with_capacity(text.len());
+    label_into(text, &mut out);
+    out
+}
+
+fn label_into(text: &str, out: &mut String) {
+    lang::plain_into(text, out);
+    if let Some(at) = out.rfind(" (") {
+        if out.ends_with(')') && out[at..].contains('+') {
+            out.truncate(at);
+        }
+    }
+    out.truncate(out.trim_end_matches(['.', '…', ':']).trim_end().len());
 }
 
 pub(super) fn usable(e: &&Element) -> bool {
@@ -132,51 +139,81 @@ pub(super) fn near(a: &str, b: &str) -> bool {
     let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
     let ending = shared >= 4 && shared + 2 >= la.max(lb);
     let slip = if la >= 9 { 2 } else { usize::from(la >= 5) };
-    ending || (slip > 0 && edits(a, b) <= slip)
+    ending || (slip > 0 && la.abs_diff(lb) <= slip && edits(a, b) <= slip)
 }
 
-fn same_meaning(a: &str, b: &str) -> bool {
-    let theirs = lang::meanings(b);
-    lang::meanings(a).iter().any(|m| theirs.contains(m))
+/// The words of a label already folded.
+fn parts(label: &str) -> impl Iterator<Item = &str> {
+    label
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
 }
 
-/// How well a control's label answers to a name; lower is better.
-fn tier(want: &Name, wanted: &[String], label: &str) -> Option<u8> {
-    if label == want.full {
-        return Some(0);
-    }
-    if label == want.bare {
-        return Some(1);
-    }
-    if same_meaning(&want.bare, label) {
-        return Some(2);
-    }
-    let have = words(label);
-    // A long label that merely contains the words is about something else.
-    if !wanted.is_empty()
-        && have.len() <= wanted.len() + 4
-        && wanted.iter().all(|w| have.contains(w))
-    {
-        return Some(3);
-    }
-    if want.bare.chars().any(wide) {
-        let (short, long) = if want.bare.len() < label.len() {
-            (want.bare.as_str(), label)
-        } else {
-            (label, want.bare.as_str())
-        };
-        if short.chars().count() >= 2 && long.contains(short) {
-            return Some(3);
+/// What a name is compared by, worked out once for all the controls.
+struct Want<'a> {
+    name: &'a Name,
+    words: Vec<&'a str>,
+    meant: &'static [&'static str],
+    squeezed: String,
+    length: usize,
+    wide: bool,
+}
+
+impl<'a> Want<'a> {
+    fn new(name: &'a Name) -> Self {
+        let squeezed = compact(&name.bare);
+        Want {
+            name,
+            words: parts(&name.bare).collect(),
+            meant: lang::meanings(&name.bare),
+            length: squeezed.chars().count(),
+            squeezed,
+            wide: name.bare.chars().any(wide),
         }
     }
-    let (a, b) = (compact(&want.bare), compact(label));
-    if !a.is_empty() && a == b {
-        return Some(4);
+
+    /// How well a control's label answers to the name; lower is better.
+    fn tier(&self, label: &str) -> Option<u8> {
+        let bare = self.name.bare.as_str();
+        if label == self.name.full {
+            return Some(0);
+        }
+        if label == bare {
+            return Some(1);
+        }
+        if !self.meant.is_empty() && lang::meanings(label).iter().any(|m| self.meant.contains(m)) {
+            return Some(2);
+        }
+        let holds = |w: &&str| parts(label).any(|h| h == *w);
+        // A long label that merely contains the words is about something else.
+        if !self.words.is_empty()
+            && self.words.iter().all(holds)
+            && parts(label).count() <= self.words.len() + 4
+        {
+            return Some(3);
+        }
+        if self.wide {
+            let (short, long) = if bare.len() < label.len() {
+                (bare, label)
+            } else {
+                (label, bare)
+            };
+            if short.chars().count() >= 2 && long.contains(short) {
+                return Some(3);
+            }
+        }
+        let squeezed = || label.chars().filter(|c| c.is_alphanumeric());
+        let length = squeezed().count();
+        if self.length > 0 && length == self.length && self.squeezed.chars().eq(squeezed()) {
+            return Some(4);
+        }
+        let close = !self.words.is_empty()
+            && parts(label).count() <= self.words.len() + 1
+            && self.words.iter().all(|w| parts(label).any(|h| near(w, h)));
+        // Names two letters apart in length are the only ones that can be near.
+        (close || length.abs_diff(self.length) <= 2 && near(&self.squeezed, &compact(label)))
+            .then_some(5)
     }
-    let close = !wanted.is_empty()
-        && have.len() <= wanted.len() + 1
-        && wanted.iter().all(|w| have.iter().any(|h| near(w, h)));
-    (close || near(&a, &b)).then_some(5)
 }
 
 fn fits(role: &str, element: &Element) -> bool {
@@ -209,11 +246,13 @@ fn said<'a>(want: &Name, pool: &[&'a Element]) -> Vec<&'a Element> {
     if want.bare.is_empty() {
         return Vec::new();
     }
-    let wanted = words(&want.bare);
+    let wanted = Want::new(want);
+    let mut label = String::new();
     let mut best = u8::MAX;
     let mut found: Vec<&Element> = Vec::new();
     for &e in pool {
-        let Some(t) = tier(want, &wanted, &label(&e.name)) else {
+        label_into(&e.name, &mut label);
+        let Some(t) = wanted.tier(&label) else {
             continue;
         };
         if t < best {

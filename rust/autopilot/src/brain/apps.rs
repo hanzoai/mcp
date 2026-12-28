@@ -20,6 +20,12 @@ pub(super) struct Apps {
     watch: watch::Watch,
 }
 
+impl Apps {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
 /// Menus nest applications one or two folders down.
 const DEPTH: u8 = 3;
 

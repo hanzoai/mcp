@@ -33,6 +33,15 @@ fn called(window: &crate::Window, name: &str) -> bool {
         .any(|have| *have == name || lang::meanings(have).iter().any(|m| meant.contains(m)))
 }
 
+/// Applications that show pages, by a word of their name.
+const BROWSERS: &[&str] = &[
+    "firefox", "chrom", "safari", "edge", "msedge", "brave", "opera", "vivaldi", "browser",
+];
+/// Applications that walk folders, by a word of their name.
+const FOLDERS: &[&str] = &[
+    "files", "nautilus", "finder", "explorer", "dolphin", "thunar",
+];
+
 /// The window and what can be used in it, in words.
 pub(super) fn summary(screen: &Screen, tongue: usize) -> String {
     let names: Vec<&str> = screen
@@ -542,7 +551,9 @@ impl Cx<'_> {
                 };
                 self.act(vec![Act::Open { target }], why)
             }
-            [] if target.is_ascii() => {
+            [] if self.pair(said).is_some() => return self.both(said),
+            // With no index to say what is installed, the system is asked.
+            [] if target.is_ascii() && self.installed_nothing() => {
                 // The name as the person wrote it; some launchers care about case.
                 for article in ["the ", "The "] {
                     if let Some(rest) = target.strip_prefix(article) {
@@ -605,6 +616,97 @@ impl Cx<'_> {
             },
             _ => Out::No(self.say("m.nomenu", &[("x", &want.said)])),
         }
+    }
+
+    /// Whether no installed application could be listed.
+    fn installed_nothing(&self) -> bool {
+        let mut apps = self
+            .apps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        apps.get_or_insert_with(Apps::system).is_empty()
+    }
+
+    /// Whether every name in a list is an open window or an installed
+    /// application.
+    fn known(&self, said: &str) -> bool {
+        let want = name(said, self.lang);
+        if self.screen.windows.iter().any(|w| called(w, &want.bare)) {
+            return true;
+        }
+        let found = {
+            let mut apps = self
+                .apps
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            !apps.get_or_insert_with(Apps::system).find(&want).is_empty()
+        };
+        found || self.pair(said).is_some()
+    }
+
+    /// "the calculator and the terminal" as its first name and the rest.
+    fn pair(&self, said: &str) -> Option<(String, String)> {
+        for joint in lang::all("w.and").chain(lang::all("w.join")) {
+            let bare = joint.trim();
+            let joint = if bare.chars().all(|c| c.is_ascii_alphabetic()) {
+                format!(" {bare} ")
+            } else {
+                bare.to_string()
+            };
+            for (at, found) in said.match_indices(&joint) {
+                let first = said[..at].trim();
+                let rest = said[at + found.len()..].trim();
+                if !first.is_empty() && !rest.is_empty() && self.known(first) && self.known(rest) {
+                    return Some((first.to_string(), rest.to_string()));
+                }
+            }
+        }
+        None
+    }
+
+    /// Several applications under one verb: the first now, the rest after.
+    fn both(&mut self, said: &str) -> Out {
+        let Some((first, rest)) = self.pair(said) else {
+            return Out::Unknown { question: false };
+        };
+        match self.open(&first) {
+            Out::Act { plan, .. } => Out::Act {
+                plan,
+                then: Some(lang::phrase(self.lang, "open", &rest)),
+            },
+            // The first is already in front.
+            Out::Say(_) => self.open(&rest),
+            out => out,
+        }
+    }
+
+    /// A command of the page a browser or a folder window shows: its own
+    /// button or menu item, else its shortcut where the application is one
+    /// that has it. Anywhere else there is no such command.
+    fn page(&mut self, what: &str) -> Out {
+        let means = |e: &&Element| lang::meanings(&find::label(&e.name)).contains(&what);
+        let screen = self.screen;
+        let button = shown(screen)
+            .filter(|e| e.enabled && e.role == Role::Button)
+            .find(means);
+        if let Some(e) = button {
+            return self.press(e, Vec::new(), false);
+        }
+        let menu = self.eyes.menu().unwrap_or_default();
+        if let Some(e) = menu.iter().filter(|e| e.enabled).find(means) {
+            let why = format!("Choose {}.", e.name);
+            return self.act(vec![Act::Press { element: e.id }], why);
+        }
+        let app = screen.window.as_ref().map_or("", |w| w.app.as_str());
+        let low = app.to_lowercase();
+        let named = |names: &[&str]| {
+            low.split(|c: char| !c.is_alphanumeric())
+                .any(|word| names.iter().any(|n| word.starts_with(n)))
+        };
+        if named(BROWSERS) || (what != "reload" && named(FOLDERS)) {
+            return self.shortcut(what);
+        }
+        Out::No(self.say("m.nocommand", &[("x", app)]))
     }
 
     fn shortcut(&mut self, what: &str) -> Out {
@@ -1095,6 +1197,7 @@ impl Cx<'_> {
                 .keypad(x, None)
                 .unwrap_or(Out::Unknown { question: true }),
             "undo_key" => self.shortcut("undo"),
+            what @ ("back" | "forward" | "reload") => self.page(what),
             // Every other kind is a shortcut by its own name.
             what => self.shortcut(what),
         }

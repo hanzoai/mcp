@@ -203,7 +203,21 @@ fn table(rows: &[(&str, &str)]) {
             menu: vec![element(100, Role::Item, "Export", 0, 0)],
             ..Look::default()
         };
-        let got = think(&brain, &screen, &mut look, request);
+        // Going back is a page's command, so it is asked in a browser.
+        let mut shown = desk();
+        if *expected == "@back" {
+            shown.window.as_mut().expect("window").app = "Firefox".into();
+        }
+        let got = think(
+            &brain,
+            if *expected == "@back" {
+                &shown
+            } else {
+                &screen
+            },
+            &mut look,
+            request,
+        );
         if !got.starts_with(&here(expected)) {
             wrong.push(format!("{request:?}: wanted {expected:?}, got {got:?}"));
         }
@@ -239,7 +253,6 @@ fn english() {
         ("copy", "@copy"),
         ("paste it", "@paste"),
         ("open a new tab", "@newtab"),
-        ("go back", "@back"),
         ("maximize the window", "@maximize"),
         ("move the window to the left", "@lefthalf"),
         ("is bluetooth on?", "say Bluetooth is on."),
@@ -1236,4 +1249,64 @@ fn a_command_worded_politely_still_acts() {
             "{request}: {got}"
         );
     }
+}
+
+#[test]
+fn one_verb_over_two_applications_opens_each() {
+    let (brain, _apps) = brain();
+    for (request, rest) in [
+        ("open calculator and firefox", "open firefox"),
+        ("打开计算器和firefox", "打开firefox"),
+        ("ouvre la calculatrice et firefox", "ouvre firefox"),
+        ("abre la calculadora y firefox", "abre firefox"),
+        ("otwórz kalkulator i firefox", "otwórz firefox"),
+    ] {
+        let (out, _, _) = brain.decide(request, &desk(), &mut Look::default());
+        let rules::Out::Act { plan, then } = out else {
+            panic!("{request}: not an act");
+        };
+        assert_eq!(act(&plan.acts[0]), "open gnome-calculator", "{request}");
+        assert_eq!(
+            then.map(|t| lang::folded(&t)),
+            Some(lang::folded(rest)),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn an_application_that_is_not_installed_is_not_opened() {
+    let (brain, _apps) = brain();
+    for request in [
+        "open quillwort",
+        "open calculator and quillwort",
+        "打开quillwort",
+    ] {
+        let got = think(&brain, &desk(), &mut Look::default(), request);
+        assert!(!got.starts_with("open"), "{request}: {got}");
+    }
+}
+
+#[test]
+fn a_page_command_needs_an_application_with_pages() {
+    let (brain, _apps) = brain();
+    let mut editor = desk();
+    editor.window.as_mut().expect("window").app = "gedit".into();
+    for request in [
+        "reload the page",
+        "go back",
+        "go forward",
+        "刷新",
+        "recharge la page",
+    ] {
+        let got = think(&brain, &editor, &mut Look::default(), request);
+        assert!(
+            got.starts_with("say") && got.contains("gedit"),
+            "{request}: {got}"
+        );
+    }
+    let mut browser = desk();
+    browser.window.as_mut().expect("window").app = "Firefox".into();
+    let got = think(&brain, &browser, &mut Look::default(), "go back");
+    assert_eq!(got, here("@back"));
 }

@@ -83,7 +83,18 @@ fn brain(local: &str, remote: &str, cloud: bool) -> Brain {
         cloud,
         token: Arc::new(|local| Some(if local { "here-token" } else { "there-token" }.into())),
     };
-    Brain::new(config).expect("brain")
+    let brain = Brain::new(config).expect("brain");
+    // A fixed set of installed applications, whatever this machine has.
+    let dir = tempfile::tempdir().expect("dir");
+    for name in ["Calculator", "Safari"] {
+        std::fs::write(
+            dir.path().join(format!("{name}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec={name}\n"),
+        )
+        .expect("write");
+    }
+    *brain.apps.lock().expect("apps") = Some(apps::Apps::new(vec![dir.path().to_path_buf()]));
+    brain
 }
 
 /// Nothing listens here.

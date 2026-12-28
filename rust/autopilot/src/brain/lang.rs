@@ -48,13 +48,20 @@ pub(super) fn folded(text: &str) -> String {
 
 /// Folded, trimmed of the punctuation around it, spaces single.
 pub(super) fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    plain_into(text, &mut out);
+    out
+}
+
+/// [`plain`] into a buffer a caller keeps, for work done once per control.
+pub(super) fn plain_into(text: &str, out: &mut String) {
     let around = |c: char| {
         matches!(
             c,
             ' ' | '.' | ',' | ':' | ';' | '!' | '?' | '¿' | '¡' | '…' | '"' | '\''
         )
     };
-    let mut out = String::with_capacity(text.len());
+    out.clear();
     for c in text.chars().map(fold) {
         if !c.is_whitespace() {
             out.push(c);
@@ -62,12 +69,9 @@ pub(super) fn plain(text: &str) -> String {
             out.push(' ');
         }
     }
-    let trimmed = out.trim_matches(around);
-    if trimmed.len() == out.len() {
-        out
-    } else {
-        trimmed.to_string()
-    }
+    out.truncate(out.trim_end_matches(around).len());
+    let lead = out.len() - out.trim_start_matches(around).len();
+    out.drain(..lead);
 }
 
 #[derive(Debug)]
@@ -781,7 +785,7 @@ pub(super) fn inside<'a>(
 }
 
 /// A request made of kind `kind` about `name`, as one language says it.
-fn phrase(tongue: usize, kind: &str, name: &str) -> String {
+pub(super) fn phrase(tongue: usize, kind: &str, name: &str) -> String {
     let found = book()
         .patterns
         .iter()
