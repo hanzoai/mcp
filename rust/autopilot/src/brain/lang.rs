@@ -319,6 +319,19 @@ pub(super) fn search(query: &str) -> String {
     page.replace("{q}", &escaped)
 }
 
+/// "Berlin in the city field": the text and the field it goes into.
+pub(super) fn into_field(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim().trim_end_matches('.');
+    let low = text.to_ascii_lowercase();
+    if !low.ends_with(" field") && !low.ends_with(" box") {
+        return None;
+    }
+    [" in the ", " into the "].iter().find_map(|joint| {
+        let at = low.rfind(joint)?;
+        Some((&text[..at], &text[at + joint.len()..]))
+    })
+}
+
 /// An address as it is written: "dot com" is ".com", and a verb that lost its
 /// space is given it back where what follows is surely a site.
 fn spaced(request: &str) -> String {
@@ -1083,6 +1096,14 @@ pub fn split(request: &str) -> Vec<String> {
                             rest = phrase(said.lang, said.kind, after);
                             continue 'parts;
                         }
+                    }
+                    // "Oak Road in the street field and Berlin in the city field".
+                    if key == "w.and"
+                        && read(&before).is_some_and(|r| r.kind == "write_in")
+                        && into_field(after).is_some()
+                    {
+                        cut = Some((i, i + with.len()));
+                        break 'scan;
                     }
                     if !after.is_empty() && (sure || begins(after)) {
                         cut = Some((i, i + with.len()));

@@ -626,6 +626,28 @@ impl Cx<'_> {
         }
     }
 
+    /// Who a message is to and, where said, its subject, each typed into the
+    /// field a mail form has for it.
+    fn letter(&mut self, to: &str, subject: &str) -> Out {
+        let screen = self.screen;
+        let mut acts = Vec::new();
+        for (field_name, text) in [("w.field_to", to), ("w.field_subject", subject)] {
+            if text.is_empty() {
+                continue;
+            }
+            let found = shown(screen)
+                .find(|e| e.enabled && field(e) && lang::is(field_name, &find::label(&e.name)));
+            let Some(e) = found else {
+                return Out::Unknown { question: false };
+            };
+            acts.push(Act::Reach { element: e.id });
+            acts.push(Act::Type {
+                text: unquote(text).into(),
+            });
+        }
+        self.act(acts, "Fill in the message.".into())
+    }
+
     fn scroll(&mut self, up: bool, lines: i32) -> Out {
         let Some(window) = &self.screen.window else {
             return Out::Unknown { question: false };
@@ -737,6 +759,19 @@ impl Cx<'_> {
                 }
                 let why = format!("Open {target}.");
                 self.act(vec![Act::Open { target }], why)
+            }
+            // "the pull request about dark mode" may be on the screen in other
+            // words: a model can tell.
+            [] if shown(screen).any(|e| {
+                let label = find::label(&e.name);
+                label
+                    .split(' ')
+                    .filter(|w| w.len() > 3 && lang::plain(&want.said).split(' ').any(|s| s == *w))
+                    .count()
+                    >= 2
+            }) =>
+            {
+                Out::Unknown { question: false }
             }
             [] => Out::No(self.say("m.noapp", &[("x", &want.said)])),
             many => {
@@ -1472,6 +1507,7 @@ impl Cx<'_> {
                 out => out,
             },
             "set" => self.set(r.slot('f'), r.slot('v')),
+            "letter" => self.letter(r.slot('f'), r.slot('v')),
             "on" => self.switch(x, true),
             "off" => self.switch(x, false),
             "up" => self.scroll(true, lines),
@@ -1651,6 +1687,16 @@ impl Cx<'_> {
         if let Some(out) = self.picked(text) {
             return out;
         }
+        // Only where a field of that name is here.
+        if let Some((what, field_name)) = lang::into_field(text) {
+            let want = name(field_name, self.lang);
+            let fields: Vec<&Element> = shown(self.screen).filter(|e| field(e)).collect();
+            return if preferred(&want, &fields).is_empty() {
+                Out::Missing(want)
+            } else {
+                self.write(field_name, what, false)
+            };
+        }
         // "continue?" asks about a button; it does not press it.
         if lang::asks(text) {
             let want = name(&lang::trimmed(text), self.lang);
@@ -1671,7 +1717,10 @@ impl Cx<'_> {
             let why = format!("Open {target}.");
             return self.act(vec![Act::Open { target }], why);
         }
-        let want = name(&lang::trimmed(text.trim_end_matches(['?', '？'])), self.lang);
+        let want = name(
+            &lang::trimmed(text.trim_end_matches(['?', '？'])),
+            self.lang,
+        );
         let screen = self.screen;
         let found: Vec<&Element> = find::matches(&want, shown(screen).filter(|e| e.enabled))
             .into_iter()

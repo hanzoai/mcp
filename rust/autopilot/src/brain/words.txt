@@ -58,6 +58,9 @@ lefthalf = super+left | - | super+left
 righthalf = super+right | - | super+right
 
 [en]
+t.letter = write a new email to {f} with the subject {v} | write an email to {f} with the subject {v} | new email to {f} with the subject {v} | email {f} with the subject {v} | forward {x} to {f} | forward the {x} to {f}
+w.field_to = to | recipient | recipients
+w.field_subject = subject
 w.domain = com | org | net | io | ai | dev | app | co | edu | gov | de | uk | fr | es | pl | kr | cn
 w.known_sites = amazon | github | google | youtube | wikipedia | reddit | www | mail
 w.menus = file | edit | view | export | as | window | format
@@ -316,6 +319,9 @@ m.role_button = button
 m.role_other = control
 
 [zh]
+t.letter = 给{f}写一封主题为{v}的邮件
+w.field_to = 收件人
+w.field_subject = 主题
 w.domain = com
 w.known_sites = www
 w.menus = 文件 | 编辑 | 显示 | 导出 | 为 | 窗口 | 格式
@@ -573,6 +579,9 @@ m.role_button = 按钮
 m.role_other = 控件
 
 [fr]
+t.letter = écris un e-mail à {f} avec l'objet {v}
+w.field_to = à | destinataire
+w.field_subject = objet
 w.domain = com
 w.known_sites = www
 w.menus = fichier | édition | affichage | exporter | en | fenêtre | format
@@ -830,6 +839,9 @@ m.role_button = bouton
 m.role_other = élément
 
 [ko]
+t.letter = {f}에게 제목이 {v}인 메일 써
+w.field_to = 받는 사람
+w.field_subject = 제목
 w.domain = com
 w.known_sites = www
 w.menus = 파일 | 편집 | 보기 | 내보내기 | 윈도우 | 포맷
@@ -1089,6 +1101,9 @@ m.role_button = 버튼
 m.role_other = 항목
 
 [pl]
+t.letter = napisz e-mail do {f} z tematem {v}
+w.field_to = do | adresat
+w.field_subject = temat
 w.domain = com
 w.known_sites = www
 w.menus = plik | edycja | widok | eksportuj | jako | okno | format
@@ -1346,6 +1361,9 @@ m.role_button = przycisk
 m.role_other = element
 
 [es]
+t.letter = escribe un correo a {f} con el asunto {v}
+w.field_to = para | destinatario
+w.field_subject = asunto
 w.domain = com
 w.known_sites = www
 w.menus = archivo | edición | visualización | exportar | como | ventana | formato
