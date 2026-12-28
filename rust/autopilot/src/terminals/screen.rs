@@ -69,7 +69,40 @@ pub(crate) const AGENTS: &[Agent] = &[
         failed: &[],
         title: &[],
     },
+    Agent {
+        name: "dev",
+        bins: &["dev"],
+        signs: &["Hanzo Dev"],
+        busy: &["esc to interrupt"],
+        failed: &["■ ", "stream disconnected"],
+        title: &[],
+    },
+    Agent {
+        name: "cursor-agent",
+        bins: &["cursor-agent"],
+        signs: &["Cursor Agent"],
+        busy: &["ctrl+c to stop"],
+        failed: &[],
+        title: &[],
+    },
 ];
+
+/// Programs that run a script named by their first argument.
+const HOSTS: &[&str] = &["node", "bun", "deno", "python", "python3", "sh", "bash"];
+
+/// The agent a command line runs: the program itself, or the script a runtime
+/// was handed by path. A bare word after a program is only a word: `bun dev`.
+pub(crate) fn running(args: &[String]) -> Option<&'static Agent> {
+    let first = args.first()?;
+    if let Some(found) = agent(first) {
+        return Some(found);
+    }
+    let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let script = args.get(1)?;
+    (HOSTS.contains(&base) && script.contains('/'))
+        .then(|| agent(script))
+        .flatten()
+}
 
 pub(crate) fn agent(name: &str) -> Option<&'static Agent> {
     let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);

@@ -79,6 +79,87 @@ pub struct Terminal {
     pub own: bool,
 }
 
+/// Where a line of the list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A tab of a terminal window.
+    Window,
+    Tmux,
+    Screen,
+    /// An agent with no terminal of its own.
+    Process,
+}
+
+/// Who started what a line runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum Origin {
+    /// A run of Hanzo Science; `run` is its id where it can be told.
+    Science { run: Option<String> },
+    /// An agent, or the daemon dispatching one.
+    Agent,
+    /// A person, by hand.
+    Person,
+}
+
+/// One terminal, agent or running job of a computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    /// What it is managed by; it stays the same while the thing lives.
+    pub id: String,
+    pub kind: Kind,
+    pub program: String,
+    pub agent: bool,
+    pub folder: Option<String>,
+    pub branch: Option<String>,
+    pub state: State,
+    /// Unix seconds since it entered `state`.
+    pub since: u64,
+    /// Unix seconds it started, where the process is known.
+    pub started: Option<u64>,
+    /// The terminal program, the multiplexer's session, or the parent.
+    pub by: String,
+    pub question: Option<String>,
+    pub tail: String,
+    /// This process runs inside it: never typed into or stopped.
+    pub own: bool,
+    /// Text can be sent to it.
+    pub send: bool,
+    /// Who started it; none for a shell at its prompt.
+    pub origin: Option<Origin>,
+}
+
+/// One computer's terminals, agents and goals.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Computer {
+    pub computer: String,
+    /// The computer this seat is on.
+    pub here: bool,
+    pub reachable: bool,
+    /// Unix seconds it was last heard; 0 for never.
+    pub seen: u64,
+    pub terminals: Vec<Line>,
+    pub goals: Vec<serde_json::Value>,
+}
+
+/// Unix seconds now.
+pub(crate) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// An agent another watcher on this computer says is running.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reported {
+    pub program: String,
+    pub folder: String,
+    pub task: String,
+    /// Unix milliseconds it started.
+    pub since: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Risk {
@@ -134,6 +215,16 @@ pub enum Event {
     },
     Terminals {
         terminals: Vec<Terminal>,
+    },
+    /// Every computer's list, when one of them changed.
+    Computers {
+        computers: Vec<Computer>,
+    },
+    /// Nothing to say: whoever listens is still heard.
+    Alive,
+    /// This computer's list, when it changed.
+    Lines {
+        lines: Vec<Line>,
     },
     Proposed {
         step: Step,
