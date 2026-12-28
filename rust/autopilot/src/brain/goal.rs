@@ -273,7 +273,7 @@ impl Goal {
         }
         if let Some(window) = &screen.window {
             let (x, y) = window.rect.center();
-            let acts = vec![Act::Scroll { x, y, lines: -5 }];
+            let acts = vec![Act::Scroll { x, y, lines: -5, across: 0 }];
             if self.scrolls < SCROLLS && !self.failed.contains(&key(&acts)) {
                 self.scrolls += 1;
                 let plan = self.look_plan(screen, acts, "scroll");

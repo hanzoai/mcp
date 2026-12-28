@@ -5,6 +5,7 @@
 mod act;
 mod run;
 mod stand;
+mod view;
 #[cfg(test)]
 mod tests;
 

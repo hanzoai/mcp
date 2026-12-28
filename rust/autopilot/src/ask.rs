@@ -84,11 +84,16 @@ fn line(act: &Act, target: &str) -> String {
         Act::Open { target } => format!("open {}", plain(target)),
         Act::Press { .. } => format!("press {}", plain(target)),
         Act::Click { x, y, count, .. } => format!("click {count} at {x},{y}"),
-        Act::Drag { from, to } => format!("drag {from:?} to {to:?}"),
-        Act::Scroll { x, y, lines } => format!("scroll {lines} at {x},{y}"),
+        Act::Drag { from, to, .. } => format!("drag {from:?} to {to:?}"),
+        Act::Scroll { x, y, lines, .. } => format!("scroll {lines} at {x},{y}"),
         Act::Move { x, y } => format!("move the pointer to {x},{y}"),
         Act::Focus { .. } => format!("bring forward {}", plain(target)),
         Act::Reach { .. } => format!("put the keyboard in {}", plain(target)),
+        Act::Hold { chord } => format!("hold {}", plain(&chord.join("+"))),
+        Act::Release { chord } => format!("let go of {}", plain(&chord.join("+"))),
+        Act::Set { value, .. } => format!("set {} to \"{}\"", plain(target), plain(value)),
+        Act::Shape { .. } | Act::Place { .. } => format!("arrange {}", plain(target)),
+        Act::Close { .. } => format!("close {}", plain(target)),
     }
 }
 

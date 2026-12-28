@@ -23,6 +23,8 @@ fn element(id: u64, role: Role, name: &str) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 
@@ -218,7 +220,7 @@ fn rules_need_no_model() {
         vec![Act::Scroll {
             x: 50,
             y: 50,
-            lines: -3
+            lines: -3, across: 0
         }]
     );
     assert!(

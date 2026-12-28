@@ -167,6 +167,8 @@ impl Fake {
                 focused: false,
                 showing: true,
                 secret: false,
+                on: None,
+                within: Vec::new(),
             })
             .collect();
         Self {
@@ -178,6 +180,27 @@ impl Fake {
 }
 
 impl Native for Fake {
+    fn menu(&mut self, _: Option<u64>) -> Result<Vec<Element>> {
+        Ok(Vec::new())
+    }
+
+    fn read(&mut self, _: Option<crate::Rect>) -> Result<Vec<hanzo_computer::Word>> {
+        Ok(Vec::new())
+    }
+
+    fn screens(&mut self) -> Result<Vec<hanzo_computer::Screen>> {
+        Ok(Vec::new())
+    }
+
+    fn over(&mut self, _: i32, _: i32) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    // It cannot say what changed, so everything is read again.
+    fn wait(&mut self, _: Duration) -> Result<bool> {
+        Ok(true)
+    }
+
     fn windows(&mut self) -> Result<Vec<Window>> {
         Ok(self.windows.clone())
     }

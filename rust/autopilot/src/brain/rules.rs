@@ -464,6 +464,7 @@ impl Cx<'_> {
                 x,
                 y,
                 lines: if up { lines } else { -lines },
+                across: 0,
             }],
             format!("Scroll {}.", if up { "up" } else { "down" }),
         )
@@ -960,11 +961,17 @@ impl Cx<'_> {
                     None => Out::No(self.say("m.nothing_to_undo", &[])),
                 }
             }
-            [Act::Scroll { x, y, lines }] => {
+            [Act::Scroll {
+                x,
+                y,
+                lines,
+                across,
+            }] => {
                 let back = Act::Scroll {
                     x: *x,
                     y: *y,
                     lines: -lines,
+                    across: -across,
                 };
                 self.act(vec![back], "Scroll back.".into())
             }

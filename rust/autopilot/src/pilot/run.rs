@@ -34,6 +34,8 @@ pub(super) struct Job {
     /// Acts of this step already sent.
     pub(super) done: usize,
     pub(super) once: bool,
+    /// What a step that worked is reported as.
+    pub(super) detail: &'static str,
     /// Who wants it.
     pub(super) by: Caller,
     /// The mode it was started or allowed in; lowering the mode ends it.
@@ -57,7 +59,8 @@ pub(super) struct Seen {
 }
 
 pub(super) enum End {
-    Done(Goal),
+    /// It worked: the request it was part of, and what to report.
+    Done(Goal, &'static str),
     Failed(String),
     /// The person is using the computer.
     Yield(Box<Job>),
@@ -180,6 +183,20 @@ impl Core {
         ask: Option<Arc<dyn Ask>>,
         back: Sender<Command>,
     ) -> Core {
+        let Parts {
+            native,
+            watch,
+            store,
+            brain,
+            apps,
+        } = parts;
+        let parts = Parts {
+            native: Box::new(super::view::View::new(native)),
+            watch,
+            store,
+            brain,
+            apps,
+        };
         let mut core = Core {
             parts,
             shared,
@@ -513,6 +530,7 @@ impl Core {
             used: 0,
             done: 0,
             once: false,
+            detail: "done",
             by: Caller::Person,
             mode: self.mode(),
             grant: None,
@@ -776,11 +794,11 @@ impl Core {
         let end = self.run(job);
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         match end {
-            End::Done(goal) => {
+            End::Done(goal, detail) => {
                 self.emit(Event::Ran {
                     step: id,
                     ok: true,
-                    detail: "done".into(),
+                    detail: detail.into(),
                     ms,
                 });
                 Some(goal)
