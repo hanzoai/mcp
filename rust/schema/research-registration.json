@@ -1,0 +1,41 @@
+{
+  "fields": [
+    "id",
+    "benchmark",
+    "split",
+    "system",
+    "version",
+    "baseline",
+    "study",
+    "embedder",
+    "reader",
+    "k",
+    "temperature",
+    "max_tokens",
+    "prompt",
+    "prompt_digest",
+    "dataset_digest",
+    "store_digest",
+    "facts_digest",
+    "candidate",
+    "hypothesis",
+    "commit",
+    "agent_model",
+    "agent_harness",
+    "scientist",
+    "mcp_client",
+    "experiment_group",
+    "holdout_influenced_selection",
+    "provenance_audit_ref",
+    "replicated_from",
+    "discovery_kind",
+    "notes",
+    "revision"
+  ],
+  "scientist": [
+    "harness",
+    "model",
+    "model_revision",
+    "host"
+  ]
+}

@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 fn attribution(run: &mut Value) {
+    let declared = science::registration::declared(run);
     if let Some(row) = run.as_object_mut() {
         row.retain(|key, value| {
             matches!(
@@ -29,6 +30,9 @@ fn attribution(run: &mut Value) {
                     | "receipt_sha256"
             ) && value.as_str().is_some_and(|s| !s.is_empty())
         });
+        if let Some(value) = declared {
+            row.insert("scientist".into(), value);
+        }
     }
 }
 

@@ -1,4 +1,6 @@
 /** Canonical Science Ledger pagination. The caller owns Hanzo IAM and transport. */
+import { declaredScientist } from './research-registration.js';
+
 const MAX_PAGE_SIZE = 200;
 const MAX_PAGES = 50;
 const FIELDS = [
@@ -38,7 +40,10 @@ function positive(value: unknown, max: number, name: string): number {
 }
 
 function attribution(row: Row): Row {
-  return Object.fromEntries(FIELDS.filter(field => nonempty(row[field])).map(field => [field, row[field]]));
+  const result = Object.fromEntries(FIELDS.filter(field => nonempty(row[field])).map(field => [field, row[field]]));
+  const scientist = declaredScientist(row);
+  if (scientist) result.scientist = scientist;
+  return result;
 }
 
 export async function listScienceRuns(args: Row, fetchPage: (query: string) => Promise<unknown>): Promise<Row> {

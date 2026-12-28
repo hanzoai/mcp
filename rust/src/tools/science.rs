@@ -2,6 +2,9 @@
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
+#[path = "research_registration.rs"]
+pub(super) mod registration;
+
 fn valid_label(label: &str) -> bool {
     !label.is_empty()
         && label.len() <= 128
@@ -415,6 +418,7 @@ pub(super) fn record(
     endpoint: &str,
     mut body: Value,
     who: Option<&Value>,
+    defaults: &Map<String, Value>,
 ) -> Result<Value, String> {
     let key = endpoint.rsplit('/').next().unwrap_or_default();
     if !body.is_object() {
@@ -430,28 +434,17 @@ pub(super) fn record(
         }
         body = json!({(key):[body]});
     }
+    if key == "runs" && body.as_object().is_none_or(|o| o.len() != 1) {
+        return Err("Only runs belongs in the run registration envelope".into());
+    }
     let rows = body[key]
         .as_array_mut()
-        .filter(|rows| !rows.is_empty())
+        .filter(|rows| !rows.is_empty() && (key != "runs" || rows.len() <= 20_000))
         .ok_or("empty or invalid envelope")?;
     for value in rows {
         let row = value.as_object_mut().ok_or("invalid row")?;
         if key == "runs" {
-            let inline = row.remove("scientist");
-            let declared = inline.as_ref().or(who);
-            // Keep historical author strings intact during imports.
-            if row
-                .get("by")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-            {
-                if declared.is_some() {
-                    return Err("supply either by or scientist".into());
-                }
-            } else {
-                let scientist = declared_identity(declared, row)?;
-                row.insert("by".into(), Value::String(scientist.to_string()));
-            }
+            registration::project(row, who, defaults)?;
         }
     }
     Ok(body)
@@ -468,6 +461,7 @@ pub(super) fn report(body: &Value, study: &str, benchmark: &str) -> Result<Value
     }
     let mut groups = std::collections::BTreeMap::<String, Value>::new();
     let mut missing = vec![];
+    let mut declarations = vec![];
     for row in rows
         .iter()
         .filter(|r| r["study"] == study && r["benchmark"] == benchmark)
@@ -493,6 +487,10 @@ pub(super) fn report(body: &Value, study: &str, benchmark: &str) -> Result<Value
             key[field] = who[field].clone();
         }
         if incomplete {
+            if let Some(identity) = registration::declared(row) {
+                declarations.push(json!({"run_id":row["id"],"scientist":identity}));
+                continue;
+            }
             missing.push(row["id"].clone());
             continue;
         }
@@ -515,7 +513,7 @@ pub(super) fn report(body: &Value, study: &str, benchmark: &str) -> Result<Value
         group["attempts"].as_array_mut().unwrap().push(json!({"id":row["id"],"attempt":who["attempt"],"completion":row["completion"],"measures":row["measures"],"worker":who["worker"]}));
     }
     Ok(
-        json!({"scope":"observed_only","identity":"declared","ranking":false,"groups":groups.into_values().collect::<Vec<_>>(),"unattributed_run_ids":missing}),
+        json!({"scope":"observed_only","identity":"declared","ranking":false,"groups":groups.into_values().collect::<Vec<_>>(),"unattributed_run_ids":missing,"partial_declarations":declarations}),
     )
 }
 
@@ -545,39 +543,41 @@ mod tests {
     #[test]
     fn raw_study_and_wrapped_replay_match() {
         let study = json!({"id":"trial"});
-        let req = record("/v1/research/studies", study.clone(), None).unwrap();
+        let req = record("/v1/research/studies", study.clone(), None, &Map::new()).unwrap();
         assert_eq!(req, json!({"studies":[study]}));
         assert_eq!(
-            record("/v1/research/studies", req.clone(), None).unwrap(),
+            record("/v1/research/studies", req.clone(), None, &Map::new()).unwrap(),
             req
         );
-        assert!(record("/v1/research/runs", json!({"runs":[]}), None).is_err());
+        assert!(record("/v1/research/runs", json!({"runs":[]}), None, &Map::new()).is_err());
     }
     #[test]
     fn scientists_are_distinct_from_subjects() {
-        let args = json!({"runs":[{"id":"a","system":"zen7","scientist":{"model":"fable-5.2"}},{"id":"b","system":"zen7","scientist":{"model":"gpt6.3-astra"}}]});
-        let req = record("/v1/research/runs", args, None).unwrap();
+        let args = json!({"runs":[{"id":"a","benchmark":"task","system":"zen7","scientist":{"model":"fable-5.2"}},{"id":"b","benchmark":"task","system":"zen7","scientist":{"model":"gpt6.3-astra"}}]});
+        let req = record("/v1/research/runs", args, None, &Map::new()).unwrap();
         for (i, name) in ["fable-5.2", "gpt6.3-astra"].iter().enumerate() {
             let row = &req["runs"][i];
             assert_eq!(row["system"], "zen7");
-            let meta: Value = serde_json::from_str(row["by"].as_str().unwrap()).unwrap();
+            assert!(row.get("by").is_none());
+            let meta=&row["scientist"];
             assert_eq!(meta["model"], *name);
             assert_eq!(row["agent_model"], *name);
-            assert_eq!(meta["source"], "declared");
+            assert_eq!(meta.as_object().unwrap().len(), 1);
         }
-        assert_eq!(record("/v1/research/runs", req.clone(), None).unwrap(), req);
+        assert_eq!(record("/v1/research/runs", req.clone(), None, &Map::new()).unwrap(), req);
     }
     #[test]
     fn effort_splits_otherwise_identical_attempts() {
-        let who = json!({"agent_id":"science","model_revision":"1","harness_revision":"2","protocol":"p","trial":"t"});
+        // Read-only legacy reports can carry complete scientist/v1 provenance.
+        let mut actor = json!({"schema":"scientist/v1","agent_id":"science","model":"m","harness":"h","mcp_version":"1","model_revision":"1","harness_revision":"2","protocol":"p","trial":"t"});
         let mut rows = Vec::new();
         for effort in ["high", "low"] {
-            let mut actor = who.clone();
             actor["reasoning_effort"] = json!(effort);
-            rows.push(json!({"id":effort,"study":"s","benchmark":"b","agent_model":"m","agent_harness":"h","scientist":actor}));
+            rows.push(json!({"id":effort,"study":"s","benchmark":"b","by":actor.to_string()}));
         }
-        let req = record("/v1/research/runs", json!({"runs":rows}), None).unwrap();
-        let result = report(&json!({"total":2,"data":req["runs"]}), "s", "b").unwrap();
+        rows.push(json!({"id":"typed","study":"s","benchmark":"b","scientist":{"model":"m","harness":"h"}}));
+        let result = report(&json!({"total":3,"data":rows}), "s", "b").unwrap();
+        assert_eq!(result["partial_declarations"][0]["run_id"], "typed");
         assert_eq!(result["groups"].as_array().unwrap().len(), 2);
         assert_eq!(result["groups"][0]["key"]["model"], "m");
     }

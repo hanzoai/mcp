@@ -24,6 +24,7 @@
 
 import { Tool, ToolResult } from '../types/index.js';
 import { liveRequest, validZooResult } from './zoo-research.js';
+import { registration, acknowledged } from './research-registration.js';
 import { listScienceRuns, ScienceListingError } from './research-runs.js';
 import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
 import {
@@ -471,6 +472,11 @@ export const researchTool: Tool = {
       frontier: { type: 'boolean', description: 'Return frontier candidates (action=candidates)' },
       baseline: { type: 'string', description: 'Baseline run ID for paired delta comparison (action=compare)' },
       candidate: { type: 'string', description: 'Candidate run ID for paired delta comparison (action=compare)' },
+      scientist: {
+        type: 'object', additionalProperties: false,
+        description: 'Controller declaration for run registration, separate from the system under test.',
+        properties: { model: { type: 'string' }, model_revision: { type: 'string' }, harness: { type: 'string' }, host: { type: 'string' } },
+      },
       agent_model: { type: 'string', description: 'Filter runs/correlate by agent model provenance' },
       agent_harness: { type: 'string', description: 'Filter runs/correlate by agent harness provenance' },
       mcp_client: { type: 'string', description: 'Filter runs/correlate by MCP client identity' },
@@ -610,13 +616,22 @@ export const researchTool: Tool = {
         }
 
         case 'start': {
-          const endpoint =
-            args.kind === 'study'
-              ? '/v1/research/studies'
-              : args.kind === 'experiment'
-                ? '/v1/research/experiments'
-                : '/v1/research/runs';
-          return envelope(await jsonReq(endpoint, key, 'POST', args.body ?? args, idempotencyKey), 'start');
+          const kind = args.kind ?? 'run';
+          if (kind === 'study' || kind === 'experiment') {
+            const endpoint = kind === 'study' ? '/v1/research/studies' : '/v1/research/experiments';
+            return envelope(await jsonReq(endpoint, key, 'POST', args.body ?? args, idempotencyKey), 'start');
+          }
+          if (kind !== 'run') return fail(action, 'INVALID_ARGS', 'Expected study, experiment or run');
+          let request: ReturnType<typeof registration>;
+          try {
+            request = registration(args);
+          } catch (error) {
+            return fail(action, 'INVALID_ARGS', (error as Error).message);
+          }
+          const receipt = await jsonReq('/v1/research/runs', key, 'POST', request, idempotencyKey);
+          if (!acknowledged(receipt))
+            return fail(action, 'INCOMPLETE', 'Missing Science registration receipt. Reconcile the run ID before retrying.');
+          return envelope(receipt, 'start');
         }
 
         case 'ledger': {

@@ -705,7 +705,7 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
     std::env::set_var("HANZO_EXPERIMENT_GROUP", "arena-2026-q4");
 
     let (base, server) = serve_json(vec![
-        (200, json!({ "recorded": 1, "canonical": 1 })),
+        (200, json!({ "project": "lab", "recorded": 1, "canonical": 1 })),
         (200, json!({ "data": [], "total": 0 })),
         (
             200,
@@ -740,11 +740,7 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
                 "body": {
                     "runs": [{
                         "benchmark": "swe_bench_verified",
-                        "system": "gpt6.3-astra",
-                        "questions": 100,
-                        "answered": 100,
-                        "ended": "2026-12-18T10:00:00Z",
-                        "measures": [{ "category": "all", "metric": "pass@1", "value": 0.82 }]
+                        "system": "gpt6.3-astra"
                     }]
                 }
             }),
@@ -889,7 +885,7 @@ async fn research_zero_env_auto_attribution_from_client_info_and_local_config() 
     std::env::set_var("HOME", tmp.path());
 
     let (base, server) = serve_json(vec![
-        (200, json!({ "recorded": 1 })),
+        (200, json!({ "project": "lab", "recorded": 1, "canonical": 1 })),
         (200, json!({ "activityId": "gpu-auto-1", "status": "queued" })),
     ])
     .await;
@@ -939,7 +935,8 @@ async fn research_zero_env_auto_attribution_from_client_info_and_local_config() 
     let run0 = &seen[0].body["runs"][0];
     assert_eq!(run0["agent_harness"], "claude-code");
     assert_eq!(run0["agent_model"], "claude-opus-4-6");
-    assert!(run0["agent_host"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(run0["scientist"]["host"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(run0.get("agent_host").is_none());
     assert_eq!(
         seen[0].headers.get("x-agent-harness").map(String::as_str),
         Some("claude-code")
@@ -952,12 +949,9 @@ async fn research_zero_env_auto_attribution_from_client_info_and_local_config() 
         .headers
         .get("x-scientist-host")
         .is_some_and(|s| !s.is_empty()));
-    let by: Value = serde_json::from_str(run0["by"].as_str().unwrap()).unwrap();
-    assert_eq!(by["harness"], "claude-code");
-    assert_eq!(by["model"], "claude-opus-4-6");
-    assert_eq!(by["harness_revision"], "2.1.0");
-    assert_eq!(by["reasoning_effort"], "high");
-    assert!(by["agent_id"].as_str().unwrap().starts_with("claude-code@"));
+    assert!(run0.get("by").is_none());
+    assert_eq!(run0["scientist"]["harness"], "claude-code");
+    assert_eq!(run0["scientist"]["model"], "claude-opus-4-6");
 
     let qin = &seen[1].body["input"];
     assert_eq!(qin["agent_harness"], "claude-code");

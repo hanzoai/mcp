@@ -825,7 +825,6 @@ fn prepare_start_payload(kind: &str, mut payload: Value, prov: &AgentProvenance)
                 if let Some(arr) = obj.get_mut("runs").and_then(Value::as_array_mut) {
                     for item in arr.iter_mut() {
                         if let Some(m) = item.as_object_mut() {
-                            stamp_provenance_obj(m, prov);
                             if m.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
                                 let pfx = m.get("benchmark").and_then(Value::as_str).unwrap_or("run");
                                 m.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
@@ -835,7 +834,6 @@ fn prepare_start_payload(kind: &str, mut payload: Value, prov: &AgentProvenance)
                     return payload;
                 }
                 if obj.contains_key("benchmark") {
-                    stamp_provenance_obj(obj, prov);
                     if obj.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
                         let pfx = obj.get("benchmark").and_then(Value::as_str).unwrap_or("run");
                         obj.insert("id".into(), json!(next_run_id(pfx, prov.agent_model.as_deref())));
@@ -1008,9 +1006,9 @@ impl ResearchTool {
                     "artifact_format": { "type": "string", "enum": ["auto", "receipt", "base64"], "description": "Verify downloaded bytes first. auto returns JSON when possible or base64 otherwise. receipt returns only digest and byte size. base64 preserves exact bytes, including JSON whitespace." },
                     "content_b64": { "type": "string", "description": "Private report bytes in base64, up to 16 MiB decoded. The receipt must match sha256 if supplied." },
                     "git_sha": { "type": "string", "description": "Full producing commit ID for an artifact upload" },
-                    "scientist": { "type":"object", "description":"Scientist identity, separate from system under test. Use the actual model and immutable revision when available. Unknown is excluded from model comparisons.",
+                    "scientist": { "type":"object", "description":"Controller declaration, separate from the system under test. Run registration accepts model, model_revision, harness and host. Extended trial labels belong to managed jobs.",
                        "properties": {
-                         "agent_id":{"type":"string"}, "reasoning_effort":{"type":"string"}, "model":{"type":"string"}, "model_revision":{"type":"string"},
+                         "host":{"type":"string"}, "agent_id":{"type":"string"}, "reasoning_effort":{"type":"string"}, "model":{"type":"string"}, "model_revision":{"type":"string"},
                          "harness":{"type":"string"}, "harness_revision":{"type":"string"}, "protocol":{"type":"string"}, "trial":{"type":"string"}
                        }, "additionalProperties":false },
                     "kind": { "type": "string", "description": "Target kind for start/artifacts/jobs submit/dispatch (study, experiment, run, snapshot, report, hanzod.run; or build, test, train, bench for action=dispatch)" },
@@ -1081,6 +1079,10 @@ impl ResearchTool {
             }
         }
         match self.api.call(method, path, body, &headers).await {
+            Ok(answer) if action == "start" && path == "/v1/research/runs" &&
+                !science::registration::acknowledged(&answer.body) => ToolResult::ok(envelope_err(
+                    "research", action, "INCOMPLETE", "Missing Science registration receipt. Reconcile the run ID before retrying.",
+                )),
             Ok(answer) => ToolResult::ok(envelope_ok("research", action, answer.body)),
             Err(e) => refused("research", action, &e).unwrap_or_else(|| {
                 ToolResult::ok(envelope_err("research", action, "UPSTREAM", e.to_string()))
@@ -2047,11 +2049,18 @@ impl MCPTool for ResearchTool {
                 let endpoint = match kind {
                     "study" => "/v1/research/studies",
                     "experiment" => "/v1/research/experiments",
-                    _ => "/v1/research/runs",
+                    "run" => "/v1/research/runs",
+                    _ => return Ok(ToolResult::ok(envelope_err("research","start","INVALID_ARGS","Expected study, experiment or run"))),
                 };
-                let raw_payload = args.body.clone().unwrap_or_else(|| params.clone());
-                let who = scientist_with_provenance(args.scientist.as_ref(), &prov);
-                let payload = match science::record(endpoint, prepare_start_payload(kind, raw_payload, &prov), who.as_ref()) {
+                let mut raw_payload = args.body.clone().unwrap_or_else(|| params.clone());
+                if kind == "run" && args.body.is_none() {
+                    if let Some(obj) = raw_payload.as_object_mut() {
+                        for k in ["action", "kind", "idempotency_key", "scientist"] { obj.remove(k); }
+                    }
+                }
+                let mut defaults = Map::new();
+                stamp_provenance_obj(&mut defaults, &prov);
+                let payload = match science::record(endpoint, prepare_start_payload(kind, raw_payload, &prov), args.scientist.as_ref(), &defaults) {
                     Ok(v) => v,
                     Err(e) => return Ok(ToolResult::ok(envelope_err("research","start","INVALID_ARGS",e))),
                 };
