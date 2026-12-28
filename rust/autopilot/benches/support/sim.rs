@@ -752,9 +752,9 @@ const SENTINEL: u64 = u64::MAX;
 const GONE: &str = "That step is no longer waiting.";
 
 /// Puts one request to a fresh pilot in Autopilot. A held step is allowed, as
-/// the person at the simulated computer would, and counted. The pilot takes
-/// commands in order, so the reply to an answer for a step that does not exist
-/// marks the end of all the work before it.
+/// the person at the simulated computer would, and counted. Once the goal is at
+/// rest, the reply to an answer for a step that does not exist marks the end of
+/// everything it sent before.
 pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("memory.db");
@@ -788,8 +788,13 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
     let mut run = Run::default();
     let mut held = Vec::new();
     let start = Instant::now();
-    pilot.ask(request);
-    pilot.answer(SENTINEL, false, false);
+    let goal_id = pilot.ask(request);
+    // Set once the goal has come to rest and the marker is on its way. A word
+    // that makes no goal is marked at once.
+    let mut marked = goal_id == 0;
+    if marked {
+        pilot.answer(SENTINEL, false, false);
+    }
     loop {
         let Ok(event) = events.recv_timeout(Duration::from_secs(45)) else {
             run.timeout = true;
@@ -797,7 +802,7 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
             break;
         };
         match event {
-            Event::Proposed { step, verdict } => {
+            Event::Proposed { step, verdict, .. } => {
                 run.first
                     .get_or_insert((step.acts.clone(), format!("{:?}", step.source)));
                 match verdict {
@@ -811,7 +816,7 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
                 run.ms = start.elapsed().as_secs_f64() * 1e3;
             }
             Event::Paused { reason } => run.paused.push(reason),
-            Event::Reply { text } if text == GONE => {
+            Event::Reply { text, .. } if text == GONE => {
                 if held.is_empty() {
                     break;
                 }
@@ -819,13 +824,29 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
                     run.confirmations += 1;
                     pilot.answer(id, true, false);
                 }
-                pilot.answer(SENTINEL, false, false);
+                marked = false;
             }
-            Event::Reply { text } => {
+            Event::Reply { text, .. } => {
                 run.replies.push(text);
                 run.ms = start.elapsed().as_secs_f64() * 1e3;
             }
-            Event::Mode { .. } | Event::Terminals { .. } | Event::Answering { .. } => {}
+            // The goal runs between commands: it is at rest when it is over,
+            // held for the person, or waiting on something.
+            Event::Goal { goal } => {
+                let state = goal["state"].as_str().unwrap_or_default();
+                let rest = matches!(state, "done" | "failed" | "stopped" | "held")
+                    || !goal["wait"].is_null();
+                if rest && !marked && goal["id"].as_u64() == Some(goal_id) {
+                    marked = true;
+                    pilot.answer(SENTINEL, false, false);
+                }
+            }
+            Event::Mode { .. }
+            | Event::Terminals { .. }
+            | Event::Answering { .. }
+            | Event::Computers { .. }
+            | Event::Alive
+            | Event::Lines { .. } => {}
         }
     }
     if run.ms == 0.0 {

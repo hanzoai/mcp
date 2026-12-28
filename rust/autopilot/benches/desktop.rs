@@ -445,7 +445,7 @@ fn run(
     let (mut said, mut finished_at, mut polls) = (String::new(), None::<Instant>, Vec::new());
     while start.elapsed() < Duration::from_secs(20) {
         match events.recv_timeout(Duration::from_millis(2)) {
-            Ok(Event::Proposed { verdict, step }) => {
+            Ok(Event::Proposed { verdict, step, .. }) => {
                 decided.get_or_insert_with(now);
                 let verdict = format!("{verdict:?}");
                 if verdict != "Run" {
@@ -460,7 +460,7 @@ fn run(
                 said = detail;
                 finished_at = Some(Instant::now());
             }
-            Ok(Event::Reply { text }) | Ok(Event::Paused { reason: text }) => {
+            Ok(Event::Reply { text, .. }) | Ok(Event::Paused { reason: text }) => {
                 said = text;
                 finished_at = Some(Instant::now());
             }

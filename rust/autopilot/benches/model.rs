@@ -5,11 +5,16 @@
 //!
 //! `--image` with `--box left,top,right,bottom` gives the picture and where its
 //! Search button is; without one a plain picture with a blue button is drawn.
+//! `--tree <file>` and `--answer-tree <file>` give the controls the click and
+//! the question are asked over, as the reference's tree files; an answer over
+//! one is timed and not scored.
 //! Without an engine the report says it is waiting for the model.
 
 mod support;
 #[path = "support/vision.rs"]
 mod vision;
+#[path = "support/screens.rs"]
+mod screens;
 
 use hanzo_autopilot::brain::{Brain, Config, Eyes, Goal, Next, Screen};
 use hanzo_autopilot::{Act, Element, Rect, Role, Window};
@@ -57,6 +62,15 @@ fn screen(w: i32, h: i32) -> Screen {
         elements,
         terminals: Vec::new(),
     }
+}
+
+/// The controls a tree file describes, on a window the size of the picture.
+fn given(path: &str, w: i32, h: i32) -> anyhow::Result<Screen> {
+    let mut read = screens::read(Path::new(path))?;
+    for window in read.window.iter_mut().chain(read.windows.iter_mut()) {
+        window.rect = Rect { x: 0, y: 0, w, h };
+    }
+    Ok(read)
 }
 
 /// The one thing this bench lets the brain look at.
@@ -112,7 +126,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
     };
-    let screen = screen(picture.w as i32, picture.h as i32);
+    let (w, h) = (picture.w as i32, picture.h as i32);
     let mut results = Map::new();
     results.insert("stub".into(), json!(stubbed));
     results.insert("picture".into(), json!({"source": source, "w": picture.w, "h": picture.h}));
@@ -120,6 +134,12 @@ fn main() -> anyhow::Result<()> {
         ("click", "Click the blue Search button"),
         ("answer", "what is on this page?"),
     ] {
+        let tree = support::arg(if name == "click" { "tree" } else { "answer-tree" });
+        let screen = match &tree {
+            Some(path) => given(path, w, h)?,
+            None => screen(w, h),
+        };
+        let scored = name == "click" || tree.is_none();
         let (mut times, mut ok, mut said) = (Vec::new(), 0, Vec::new());
         let budget = Instant::now();
         while times.len() < runs && budget.elapsed() < Duration::from_secs(seconds) {
@@ -131,7 +151,7 @@ fn main() -> anyhow::Result<()> {
                 Ok(Next::Act(plan)) => match plan.acts.first() {
                     Some(Act::Click { x, y, .. }) if name == "click" => (
                         (target[0]..target[2]).contains(x) && (target[1]..target[3]).contains(y),
-                        format!("click {x},{y}"),
+                        format!("click {x},{y} by {:?}", plan.source),
                     ),
                     other => (false, format!("{other:?}")),
                 },
@@ -140,7 +160,7 @@ fn main() -> anyhow::Result<()> {
                     name == "answer" && CONTROLS.iter().filter(|c| text.contains(*c)).count() >= 2,
                     text.clone(),
                 ),
-                Ok(Next::Look | Next::Await(_)) => (false, "looks again".into()),
+                Ok(Next::Look | Next::Await(_) | Next::Wait) => (false, "looks again".into()),
                 Err(e) => (false, format!("error: {e}")),
             };
             ok += usize::from(good);
@@ -148,11 +168,17 @@ fn main() -> anyhow::Result<()> {
                 said.push(text);
             }
         }
-        let (time, good) = (support::timing(&times), support::share(ok, times.len()));
+        let time = support::timing(&times);
+        let good = match scored {
+            true => support::share(ok, times.len()),
+            false => json!(null),
+        };
         support::show(&format!("{name} time"), &time);
-        support::show(&format!("{name} right"), &good);
+        if scored {
+            support::show(&format!("{name} right"), &good);
+        }
         println!("  said: {said:?}");
-        results.insert(name.into(), json!({"ask": ask, "time": time, "right": good, "said": said}));
+        results.insert(name.into(), json!({"ask": ask, "tree": tree, "time": time, "right": good, "said": said}));
     }
     results.insert("model".into(), json!(model.name));
     report.write(results.into())?;

@@ -10,6 +10,7 @@
 //!   pointing --cases <file> --shots <dir> --list <dir> [--words <results.json>]
 //!   pointing --cases <file> --shots <dir> --answers <file> --label <name> [--about <json>]
 //!   pointing --cases <file> --shots <dir> [--model <url>] [--words <results.json>]
+//!   pointing --cases <file> --shots <dir> --point yes [--model <url>] [--words <results.json>]
 //!
 //! `--list` writes `<dir>/cases.jsonl`, one line a case: `id`, `set`,
 //! `request`, `picture` (a JPEG at most 1440 pixels wide, what the reference
@@ -21,13 +22,16 @@
 //! `--words` takes the words for each case from a results file of the
 //! reference, so both sides are asked the same thing. Without `--answers` the
 //! model is asked through the pilot's own brain, with a window that describes
-//! no controls, so the picture is all there is.
+//! no controls, so the picture is all there is. With `--point` the loaded
+//! pointing model is asked instead, through the call the pilot makes, with the
+//! same JPEG `--list` writes; without one loaded nothing is measured.
 
 mod support;
 #[path = "support/vision.rs"]
 mod vision;
 
-use hanzo_autopilot::brain::{Brain, Config, Eyes, Goal, Next, Screen};
+use base64::Engine as _;
+use hanzo_autopilot::brain::{Brain, Config, Eyes, Goal, Model, Models, Next, Screen};
 use hanzo_autopilot::{Act, Rect, Window};
 use hanzo_computer::Shot;
 use serde::{Deserialize, Serialize};
@@ -228,10 +232,54 @@ fn words(list: &List) -> anyhow::Result<BTreeMap<String, String>> {
     Ok(words)
 }
 
-/// The pictures and words a model's own runner needs.
-fn prepare(list: &List, shots: &Path, out: &Path) -> anyhow::Result<()> {
+/// The picture as the reference gives it to its model: a JPEG at most `WIDEST`
+/// wide, and its size.
+fn jpeg(picture: Shot) -> anyhow::Result<(Vec<u8>, u32, u32)> {
     use fast_image_resize::images::Image as Pixels;
     use fast_image_resize::{PixelType, Resizer};
+    let (w, h) = shown(picture.w, picture.h);
+    let from = Pixels::from_vec_u8(picture.w, picture.h, picture.rgba, PixelType::U8x4)?;
+    let mut to = Pixels::new(w, h, PixelType::U8x4);
+    Resizer::new().resize(&from, &mut to, None)?;
+    let mut data = Vec::new();
+    jpeg_encoder::Encoder::new(&mut data, 90).encode(
+        to.buffer(),
+        u16::try_from(w)?,
+        u16::try_from(h)?,
+        jpeg_encoder::ColorType::Rgba,
+    )?;
+    Ok((data, w, h))
+}
+
+/// The point the loaded pointing model gives, as shares of the picture. Only
+/// the call is timed.
+fn point(models: &Models, model: &Model, picture: Shot, request: &str) -> anyhow::Result<Answer> {
+    let (data, w, h) = jpeg(picture)?;
+    let url = format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(data)
+    );
+    let start = Instant::now();
+    let said = models.point(model, &url, request);
+    let mut answer = Answer {
+        ms: start.elapsed().as_secs_f64() * 1e3,
+        ..Answer::default()
+    };
+    match said {
+        Ok(said) => match (said.value["x"].as_f64(), said.value["y"].as_f64()) {
+            (Some(x), Some(y)) => {
+                answer.x = Some(x / f64::from(w));
+                answer.y = Some(y / f64::from(h));
+            }
+            _ => answer.said = Some(said.value.to_string()),
+        },
+        Err(e) => answer.said = Some(format!("error: {e}")),
+    }
+    Ok(answer)
+}
+
+/// The pictures and words a model's own runner needs.
+fn prepare(list: &List, shots: &Path, out: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     let words = words(list)?;
     let mut lines = String::new();
@@ -239,16 +287,7 @@ fn prepare(list: &List, shots: &Path, out: &Path) -> anyhow::Result<()> {
         let path = out.join(format!("{}.jpg", case.image));
         if !path.exists() {
             let picture = vision::png(&shots.join(format!("{}.png", case.image)))?;
-            let (w, h) = shown(picture.w, picture.h);
-            let from = Pixels::from_vec_u8(picture.w, picture.h, picture.rgba, PixelType::U8x4)?;
-            let mut to = Pixels::new(w, h, PixelType::U8x4);
-            Resizer::new().resize(&from, &mut to, None)?;
-            jpeg_encoder::Encoder::new_file(&path, 90)?.encode(
-                to.buffer(),
-                u16::try_from(w)?,
-                u16::try_from(h)?,
-                jpeg_encoder::ColorType::Rgba,
-            )?;
+            std::fs::write(&path, jpeg(picture)?.0)?;
         }
         let line = json!({"id": case.id, "set": case.set, "request": words[&case.id], "picture": path});
         lines.push_str(&format!("{line}\n"));
@@ -304,7 +343,7 @@ fn ask(brain: &Brain, picture: Shot, request: &str) -> Answer {
             other => answer.said = Some(format!("{other:?}")),
         },
         Ok(Next::Say(text) | Next::Ask(text) | Next::Done(text) | Next::Stuck(text)) => answer.said = Some(text),
-        Ok(Next::Look | Next::Await(_)) => answer.said = Some("looks again".into()),
+        Ok(Next::Look | Next::Await(_) | Next::Wait) => answer.said = Some("looks again".into()),
         Err(e) => answer.said = Some(format!("error: {e}")),
     }
     answer
@@ -334,9 +373,28 @@ fn main() -> anyhow::Result<()> {
         ),
         None => None,
     };
+    let pointer = match support::arg("point") {
+        Some(_) if given.is_none() => {
+            let local = support::arg("model").unwrap_or_else(|| support::HANZOD.into());
+            report.asks(&local);
+            let models = Models::new(Config {
+                local,
+                ..Config::default()
+            })?;
+            let Some(model) = models.pointer() else {
+                let why = "no pointing model loaded";
+                println!("not run: {why}");
+                report.write(json!({"status": "not run", "why": why}))?;
+                return Ok(());
+            };
+            Some((models, model))
+        }
+        _ => None,
+    };
     let stubbed = support::arg("stub").is_some();
     let brain = match &given {
         Some(_) => None,
+        None if pointer.is_some() => None,
         None => {
             let local = match stubbed {
                 true => vision::stub(10, 10)?,
@@ -385,7 +443,13 @@ fn main() -> anyhow::Result<()> {
                 asked = ask(brain, picture, &words[&case.id]);
                 Some(&asked)
             }
-            (None, None) => None,
+            (None, None) => match &pointer {
+                Some((models, model)) => {
+                    asked = point(models, model, picture, &words[&case.id])?;
+                    Some(&asked)
+                }
+                None => None,
+            },
         };
         let place = answer.and_then(|a| Some((a.x?, a.y?)));
         let [l, t, r, b] = case.r#box;
@@ -435,6 +499,7 @@ fn main() -> anyhow::Result<()> {
     results.insert("rss_bytes_most".into(), json!(rss));
     results.insert("load_while_answering".into(), support::timing(&loads));
     results.insert("stub".into(), json!(stubbed));
+    results.insert("pointing_model".into(), json!(pointer.as_ref().map(|(_, m)| &m.name)));
     results.insert("cases".into(), rows.into());
     report.write(results.into())?;
     Ok(())

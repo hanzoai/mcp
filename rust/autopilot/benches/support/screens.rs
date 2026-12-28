@@ -2,12 +2,12 @@
 
 #![allow(dead_code)]
 
-use hanzo_autopilot::brain::{Brain, Config, Screen, Thought};
+use hanzo_autopilot::brain::{Brain, Config, Eyes, Goal, Next, Screen};
 use hanzo_autopilot::guard::{self, Context};
 use hanzo_autopilot::memory::Store;
 use hanzo_autopilot::pilot::{Pace, Parts, Pilot, Scan};
 use hanzo_autopilot::{Act, Event, Native, Terminal};
-use hanzo_computer::{Shot, Tree};
+use hanzo_computer::{Screen as Display, Shot, Tree, Word};
 use hanzo_autopilot::{Element, Mode, Rect, Risk, Role, Step, Window};
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
@@ -109,14 +109,23 @@ pub fn rules_only() -> anyhow::Result<Brain> {
     })
 }
 
+/// Nothing to see: the benchmarks that use this decide from controls alone.
+struct Blind;
+
+impl Eyes for Blind {
+    fn shot(&mut self) -> anyhow::Result<Shot> {
+        anyhow::bail!("no picture")
+    }
+}
+
 /// The rule's decision, and its time and the guard's verdict's, in ms. `None`
-/// when no rule decides.
+/// when no rule decides. The first time is a new goal's first step, which is
+/// what the pilot runs.
 pub fn decide(brain: &Brain, ask: &str, screen: &Screen) -> Option<(String, f64, f64)> {
-    let mut none = || anyhow::bail!("no picture");
     let start = Instant::now();
-    let thought = brain.plan(black_box(ask), black_box(screen), &mut none);
+    let next = Goal::new(black_box(ask)).next(brain, black_box(screen), &mut Blind);
     let planned = start.elapsed().as_secs_f64() * 1e3;
-    let Ok(Thought::Act(plan)) = thought else {
+    let Ok(Next::Act(plan)) = next else {
         return None;
     };
     let acts = format!("{:?}", plan.acts);
@@ -175,6 +184,26 @@ impl Native for File {
     fn idle(&mut self) -> anyhow::Result<Duration> {
         Ok(Duration::from_secs(3600))
     }
+    fn menu(&mut self, _window: Option<u64>) -> anyhow::Result<Vec<Element>> {
+        Ok(Vec::new())
+    }
+    fn read(&mut self, _rect: Option<Rect>) -> anyhow::Result<Vec<Word>> {
+        Ok(Vec::new())
+    }
+    fn screens(&mut self) -> anyhow::Result<Vec<Display>> {
+        Ok(vec![Display {
+            name: "main".into(),
+            rect: Rect { x: 0, y: 0, w: 1600, h: 1000 },
+            scale: 100,
+        }])
+    }
+    fn over(&mut self, _x: i32, _y: i32) -> anyhow::Result<Option<u64>> {
+        Ok(Some(1))
+    }
+    fn wait(&mut self, within: Duration) -> anyhow::Result<bool> {
+        std::thread::sleep(within.min(Duration::from_millis(60)));
+        Ok(false)
+    }
 }
 
 struct Quiet;
@@ -203,6 +232,7 @@ pub fn asked(tree: &Path, ask: &str, runs: usize) -> anyhow::Result<(Vec<f64>, O
                 watch: Box::new(Quiet),
                 store: Store::open(&memory, 1)?,
                 brain: rules_only()?,
+                apps: Vec::new(),
             })
         },
         pace,
@@ -211,12 +241,14 @@ pub fn asked(tree: &Path, ask: &str, runs: usize) -> anyhow::Result<(Vec<f64>, O
     let (mut times, mut first) = (Vec::new(), None);
     for _ in 0..runs {
         let start = Instant::now();
-        pilot.ask(ask);
+        let goal = pilot.ask(ask);
         loop {
             match events.recv_timeout(Duration::from_secs(5))? {
                 Event::Proposed { step, .. } => {
                     times.push(start.elapsed().as_secs_f64() * 1e3);
                     first.get_or_insert_with(|| format!("{:?}", step.acts));
+                    // A held goal would pile up under the next one.
+                    pilot.halt(goal);
                     break;
                 }
                 // No rule took it, and there is no model.
