@@ -4,19 +4,32 @@
 //! repository; only the manifest of what was fetched is kept here. They are
 //! test items: nothing is tuned on them.
 //!
-//!   cargo bench --bench pointing -- --cases <file> --shots <dir> [--fetch yes]
-//!   cargo bench --bench pointing -- --cases <file> --shots <dir> [--set uipad] [--limit 5]
+//! One scorer for any model that returns a point. Sets are reported apart.
 //!
-//! The model is asked through the pilot's own brain, with a window that
-//! describes no controls, so the picture is all there is. The pictures are sent
-//! as they are (the reference shrinks them to 1440 pixels wide first).
+//!   pointing --cases <file> --shots <dir> --fetch yes
+//!   pointing --cases <file> --shots <dir> --list <dir> [--words <results.json>]
+//!   pointing --cases <file> --shots <dir> --answers <file> --label <name> [--about <json>]
+//!   pointing --cases <file> --shots <dir> [--model <url>] [--words <results.json>]
+//!
+//! `--list` writes `<dir>/cases.jsonl`, one line a case: `id`, `set`,
+//! `request`, `picture` (a JPEG at most 1440 pixels wide, what the reference
+//! gives its model). A runner answers one line a case to `--answers`: `id`,
+//! `x` and `y` as shares of the picture from the left and top (left out when
+//! the model gave no point), `ms` from the picture handed to the model to the
+//! point read, and if it has them `rss_bytes`, `load` and `said`.
+//!
+//! `--words` takes the words for each case from a results file of the
+//! reference, so both sides are asked the same thing. Without `--answers` the
+//! model is asked through the pilot's own brain, with a window that describes
+//! no controls, so the picture is all there is.
 
 mod support;
 #[path = "support/vision.rs"]
 mod vision;
 
-use hanzo_autopilot::brain::{Brain, Config, Screen, Thought};
+use hanzo_autopilot::brain::{Brain, Config, Eyes, Goal, Next, Screen};
 use hanzo_autopilot::{Act, Rect, Window};
+use hanzo_computer::Shot;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 use sha2::Digest;
@@ -158,6 +171,145 @@ fn fetch(list: &List, shots: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The widest picture the reference gives its model.
+const WIDEST: u32 = 1440;
+
+struct Picture(Shot);
+
+impl Eyes for Picture {
+    fn shot(&mut self) -> anyhow::Result<Shot> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The size a picture has once it is no wider than `WIDEST`.
+fn shown(w: u32, h: u32) -> (u32, u32) {
+    if w <= WIDEST {
+        return (w, h);
+    }
+    (WIDEST, (u64::from(h) * u64::from(WIDEST) / u64::from(w)) as u32)
+}
+
+/// The control's size in the picture the model gets: the side of a square of
+/// the same area.
+fn size(b: [f64; 4], w: u32, h: u32) -> &'static str {
+    let (w, h) = shown(w, h);
+    let side = ((b[2] - b[0]) * f64::from(w) * (b[3] - b[1]) * f64::from(h)).sqrt();
+    if side < 20.0 {
+        "under 20 px"
+    } else if side < 40.0 {
+        "20 to 40 px"
+    } else if side <= 80.0 {
+        "40 to 80 px"
+    } else {
+        "over 80 px"
+    }
+}
+
+/// The words each case is asked with.
+fn words(list: &List) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut words: BTreeMap<String, String> = list.cases.iter().map(|c| (c.id.clone(), c.request.clone())).collect();
+    if let Some(path) = support::arg("words") {
+        #[derive(Deserialize)]
+        struct Asked {
+            id: String,
+            target: String,
+        }
+        #[derive(Deserialize)]
+        struct Theirs {
+            results: Vec<Asked>,
+        }
+        let theirs: Theirs = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let asked: BTreeMap<String, String> = theirs.results.into_iter().map(|a| (a.id, a.target)).collect();
+        for (id, request) in &mut words {
+            *request = asked.get(id).cloned().ok_or_else(|| anyhow::anyhow!("{id}: no words for it"))?;
+        }
+    }
+    Ok(words)
+}
+
+/// The pictures and words a model's own runner needs.
+fn prepare(list: &List, shots: &Path, out: &Path) -> anyhow::Result<()> {
+    use fast_image_resize::images::Image as Pixels;
+    use fast_image_resize::{PixelType, Resizer};
+    std::fs::create_dir_all(out)?;
+    let words = words(list)?;
+    let mut lines = String::new();
+    for case in &list.cases {
+        let path = out.join(format!("{}.jpg", case.image));
+        if !path.exists() {
+            let picture = vision::png(&shots.join(format!("{}.png", case.image)))?;
+            let (w, h) = shown(picture.w, picture.h);
+            let from = Pixels::from_vec_u8(picture.w, picture.h, picture.rgba, PixelType::U8x4)?;
+            let mut to = Pixels::new(w, h, PixelType::U8x4);
+            Resizer::new().resize(&from, &mut to, None)?;
+            jpeg_encoder::Encoder::new_file(&path, 90)?.encode(
+                to.buffer(),
+                u16::try_from(w)?,
+                u16::try_from(h)?,
+                jpeg_encoder::ColorType::Rgba,
+            )?;
+        }
+        let line = json!({"id": case.id, "set": case.set, "request": words[&case.id], "picture": path});
+        lines.push_str(&format!("{line}\n"));
+    }
+    std::fs::write(out.join("cases.jsonl"), lines)?;
+    println!("{} cases in {}", list.cases.len(), out.join("cases.jsonl").display());
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+struct Answer {
+    id: String,
+    x: Option<f64>,
+    y: Option<f64>,
+    ms: f64,
+    rss_bytes: Option<u64>,
+    load: Option<f64>,
+    said: Option<String>,
+}
+
+/// The point the pilot's brain gives for one picture, as shares of it.
+fn ask(brain: &Brain, picture: Shot, request: &str) -> Answer {
+    let (w, h) = (picture.w as i32, picture.h as i32);
+    let window = Window {
+        id: 1,
+        pid: 100,
+        app: "screen".into(),
+        title: String::new(),
+        rect: Rect { x: 0, y: 0, w, h },
+        focused: true,
+    };
+    let screen = Screen {
+        window: Some(window.clone()),
+        windows: vec![window],
+        elements: Vec::new(),
+        terminals: Vec::new(),
+    };
+    let mut eyes = Picture(picture);
+    // "click:" is seen as a request to look and is no rule's own verb.
+    let part = format!("click: {request}");
+    let start = Instant::now();
+    let next = Goal::new(&part).next(brain, &screen, &mut eyes);
+    let mut answer = Answer {
+        ms: start.elapsed().as_secs_f64() * 1e3,
+        ..Answer::default()
+    };
+    match next {
+        Ok(Next::Act(plan)) => match plan.acts.first() {
+            Some(Act::Click { x, y, .. }) => {
+                answer.x = Some(f64::from(*x) / f64::from(w));
+                answer.y = Some(f64::from(*y) / f64::from(h));
+            }
+            other => answer.said = Some(format!("{other:?}")),
+        },
+        Ok(Next::Say(text) | Next::Ask(text) | Next::Done(text) | Next::Stuck(text)) => answer.said = Some(text),
+        Ok(Next::Look | Next::Await(_)) => answer.said = Some("looks again".into()),
+        Err(e) => answer.said = Some(format!("error: {e}")),
+    }
+    answer
+}
+
 fn main() -> anyhow::Result<()> {
     let (Some(cases), Some(shots)) = (support::arg("cases"), support::arg("shots")) else {
         println!("pointing needs --cases <file> and --shots <dir>; nothing measured");
@@ -168,26 +320,49 @@ fn main() -> anyhow::Result<()> {
     if support::arg("fetch").is_some() {
         return fetch(&list, &shots);
     }
-    let mut report = support::Report::start("pointing");
-    let stubbed = support::arg("stub").is_some();
-    let local = match stubbed {
-        true => vision::stub(10, 10)?,
-        false => support::arg("model").unwrap_or_else(|| support::HANZOD.into()),
-    };
-    report.asks(&local);
-    let brain = Brain::new(Config {
-        local,
-        ..Config::default()
-    })?;
-    if let Err(e) = brain.model() {
-        println!("waiting for the model: {e}");
-        report.write(json!({"status": "waiting for the model", "why": e.to_string()}))?;
-        return Ok(());
+    if let Some(out) = support::arg("list") {
+        return prepare(&list, &shots, Path::new(&out));
     }
+    let mut report = support::Report::start("pointing");
+    let given: Option<BTreeMap<String, Answer>> = match support::arg("answers") {
+        Some(path) => Some(
+            std::fs::read_to_string(path)?
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str::<Answer>(l).map(|a| (a.id.clone(), a)))
+                .collect::<Result<_, _>>()?,
+        ),
+        None => None,
+    };
+    let stubbed = support::arg("stub").is_some();
+    let brain = match &given {
+        Some(_) => None,
+        None => {
+            let local = match stubbed {
+                true => vision::stub(10, 10)?,
+                false => support::arg("model").unwrap_or_else(|| support::HANZOD.into()),
+            };
+            report.asks(&local);
+            let brain = Brain::new(Config {
+                local,
+                ..Config::default()
+            })?;
+            if let Err(e) = brain.model() {
+                println!("waiting for the model: {e}");
+                report.write(json!({"status": "waiting for the model", "why": e.to_string()}))?;
+                return Ok(());
+            }
+            Some(brain)
+        }
+    };
+    let words = words(&list)?;
     let only = support::arg("set");
     let limit = support::number("limit", usize::MAX);
     let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
-    let (mut rows, mut tallies) = (Vec::new(), BTreeMap::<String, (usize, Vec<f64>)>::new());
+    let (mut rows, mut unanswered) = (Vec::new(), 0usize);
+    // Per set, and per set and size: hits, cases and times.
+    let mut tallies = BTreeMap::<(String, String), (usize, usize, Vec<f64>)>::new();
+    let (mut rss, mut loads) = (None::<u64>, Vec::new());
     for case in &list.cases {
         if only.as_deref().is_some_and(|s| s != case.set) {
             continue;
@@ -198,56 +373,67 @@ fn main() -> anyhow::Result<()> {
         }
         *count += 1;
         let picture = vision::png(&shots.join(format!("{}.png", case.image)))?;
-        let (w, h) = (picture.w as i32, picture.h as i32);
-        let window = Window {
-            id: 1,
-            pid: 100,
-            app: "screen".into(),
-            title: String::new(),
-            rect: Rect { x: 0, y: 0, w, h },
-            focused: true,
+        let (w, h) = (picture.w, picture.h);
+        let answer = match (&given, &brain) {
+            (Some(given), _) => given.get(&case.id),
+            _ => None,
         };
-        let screen = Screen {
-            window: Some(window.clone()),
-            windows: vec![window],
-            elements: Vec::new(),
-            terminals: Vec::new(),
+        let asked;
+        let answer = match (answer, &brain) {
+            (Some(answer), _) => Some(answer),
+            (None, Some(brain)) => {
+                asked = ask(brain, picture, &words[&case.id]);
+                Some(&asked)
+            }
+            (None, None) => None,
         };
-        // "click:" is seen as a request to look and is no rule's own verb.
-        let part = format!("click: {}", case.request);
-        let mut shot = || Ok(picture.clone());
-        let start = Instant::now();
-        let thought = brain.plan(&part, &screen, &mut shot);
-        let ms = start.elapsed().as_secs_f64() * 1e3;
-        let (hit, said) = match &thought {
-            Ok(Thought::Act(plan)) => match plan.acts.first() {
-                Some(Act::Click { x, y, .. }) => {
-                    let (fx, fy) = (f64::from(*x) / f64::from(w), f64::from(*y) / f64::from(h));
-                    let [l, t, r, b] = case.r#box;
-                    (fx >= l && fx <= r && fy >= t && fy <= b, format!("{x},{y}"))
-                }
-                other => (false, format!("{other:?}")),
-            },
-            Ok(Thought::Say(text)) | Ok(Thought::Ask(text)) => (false, text.clone()),
-            Err(e) => (false, format!("error: {e}")),
-        };
-        // OSWorld-G's licence is the weakest, so it is never added to the rest.
-        let line = if case.set == "osworld-g" { "line:osworld-g alone" } else { "line:without osworld-g" };
-        for key in [case.set.clone(), line.into()] {
-            let tally = tallies.entry(key).or_default();
+        let place = answer.and_then(|a| Some((a.x?, a.y?)));
+        let [l, t, r, b] = case.r#box;
+        let hit = place.is_some_and(|(x, y)| x >= l && x <= r && y >= t && y <= b);
+        // The first answer may wait for the model to warm up, so its time is
+        // left out, as the reference leaves its own out.
+        let ms = answer.map(|a| a.ms).filter(|_| !rows.is_empty());
+        unanswered += usize::from(answer.is_none());
+        rss = rss.max(answer.and_then(|a| a.rss_bytes));
+        loads.extend(answer.and_then(|a| a.load));
+        let band = size(case.r#box, w, h);
+        for key in ["all", band] {
+            let tally = tallies.entry((case.set.clone(), key.into())).or_default();
             tally.0 += usize::from(hit);
-            tally.1.push(ms);
+            tally.1 += 1;
+            tally.2.extend(ms);
         }
-        println!("{} {:<22} {ms:>8.0} ms  {said:.80}", if hit { "hit " } else { "miss" }, case.id);
-        rows.push(json!({"id": case.id, "set": case.set, "hit": hit, "ms": ms, "said": said, "picture": [w, h]}));
+        let said = answer.and_then(|a| a.said.clone());
+        println!("{} {:<22} {:>8.0} ms  {place:?}", if hit { "hit " } else { "miss" }, case.id, ms.unwrap_or(0.0));
+        rows.push(json!({
+            "id": case.id, "set": case.set, "size": band, "hit": hit, "ms": answer.map(|a| a.ms),
+            "point": place, "said": said,
+        }));
     }
+    let (mut sets, mut sizes) = (Map::new(), Map::new());
+    for ((set, band), (hits, n, times)) in tallies {
+        let score = support::share(hits, n);
+        if band == "all" {
+            let time = support::timing(&times);
+            support::show(&format!("{set} hit"), &score);
+            support::show(&format!("{set} time"), &time);
+            sets.insert(set, json!({"hit": score, "time": time}));
+        } else {
+            sizes.entry(set).or_insert_with(|| json!({}))[band] = score;
+        }
+    }
+    let about = match support::arg("about") {
+        Some(text) => serde_json::from_str(&text)?,
+        None => serde_json::Value::Null,
+    };
     let mut results = Map::new();
-    for (name, (hits, times)) in tallies {
-        let (score, time) = (support::share(hits, times.len()), support::timing(&times));
-        support::show(&format!("{name} hit"), &score);
-        support::show(&format!("{name} time"), &time);
-        results.insert(name, json!({"hit": score, "time": time}));
-    }
+    results.insert("label".into(), json!(support::arg("label")));
+    results.insert("about".into(), about);
+    results.insert("sets".into(), sets.into());
+    results.insert("by_size".into(), sizes.into());
+    results.insert("unanswered".into(), json!(unanswered));
+    results.insert("rss_bytes_most".into(), json!(rss));
+    results.insert("load_while_answering".into(), support::timing(&loads));
     results.insert("stub".into(), json!(stubbed));
     results.insert("cases".into(), rows.into());
     report.write(results.into())?;
