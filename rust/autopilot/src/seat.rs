@@ -15,6 +15,7 @@ use crate::ask::{self, Ask};
 use crate::pilot::{Parts, Pending, Pilot};
 use crate::{Caller, Mode};
 use anyhow::{anyhow, bail, Context as _, Result};
+use hanzo_voice::sound::{Out, Source, Tap};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -58,7 +59,7 @@ pub fn encode(method: &str, params: &[(String, String)]) -> Vec<u8> {
 }
 
 /// The action and its arguments, from a payload of exactly that shape.
-fn decode(mut b: &[u8]) -> Option<(String, Value)> {
+fn decode(mut b: &[u8]) -> Option<(String, Value, Vec<u8>)> {
     fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         let (head, rest) = b.split_at_checked(n)?;
         *b = rest;
@@ -68,17 +69,26 @@ fn decode(mut b: &[u8]) -> Option<(String, Value)> {
         let n = u16::from_le_bytes(take(b, 2)?.try_into().ok()?);
         String::from_utf8(take(b, n.into())?.to_vec()).ok()
     }
+    fn long<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let n = u32::from_le_bytes(take(b, 4)?.try_into().ok()?);
+        take(b, usize::try_from(n).ok()?)
+    }
     let action = short(&mut b)?;
     let count = u16::from_le_bytes(take(&mut b, 2)?.try_into().ok()?);
+    if count > 2 {
+        return None;
+    }
     let args = match count {
         0 => json!({}),
-        1 if short(&mut b)? == "args" => {
-            let n = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?);
-            serde_json::from_slice(take(&mut b, usize::try_from(n).ok()?)?).ok()?
-        }
+        _ if short(&mut b)? == "args" => serde_json::from_slice(long(&mut b)?).ok()?,
         _ => return None,
     };
-    (b.is_empty() && args.is_object()).then_some((action, args))
+    let sound = match count {
+        2 if short(&mut b)? == "sound" => long(&mut b)?.to_vec(),
+        2 => return None,
+        _ => Vec::new(),
+    };
+    (b.is_empty() && args.is_object()).then_some((action, args, sound))
 }
 
 /// What a request from outside this process gets. An agent may look, ask,
@@ -541,6 +551,69 @@ async fn meet() -> io::Result<(tokio::net::UnixStream, bool)> {
     Ok((stream, head.contains("\r\nCaller: person\r\n")))
 }
 
+/// Sound packets that may wait to be written: 200 ms. Older ones are dropped.
+const SOUNDS: usize = 10;
+
+/// This computer's sound going out to whoever asked, and a caller's voice
+/// coming in to its speaker.
+#[derive(Default)]
+struct Sound {
+    taps: HashMap<String, Vec<Tap>>,
+    out: Option<Out>,
+}
+
+impl Sound {
+    /// Sends `to` the sources `from` names until it names none or goes away.
+    fn send(
+        &mut self,
+        to: &str,
+        args: &Value,
+        packets: &mpsc::Sender<Frame>,
+    ) -> Result<(), String> {
+        let from = args
+            .get("from")
+            .and_then(Value::as_array)
+            .ok_or("`from` lists speaker, microphone or neither")?;
+        let from = from
+            .iter()
+            .map(|name| match name.as_str() {
+                Some("speaker") => Ok(Source::Speaker),
+                Some("microphone") => Ok(Source::Microphone),
+                _ => Err("`from` lists speaker, microphone or neither"),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.taps.remove(to);
+        if from.is_empty() {
+            return Ok(());
+        }
+        if self.taps.len() >= LISTENERS {
+            return Err("too many are listening already".into());
+        }
+        let taps = from
+            .into_iter()
+            .map(|source| {
+                let (packets, to) = (packets.clone(), to.to_string());
+                Tap::open(source, move |packet| {
+                    // A full queue means a slow line: the packet is dropped.
+                    let _ = packets.try_send(Frame::new(frame::EVENT, "", to.as_str(), packet));
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        self.taps.insert(to.to_string(), taps);
+        Ok(())
+    }
+
+    fn play(&mut self, packet: &[u8]) -> Result<(), String> {
+        let out = match &mut self.out {
+            Some(out) => out,
+            none => none.insert(Out::open().map_err(|e| e.to_string())?),
+        };
+        out.play(packet);
+        Ok(())
+    }
+}
+
 /// Who asked for events on this connection.
 #[derive(Default)]
 struct Listeners(HashMap<String, Arc<AtomicBool>>);
@@ -625,8 +698,18 @@ where
     );
     writer.write_all(&hello.encode()).await?;
     let (out, mut queued) = mpsc::unbounded_channel::<Frame>();
+    // Answers go first; sound waits behind them, and only so much of it.
+    let (packets, mut heard) = mpsc::channel::<Frame>(SOUNDS);
     let write = tokio::spawn(async move {
-        while let Some(frame) = queued.recv().await {
+        loop {
+            let frame = tokio::select! {
+                biased;
+                frame = queued.recv() => match frame {
+                    Some(frame) => frame,
+                    None => break,
+                },
+                Some(frame) = heard.recv() => frame,
+            };
             if writer.write_all(&frame.encode()).await.is_err() {
                 break;
             }
@@ -643,6 +726,7 @@ where
         }
     });
     let mut listeners = Listeners::default();
+    let mut sound = Sound::default();
     let left = loop {
         let frame = tokio::select! {
             _ = ended.changed() => break false,
@@ -656,11 +740,13 @@ where
                 // The id, after its u16 length.
                 let id = frame.payload.get(2..).unwrap_or_default();
                 listeners.drop(&String::from_utf8_lossy(id));
+                sound.taps.remove(&*String::from_utf8_lossy(id));
             }
             frame::ERROR => {
                 let why = String::from_utf8_lossy(&frame.payload);
                 if let Some(gone) = why.strip_prefix("no_route:") {
                     listeners.drop(gone);
+                    sound.taps.remove(gone);
                 }
             }
             frame::ROUTE => {
@@ -673,7 +759,7 @@ where
                         answer(Err("a browser may not call the seat".into()))
                     }
                     None => answer(Err("that is not a request".into())),
-                    Some((action, _)) if action == "leave" => {
+                    Some((action, ..)) if action == "leave" => {
                         if inner.window {
                             answer(Err("the desktop app has the seat".into()))
                         } else {
@@ -684,22 +770,35 @@ where
                             break true;
                         }
                     }
-                    Some((action, args)) if action == "watch" => {
+                    Some((action, ..))
+                        if !person && (action == "sound" || action == "play") =>
+                    {
+                        answer(Err("only a person may hear or speak here".into()))
+                    }
+                    Some((action, args, _)) if action == "sound" => {
+                        answer(sound.send(&from, &args, &packets).map(|()| json!({})))
+                    }
+                    Some((action, _, packet)) if action == "play" => match sound.play(&packet) {
+                        // Played sound is not answered.
+                        Ok(()) => continue,
+                        Err(e) => answer(Err(e)),
+                    },
+                    Some((action, args, _)) if action == "watch" => {
                         let have = args.get("have").and_then(Value::as_u64).unwrap_or(0);
                         inner.eyes.watch(have, reply(&out, from));
                         continue;
                     }
-                    Some((action, args)) if screen::Hands::does(&action) => {
+                    Some((action, args, _)) if screen::Hands::does(&action) => {
                         inner.hands.send(action, args, reply(&out, from));
                         continue;
                     }
-                    Some((action, _)) if action == "events" => {
+                    Some((action, ..)) if action == "events" => {
                         match listeners.add(&from, &inner.pilot, out.clone()) {
                             Ok(()) => answer(Ok(json!({}))),
                             Err(e) => answer(Err(e)),
                         }
                     }
-                    Some((action, args)) => {
+                    Some((action, args, _)) => {
                         // On its own task, so a stop is never behind a slower call.
                         let pilot = inner.pilot.clone();
                         let caller = match person {
