@@ -85,9 +85,15 @@ mod prove {
         fn point(&mut self, (x, y): (i32, i32)) -> Result<()> {
             match self.desktop.over(x, y)? {
                 Some(id) if self.ours.contains(&id) => Ok(()),
-                other => self.stop(format!(
-                    "({x}, {y}) is over {other:?}, not a window of ours"
-                )),
+                other => {
+                    let there = self.desktop.windows().ok().and_then(|all| {
+                        let found = all.into_iter().find(|w| Some(w.id) == other);
+                        found.map(|w| (w.app, w.title, w.rect))
+                    });
+                    self.stop(format!(
+                        "({x}, {y}) is over {there:?}, not a window of ours"
+                    ))
+                }
             }
         }
 

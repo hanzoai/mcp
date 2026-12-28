@@ -85,11 +85,21 @@ fn reads(desk: &mut dyn Native, runs: usize, app: Option<&str>) -> Result<()> {
     let looks = runs.min(40);
     let windows = desk.windows()?;
     let named = |w: &&hanzo_computer::Window| app.is_none_or(|app| w.app == app);
-    let front = windows
-        .iter()
-        .filter(named)
-        .find(|w| w.focused)
-        .or_else(|| windows.iter().find(named))
+    let mut candidates: Vec<_> = windows.iter().filter(named).collect();
+    candidates.sort_by_key(|w| !w.focused);
+    // A window that cannot be read is said, with why, and the next one taken.
+    let front = candidates
+        .into_iter()
+        .find(|w| match desk.look(Some(w.id)) {
+            Ok(_) => true,
+            Err(error) => {
+                say(json!({
+                    "unread": format!("{} {:?} {:?}", w.app, w.title, w.rect),
+                    "why": format!("{error:#}"),
+                }));
+                false
+            }
+        })
         .with_context(|| {
             format!(
                 "there is no window of {} to measure",
@@ -98,8 +108,8 @@ fn reads(desk: &mut dyn Native, runs: usize, app: Option<&str>) -> Result<()> {
         })?
         .clone();
     say(json!({
-        "app": front.app, "in_front": front.focused, "host": said("hostname", &[]),
-        "screens": format!("{:?}", desk.screens()?),
+        "app": front.app, "in_front": front.focused, "window": format!("{:?} {:?}", front.title, front.rect),
+        "host": said("hostname", &[]), "screens": format!("{:?}", desk.screens()?),
     }));
     say(time("windows", runs, || desk.windows().map(drop))?);
     say(first_look(looks, front.id)?);

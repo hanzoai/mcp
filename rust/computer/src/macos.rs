@@ -172,10 +172,8 @@ impl Mac {
         if self.silent.contains(&pid) && self.front != Some(pid) {
             bail!("the application did not answer; it is asked again when it comes to the front");
         }
-        let found = match Ax::app(pid).elements("AXWindows") {
-            Ok(windows) => windows
-                .into_iter()
-                .find(|w| w.window_number() == Some(number)),
+        let listed = match Ax::app(pid).elements("AXWindows") {
+            Ok(windows) => windows,
             Err(error) => {
                 if error == AXError::CannotComplete {
                     self.silent.insert(pid);
@@ -183,8 +181,10 @@ impl Mac {
                 bail!("could not reach the window: {}", ax::describe(error));
             }
         };
-        let ax = found.ok_or_else(|| {
-            anyhow!("accessibility does not list that window: it may be on another space or a background tab")
+        let numbers: Vec<Option<u32>> = listed.iter().map(Ax::window_number).collect();
+        let found = numbers.iter().position(|n| *n == Some(number));
+        let ax = found.map(|at| listed[at].clone()).ok_or_else(|| {
+            anyhow!("accessibility does not list window {number}, only {numbers:?}: it may be on another space or a background tab")
         })?;
         self.elements.insert(window, ax.clone());
         Ok(ax)

@@ -12,13 +12,15 @@ use objc2_core_graphics::{
     CGEventType, CGMouseButton, CGScrollEventUnit,
 };
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Written to `kCGEventSourceUserData`.
 pub const TAG: i64 = 0x48_41_4e_5a_4f;
 /// The longest string one keyboard event reliably carries.
 const UNITS: usize = 20;
 const GAP: Duration = Duration::from_millis(2);
+/// How long a busy system may take to move the pointer.
+const ARRIVAL: Duration = Duration::from_millis(500);
 
 fn typing_allowed() -> Result<()> {
     // SAFETY: takes no arguments and only reads a global flag.
@@ -116,8 +118,24 @@ impl Input {
         Ok((at.x.round() as i32, at.y.round() as i32))
     }
 
+    /// Posting only queues the event, so wait until the pointer is there.
     pub fn moved(&self, at: (i32, i32)) -> Result<()> {
-        self.mouse(CGEventType::MouseMoved, at, CGMouseButton::Left, 0)
+        self.mouse(CGEventType::MouseMoved, at, CGMouseButton::Left, 0)?;
+        self.arrive(at)
+    }
+
+    fn arrive(&self, at: (i32, i32)) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            let now = self.pointer()?;
+            if (now.0 - at.0).abs() <= 1 && (now.1 - at.1).abs() <= 1 {
+                return Ok(());
+            }
+            if started.elapsed() > ARRIVAL {
+                bail!("the pointer did not reach {at:?}: it is at {now:?}");
+            }
+            sleep(GAP);
+        }
     }
 
     pub fn click(&self, at: (i32, i32), button: Button, count: u8) -> Result<()> {
@@ -143,6 +161,7 @@ impl Input {
             );
             self.mouse(dragged, at, button, 1)
         });
+        let moved = moved.and_then(|()| self.arrive(to));
         // The button comes up whatever happened on the way.
         self.mouse(up, to, button, 1)?;
         moved
