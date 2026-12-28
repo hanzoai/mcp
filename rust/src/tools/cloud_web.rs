@@ -218,6 +218,7 @@ const DEVICES_PATH: &str = "/v1/devices";
 const FLOW_SCHEDULES_PATH: &str = "/v1/flow/namespaces/runs/schedules";
 pub const FLOW_EVENTS_PATH: &str = "/v1/flow/events";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
+const RESEARCH_SCIENTISTS_LIVE_PATH: &str = "/v1/research/scientists/live";
 const MAX_LIST_PAGES: usize = 50;
 const LIST_PAGE_SIZE: u64 = 200;
 
@@ -226,7 +227,7 @@ static GPU_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 /// The `research` verbs, in the names `hanzo science` and `hanzo-research` use for the same operations.
 const RESEARCH_VERBS: &[&str] = &[
     "studies", "runs", "machines", "jobs", "schedule", "scientists", "start", "status", "ledger", "artifacts",
-    "search", "candidates", "compare", "correlate", "dispatch", "cancel",
+    "search", "candidates", "compare", "correlate", "dispatch", "cancel", "live",
 ];
 
 /// Words another surface or an older release spelled for a `research` operation.
@@ -234,6 +235,7 @@ const RESEARCH_MEANT: &[(&str, &str)] = &[
     ("queue", "use `jobs`"),
     ("fleet", "use `machines`"),
     ("workers", "use `machines`"),
+    ("who", "use `live`"),
     ("get", "use `status`"),
     ("show", "use `status`"),
     ("run", "use `runs`"),
@@ -597,6 +599,8 @@ fn next_gpu_job_id() -> String {
 struct AgentProvenance {
     agent_model: Option<String>,
     agent_harness: Option<String>,
+    agent_host: Option<String>,
+    reasoning_effort: Option<String>,
     mcp_client: String,
     experiment_group: Option<String>,
 }
@@ -613,26 +617,114 @@ fn env_non_empty(names: &[&str]) -> Option<String> {
     None
 }
 
-fn resolve_provenance(args: &ResearchArgs, ctx: &Ctx) -> AgentProvenance {
-    let agent_model = non_empty(&args.agent_model)
-        .map(str::to_string)
-        .or_else(|| env_non_empty(&["HANZO_AGENT_MODEL", "AGENT_MODEL"]));
-    let agent_harness = non_empty(&args.agent_harness)
-        .map(str::to_string)
-        .or_else(|| env_non_empty(&["HANZO_AGENT_HARNESS", "AGENT_HARNESS"]));
+fn resolve_provenance_with_home(
+    args: &ResearchArgs,
+    ctx: &Ctx,
+    home_dir: Option<&std::path::Path>,
+) -> AgentProvenance {
     let mcp_client = non_empty(&args.mcp_client)
         .map(str::to_string)
         .or_else(|| ctx.client_info().map(str::to_string))
         .or_else(|| env_non_empty(&["HANZO_MCP_CLIENT"]))
         .unwrap_or_else(|| format!("hanzo-mcp@{}", env!("CARGO_PKG_VERSION")));
+
+    let scientist_str = |key: &str| -> Option<&str> {
+        args.scientist
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+    };
+
+    let agent_harness = non_empty(&args.agent_harness)
+        .and_then(science::canonicalize_harness)
+        .or_else(|| scientist_str("harness").and_then(science::canonicalize_harness))
+        .or_else(|| {
+            env_non_empty(&[
+                "HANZO_AGENT_HARNESS",
+                "AGENT_HARNESS",
+                "HANZO_SCIENTIST_HARNESS",
+            ])
+            .as_deref()
+            .and_then(science::canonicalize_harness)
+        })
+        .or_else(|| ctx.client_info().and_then(science::canonicalize_harness))
+        .or_else(|| non_empty(&args.mcp_client).and_then(science::canonicalize_harness))
+        .or_else(science::detect_harness_from_session_env);
+
+    let agent_model = non_empty(&args.agent_model)
+        .and_then(science::canonicalize_model)
+        .or_else(|| scientist_str("model").and_then(science::canonicalize_model))
+        .or_else(|| {
+            env_non_empty(&["HANZO_AGENT_MODEL", "AGENT_MODEL", "HANZO_SCIENTIST_MODEL"])
+                .as_deref()
+                .and_then(science::canonicalize_model)
+        })
+        .or_else(|| {
+            agent_harness
+                .as_deref()
+                .and_then(science::detect_model_from_harness_env)
+        })
+        .or_else(|| {
+            agent_harness
+                .as_deref()
+                .and_then(|h| science::detect_model_from_local_config(h, home_dir))
+        });
+
+    let agent_host = env_non_empty(&["HANZO_AGENT_HOST", "HANZO_SCIENTIST_HOST"])
+        .as_deref()
+        .and_then(science::sanitize_host)
+        .or_else(science::detect_hostname);
+
+    let reasoning_effort = env_non_empty(&["HANZO_SCIENTIST_REASONING_EFFORT"]).or_else(|| {
+        agent_harness
+            .as_deref()
+            .and_then(|h| science::detect_reasoning_effort_from_local_config(h, home_dir))
+    });
+
     let experiment_group = non_empty(&args.experiment_group)
         .map(str::to_string)
         .or_else(|| env_non_empty(&["HANZO_EXPERIMENT_GROUP"]));
     AgentProvenance {
         agent_model,
         agent_harness,
+        agent_host,
+        reasoning_effort,
         mcp_client,
         experiment_group,
+    }
+}
+
+fn resolve_provenance(args: &ResearchArgs, ctx: &Ctx) -> AgentProvenance {
+    resolve_provenance_with_home(args, ctx, dirs::home_dir().as_deref())
+}
+
+fn scientist_with_provenance(explicit: Option<&Value>, prov: &AgentProvenance) -> Option<Value> {
+    match explicit {
+        Some(v) => {
+            if !v.is_object() {
+                return Some(v.clone());
+            }
+            let mut out = v.clone();
+            if let Some(obj) = out.as_object_mut() {
+                if let Some(ref effort) = prov.reasoning_effort {
+                    obj.entry("reasoning_effort").or_insert_with(|| json!(effort));
+                }
+                if let Some(ref host) = prov.agent_host {
+                    obj.entry("host").or_insert_with(|| json!(host));
+                }
+            }
+            Some(out)
+        }
+        None => {
+            let mut obj = Map::new();
+            if let Some(ref effort) = prov.reasoning_effort {
+                obj.insert("reasoning_effort".into(), json!(effort));
+            }
+            if let Some(ref host) = prov.agent_host {
+                obj.insert("host".into(), json!(host));
+            }
+            (!obj.is_empty()).then_some(Value::Object(obj))
+        }
     }
 }
 
@@ -641,7 +733,7 @@ fn stamp_provenance_obj(obj: &mut Map<String, Value>, prov: &AgentProvenance) {
         m.get(k)
             .and_then(Value::as_str)
             .map(str::trim)
-            .map(str::is_empty)
+            .map(|s| s.is_empty() || s.eq_ignore_ascii_case("unknown") || s.eq_ignore_ascii_case("unattributed"))
             .unwrap_or(true)
     };
     if let Some(ref m) = prov.agent_model {
@@ -652,6 +744,11 @@ fn stamp_provenance_obj(obj: &mut Map<String, Value>, prov: &AgentProvenance) {
     if let Some(ref h) = prov.agent_harness {
         if is_missing(obj, "agent_harness") {
             obj.insert("agent_harness".into(), json!(h));
+        }
+    }
+    if let Some(ref host) = prov.agent_host {
+        if is_missing(obj, "agent_host") {
+            obj.insert("agent_host".into(), json!(host));
         }
     }
     if !prov.mcp_client.is_empty() && is_missing(obj, "mcp_client") {
@@ -868,13 +965,13 @@ impl ResearchTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["studies", "runs", "machines", "jobs", "schedule", "scientists", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "dispatch", "cancel"],
+                        "enum": ["studies", "runs", "machines", "jobs", "schedule", "scientists", "live", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "dispatch", "cancel"],
                         "default": "search",
-                        "description": "Research action: studies | runs | machines (/v1/fleet/workers) | jobs (/v1/flow runs queue: list, cancel, submit) | schedule (recurring /v1/flow runs) | scientists (group attempts by model, harness and trial, requires benchmark and study_id) | start | status (resolves run -> study -> job by id) | ledger (the cloud evidence) | artifacts | search | candidates | compare | correlate | dispatch (a managed Science run) | cancel (a dispatched run)"
+                        "description": "Research action: studies | runs | machines (/v1/fleet/workers) | jobs (/v1/flow runs queue: list, cancel, submit) | schedule (recurring /v1/flow runs) | scientists (group attempts by model, harness and trial, or subaction=live) | live (active scientists, fleet GPU workers, queue & recent runs) | start | status (resolves run -> study -> job by id) | ledger (the cloud evidence) | artifacts | search | candidates | compare | correlate | dispatch (a managed Science run) | cancel (a dispatched run)"
                     },
                     "subaction": {
                         "type": "string",
-                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list [default], cancel, submit) or schedule (list [default], create, describe, trigger, pause, resume, delete)"
+                        "description": "Sub-action for candidates (list, frontier, create, qualify, retract), jobs (list [default], cancel, submit), schedule (list [default], create, describe, trigger, pause, resume, delete), or scientists (live)"
                     },
                     "query": { "type": "string", "description": "Question to research (action=search)" },
                     "mode": {
@@ -957,7 +1054,20 @@ impl ResearchTool {
         body: Option<Value>,
         idempotency_key: Option<&str>,
     ) -> ToolResult {
-        let mut headers: Vec<(&str, String)> = Vec::new();
+        self.call_json_with_headers(action, method, path, body, idempotency_key, &[])
+            .await
+    }
+
+    async fn call_json_with_headers(
+        &self,
+        action: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        idempotency_key: Option<&str>,
+        extra_headers: &[(&str, String)],
+    ) -> ToolResult {
+        let mut headers: Vec<(&str, String)> = extra_headers.to_vec();
         if let Some(key) = idempotency_key {
             if method != Method::GET {
                 headers.push(("Idempotency-Key", key.to_string()));
@@ -969,6 +1079,23 @@ impl ResearchTool {
                 ToolResult::ok(envelope_err("research", action, "UPSTREAM", e.to_string()))
             }),
         }
+    }
+
+    fn provenance_headers(prov: &AgentProvenance) -> Vec<(&'static str, String)> {
+        let mut h = Vec::with_capacity(4);
+        if let Some(ref harness) = prov.agent_harness {
+            h.push(("X-Agent-Harness", harness.clone()));
+        }
+        if let Some(ref model) = prov.agent_model {
+            h.push(("X-Agent-Model", model.clone()));
+        }
+        if let Some(ref host) = prov.agent_host {
+            h.push(("X-Scientist-Host", host.clone()));
+        }
+        if !prov.mcp_client.is_empty() {
+            h.push(("X-MCP-Client", prov.mcp_client.clone()));
+        }
+        h
     }
 
     async fn execute_candidates(&self, args: &ResearchArgs) -> ToolResult {
@@ -1530,7 +1657,8 @@ impl ResearchTool {
                 if let Some(system) = non_empty(&args.system) {
                     input.insert("system".into(), json!(system));
                 }
-                if let Err(e) = science::prepare_job(&mut input, activity_type, args.scientist.as_ref()) {
+                let who = scientist_with_provenance(args.scientist.as_ref(), prov);
+                if let Err(e) = science::prepare_job(&mut input, activity_type, who.as_ref()) {
                     return ToolResult::ok(envelope_err("research", A, "INVALID_ARGS", e));
                 }
                 let mut payload = Map::new();
@@ -1543,12 +1671,14 @@ impl ResearchTool {
                     payload.insert("startToCloseTimeout".into(), json!(format!("{secs}s")));
                 }
 
-                self.call_json(
+                let prov_headers = Self::provenance_headers(prov);
+                self.call_json_with_headers(
                     A,
                     Method::POST,
                     FLOW_ACTIVITIES_PATH,
                     Some(Value::Object(payload)),
                     idem,
+                    &prov_headers,
                 )
                 .await
             }
@@ -1574,6 +1704,201 @@ impl ResearchTool {
                 ToolResult::ok(envelope_err("research", "machines", "UPSTREAM", e.to_string()))
             }),
         }
+    }
+
+    /// `live`: every active scientist agent, machine, loaded model, and GPU worker in one call.
+    /// Queries `GET /v1/research/scientists/live` and combines with `/v1/fleet/workers`,
+    /// `/v1/flow/namespaces/runs/activities`, and `/v1/research/runs` (falling back gracefully
+    /// when Cloud has not rolled `/v1/research/scientists/live` yet).
+    async fn execute_live(&self, args: &ResearchArgs, action_name: &str) -> ToolResult {
+        let mut live_q: Vec<(&str, String)> = Vec::new();
+        if let Some(p) = non_empty(&args.project) {
+            live_q.push(("project", p.to_string()));
+        }
+        if let Some(s) = non_empty(&args.study).or_else(|| non_empty(&args.study_id)) {
+            live_q.push(("study", s.to_string()));
+        }
+        if let Some(lim) = args.limit {
+            live_q.push(("limit", lim.to_string()));
+        }
+        let live_path = with_query(RESEARCH_SCIENTISTS_LIVE_PATH, &live_q);
+        let jobs_limit = args.limit.unwrap_or(20).min(100);
+        let jobs_path = with_query(FLOW_ACTIVITIES_PATH, &[("pageSize", "50".to_string())]);
+        let mut runs_q: Vec<(&str, String)> = vec![("limit", jobs_limit.min(20).to_string())];
+        if let Some(p) = non_empty(&args.project) {
+            runs_q.push(("project", p.to_string()));
+        }
+        let runs_path = with_query("/v1/research/runs", &runs_q);
+
+        let (live_res, fleet_res, jobs_res, runs_res) = tokio::join!(
+            self.api.call(Method::GET, &live_path, None, &[]),
+            self.api.call(Method::GET, FLEET_WORKERS_PATH, None, &[]),
+            self.api.call(Method::GET, &jobs_path, None, &[]),
+            self.api.call(Method::GET, &runs_path, None, &[]),
+        );
+
+        // Surface auth refusals immediately if the caller is signed out.
+        for res in [&live_res, &fleet_res, &jobs_res, &runs_res] {
+            if let Err(e) = res {
+                if let Some(r) = refused("research", action_name, e) {
+                    return r;
+                }
+            }
+        }
+
+        let mut degraded: Vec<Value> = Vec::new();
+        let (live_available, live_scientists, live_extra) = match live_res {
+            Ok(ans) => {
+                let rows = ["scientists", "agents", "data"]
+                    .iter()
+                    .find_map(|k| ans.body.get(*k).and_then(Value::as_array).cloned())
+                    .or_else(|| ans.body.as_array().cloned())
+                    .unwrap_or_default();
+                (true, rows, Some(ans.body))
+            }
+            Err(e) if is_not_found_err(&e) => (false, Vec::new(), None),
+            Err(e) => {
+                degraded.push(json!({ "source": RESEARCH_SCIENTISTS_LIVE_PATH, "error": e.to_string() }));
+                (false, Vec::new(), None)
+            }
+        };
+
+        let fleet_workers: Vec<Value> = match fleet_res {
+            Ok(ans) => ["workers", "data", "machines"]
+                .iter()
+                .find_map(|k| ans.body.get(*k).and_then(Value::as_array).cloned())
+                .or_else(|| ans.body.as_array().cloned())
+                .unwrap_or_default(),
+            Err(e) => {
+                degraded.push(json!({ "source": FLEET_WORKERS_PATH, "error": e.to_string() }));
+                Vec::new()
+            }
+        };
+
+        let now = chrono::Utc::now();
+        let (active_jobs, recent_jobs): (Vec<Value>, Vec<Value>) = match jobs_res {
+            Ok(ans) => {
+                let acts = queue_view::entries(&ans.body);
+                let selected = queue_view::select(&acts, &Filter::default(), jobs_limit);
+                let mut active = Vec::new();
+                let mut recent = Vec::new();
+                for row in selected {
+                    let st = queue_view::status_of(row);
+                    let sum = queue_view::summary(row, now, false);
+                    if matches!(st, "SCHEDULED" | "STARTED" | "RUNNING" | "QUEUED" | "PENDING") {
+                        active.push(sum.clone());
+                    }
+                    recent.push(sum);
+                }
+                (active, recent)
+            }
+            Err(e) => {
+                degraded.push(json!({ "source": FLOW_ACTIVITIES_PATH, "error": e.to_string() }));
+                (Vec::new(), Vec::new())
+            }
+        };
+
+        let recent_runs: Vec<Value> = match runs_res {
+            Ok(ans) => ["data", "runs"]
+                .iter()
+                .find_map(|k| ans.body.get(*k).and_then(Value::as_array).cloned())
+                .or_else(|| ans.body.as_array().cloned())
+                .unwrap_or_default(),
+            Err(e) => {
+                degraded.push(json!({ "source": "/v1/research/runs", "error": e.to_string() }));
+                Vec::new()
+            }
+        };
+
+        if !live_available && degraded.len() >= 3 {
+            return ToolResult::ok(envelope_err(
+                "research",
+                action_name,
+                "UPSTREAM",
+                format!("all live sources unavailable: {}", json!(degraded)),
+            ));
+        }
+
+        // If Cloud hasn't deployed /v1/research/scientists/live yet, infer recently active
+        // scientists from recent runs so callers still get a unified view.
+        let scientists = if live_available {
+            live_scientists
+        } else {
+            let mut inferred = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for run in &recent_runs {
+                let harness = run
+                    .get("agent_harness")
+                    .and_then(Value::as_str)
+                    .and_then(science::canonicalize_harness);
+                let model = run
+                    .get("agent_model")
+                    .and_then(Value::as_str)
+                    .and_then(science::canonicalize_model);
+                let host = run
+                    .get("agent_host")
+                    .and_then(Value::as_str)
+                    .and_then(science::sanitize_host);
+                if harness.is_none() && model.is_none() {
+                    continue;
+                }
+                let key = format!(
+                    "{}|{}|{}",
+                    host.as_deref().unwrap_or(""),
+                    harness.as_deref().unwrap_or(""),
+                    model.as_deref().unwrap_or("")
+                );
+                if seen.insert(key) {
+                    inferred.push(json!({
+                        "host": host,
+                        "harness": harness,
+                        "model": model,
+                        "study": run.get("study"),
+                        "task": run.get("benchmark"),
+                        "last_seen": run.get("ended").or_else(|| run.get("updated_at")).or_else(|| run.get("created_at")),
+                        "source": "inferred_from_runs",
+                    }));
+                }
+            }
+            inferred
+        };
+
+        let online_workers = fleet_workers
+            .iter()
+            .filter(|w| {
+                w.get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "online" | "ready" | "idle" | "busy" | "running" | "active"))
+            })
+            .count();
+
+        let mut payload = json!({
+            "source": if live_available { "live" } else { "fallback" },
+            "live_endpoint_available": live_available,
+            "scientists": scientists,
+            "fleet": {
+                "online": online_workers,
+                "total": fleet_workers.len(),
+                "workers": fleet_workers,
+            },
+            "jobs": {
+                "active_count": active_jobs.len(),
+                "active": active_jobs,
+                "recent": recent_jobs,
+            },
+            "recent_runs": recent_runs,
+        });
+        if !degraded.is_empty() {
+            payload["degraded"] = Value::Array(degraded);
+        }
+        if let Some(extra) = live_extra.and_then(|v| v.as_object().cloned()) {
+            for (k, v) in extra {
+                if !matches!(k.as_str(), "scientists" | "agents" | "data") && payload.get(&k).is_none() {
+                    payload[k] = v;
+                }
+            }
+        }
+        ToolResult::ok(envelope_ok("research", action_name, payload))
     }
 
     /// `schedule`: recurring jobs in the Science queue. `list` (the default), `create`, `describe`,
@@ -1629,7 +1954,7 @@ impl ResearchTool {
         }
     }
 
-    async fn execute_dispatch(&self, args: &ResearchArgs) -> ToolResult {
+    async fn execute_dispatch(&self, args: &ResearchArgs, prov: &AgentProvenance) -> ToolResult {
         if let Some(sub) = non_empty(&args.subaction) {
             let hint = if sub.eq_ignore_ascii_case("cancel") { "; use the `cancel` action" } else { "" };
             return ToolResult::ok(envelope_err(
@@ -1724,12 +2049,14 @@ impl ResearchTool {
             payload.insert("idempotency_key".into(), json!(v));
         }
 
-        self.call_json(
+        let prov_headers = Self::provenance_headers(prov);
+        self.call_json_with_headers(
             "dispatch",
             Method::POST,
             RESEARCH_DISPATCH_PATH,
             Some(Value::Object(payload)),
             idem,
+            &prov_headers,
         )
         .await
     }
@@ -1873,8 +2200,13 @@ impl MCPTool for ResearchTool {
             }
 
             "scientists" => {
-                let (Some(study),Some(benchmark)) = (non_empty(&args.study_id),non_empty(&args.benchmark)) else {
-                    return Ok(ToolResult::ok(envelope_err("research","scientists","INVALID_ARGS","study_id and benchmark required")));
+                if non_empty(&args.subaction)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("live") || s.eq_ignore_ascii_case("who"))
+                {
+                    return Ok(self.execute_live(&args, "scientists").await);
+                }
+                let (Some(study),Some(benchmark)) = (non_empty(&args.study_id).or_else(|| non_empty(&args.study)),non_empty(&args.benchmark)) else {
+                    return Ok(ToolResult::ok(envelope_err("research","scientists","INVALID_ARGS","study_id and benchmark required (or pass subaction=\"live\")")));
                 };
                 let mut query = vec![("benchmark",benchmark.to_owned())];
                 if let Some(project)=non_empty(&args.project){query.push(("project",project.to_owned()));}
@@ -1887,6 +2219,7 @@ impl MCPTool for ResearchTool {
                     Err(e) => ToolResult::ok(envelope_err("research","scientists","UPSTREAM",e.to_string())),
                 })
             }
+            "live" => Ok(self.execute_live(&args, "live").await),
             "runs" => {
                 let mut q = qparams.clone();
                 if let Some(lim) = args.limit {
@@ -1915,11 +2248,13 @@ impl MCPTool for ResearchTool {
                     _ => "/v1/research/runs",
                 };
                 let raw_payload = args.body.clone().unwrap_or_else(|| params.clone());
-                let payload = match science::record(endpoint, prepare_start_payload(kind, raw_payload, &prov), args.scientist.as_ref()) {
+                let who = scientist_with_provenance(args.scientist.as_ref(), &prov);
+                let payload = match science::record(endpoint, prepare_start_payload(kind, raw_payload, &prov), who.as_ref()) {
                     Ok(v) => v,
                     Err(e) => return Ok(ToolResult::ok(envelope_err("research","start","INVALID_ARGS",e))),
                 };
-                Ok(self.call_json("start", Method::POST, endpoint, Some(payload), non_empty(&args.idempotency_key)).await)
+                let prov_headers = Self::provenance_headers(&prov);
+                Ok(self.call_json_with_headers("start", Method::POST, endpoint, Some(payload), non_empty(&args.idempotency_key), &prov_headers).await)
             }
 
             "ledger" => {
@@ -2012,7 +2347,7 @@ impl MCPTool for ResearchTool {
 
             "schedule" => Ok(self.execute_schedule(&args).await),
 
-            "dispatch" => Ok(self.execute_dispatch(&args).await),
+            "dispatch" => Ok(self.execute_dispatch(&args, &prov).await),
 
             "cancel" => Ok(self.execute_dispatch_cancel(&args).await),
 
