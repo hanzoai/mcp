@@ -5,7 +5,7 @@
 //!     cargo run -p hanzo-computer --example prove
 //!
 //! It opens a text file of its own, a page of its own in the browser and, to
-//! stop it answering for a moment, the calculator. It prints one line per check.
+//! stop it answering for a moment, a small application that is not running. It prints one line per check.
 //! Every act is checked before it is sent: the first one that would land in a
 //! window it did not open, or that follows the person touching the mouse or
 //! keyboard, ends the run with status 99. Otherwise the exit status is the
@@ -210,14 +210,23 @@ mod prove {
     /// An application that never answers must not slow what is asked of others.
     #[cfg(target_os = "macos")]
     fn hung(desktop: &mut dyn Native, editor: u64) -> Result<String> {
-        let calculator = |w: &Window| w.app == "Calculator";
-        if desktop.windows()?.iter().any(calculator) {
-            return Ok("skipped: the calculator was open already and is not ours to stop".into());
-        }
+        // One that is not running: stopping and ending it takes nothing of anyone's.
+        let running = |name: &str| {
+            std::process::Command::new("pgrep")
+                .args(["-x", name])
+                .output()
+                .is_ok_and(|found| found.status.success())
+        };
+        let Some(name) = ["Calculator", "Dictionary", "Font Book"]
+            .into_iter()
+            .find(|name| !running(name))
+        else {
+            return Ok("skipped: every application it could stop is in use".into());
+        };
         desktop.act(&Act::Open {
-            target: "Calculator".into(),
+            target: name.into(),
         })?;
-        let other = window(desktop, calculator)?;
+        let other = window(desktop, |w| w.app == name)?;
         focus(desktop, editor)?;
         Stopped::signal(other.pid, "-STOP")?;
         let _stopped = Stopped(other.pid);
