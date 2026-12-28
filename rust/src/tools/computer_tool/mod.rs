@@ -20,6 +20,7 @@ use std::time::Duration;
 
 pub mod health;
 pub mod mac_apps;
+mod machine;
 
 mod native;
 
@@ -155,11 +156,31 @@ impl std::str::FromStr for UiAction {
     }
 }
 
+/// The same action on another computer, done by its seat. There, to look is to
+/// watch: the picture, the windows and the held steps.
+async fn elsewhere(name: &str, args: ComputerToolArgs) -> Result<String> {
+    let action = match args.action.as_str() {
+        "look" | "screenshot" => "watch",
+        "" => "status",
+        other => other,
+    }
+    .to_string();
+    let mut sent = serde_json::to_value(&args)?;
+    if let Some(fields) = sent.as_object_mut() {
+        fields.retain(|key, value| !value.is_null() && key != "action" && key != "machine");
+    }
+    Ok(machine::ask(name, &action, &sent).await?.to_string())
+}
+
 /// Arguments for UI tool
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ComputerToolArgs {
     #[serde(default)]
     pub action: String,
+    /// Another computer of the organisation; this one when absent.
+    pub machine: Option<String>,
+    /// `watch`: the last view held, so it answers when there is news.
+    pub have: Option<u64>,
     // Coordinates
     pub x: Option<i32>,
     pub y: Option<i32>,
@@ -431,6 +452,9 @@ impl ComputerTool {
     }
 
     pub async fn execute(&mut self, args: ComputerToolArgs) -> Result<String> {
+        if let Some(name) = args.machine.clone() {
+            return elsewhere(&name, args).await;
+        }
         let action: UiAction = if args.action.is_empty() {
             UiAction::Info
         } else {
@@ -1006,6 +1030,8 @@ BATCH & INFO:
                         "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
                         "default": "info"
                     },
+                    "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, history"},
+                    "have": {"type": "integer", "description": "look on another computer: the last view you hold, to wait for news"},
                     "x": {"type": "integer", "description": "X coordinate (or drag start X when end_x is set)"},
                     "y": {"type": "integer", "description": "Y coordinate (or drag start Y when end_y is set)"},
                     "start_x": {"type": "integer", "description": "Explicit drag start X"},
