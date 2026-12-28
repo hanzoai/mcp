@@ -12,6 +12,7 @@ use hanzo_autopilot::{Act, Element, Mode, Native, Rect, Role, Terminal, Tree, Wi
 use hanzo_computer::Shot;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -242,8 +243,37 @@ fn seat_id() -> String {
     })
 }
 
+/// The daemon's door: takes the seat's next wait and joins a caller to it.
+fn dialled(door: &TcpListener, caller: &str) -> TcpStream {
+    let (mut stream, _) = door.accept().expect("the seat dials");
+    stream.set_read_timeout(Some(HUNG)).unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).expect("the seat's request");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    assert!(head.starts_with("GET /v1/computer/seat "), "{head}");
+    let answer =
+        format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: zapd\r\nCaller: {caller}\r\n\r\n");
+    stream.write_all(answer.as_bytes()).unwrap();
+    stream
+}
+
+fn ask(stream: &mut TcpStream, action: &str, args: Value) -> Value {
+    let route = Frame::new(
+        frame::ROUTE,
+        "far/test",
+        seat::PROVIDER,
+        encode(action, &[("args".into(), args.to_string())]),
+    );
+    stream.write_all(&route.encode()).unwrap();
+    serde_json::from_slice(&next(stream, frame::RESPONSE).payload).expect("an envelope")
+}
+
 /// The next frame of the given type.
-fn next(stream: &mut UnixStream, typ: u8) -> Frame {
+fn next(stream: &mut impl Read, typ: u8) -> Frame {
     loop {
         let mut head = [0; 4];
         stream.read_exact(&mut head).expect("frame");
@@ -266,6 +296,8 @@ fn one_seat_answers_the_login() {
     // Before any thread of this process exists: the only test in this file.
     std::env::set_var("HOME", home.path());
     std::env::set_var("XDG_RUNTIME_DIR", run.path());
+    let door = TcpListener::bind("127.0.0.1:0").unwrap();
+    std::env::set_var("HANZOD_HTTP_ADDR", door.local_addr().unwrap().to_string());
     let store = home.path().join("autopilot.db");
     let desk = Desk::default();
 
@@ -285,6 +317,24 @@ fn one_seat_answers_the_login() {
     assert_eq!(allow["ok"], false, "{allow}");
     let unknown = call(&node, "shutdown", json!({}));
     assert_eq!(unknown["ok"], false, "{unknown}");
+
+    // From another computer: an agent is held to the agent's rule, and a person
+    // is the person at the desk.
+    let mut far = dialled(&door, "agent");
+    let raise = ask(&mut far, "mode", json!({"value": "cowork"}));
+    assert_eq!(raise["ok"], false, "{raise}");
+    let allow = ask(&mut far, "answer", json!({"step": 1, "allow": true}));
+    assert_eq!(allow["ok"], false, "{allow}");
+    let mut far = dialled(&door, "person");
+    let raise = ask(&mut far, "mode", json!({"value": "cowork"}));
+    assert_eq!(raise["ok"], true, "{raise}");
+    let allow = ask(&mut far, "answer", json!({"step": 1, "allow": true}));
+    assert_eq!(allow["ok"], true, "{allow}");
+    let lower = ask(&mut far, "mode", json!({"value": "manual"}));
+    assert_eq!(lower["ok"], true, "{lower}");
+
+    let watching = ask(&mut far, "events", json!({}));
+    assert_eq!(watching["ok"], true, "{watching}");
 
     let mut listener = listen();
     next(&mut listener, frame::RESPONSE);
@@ -328,6 +378,29 @@ fn one_seat_answers_the_login() {
     );
     let wrong = call(&node, "focus_window", json!({"title": "no such"}));
     assert_eq!(wrong["ok"], false, "{wrong}");
+
+    // The person far away was told, reads how things stand, asks and stops.
+    let event = next(&mut far, frame::EVENT);
+    serde_json::from_slice::<Value>(&event.payload).expect("an event is JSON");
+    let route = Frame::new(
+        frame::ROUTE,
+        "far/test",
+        seat::PROVIDER,
+        encode("watch", &[("args".into(), "{}".into())]),
+    );
+    far.write_all(&route.encode()).unwrap();
+    let seen = next(&mut far, frame::RESPONSE).payload;
+    let head = 4 + u32::from_le_bytes(seen[..4].try_into().unwrap()) as usize;
+    assert_eq!(seen.get(head..head + 2), Some(&[0xff, 0xd8][..]), "a JPEG");
+    for (action, args) in [
+        ("status", json!({})),
+        ("click", json!({"x": 5, "y": 6})),
+        ("ask", json!({"text": "press 7"})),
+        ("stop", json!({})),
+    ] {
+        let answer = ask(&mut far, action, args);
+        assert_eq!(answer["ok"], true, "{action}: {answer}");
+    }
 
     // The app takes the seat, and the saved mode goes with the store.
     seat.set_mode(Mode::Cowork);
