@@ -287,6 +287,20 @@ fn one_seat_answers_the_login() {
     until("the press", || desk.0.lock().unwrap().first().cloned());
     assert_eq!(desk.0.lock().unwrap()[0], Act::Press { element: 3 });
 
+    // The request is a saved goal, seen and stopped by its number.
+    let id = sent["data"]["goal"].clone();
+    let one = until("the goal", || {
+        let one = call(&node, "goals", json!({ "goal": id }));
+        (one["data"]["state"] == "done").then_some(one)
+    });
+    assert_eq!(one["data"]["by"]["caller"], "agent", "{one}");
+    assert!(one["data"]["log"].as_array().is_some_and(|l| !l.is_empty()), "{one}");
+    let all = call(&node, "goals", json!({}));
+    assert_eq!(all["data"][0]["id"], id, "{all}");
+    assert!(all["data"][0].get("memo").is_none(), "{all}");
+    let stopped = call(&node, "stop", json!({"goal": id.to_string()}));
+    assert_eq!(stopped["ok"], true, "{stopped}");
+
     // The app takes the seat, and the saved mode goes with the store.
     seat.set_mode(Mode::Cowork);
     until("the mode", || (seat.mode() == Mode::Cowork).then_some(()));
