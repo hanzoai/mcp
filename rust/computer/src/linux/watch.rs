@@ -159,6 +159,29 @@ impl Watch {
         (!s.deaf && s.dead.is_none()).then_some(heard)
     }
 
+    /// Takes an application's word that it tells of its changes, before it has
+    /// had any to tell.
+    pub fn trust(&self, bus: &str) {
+        self.lock().apps.entry(bus.to_owned()).or_default();
+    }
+
+    /// Sleeps until `done`, asking again each time something is heard, for no
+    /// longer than `limit`.
+    pub fn until(&self, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + limit;
+        loop {
+            let seq = self.lock().seq;
+            if done() {
+                return true;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            drop(self.bell.wait_timeout_while(self.lock(), left, |s| s.seq == seq));
+        }
+    }
+
     /// What one application said changed after `from`, if all of it is kept.
     pub fn since(&self, bus: &str, from: u64) -> Option<Vec<Change>> {
         let s = self.lock();
@@ -382,7 +405,8 @@ struct Line {
     list: u32,
     active: u32,
     stacking: u32,
-    titles: [u32; 2],
+    /// The properties of a window that say it changed: its titles and state.
+    told: [u32; 4],
     /// Time since the last input, as the server has it.
     quiet: Duration,
     /// Where the pointer was when the connection was made.
@@ -415,7 +439,7 @@ impl Line {
         let list = atom("_NET_CLIENT_LIST")?;
         let active = atom("_NET_ACTIVE_WINDOW")?;
         let stacking = atom("_NET_CLIENT_LIST_STACKING")?;
-        let titles = [atom("_NET_WM_NAME")?, AtomEnum::WM_NAME.into()];
+        let told = [atom("_NET_WM_NAME")?, AtomEnum::WM_NAME.into(), atom("_NET_WM_STATE")?, atom("_GTK_FRAME_EXTENTS")?];
         let quiet = x
             .screensaver_query_info(root)
             .ok()
@@ -426,13 +450,13 @@ impl Line {
         x.flush()?;
         let quiet = Duration::from_millis(quiet);
         let pointer = pointer(&x, root)?;
-        Ok(Self { x, root, door, xtest, list, active, stacking, titles, quiet, pointer })
+        Ok(Self { x, root, door, xtest, list, active, stacking, told, quiet, pointer })
     }
 
     /// Passes on what is heard. `None` when told to end, else why the
     /// connection was lost.
     fn listen(&self, heard: &Watch) -> Option<String> {
-        let Self { x, root, door, xtest, list, active, stacking, titles, .. } = self;
+        let Self { x, root, door, xtest, list, active, stacking, told, .. } = self;
         let (root, door, list, active) = (*root, *door, *list, *active);
         loop {
             let event = match x.wait_for_event() {
@@ -470,7 +494,7 @@ impl Line {
                     }
                     heard.windows_changed();
                 }
-                Event::PropertyNotify(e) if e.window != root && titles.contains(&e.atom) => heard.windows_changed(),
+                Event::PropertyNotify(e) if e.window != root && told.contains(&e.atom) => heard.windows_changed(),
                 Event::MapNotify(e) => {
                     // Without a window manager there is no client list to follow.
                     let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);

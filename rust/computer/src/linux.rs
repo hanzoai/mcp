@@ -61,6 +61,7 @@ struct Atoms {
     close: u32,
     protocols: u32,
     delete: u32,
+    shadow: u32,
 }
 
 /// A window's controls as last read.
@@ -72,6 +73,11 @@ struct Cached {
     mark: Option<(u64, Instant)>,
 }
 
+/// How long the terminals wait to be looked for, leaving the start to whatever
+/// is being asked for.
+const LATER: Duration = Duration::from_millis(500);
+/// The toolkits that tell of their changes.
+const TELLING: [&str; 4] = ["GTK", "gtk", "Qt", "Chromium"];
 /// A read this soon after input may catch an application that has not yet taken
 /// it in, so it is not kept.
 const SETTLED: Duration = Duration::from_millis(500);
@@ -122,6 +128,7 @@ impl Linux {
             maxv: atom("_NET_WM_STATE_MAXIMIZED_VERT")?,
             full: atom("_NET_WM_STATE_FULLSCREEN")?,
             hidden: atom("_NET_WM_STATE_HIDDEN")?,
+            shadow: atom("_GTK_FRAME_EXTENTS")?,
             change: atom("WM_CHANGE_STATE")?,
             moveresize: atom("_NET_MOVERESIZE_WINDOW")?,
             close: atom("_NET_CLOSE_WINDOW")?,
@@ -148,14 +155,19 @@ impl Linux {
         Ok(desk)
     }
 
-    /// Connects to accessibility now and starts finding the terminals, so no
-    /// request pays for either. Without an accessibility bus it connects when
+    /// Connects to accessibility now and finds the terminals a moment later, so
+    /// no request pays for either and the first read is not held up by it. Without an accessibility bus it connects when
     /// one is first needed.
     fn warm(&self) {
         let _ = block_on(async {
             let bus = self.bus().await?;
             let apps = bus.apps().await?;
-            self.ears.watch.shells.list(bus, &apps, self.ears.watch.deaf(), false);
+            let (watch, known, all) = (self.ears.watch.clone(), bus.clone(), apps.clone());
+            let later = async move {
+                async_io::Timer::after(LATER).await;
+                watch.shells.list(&known, &all, watch.deaf(), false);
+            };
+            bus.0.executor().spawn(later, "warm").detach();
             // Chromium builds its pages' trees once asked, so ask now: the
             // first look then finds them built.
             for app in apps {
@@ -227,12 +239,21 @@ impl Linux {
         let class =
             self.x.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256).ok()?.reply().ok()?;
         let app = class.value.split(|b| *b == 0).rfind(|s| !s.is_empty()).unwrap_or_default();
+        let mut rect = Rect { x: at.dst_x.into(), y: at.dst_y.into(), w: g.width.into(), h: g.height.into() };
+        // A window that draws its own shadow is that much larger than it looks.
+        if let [left, right, top, bottom] = self.words(window, self.atoms.shadow)[..] {
+            let side = |v: u32| i32::try_from(v).unwrap_or(0);
+            rect.x += side(left);
+            rect.y += side(top);
+            rect.w -= side(left) + side(right);
+            rect.h -= side(top) + side(bottom);
+        }
         Some(Window {
             id: u64::from(window),
             pid: self.words(window, self.atoms.pid).first().copied().unwrap_or(0),
             app: String::from_utf8_lossy(app).into_owned(),
             title: self.title(window),
-            rect: Rect { x: at.dst_x.into(), y: at.dst_y.into(), w: g.width.into(), h: g.height.into() },
+            rect,
             focused: window == active,
         })
     }
@@ -262,7 +283,9 @@ impl Linux {
             self.x.configure_window(window, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?.check()?;
             self.x.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)?.check()?;
         }
-        until(Duration::from_millis(800), || self.active() == window)
+        self.ears
+            .watch
+            .until(Duration::from_millis(800), || self.active() == window)
             .then_some(())
             .ok_or_else(|| anyhow!("the window did not take the keyboard"))
     }
@@ -317,6 +340,10 @@ impl Linux {
         if !self.told.insert(app.bus.clone()) {
             return;
         }
+        let toolkit: String = bus.read(app, APPLICATION, "ToolkitName").await.unwrap_or_default();
+        if TELLING.contains(&toolkit.as_str()) {
+            self.ears.watch.trust(&app.bus);
+        }
         // Waited for only while there is nothing under a window yet.
         if announce(bus, app).await {
             self.ears.watch.settle(&app.bus, Duration::from_millis(200), Duration::from_millis(1500));
@@ -359,7 +386,9 @@ impl Linux {
             .ok_or_else(|| anyhow!("no window shows that control"))?;
         self.focus(window.id as u32)?;
         let _: Result<bool> = block_on(bus.call(&node, COMPONENT, "GrabFocus", &()));
-        until(Duration::from_millis(800), || block_on(bus.state(&node)).is_ok_and(|s| s.has(FOCUSED)))
+        self.ears
+            .watch
+            .until(Duration::from_millis(800), || block_on(bus.state(&node)).is_ok_and(|s| s.has(FOCUSED)))
             .then_some(())
             .ok_or_else(|| anyhow!("that control did not take the keyboard"))
     }
@@ -437,7 +466,7 @@ impl Linux {
             .unwrap_or(false)
         };
         let done: Result<bool> = block_on(bus.call(&node, EDITABLE, "SetTextContents", &(value,)));
-        if matches!(done, Ok(true)) && until(Duration::from_millis(300), holds) {
+        if matches!(done, Ok(true)) && self.ears.watch.until(Duration::from_millis(300), holds) {
             return Ok(());
         }
         // Some toolkits offer no way in but the keyboard.
@@ -449,7 +478,9 @@ impl Linux {
         } else {
             self.kind(value)?;
         }
-        until(Duration::from_millis(800), holds)
+        self.ears
+            .watch
+            .until(Duration::from_millis(800), holds)
             .then_some(())
             .ok_or_else(|| anyhow!("{:?} did not take that text", e.name))
     }
@@ -501,6 +532,28 @@ impl Linux {
             bail!("that area is off the screen");
         }
         Ok(Rect { x, y, w, h })
+    }
+
+    /// One act, with what was read before already forgotten.
+    fn perform(&mut self, act: &Act) -> Result<()> {
+        match act {
+            Act::Press { element } => self.press(*element),
+            Act::Reach { element } => self.reach(*element),
+            Act::Set { element, value } => self.set(*element, value),
+            Act::Click { x, y, button, count } => self.click(*x, *y, *button, *count),
+            Act::Move { x, y } => self.point(*x, *y),
+            Act::Drag { from, to, button } => self.drag(*from, *to, *button),
+            Act::Scroll { x, y, lines, across } => self.scroll(*x, *y, *lines, *across),
+            Act::Type { text } => self.kind(text),
+            Act::Keys { chord } => self.chord(chord),
+            Act::Hold { chord } => self.hold(chord),
+            Act::Release { chord } => self.release(chord),
+            Act::Focus { window } => self.focus(u32::try_from(*window).context("no such window")?),
+            Act::Shape { window, shape } => self.shape(*window, *shape),
+            Act::Place { window, rect } => self.place(*window, *rect),
+            Act::Close { window } => self.close(*window),
+            Act::Open { target } => input::open(target),
+        }
     }
 }
 
@@ -621,27 +674,35 @@ impl Native for Linux {
         if matches!(act, Act::Type { .. } | Act::Keys { .. } | Act::Hold { .. }) {
             self.seat("the keyboard")?;
         }
+        // The control acted on, as last read, to find it again if it was made anew.
+        let held = match act {
+            Act::Press { element } | Act::Reach { element } | Act::Set { element, .. } => Some(*element),
+            _ => None,
+        };
+        let was = held.and_then(|id| {
+            let read = self.cache.values().flat_map(|c| &c.tree.elements);
+            read.filter(|e| e.id == id).map(|e| (id, e.clone())).next()
+        });
         // Whatever it does, what was read before may no longer hold.
         self.cache.clear();
         self.listed = None;
-        match act {
-            Act::Press { element } => self.press(*element),
-            Act::Reach { element } => self.reach(*element),
-            Act::Set { element, value } => self.set(*element, value),
-            Act::Click { x, y, button, count } => self.click(*x, *y, *button, *count),
-            Act::Move { x, y } => self.point(*x, *y),
-            Act::Drag { from, to, button } => self.drag(*from, *to, *button),
-            Act::Scroll { x, y, lines, across } => self.scroll(*x, *y, *lines, *across),
-            Act::Type { text } => self.kind(text),
-            Act::Keys { chord } => self.chord(chord),
-            Act::Hold { chord } => self.hold(chord),
-            Act::Release { chord } => self.release(chord),
-            Act::Focus { window } => self.focus(u32::try_from(*window).context("no such window")?),
-            Act::Shape { window, shape } => self.shape(*window, *shape),
-            Act::Place { window, rect } => self.place(*window, *rect),
-            Act::Close { window } => self.close(*window),
-            Act::Open { target } => input::open(target),
+        let done = self.perform(act);
+        let (Err(_), Some((id, was))) = (&done, was) else { return done };
+        let gone = self.node(id).and_then(|n| block_on(async { self.bus().await?.element(&n, 0, 0).await }));
+        if gone.is_ok() {
+            return done;
         }
+        // Once: the window is read again, and the one control like it used.
+        let tree = self.look(Some(was.window))?;
+        let alike = |e: &&Element| (e.role, &e.name, &e.within) == (was.role, &was.name, &was.within);
+        let mut same = tree.elements.iter().filter(alike);
+        let (Some(new), None) = (same.next(), same.next()) else { return done };
+        let mut again = act.clone();
+        if let Act::Press { element } | Act::Reach { element } | Act::Set { element, .. } = &mut again {
+            *element = new.id;
+        }
+        self.cache.clear();
+        self.perform(&again)
     }
 
     fn menu(&mut self, window: Option<u64>) -> Result<Vec<Element>> {
@@ -775,19 +836,6 @@ fn belongs(frame: &Element, windows: &[Window]) -> u64 {
 fn near(a: Rect, b: Rect) -> bool {
     // Client-side shadows put the two up to this far apart.
     [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(p, q)| (p - q).abs() <= 80)
-}
-
-pub(super) fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-    let end = Instant::now() + limit;
-    loop {
-        if done() {
-            return true;
-        }
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 #[cfg(test)]

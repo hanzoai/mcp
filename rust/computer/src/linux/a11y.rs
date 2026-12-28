@@ -37,6 +37,7 @@ pub(super) const TERMINAL: u32 = 60;
 
 /// AtspiStateType bit numbers.
 const CHECKED: u32 = 4;
+const DEFUNCT: u32 = 6;
 const ENABLED: u32 = 8;
 pub(super) const FOCUSED: u32 = 12;
 const PRESSED: u32 = 20;
@@ -222,6 +223,10 @@ impl Bus {
         let (role, name, state, place) = join4(role, name, state, place).await;
         let role = role?;
         let state = state.unwrap_or(State(Vec::new()));
+        // A widget that is destroyed can go on answering for a while.
+        if state.has(DEFUNCT) {
+            return Err(anyhow!("that control is gone"));
+        }
         let (x, y, w, h) = place.unwrap_or_default();
         Ok((
             role,

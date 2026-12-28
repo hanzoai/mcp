@@ -40,6 +40,11 @@ impl Linux {
         self.words(window, self.atoms.state)
     }
 
+    fn shown(&self, window: u32) -> bool {
+        let at = self.x.get_window_attributes(window).ok().and_then(|c| c.reply().ok());
+        at.is_some_and(|a| a.map_state == MapState::VIEWABLE)
+    }
+
     pub(super) fn shape(&mut self, window: u64, shape: Shape) -> Result<()> {
         let window = self.exists(window)?;
         if !self.managed() {
@@ -52,8 +57,10 @@ impl Linux {
             self.ask(window, self.atoms.change, [ICONIC, 0, 0, 0, 0])?;
         } else {
             // A minimized window is brought back first.
+            // Waited for, so what follows is asked of a window that is back.
             if self.states(window).contains(&hidden) {
                 self.ask(window, self.atoms.active, [2, 0, 0, 0, 0])?;
+                self.ears.watch.until(ANSWER, || !self.states(window).contains(&hidden) && self.shown(window));
             }
             if shape != Shape::Full {
                 set(self, REMOVE, full, 0)?;
@@ -66,6 +73,9 @@ impl Linux {
             }
         }
         let reached = || {
+            if shape != Shape::Minimized && !self.shown(window) {
+                return false;
+            }
             let now = self.states(window);
             let has = |a| now.contains(&a);
             match shape {
@@ -75,7 +85,9 @@ impl Linux {
                 Shape::Normal => !has(across) && !has(down) && !has(full) && !has(hidden),
             }
         };
-        super::until(ANSWER, reached)
+        self.ears
+            .watch
+            .until(ANSWER, reached)
             .then_some(())
             .ok_or_else(|| anyhow!("the window manager did not make the window {shape:?}"))
     }
@@ -105,7 +117,7 @@ impl Linux {
             self.x.configure_window(window, &to)?.check()?;
         }
         let at = |me: &Self| me.describe(window, 0).map(|w| w.rect);
-        if super::until(ANSWER, || at(self) == Some(rect)) {
+        if self.ears.watch.clone().until(ANSWER, || at(self) == Some(rect)) {
             return Ok(());
         }
         match at(self) {
