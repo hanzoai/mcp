@@ -117,6 +117,7 @@ fn solve(task: &Task, world: &mut sim::World) -> anyhow::Result<()> {
                 x: 1,
                 y: 1,
                 lines: object.parse()?,
+                across: 0,
             },
             other => anyhow::bail!("{}: unknown step {other}", task.id),
         };

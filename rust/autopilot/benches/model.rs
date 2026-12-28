@@ -11,7 +11,7 @@ mod support;
 #[path = "support/vision.rs"]
 mod vision;
 
-use hanzo_autopilot::brain::{Brain, Config, Screen, Thought};
+use hanzo_autopilot::brain::{Brain, Config, Eyes, Goal, Next, Screen};
 use hanzo_autopilot::{Act, Element, Rect, Role, Window};
 use hanzo_computer::Shot;
 use serde_json::{json, Map};
@@ -47,6 +47,8 @@ fn screen(w: i32, h: i32) -> Screen {
             focused: false,
             showing: true,
             secret: false,
+            on: None,
+            within: Vec::new(),
         })
         .collect();
     Screen {
@@ -54,6 +56,15 @@ fn screen(w: i32, h: i32) -> Screen {
         windows: vec![window],
         elements,
         terminals: Vec::new(),
+    }
+}
+
+/// The one thing this bench lets the brain look at.
+struct Picture(Shot);
+
+impl Eyes for Picture {
+    fn shot(&mut self) -> anyhow::Result<Shot> {
+        Ok(self.0.clone())
     }
 }
 
@@ -112,12 +123,12 @@ fn main() -> anyhow::Result<()> {
         let (mut times, mut ok, mut said) = (Vec::new(), 0, Vec::new());
         let budget = Instant::now();
         while times.len() < runs && budget.elapsed() < Duration::from_secs(seconds) {
-            let mut shot = || Ok(picture.clone());
+            let mut eyes = Picture(picture.clone());
             let start = Instant::now();
-            let thought = brain.plan(ask, &screen, &mut shot);
+            let thought = Goal::new(ask).next(&brain, &screen, &mut eyes);
             times.push(start.elapsed().as_secs_f64() * 1e3);
             let (good, text) = match &thought {
-                Ok(Thought::Act(plan)) => match plan.acts.first() {
+                Ok(Next::Act(plan)) => match plan.acts.first() {
                     Some(Act::Click { x, y, .. }) if name == "click" => (
                         (target[0]..target[2]).contains(x) && (target[1]..target[3]).contains(y),
                         format!("click {x},{y}"),
@@ -125,10 +136,11 @@ fn main() -> anyhow::Result<()> {
                     other => (false, format!("{other:?}")),
                 },
                 // An answer about the page names something that is on it.
-                Ok(Thought::Say(text)) | Ok(Thought::Ask(text)) => (
+                Ok(Next::Say(text) | Next::Ask(text) | Next::Done(text) | Next::Stuck(text)) => (
                     name == "answer" && CONTROLS.iter().filter(|c| text.contains(*c)).count() >= 2,
                     text.clone(),
                 ),
+                Ok(Next::Look | Next::Await(_)) => (false, "looks again".into()),
                 Err(e) => (false, format!("error: {e}")),
             };
             ok += usize::from(good);

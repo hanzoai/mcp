@@ -825,7 +825,7 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
                 run.replies.push(text);
                 run.ms = start.elapsed().as_secs_f64() * 1e3;
             }
-            Event::Mode { .. } | Event::Terminals { .. } => {}
+            Event::Mode { .. } | Event::Terminals { .. } | Event::Answering { .. } => {}
         }
     }
     if run.ms == 0.0 {
