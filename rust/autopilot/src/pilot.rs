@@ -3,6 +3,8 @@
 //! the app holds.
 
 mod act;
+#[cfg(test)]
+mod parity;
 mod run;
 mod stand;
 #[cfg(test)]
