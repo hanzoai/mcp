@@ -2,7 +2,7 @@
 //! rules with no model, then a model choosing from the controls on screen, then
 //! a picture of the window to a vision model.
 
-mod apps;
+pub(crate) mod apps;
 #[cfg(test)]
 mod cases;
 mod find;
@@ -83,6 +83,10 @@ pub trait Eyes {
     /// The commands in the window's menus, closed ones included.
     fn menu(&mut self) -> Result<Vec<Element>> {
         Ok(Vec::new())
+    }
+    /// An answer being written; `false` ends it.
+    fn hear(&mut self, _so_far: &str) -> bool {
+        true
     }
     /// Where the pointer is.
     fn pointer(&mut self) -> Option<(i32, i32)> {
@@ -316,7 +320,9 @@ impl Brain {
         if !done.is_empty() {
             user.push_str(&format!("\nDone so far:\n{}", done.join("\n")));
         }
-        let said = self.models.ask(model, system, json!(user), schema, 24)?;
+        let said = self
+            .models
+            .ask(model, system, json!(user), schema, 24, None)?;
         let id = said.value["id"].as_str().unwrap_or_default();
         match id {
             "none" => return Ok(None),
@@ -369,6 +375,7 @@ impl Brain {
         text: String,
         schema: Value,
         tokens: u32,
+        hear: Option<model::Hear>,
     ) -> Result<(Value, Source)> {
         let mut h = DefaultHasher::new();
         (picture.w, picture.h, &picture.rgba, system, &text).hash(&mut h);
@@ -391,7 +398,9 @@ impl Brain {
             base64::engine::general_purpose::STANDARD.encode(png(picture)?)
         );
         let user = json!([{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": text}]);
-        let said = self.models.ask(&model, system, user, schema, tokens)?;
+        let said = self
+            .models
+            .ask(&model, system, user, schema, tokens, hear)?;
         let mut seen = held(&self.seen);
         seen.truncate(PICTURES - 1);
         seen.push_front((print, said.value.clone()));
@@ -412,8 +421,16 @@ impl Brain {
         let schema = json!({"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"], "additionalProperties": false});
         let value = if self.models.pick(true).is_ok() {
             let (_, picture) = Self::picture(screen, eyes)?;
-            self.view(&picture, DESCRIBE, part.to_string(), schema, 200)?
-                .0
+            let mut hear = |words: &str| eyes.hear(words);
+            self.view(
+                &picture,
+                DESCRIBE,
+                part.to_string(),
+                schema,
+                200,
+                Some(&mut hear),
+            )?
+            .0
         } else {
             let model = match self.models.pick(false) {
                 Ok(model) => model,
@@ -436,7 +453,10 @@ impl Brain {
                 })
                 .collect();
             let user = json!(format!("On the screen:\n{shown}\nQuestion: {part}"));
-            self.models.ask(&model, DESCRIBE, user, schema, 200)?.value
+            let mut hear = |words: &str| eyes.hear(words);
+            self.models
+                .ask(&model, DESCRIBE, user, schema, 200, Some(&mut hear))?
+                .value
         };
         value["answer"]
             .as_str()
@@ -453,7 +473,8 @@ impl Brain {
     ) -> Result<Thought> {
         let (window, picture) = Self::picture(screen, eyes)?;
         let schema = json!({"type": "object", "properties": {"found": {"type": "boolean"}, "x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["found", "x", "y"], "additionalProperties": false});
-        let (value, source) = self.view(&picture, LOCATE, format!("Find: {part}"), schema, 48)?;
+        let (value, source) =
+            self.view(&picture, LOCATE, format!("Find: {part}"), schema, 48, None)?;
         let name = match &source {
             Source::Model { name, .. } => name.clone(),
             _ => String::new(),
@@ -501,7 +522,7 @@ impl Brain {
             "Program: {}\nScreen:\n{}\nQuestion:\n{question}",
             terminal.program, terminal.tail
         ));
-        let said = self.models.ask(&model, ANSWER, user, schema, 16)?;
+        let said = self.models.ask(&model, ANSWER, user, schema, 16, None)?;
         let answer = match said.value["answer"].as_str() {
             Some("yes") => "yes",
             Some("no") => "no",

@@ -193,35 +193,36 @@ fn a_delete_the_person_never_named_waits() {
     assert!(r.sent().is_empty());
 }
 
-/// The next act waits until the screen has stopped changing.
+/// The next step goes as soon as what it names is there.
 #[test]
-fn the_next_step_waits_until_the_screen_is_quiet() {
+fn the_next_step_waits_only_for_what_it_names() {
     let mut d = pad();
+    d.elements.retain(|e| e.id != 2);
     d.then = Some(|fake| {
-        let mut d = fake.desk();
-        if d.sent.len() > 1 {
-            // The second act: how far the screen had come when it was sent.
-            let seen = d.element(2).and_then(|e| e.value.clone());
-            d.element(1).expect("button").value = seen;
+        if fake.desk().sent.len() > 1 {
             return;
         }
         let later = fake.clone();
         std::thread::spawn(move || {
-            for i in 1..=4 {
-                std::thread::sleep(Duration::from_millis(40));
-                later.desk().element(2).expect("title").value = Some(i.to_string());
-            }
+            std::thread::sleep(Duration::from_millis(150));
+            later
+                .desk()
+                .elements
+                .push(control(2, Role::Field, "Title", 100, 140));
         });
     });
     let r = rig(d, Mode::Autopilot);
     r.say("press New Note then press Title");
-    assert_eq!(r.sent().len(), 2);
-    let at = r.desk.desk().element(1).expect("button").value.clone();
-    assert_eq!(
-        at.as_deref(),
-        Some("4"),
-        "sent while the screen still moved"
-    );
+    assert_eq!(r.sent(), [press(1), press(2)]);
+}
+
+/// A step a model chose, whose result is on the screen, is not chosen again.
+#[test]
+fn a_step_is_not_chosen_twice() {
+    let stub = first_choice();
+    let r = start(pad(), Mode::Autopilot, &stub.url);
+    r.say("Create a note that says fresh milk");
+    assert_eq!(r.sent().iter().filter(|a| **a == press(1)).count(), 1);
 }
 
 /// A named key goes to the application without reading its controls first.

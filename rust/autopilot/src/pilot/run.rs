@@ -15,6 +15,8 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The longest a screen is waited on to come to rest.
+pub(super) const NOISY: Duration = Duration::from_millis(600);
 /// Steps one terminal may be given in a minute.
 const PER_MINUTE: usize = 6;
 /// Refusals remembered.
@@ -70,6 +72,10 @@ pub(super) enum End {
 pub(super) struct Sight<'a> {
     pub(super) native: &'a mut dyn Native,
     pub(super) rect: Option<Rect>,
+    pub(super) shared: Arc<Shared>,
+    /// The stop and the request this look belongs to.
+    pub(super) epoch: u64,
+    pub(super) turn: Option<u64>,
 }
 
 impl Eyes for Sight<'_> {
@@ -79,6 +85,19 @@ impl Eyes for Sight<'_> {
 
     fn pointer(&mut self) -> Option<(i32, i32)> {
         self.native.pointer().ok()
+    }
+
+    fn hear(&mut self, so_far: &str) -> bool {
+        let wanted = self.shared.epoch.load(Ordering::SeqCst) == self.epoch
+            && self
+                .turn
+                .is_none_or(|t| self.shared.turn.load(Ordering::SeqCst) == t);
+        if wanted {
+            self.shared.publish(&Event::Answering {
+                text: so_far.to_string(),
+            });
+        }
+        wanted
     }
 
     fn menu(&mut self) -> Result<Vec<Element>> {
@@ -375,12 +394,11 @@ impl Core {
             .map(|(id, job)| (*id, job.step.risk))
     }
 
-    /// Waits for the screen to come to rest after what was sent.
+    /// Before the next step is chosen from the screen: an act that nothing
+    /// proved to have landed is given until the screen rests.
     pub(super) fn calm(&mut self) {
         /// The screen rests once nothing is reported for this long.
         const QUIET: Duration = Duration::from_millis(80);
-        /// And no longer than this, for what never rests.
-        const NOISY: Duration = Duration::from_millis(600);
         if let Some(at) = self.stirred.take() {
             // A platform that cannot tell is not waited on.
             while at.elapsed() < NOISY && self.parts.native.wait(QUIET).unwrap_or(false) {}
@@ -632,6 +650,7 @@ impl Core {
     pub(super) fn hold(&mut self, job: Job, reason: String) {
         let pending = Pending {
             step: job.step.clone(),
+            app: job.seen.app.clone(),
             reason,
             grant: job.grant.clone(),
         };

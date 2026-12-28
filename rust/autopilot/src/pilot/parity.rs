@@ -86,6 +86,8 @@ struct Desk {
     touched: Option<std::time::Instant>,
     /// The desktop as `wait` last reported it.
     reported: u64,
+    /// Waits for the screen to rest: the fallback where nothing proves an act.
+    quiet: usize,
     /// Calls that read the window list.
     lists: usize,
     /// Runs after each act, for what the desktop or the person does next.
@@ -140,6 +142,7 @@ fn desk() -> Desk {
         touched: None,
         reported: 0,
         lists: 0,
+        quiet: 0,
         then: None,
     }
 }
@@ -293,6 +296,9 @@ impl Native for Fake {
     }
 
     fn wait(&mut self, within: Duration) -> Result<bool> {
+        if within == Duration::from_millis(80) {
+            self.desk().quiet += 1;
+        }
         let start = std::time::Instant::now();
         loop {
             {
@@ -310,11 +316,13 @@ impl Native for Fake {
         }
     }
 
+    /// A picture that changes with the desk, as the pixels do.
     fn shot(&mut self, _rect: Option<Rect>) -> Result<Shot> {
+        let print = self.desk().print().to_le_bytes();
         Ok(Shot {
             w: 4,
             h: 4,
-            rgba: vec![0; 64],
+            rgba: print.into_iter().cycle().take(64).collect(),
         })
     }
 

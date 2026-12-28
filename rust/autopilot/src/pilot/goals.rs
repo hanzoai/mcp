@@ -548,12 +548,19 @@ impl Core {
             return;
         };
         goal.patience = PATIENCE;
+        let quick = (goal.by == Caller::Person && !goal.long())
+            .then(|| self.goals.get(&id).map(|r| r.turn))
+            .flatten();
         let next: Result<Next> = {
             let Parts { brain, native, .. } = &mut self.parts;
             let rect = screen.window.as_ref().map(|w| w.rect);
             let mut sight = Sight {
                 native: native.as_mut(),
                 rect,
+                shared: self.shared.clone(),
+                epoch,
+                // Only a quick request of the person is replaced by their next.
+                turn: quick,
             };
             goal.next(brain, &screen, &mut sight)
         };

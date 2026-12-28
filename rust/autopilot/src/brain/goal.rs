@@ -122,6 +122,9 @@ struct Memo {
     looked: HashSet<String>,
     scrolls: usize,
     last: Option<Last>,
+    /// What a model has had done for the present part. Its result is on the
+    /// screen, so the same again adds nothing.
+    chosen: HashSet<u64>,
     /// A switch was just flipped for the present part.
     flipped: bool,
     tongue: usize,
@@ -299,6 +302,7 @@ impl Goal {
         memo.ran.clear();
         memo.barred.clear();
         memo.looked.clear();
+        memo.chosen.clear();
         memo.scrolls = 0;
         memo.stalls = 0;
         memo.flipped = false;
@@ -628,6 +632,11 @@ impl Goal {
                         Some(Some(plan)) => {
                             if self.tried(&plan.acts) {
                                 return Ok(Next::Stuck(say(tongue, "m.same", &[])));
+                            }
+                            if !self.memo.chosen.insert(key(&plan.acts)) {
+                                self.reached();
+                                asked = false;
+                                continue;
                             }
                             self.memo.looked.insert(plan.why.clone());
                             return Ok(self.take(plan, print, false, None, false));

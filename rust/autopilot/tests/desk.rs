@@ -14,6 +14,9 @@ use hanzo_autopilot::pilot::{Parts, Pilot};
 use hanzo_autopilot::terminals::Watch;
 use hanzo_autopilot::{apps, Act, Element, Event, Mode, Native, Rect, Tree, Window};
 use hanzo_computer::{native, Screen, Shot, Word};
+use hanzo_autopilot::ask::{Ask, Question, Reply};
+use hanzo_autopilot::seat;
+use serde_json::{json, Value};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -197,4 +200,122 @@ fn everyday_requests_finish() {
     let end = finish(&pilot, &events, &calls, "scroll down");
     assert_eq!(end, "already at the end");
     pilot.stop();
+}
+
+struct Unasked;
+
+impl Ask for Unasked {
+    fn ask(&self, _: Question, _: Reply) -> Result<(), String> {
+        Err("nobody is at this desktop".into())
+    }
+}
+
+/// The seat's `watch`: the envelope's data and the picture's length.
+fn watch(node: &zapd::Node, to: &str, have: u64) -> (Value, usize) {
+    let args = json!({ "have": have }).to_string();
+    let payload = seat::encode("watch", &[("args".into(), args)]);
+    let answer = zapd::block_on(node.call(to, payload, Duration::from_secs(20))).expect("watch");
+    let n = u32::from_le_bytes(answer[..4].try_into().unwrap()) as usize;
+    let envelope: Value = serde_json::from_slice(&answer[4..4 + n]).expect("JSON");
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    (envelope["data"].clone(), answer.len() - 4 - n)
+}
+
+fn spread(what: &str, mut times: Vec<Duration>) {
+    times.sort();
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!(
+        "{what}: median {:.1?}, p95 {:.1?}, n {}, load {}",
+        times[times.len() / 2],
+        times[times.len() * 95 / 100],
+        times.len(),
+        load.split(' ').next().unwrap_or("?")
+    );
+}
+
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn a_watcher_sees_and_drives() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("watched.txt");
+    std::fs::write(&note, "").unwrap();
+    let _editor = Editor(
+        std::process::Command::new("gedit")
+            .args(["--standalone".as_ref(), note.as_os_str()])
+            .spawn()
+            .expect("gedit"),
+    );
+    let store = dir.path().join("memory.db");
+    let seat = seat::hold(
+        move || {
+            Ok(Parts {
+                native: native()?,
+                watch: Box::new(Watch::new()),
+                store: Store::open(&store, 1)?,
+                brain: Brain::new(Config::default())?,
+                apps: Vec::new(),
+            })
+        },
+        Box::new(Unasked),
+    )
+    .expect("the seat");
+    let mut eye = native().expect("the desktop");
+    focus(eye.as_mut(), "gedit", "watched.txt").unwrap();
+    let node = zapd::Node::join("cli/watcher", zapd::frame::ROLE_CONSUMER, "hanzo", &[]);
+    let end = Instant::now() + Duration::from_secs(20);
+    let to = loop {
+        if let Some(to) = zapd::block_on(seat::find(&node)).ok().flatten() {
+            break to;
+        }
+        assert!(Instant::now() < end, "no seat on the router");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (mut delivered, mut framed, mut bytes) = (Vec::new(), Vec::new(), 0);
+    let (first, _) = watch(&node, &to, 0);
+    let mut view = first["view"].as_u64().unwrap();
+    for i in 0..30 {
+        // Past the rate limit, with whatever the last act changed seen.
+        std::thread::sleep(Duration::from_millis(400));
+        let (now, _) = watch(&node, &to, 0);
+        view = view.max(now["view"].as_u64().unwrap());
+        let (to, have) = (to.clone(), view);
+        let waiting = std::thread::scope(|scope| {
+            let node = &node;
+            let frame = scope.spawn(|| {
+                let (data, length) = watch(node, &to, have);
+                (Instant::now(), data, length)
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            let start = Instant::now();
+            let text = if i % 10 == 9 { "\n" } else { "word " };
+            let answer = zapd::block_on(seat::call(
+                node,
+                "type",
+                &json!({ "text": text }),
+                Duration::from_secs(10),
+            ))
+            .expect("type")
+            .expect("the seat");
+            assert_eq!(answer["ok"], true, "{answer}");
+            let done = Instant::now();
+            delivered.push(done - start);
+            let (at, data, length) = frame.join().unwrap();
+            (start, done, at, data, length)
+        });
+        let (start, _, at, data, length) = waiting;
+        view = data["view"].as_u64().unwrap();
+        if data["changed"] == true {
+            framed.push(at - start);
+            bytes = bytes.max(length);
+        }
+    }
+    spread("input to delivered", delivered);
+    println!("frames {} of 30, largest {bytes} bytes", framed.len());
+    spread("input sent to the frame that shows it", framed);
+    drop(seat);
 }

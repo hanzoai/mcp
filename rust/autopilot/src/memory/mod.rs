@@ -279,9 +279,10 @@ impl Store {
                     None,
                 )?
             }
-            Event::Mode { .. } | Event::Paused { .. } | Event::Reply { .. } => {
-                self.insert(at, event, None, None, None, None, None)?
-            }
+            Event::Mode { .. }
+            | Event::Paused { .. }
+            | Event::Reply { .. }
+            | Event::Answering { .. } => self.insert(at, event, None, None, None, None, None)?,
             // The record itself is saved by `keep`.
             Event::Goal { .. } => return Ok(()),
         }

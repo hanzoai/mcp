@@ -118,15 +118,23 @@ pub struct Step {
 pub enum Verdict {
     Run,
     /// Held for the person.
-    Hold { reason: String },
-    Refuse { reason: String },
+    Hold {
+        reason: String,
+    },
+    Refuse {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    Mode { mode: Mode },
-    Terminals { terminals: Vec<Terminal> },
+    Mode {
+        mode: Mode,
+    },
+    Terminals {
+        terminals: Vec<Terminal>,
+    },
     Proposed {
         step: Step,
         verdict: Verdict,
@@ -142,12 +150,20 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<u64>,
     },
-    Paused { reason: String },
+    Paused {
+        reason: String,
+    },
     Reply {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<u64>,
     },
+    /// An answer being written: all of it so far. The `Reply` follows.
+    Answering {
+        text: String,
+    },
     /// A goal as it now stands (`brain::Goal::view`).
-    Goal { goal: serde_json::Value },
+    Goal {
+        goal: serde_json::Value,
+    },
 }

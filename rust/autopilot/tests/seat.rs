@@ -152,7 +152,8 @@ type Asked = Receiver<(Question, Reply)>;
 fn hold(desk: &Desk, store: PathBuf, window: bool) -> Result<(Seat, Asked)> {
     let (asked, questions) = channel();
     let desk = desk.clone();
-    let seat = seat::hold(
+    let theirs = desk.clone();
+    let seat = seat::hold_on(
         move || {
             Ok(Parts {
                 native: Box::new(desk),
@@ -169,6 +170,7 @@ fn hold(desk: &Desk, store: PathBuf, window: bool) -> Result<(Seat, Asked)> {
             window,
             asked: Mutex::new(asked),
         }),
+        Arc::new(move || Ok(Box::new(theirs.clone()) as Box<dyn Native>)),
     )?;
     Ok((seat, questions))
 }
@@ -190,6 +192,18 @@ fn call(node: &zapd::Node, action: &str, args: Value) -> Value {
             .ok()
             .flatten()
     })
+}
+
+/// One watch: the envelope and the picture after it.
+fn watch(node: &zapd::Node, have: u64) -> (Value, Vec<u8>) {
+    let to = until("the seat", || {
+        zapd::block_on(seat::find(node)).ok().flatten()
+    });
+    let payload = encode("watch", &[("args".into(), json!({"have": have}).to_string())]);
+    let answer = zapd::block_on(node.call(&to, payload, Duration::from_secs(20))).expect("watch");
+    let n = u32::from_le_bytes(answer[..4].try_into().unwrap()) as usize;
+    let envelope = serde_json::from_slice(&answer[4..4 + n]).expect("JSON");
+    (envelope, answer[4 + n..].to_vec())
 }
 
 /// A client on the router's socket that asked for events.
@@ -300,6 +314,34 @@ fn one_seat_answers_the_login() {
     assert!(all["data"][0].get("memo").is_none(), "{all}");
     let stopped = call(&node, "stop", json!({"goal": id.to_string()}));
     assert_eq!(stopped["ok"], true, "{stopped}");
+
+    // A watcher gets the picture, waits for news, and its acts arrive.
+    let (first, picture) = watch(&node, 0);
+    assert_eq!(first["data"]["changed"], true, "{first}");
+    assert_eq!(picture.get(..2), Some(&[0xff, 0xd8][..]), "a JPEG");
+    let view = first["data"]["view"].as_u64().unwrap();
+    let (same, picture) = watch(&node, view);
+    assert_eq!(same["data"]["changed"], false, "{same}");
+    assert!(picture.is_empty());
+    let clicked = call(&node, "click", json!({"x": 5, "y": 6}));
+    assert_eq!(clicked["ok"], true, "{clicked}");
+    let typed = call(&node, "type", json!({"text": "hi"}));
+    assert_eq!(typed["ok"], true, "{typed}");
+    let sent = desk.0.lock().unwrap().clone();
+    assert_eq!(
+        sent[sent.len() - 2..],
+        [
+            Act::Click {
+                x: 5,
+                y: 6,
+                button: Default::default(),
+                count: 1
+            },
+            Act::Type { text: "hi".into() }
+        ]
+    );
+    let wrong = call(&node, "focus_window", json!({"title": "no such"}));
+    assert_eq!(wrong["ok"], false, "{wrong}");
 
     // The app takes the seat, and the saved mode goes with the store.
     seat.set_mode(Mode::Cowork);

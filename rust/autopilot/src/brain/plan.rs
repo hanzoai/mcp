@@ -110,7 +110,7 @@ impl Brain {
             list(done),
             list(rest)
         ));
-        let said = self.models.ask(&model, REVIEW, user, schema, 800)?;
+        let said = self.models.ask(&model, REVIEW, user, schema, 800, None)?;
         let done = said.value["done"]
             .as_bool()
             .ok_or_else(|| anyhow!("{} did not judge the part", model.name))?;
