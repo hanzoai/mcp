@@ -203,7 +203,7 @@ fn desktop(file: &str, text: &str) -> Option<App> {
 }
 
 /// The program an `Exec` line runs, when running it alone is the application.
-fn program(exec: &str) -> Option<String> {
+pub(crate) fn program(exec: &str) -> Option<String> {
     let first = exec.split_whitespace().next()?.trim_matches('"');
     let program = first.rsplit('/').next()?;
     let wrapper = matches!(

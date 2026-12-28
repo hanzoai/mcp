@@ -3,8 +3,12 @@
 //! everyone else calls it. When it exits the kernel frees the lock and the next
 //! caller takes it.
 
-use crate::ask::Ask;
-use crate::pilot::{Parts, Pilot};
+mod screen;
+
+pub use screen::Desk;
+
+use crate::ask::{self, Ask};
+use crate::pilot::{Parts, Pending, Pilot};
 use crate::{Caller, Mode};
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::{json, Value};
@@ -89,7 +93,7 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
             Ok(json!({
                 "mode": now.mode,
                 "terminals": now.terminals,
-                "pending": now.pending,
+                "pending": now.pending.iter().map(held).collect::<Vec<_>>(),
                 "grants": now.grants,
                 "paused": now.paused,
             }))
@@ -136,6 +140,19 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
         }
         _ => Err(format!("the seat does not do `{action}`")),
     }
+}
+
+/// A step waiting for an answer, as `status` and `watch` list it.
+fn held(pending: &Pending) -> Value {
+    let step = &pending.step;
+    json!({
+        "id": step.id,
+        "text": ask::sentence(step),
+        "app": step.terminal.is_none().then_some(&pending.app),
+        "terminal": step.terminal,
+        "reason": pending.reason,
+        "grant": pending.grant,
+    })
 }
 
 fn envelope(result: Result<Value, String>) -> Vec<u8> {
@@ -186,6 +203,8 @@ struct Inner {
     lock: Mutex<Option<File>>,
     /// This holder is the desktop app, which does not leave.
     window: bool,
+    eyes: screen::Eyes,
+    hands: screen::Hands,
     end: watch::Sender<bool>,
 }
 
@@ -356,12 +375,23 @@ pub fn hold(
     parts: impl FnOnce() -> Result<Parts> + Send + 'static,
     ask: Box<dyn Ask>,
 ) -> Result<Seat> {
+    hold_on(parts, ask, Arc::new(hanzo_computer::native))
+}
+
+/// `hold`, seeing and driving the desktop `desk` connects to.
+pub fn hold_on(
+    parts: impl FnOnce() -> Result<Parts> + Send + 'static,
+    ask: Box<dyn Ask>,
+    desk: Desk,
+) -> Result<Seat> {
     zapd::embed();
     let window = ask.window();
     let lock = claim(&directory()?.join("computer.lock"), window)?;
     let pilot = Arc::new(Pilot::seated(parts, Arc::from(ask))?);
     let (end, ended) = watch::channel(false);
     let inner = Arc::new(Inner {
+        eyes: screen::Eyes::start(pilot.clone(), desk.clone())?,
+        hands: screen::Hands::start(pilot.clone(), desk)?,
         pilot,
         lock: Mutex::new(Some(lock)),
         window,
@@ -452,6 +482,15 @@ impl Listeners {
     }
 }
 
+/// Answers `to` when the payload is ready.
+fn reply(out: &mpsc::UnboundedSender<Frame>, to: String) -> screen::Reply {
+    let out = out.clone();
+    Box::new(move |payload| {
+        // The connection may have gone; then nobody is waiting.
+        let _ = out.send(Frame::new(frame::RESPONSE, "", to, payload));
+    })
+}
+
 /// One connection to the router.
 async fn session<S>(
     stream: S,
@@ -534,6 +573,15 @@ where
                             let _ = out.send(answer(Ok(json!({}))));
                             break true;
                         }
+                    }
+                    Some((action, args)) if action == "watch" => {
+                        let have = args.get("have").and_then(Value::as_u64).unwrap_or(0);
+                        inner.eyes.watch(have, reply(&out, from));
+                        continue;
+                    }
+                    Some((action, args)) if screen::Hands::does(&action) => {
+                        inner.hands.send(action, args, reply(&out, from));
+                        continue;
                     }
                     Some((action, _)) if action == "events" => {
                         match listeners.add(&from, &inner.pilot, out.clone()) {

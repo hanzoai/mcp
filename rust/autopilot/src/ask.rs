@@ -77,6 +77,12 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
+/// What a step will do, in one sentence, with what it will send.
+pub(crate) fn sentence(step: &crate::Step) -> String {
+    let acts: Vec<String> = step.acts.iter().map(|a| line(a, &step.target)).collect();
+    format!("{}.", acts.join(", then "))
+}
+
 fn line(act: &Act, target: &str) -> String {
     match act {
         Act::Type { text } => format!("type \"{}\"", plain(text)),

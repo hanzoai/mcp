@@ -53,6 +53,16 @@ fn entry(text: &str) -> Option<String> {
     name
 }
 
+/// The program a desktop entry runs, when running it alone is the application.
+fn runs(text: &str) -> Option<String> {
+    let mut lines = text.lines().skip_while(|l| l.trim() != "[Desktop Entry]");
+    lines.next()?;
+    lines
+        .take_while(|l| !l.starts_with('['))
+        .find_map(|l| l.strip_prefix("Exec="))
+        .and_then(crate::brain::apps::program)
+}
+
 /// Every application, the person's own entries first.
 pub fn installed() -> Vec<App> {
     let mut apps: Vec<App> = Vec::new();
@@ -67,10 +77,19 @@ pub fn installed() -> Vec<App> {
             let file = item.file_name().to_string_lossy().into_owned();
             let kind = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let found = match kind {
-                "desktop" if cfg!(target_os = "linux") => std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|t| entry(&t))
-                    .map(|name| App { name, id: file }),
+                "desktop" if cfg!(target_os = "linux") => {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    entry(&text).map(|name| {
+                        // Asked for by its program, it opens under its entry too.
+                        if let Some(program) = runs(&text) {
+                            apps.push(App {
+                                name: program,
+                                id: file.clone(),
+                            });
+                        }
+                        App { name, id: file }
+                    })
+                }
                 "app" if cfg!(target_os = "macos") => path.file_stem().map(|s| {
                     let name = s.to_string_lossy().into_owned();
                     App { id: name.clone(), name }
@@ -119,5 +138,12 @@ mod tests {
         let apps = [App { name: "Calculator".into(), id: "org.gnome.Calculator.desktop".into() }];
         assert!(find(&apps, "calculator").is_some());
         assert!(find(&apps, "crontab").is_none());
+    }
+
+    #[test]
+    fn a_program_opens_under_its_entry() {
+        let shown = "[Desktop Entry]\nName=Calculator\nExec=/usr/bin/gnome-calculator %U\n";
+        assert_eq!(runs(shown).as_deref(), Some("gnome-calculator"));
+        assert_eq!(runs("[Desktop Entry]\nName=G\nExec=flatpak run org.gimp.GIMP\n"), None);
     }
 }

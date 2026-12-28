@@ -771,6 +771,7 @@ impl Core {
     pub(super) fn hold(&mut self, job: Job, reason: String) {
         let pending = Pending {
             step: job.step.clone(),
+            app: job.seen.app.clone(),
             reason,
             grant: job.grant.clone(),
         };

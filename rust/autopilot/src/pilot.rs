@@ -75,6 +75,8 @@ impl Default for Pace {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
     pub step: Step,
+    /// The application it works in.
+    pub app: String,
     pub reason: String,
     /// What "always" would allow; nothing when it cannot be allowed for good.
     pub grant: Option<Grant>,
@@ -320,6 +322,11 @@ impl Pilot {
 
     pub fn snapshot(&self) -> Snapshot {
         lock(&self.shared.state).clone()
+    }
+
+    /// The system's own question is on the screen.
+    pub(crate) fn asking(&self) -> bool {
+        self.shared.asking.load(Ordering::SeqCst)
     }
 
     pub fn subscribe(&self) -> Receiver<Event> {

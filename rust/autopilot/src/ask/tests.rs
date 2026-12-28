@@ -154,6 +154,7 @@ fn the_question_names_who_where_and_what() {
         },
         app: "Notes".into(),
         pending: Pending {
+            app: "Notes".into(),
             step: step(acts),
             reason: String::new(),
             grant: None,

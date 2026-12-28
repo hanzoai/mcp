@@ -2,7 +2,7 @@
 //! rules with no model, then a model choosing from the controls on screen, then
 //! a picture of the window to a vision model.
 
-mod apps;
+pub(crate) mod apps;
 #[cfg(test)]
 mod cases;
 mod find;
