@@ -223,6 +223,7 @@ fn logs_changes_and_sums_up_what_happened() {
     };
     s.log_at(
         &Event::Proposed {
+            goal: None,
             step,
             verdict: Verdict::Run,
         },
@@ -231,6 +232,7 @@ fn logs_changes_and_sums_up_what_happened() {
     .unwrap();
     s.log_at(
         &Event::Ran {
+            goal: None,
             step: 9,
             ok: true,
             detail: "sent".into(),
@@ -286,6 +288,7 @@ fn the_files_are_private() {
     use std::os::unix::fs::PermissionsExt;
     let (dir, mut s) = store();
     s.log(&Event::Reply {
+        goal: None,
         text: "hello".into(),
     })
     .unwrap();
@@ -317,12 +320,14 @@ fn old_records_go_and_clear_leaves_nothing() {
     let (dir, mut s) = store();
     s.log_at(
         &Event::Reply {
+            goal: None,
             text: "ancient".into(),
         },
         now() - 40 * 86_400,
     )
     .unwrap();
     s.log(&Event::Reply {
+        goal: None,
         text: "findable-marker".into(),
     })
     .unwrap();
@@ -360,7 +365,7 @@ proptest! {
         teach(&mut s, &q, "1", 3);
         teach(&mut s, &bash("ls", "List"), &planted, 3);
         s.log(&terminal(1, State::Asking, Some(&q), &planted)).unwrap();
-        s.log(&Event::Reply { text: planted.clone() }).unwrap();
+        s.log(&Event::Reply { goal: None, text: planted.clone() }).unwrap();
         s.log(&Event::Paused { reason: planted.clone() }).unwrap();
         prop_assert!(!on_disk(dir.path(), &secret));
         let filed = key::key(&clean(&q), CWD, HOME);
@@ -385,6 +390,7 @@ fn typed_text_is_never_stored() {
     terminals[0].agent = false;
     s.log(&Event::Terminals { terminals }).unwrap();
     s.log(&Event::Proposed {
+        goal: None,
         step: Step {
             id: 1,
             acts: vec![Act::Type {
@@ -400,6 +406,7 @@ fn typed_text_is_never_stored() {
     })
     .unwrap();
     s.log(&Event::Reply {
+        goal: None,
         text: "DB_PASS=swordfish mysql -ptrombone && curl -u ada:lovelace x".into(),
     })
     .unwrap();
@@ -419,4 +426,34 @@ fn typed_text_is_never_stored() {
     ] {
         assert!(!all.contains(secret), "{secret} is stored");
     }
+}
+
+#[test]
+fn saving_a_goal_costs_under_a_millisecond() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("m/a.db"), 30).unwrap();
+    let request = (1..=12)
+        .map(|i| format!("press button number {i}"))
+        .collect::<Vec<_>>()
+        .join(" then ");
+    let mut goal = crate::brain::Goal::new(&request);
+    goal.id = 1;
+    let mut took: Vec<_> = (0..500)
+        .map(|i| {
+            goal.updated = i;
+            goal.last = format!("Press \"Save\" for step {i}.");
+            let start = std::time::Instant::now();
+            store.keep(&goal).unwrap();
+            start.elapsed()
+        })
+        .collect();
+    took.sort();
+    println!(
+        "keep: median {:?}, p95 {:?}, {} parts",
+        took[250],
+        took[475],
+        goal.parts.len()
+    );
+    assert!(took[250] < std::time::Duration::from_millis(1));
+    assert_eq!(store.goal(1).unwrap().unwrap(), goal);
 }

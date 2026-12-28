@@ -37,6 +37,12 @@ Legacy fragmented names (`kai_decide`, `kai_choice`, `kai_score`, `kai_noul`, `k
 
 The `ai` subsystem in `src/tools/catalog.json` and `rust/catalog.json` includes `aiFrameGenerate` (`POST /v1/frame/generations`) and `aiFrameEdit` (`POST /v1/frame/edits`) for Hyperframe graphic composites (strictly text-free diffusion backgrounds via `iro`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `flux-3` + composable `@hanzo/font` `Zen` and `Zen Mono` typography/terminal/card/HTML layers).
 
+## Goals — long work on the desktop
+
+`brain::Goal` (rust/autopilot) is the one record of a request: parts, state, steps, wait. `memory::Store::keep`
+saves it on every change; `pilot/goals.rs` schedules them. `computer` actions `ask`, `goals`, `stop`, `answer` reach
+the seat holder over zapd.
+
 ## `tracker_*` — work items, and why they are not `tasks`
 
 `tracker_boards`, `tracker_issues`, `tracker_create`, `tracker_update`

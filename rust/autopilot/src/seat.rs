@@ -92,6 +92,15 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
             .and_then(Value::as_u64)
             .ok_or_else(|| "`step` is the number of a held step".to_string())
     };
+    // A number, or one written out, as a command line gives it.
+    let goal = || match args.get("goal") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            .map(Some)
+            .ok_or_else(|| "`goal` is the number of a goal".to_string()),
+    };
     match action {
         "status" => {
             let now = pilot.snapshot();
@@ -112,11 +121,28 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
         }
         "ask" => {
             let text = text("text").ok_or("`text` is the request in words")?;
-            pilot.ask_by(caller, text);
-            Ok(json!({}))
+            Ok(json!({"goal": pilot.ask_by(caller, text)}))
+        }
+        "goals" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(RECORDS);
+            let limit = limit.min(MOST) as usize;
+            let Some(id) = goal()? else {
+                let goals = pilot.goals(limit).map_err(|e| e.to_string())?;
+                return Ok(goals.iter().map(|g| g.view()).collect());
+            };
+            let (goal, log) = pilot
+                .goal(id, limit)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("there is no goal {id}"))?;
+            let mut view = goal.view();
+            view["log"] = json!(log);
+            Ok(view)
         }
         "stop" => {
-            pilot.stop();
+            match goal()? {
+                Some(id) => pilot.halt(id),
+                None => pilot.stop(),
+            }
             Ok(json!({}))
         }
         "mode" => {
@@ -129,6 +155,11 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
             Ok(json!({}))
         }
         "answer" => {
+            if let Some(id) = goal()? {
+                let text = text("text").ok_or("`text` is your answer in words")?;
+                pilot.reply_by(caller, id, text);
+                return Ok(json!({}));
+            }
             let allow = args.get("allow") != Some(&Value::Bool(false));
             if allow && caller != Caller::Person {
                 return Err("only the person allows a step".into());

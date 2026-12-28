@@ -22,6 +22,8 @@ pub mod health;
 pub mod mac_apps;
 mod machine;
 
+mod goals;
+
 mod native;
 
 #[cfg(target_os = "macos")]
@@ -78,6 +80,11 @@ pub enum UiAction {
     // Controls
     Look,
     Act,
+    // Goals, carried by whoever has the seat
+    Ask,
+    Goals,
+    Stop,
+    Answer,
     // Health & macOS native apps
     Health,
     MacCalendar,
@@ -139,6 +146,10 @@ impl std::str::FromStr for UiAction {
             "position" => Ok(Self::Position),
             "look" => Ok(Self::Look),
             "act" => Ok(Self::Act),
+            "ask" => Ok(Self::Ask),
+            "goals" => Ok(Self::Goals),
+            "stop" => Ok(Self::Stop),
+            "answer" => Ok(Self::Answer),
             "health" => Ok(Self::Health),
             "mac_calendar" | "calendar" => Ok(Self::MacCalendar),
             "mac_reminders" | "reminders" => Ok(Self::MacReminders),
@@ -299,6 +310,11 @@ pub struct ComputerToolArgs {
     pub window: Option<u64>,
     /// `act`: what to do.
     pub input: Option<Act>,
+    /// `goals`, `stop`, `answer`: a goal's number.
+    pub goal: Option<Value>,
+    /// `answer`: a held step's number, and whether it may run.
+    pub step: Option<u64>,
+    pub allow: Option<bool>,
 }
 
 fn default_button() -> String {
@@ -529,6 +545,10 @@ impl ComputerTool {
         let ctrl = Arc::clone(&self.control);
 
         let result = match action {
+            UiAction::Ask | UiAction::Goals | UiAction::Stop | UiAction::Answer => {
+                goals::forward(&action, &args).await?
+            }
+
             // Fast native operations - no spawn_blocking needed
             UiAction::Click => {
                 let x = args.x.ok_or_else(|| anyhow!("x required"))?;
@@ -1077,6 +1097,12 @@ WINDOWS & APPS:
 - get_active_window() / list_windows() / focus_window(title)
 - minimize_window / maximize_window / resize_window / move_window / close_window
 
+GOALS (work that goes on by itself, one step at a time, and survives a restart):
+- ask(text): start one; returns {{"goal": id}}
+- goals(): all, with their parts and state; goals(goal): one, with its steps
+- stop(goal): end one; stop() ends everything
+- answer(goal, text): reply to a held goal; answer(step, allow=false) refuses a held step
+
 HEALTH & MACOS NATIVE APPS:
 - health(clear=false): Memory pressure, local model RAM, leaked headless browsers (clear=true safely reaps leaked headless browsers only)
 - mac_calendar(op=list|create) / mac_reminders(op=list|create) / mac_notes(op=list|read|create)
@@ -1092,7 +1118,7 @@ BATCH & INFO:
                     "action": {
                         "type": "string",
                         "enum": READS.iter().chain(ACTS).chain(&["gimp"]).collect::<Vec<_>>(),
-                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
+                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, stop, answer, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
                         "default": "info"
                     },
                     "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history"},
@@ -1149,6 +1175,9 @@ BATCH & INFO:
                     "timeout_ms": {"type": "integer", "description": "Per-action timeout in milliseconds"},
                     "window": {"type": "integer", "description": "look: window id from a previous look"},
                     "input": {"type": "object", "description": "act: {act, ...} as listed in the tool description"},
+                    "goal": {"type": "integer", "description": "goals, stop, answer: a goal's number"},
+                    "step": {"type": "integer", "description": "answer: a held step's number"},
+                    "allow": {"type": "boolean", "description": "answer: whether the held step may run"},
                     "actions": {
                         "type": "array",
                         "items": {"type": "object"},

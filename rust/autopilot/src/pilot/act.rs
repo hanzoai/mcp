@@ -1,7 +1,7 @@
 //! Carrying a step out: look again, send one act, see that it happened.
 
 use super::lock;
-use super::run::{same, Core, End, Job, ACTS, NOISY};
+use super::run::{same, Core, End, Job, NOISY};
 use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
 use crate::{Act, Element, Rect, State, Verdict};
@@ -178,7 +178,7 @@ impl Core {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _gate = lock(&shared.gate);
-        if !self.live(job.epoch) {
+        if !self.live(job.epoch) || lock(&shared.halted).contains(&job.goal) {
             return Ok(Sent::Stopped);
         }
         if self.mode() < job.mode {
@@ -461,7 +461,7 @@ impl Core {
 
     pub(super) fn run(&mut self, mut job: Job) -> End {
         match self.steps(&mut job) {
-            Ok(Sent::Yes) => End::Done(std::mem::take(&mut job.goal), job.detail),
+            Ok(Sent::Yes) => End::Done(job.detail),
             Ok(Sent::Stopped) => End::Stopped,
             Ok(Sent::Person) => {
                 // Half-typed text is left as it is: clearing it would fight the person.
@@ -487,16 +487,10 @@ impl Core {
         // Terminal text after our typing, which must still stand at Enter.
         let mut typed_as: Option<String> = None;
         while let Some(act) = job.step.acts.get(job.done).cloned() {
-            if !self.live(job.epoch) || self.superseded(&job.by) {
+            if !self.live(job.epoch) || self.superseded(job.goal) {
                 return Ok(Sent::Stopped);
             }
-            // Acts sent for the request before this step.
-            let before_it = job.used.saturating_sub(job.step.acts.len());
-            if before_it + job.done >= ACTS {
-                let why = format!("That needs more than {ACTS} acts; nothing more was done.");
-                self.reply(why.clone());
-                bail!(why);
-            }
+            self.calm();
             if self.shared.leaving.load(Ordering::SeqCst) {
                 return Ok(Sent::Stopped);
             }
@@ -648,6 +642,7 @@ impl Core {
                         if job.seen.elements.iter().any(|e| e.id == *element && e.showing)) =>
                 {
                     typed_as = None;
+                    self.stirred = None;
                 }
                 // In front already, so there is nothing to wait for.
                 Act::Open { .. } if self.already(&act)? => {

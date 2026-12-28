@@ -418,10 +418,13 @@ impl Rig {
         let mut seen = Vec::new();
         loop {
             let event = self.next("end", &seen);
-            if matches!(&event, Event::Reply { text } if text.contains(FENCE)) {
+            if matches!(&event, Event::Reply { text, .. } if text.contains(FENCE)) {
                 return seen;
             }
-            seen.push(event);
+            // The goals' own record of it is not what was said or done.
+            if !matches!(event, Event::Goal { .. }) {
+                seen.push(event);
+            }
         }
     }
 
@@ -462,7 +465,7 @@ fn replies(events: &[Event]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match e {
-            Event::Reply { text } => Some(text.clone()),
+            Event::Reply { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -472,7 +475,7 @@ fn proposals(events: &[Event]) -> Vec<(Step, Verdict)> {
     events
         .iter()
         .filter_map(|e| match e {
-            Event::Proposed { step, verdict } => Some((step.clone(), verdict.clone())),
+            Event::Proposed { step, verdict, .. } => Some((step.clone(), verdict.clone())),
             _ => None,
         })
         .collect()

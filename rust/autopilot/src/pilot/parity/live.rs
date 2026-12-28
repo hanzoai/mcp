@@ -345,18 +345,6 @@ fn numbers_said_in_words_are_added_on_a_cleared_keypad() {
     assert_eq!(model_calls(&stub), 0, "a sum needs no model");
 }
 
-/// A request may use twenty acts, and uses all of them before it is stopped.
-#[test]
-fn twenty_acts_are_sent_and_the_twenty_first_is_not() {
-    let r = rig(desk(), Mode::Autopilot);
-    let said = r.say("add 123456 and 123456 then add 123456 and 1");
-    assert_eq!(r.sent().len(), 20);
-    assert!(
-        replies(&said).iter().any(|t| t.contains("20 acts")),
-        "{said:?}"
-    );
-}
-
 #[test]
 fn an_exact_command_needs_no_model_and_is_done_in_one_act() {
     let stub = first_choice();

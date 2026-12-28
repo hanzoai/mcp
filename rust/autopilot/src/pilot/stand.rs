@@ -23,6 +23,7 @@ impl Core {
             }
         };
         self.complaint = None;
+        self.wake(&terminals);
         // A held answer to a question that is gone answers nothing.
         self.drop_held(|job| {
             job.seen.terminal.as_ref().is_some_and(|seen| {
@@ -58,13 +59,8 @@ impl Core {
                     return;
                 }
                 job.since = Instant::now();
-                let (asked, used, by, epoch) =
-                    (job.asked.clone(), job.used, job.by.clone(), job.epoch);
-                if let Some(goal) = self.go(job) {
-                    if !asked.is_empty() {
-                        self.request(goal, asked, by, used, Instant::now(), epoch);
-                    }
-                }
+                self.allowed(&job);
+                self.go(job);
                 return;
             }
         }
@@ -72,6 +68,7 @@ impl Core {
             let question = same(&terminal.question);
             if terminal.own
                 || terminal.tty.is_none()
+                || self.claimed(terminal.element)
                 || self.handled.get(&terminal.element) == Some(&question)
             {
                 continue;

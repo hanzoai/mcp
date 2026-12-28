@@ -138,21 +138,32 @@ pub enum Event {
     Proposed {
         step: Step,
         verdict: Verdict,
+        /// The goal it serves; none for standing work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<u64>,
     },
     Ran {
         step: u64,
         ok: bool,
         detail: String,
         ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<u64>,
     },
     Paused {
         reason: String,
     },
     Reply {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<u64>,
     },
     /// An answer being written: all of it so far. The `Reply` follows.
     Answering {
         text: String,
+    },
+    /// A goal as it now stands (`brain::Goal::view`).
+    Goal {
+        goal: serde_json::Value,
     },
 }

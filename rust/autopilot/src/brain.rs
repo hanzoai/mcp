@@ -31,6 +31,7 @@ mod model;
 mod named;
 #[cfg(test)]
 mod phrasing;
+mod plan;
 #[cfg(test)]
 mod planning;
 #[cfg(test)]
@@ -57,7 +58,7 @@ mod tests;
 #[cfg(test)]
 mod tongues;
 
-pub use goal::{Goal, Next, STEPS};
+pub use goal::{Goal, Next, Part, Status, Wait, STEPS};
 #[cfg(test)]
 use lang::split;
 pub use lang::{commands, heard, Said};
