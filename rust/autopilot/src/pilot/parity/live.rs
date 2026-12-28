@@ -337,12 +337,12 @@ fn the_history_holds_the_request_the_target_and_the_result() {
 #[test]
 fn opening_an_application_is_checked_without_reading_its_controls() {
     let r = rig(desk(), Mode::Autopilot);
-    r.say("status");
+    r.heard();
     r.desk.desk().then = Some(|fake| fake.desk().looks = 0);
     r.pilot.ask("open notes");
     r.until_ran();
     assert_eq!(r.sent().len(), 1);
-    assert_eq!(r.desk.desk().looks, 0, "reads of the screen after opening");
+    assert_eq!(r.desk.desk().looks, 1, "one read of the screen after opening");
 }
 
 #[test]

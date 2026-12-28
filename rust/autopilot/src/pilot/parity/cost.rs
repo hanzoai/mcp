@@ -9,7 +9,7 @@ fn cost(name: &str, mut desk: Desk, requests: &[&str]) {
     desk.slow = Duration::from_millis(5);
     let stub = first_choice();
     let r = start(desk, Mode::Autopilot, &stub.url);
-    r.say("status");
+    r.heard();
     {
         let mut d = r.desk.desk();
         (d.looks, d.lists) = (0, 0);
