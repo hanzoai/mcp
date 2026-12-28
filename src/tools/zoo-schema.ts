@@ -79,7 +79,7 @@ export const ZOO_ACTIONS = [
 export type ZooAction = (typeof ZOO_ACTIONS)[number];
 
 export const ZOO_TOOL_DESCRIPTION =
-  'Hanzo Zoo research workspace (/v1/zoo). Track private agent declarations and managed work, link Science evidence and compare releases. Human IAM publishers may review, publish or retract a specific release. Zoo derives certification.';
+  'Hanzo Zoo research workspace (/v1/zoo). Track private agent declarations and managed work, link Science evidence and compare releases. Human IAM publishers may review, publish or retract a specific release. Zoo derives certification. Application events use SSE at /v1/zoo/stream. Native clients use ZAP at /v1/zap or /v1/ws.';
 
 export const ZOO_INPUT_SCHEMA = {
   type: 'object' as const,
@@ -118,7 +118,7 @@ export const ZOO_INPUT_SCHEMA = {
     },
     org: {
       type: 'string',
-      description: 'Optional organization slug (forwarded as X-Org-Id header and query/body scope)',
+      description: 'Optional organization slug (forwarded as X-Org-Id header, query/body scope, and ZAP realtime subject prefix t-<org>-zoo.{public,private})',
     },
     include_private: {
       type: 'boolean',

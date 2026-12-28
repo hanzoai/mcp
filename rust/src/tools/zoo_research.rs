@@ -8,7 +8,46 @@ use serde_json::{json, Map, Value};
 type Query = Vec<(&'static str, String)>;
 type Request = (Method, String, Option<Value>);
 
-// A registry document or HTML page can also be returned with HTTP 200.
+fn http_to_ws_base(base: &str) -> String {
+    if base
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        format!("wss://{}", &base[8..])
+    } else if base
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        format!("ws://{}", &base[7..])
+    } else {
+        base.to_string()
+    }
+}
+
+// Discovery only. Private event subscriptions require separate IAM authorization.
+pub(super) fn dashboard_links(base: &str, org: &str) -> Value {
+    let base = base.trim_end_matches('/');
+    let ws = http_to_ws_base(base);
+    let dashboard = if base == "https://api.hanzo.ai" {
+        "https://zen-zoo.hanzo.app".to_owned()
+    } else {
+        format!("{base}/v1/zoo/dashboard")
+    };
+    json!({
+        "dashboard_url": dashboard,
+        "stream_url": format!("{base}/v1/zoo/stream"),
+        "realtime": {
+            "protocol": "zap",
+            "endpoint": format!("{base}/v1/zap"),
+            "ws_endpoint": format!("{ws}/v1/ws"),
+            "subjects": {
+                "public": format!("t-{org}-zoo.public"),
+                "private": format!("t-{org}-zoo.private"),
+            },
+        },
+    })
+}
+
 pub(super) fn is_generation(id: &str) -> bool {
     id.trim()
         .to_ascii_lowercase()
@@ -18,6 +57,7 @@ pub(super) fn is_generation(id: &str) -> bool {
         })
 }
 
+// A registry document or HTML page can also be returned with HTTP 200.
 pub(crate) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
     if row.as_object().is_none_or(|obj| obj.is_empty())
         || (row.get("operations").is_some() && row.get("stage").is_some())
@@ -348,6 +388,29 @@ pub(super) fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_stream_and_native_topics_have_distinct_urls() {
+        let links = dashboard_links("https://api.hanzo.ai/", "lab");
+        assert_eq!(links["dashboard_url"], "https://zen-zoo.hanzo.app");
+        assert_eq!(links["stream_url"], "https://api.hanzo.ai/v1/zoo/stream");
+        assert_eq!(links["realtime"]["protocol"], "zap");
+        assert_eq!(links["realtime"]["endpoint"], "https://api.hanzo.ai/v1/zap");
+        assert_eq!(links["realtime"]["ws_endpoint"], "wss://api.hanzo.ai/v1/ws");
+        assert_eq!(
+            links["realtime"]["subjects"],
+            json!({"public":"t-lab-zoo.public","private":"t-lab-zoo.private"})
+        );
+        let local = dashboard_links("http://localhost:3000", "lab");
+        assert_eq!(
+            local["dashboard_url"],
+            "http://localhost:3000/v1/zoo/dashboard"
+        );
+        assert_eq!(
+            local["realtime"]["ws_endpoint"],
+            "ws://localhost:3000/v1/ws"
+        );
+    }
 
     #[test]
     fn live_is_scoped_to_zoo_and_never_infers_from_a_run() {

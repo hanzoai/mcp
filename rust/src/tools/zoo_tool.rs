@@ -37,7 +37,7 @@
 //!   federated            GET  /v1/zoo/federated
 //!   chain                GET  /v1/zoo/chain
 //!   health               GET  /v1/zoo/health
-//!   dashboard_url        local { dashboard_url, stream_url }
+//!   dashboard_url        local { dashboard_url, stream_url (app SSE), realtime (native ZAP) }
 
 #[path = "zoo_generation.rs"]
 mod generation;
@@ -73,6 +73,8 @@ pub use super::zoo_schema::{
 };
 
 const CERTIFIED_FORBIDDEN_MSG: &str = "certified cannot be set directly; certification is strictly derived server-side from G1..G12 receipts";
+
+const DEFAULT_ZOO_ORG: &str = "hanzo";
 
 fn encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -291,6 +293,26 @@ impl ZooTool {
         } else {
             HanzoApi::from_env().base_url().to_string()
         }
+    }
+
+    fn resolve_realtime_org(&self, params: &Value) -> std::result::Result<String, String> {
+        if let Some(raw) = params.get("org").and_then(Value::as_str) {
+            if !raw.trim().is_empty() {
+                return validate_org(raw);
+            }
+        }
+        let fallback = if let Some(cfg) = &self.override_cfg {
+            cfg.default_org.clone()
+        } else {
+            std::env::var("HANZO_ORG").ok()
+        };
+        if let Some(raw) = fallback
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return validate_org(&raw);
+        }
+        Ok(DEFAULT_ZOO_ORG.to_string())
     }
 
     fn resolve_context(
@@ -620,16 +642,14 @@ impl MCPTool for ZooTool {
         };
 
         if action == "dashboard_url" {
-            let api_base = self.resolve_base_url();
-            let base = api_base.trim_end_matches('/');
-            return Ok(ToolResult::ok(envelope_ok(
-                "zoo",
-                action,
-                json!({
-                    "dashboard_url": if base == "https://api.hanzo.ai" {"https://zen-zoo.hanzo.app".to_owned()}else{format!("{base}/v1/zoo/dashboard")},
-                    "stream_url": format!("{base}/v1/zoo/stream"),
-                }),
-            )));
+            let org = match self.resolve_realtime_org(&params) {
+                Ok(o) => o,
+                Err(e) => {
+                    return Ok(failed(envelope_err("zoo", action, "INVALID_ARGS", e)));
+                }
+            };
+            let links = research::dashboard_links(&self.resolve_base_url(), &org);
+            return Ok(ToolResult::ok(envelope_ok("zoo", action, links)));
         }
 
         let mut include_private = match opt_bool(&params, "include_private") {

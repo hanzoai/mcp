@@ -38,7 +38,7 @@
  *   federated            GET  /v1/zoo/federated
  *   chain                GET  /v1/zoo/chain
  *   health               GET  /v1/zoo/health
- *   dashboard_url        local { dashboard_url, stream_url }
+ *   dashboard_url        local { dashboard_url, stream_url (app SSE), realtime (native ZAP) }
  */
 
 import { Tool, ToolResult } from '../types/index.js';
@@ -68,7 +68,7 @@ import {
   auditDigest, isReport, matchesRelease, releaseSubject, reportRequest,
   REPORT_ACTIONS, reviewedArtifact, validAudit, validReport,
 } from './zoo-reports.js';
-import { isGeneration, needsIAM, researchRequest, validZooResult, RESEARCH_ACTIONS, type ResearchAction } from './zoo-research.js';
+import { dashboardLinks, isGeneration, needsIAM, researchRequest, validZooResult, RESEARCH_ACTIONS, type ResearchAction } from './zoo-research.js';
 
 export { ZOO_ACTIONS, ZOO_SPECIES, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, type ZooAction, type ZooSpecies, type ZooDescendantRelation };
 export type { ZooGateStatus } from './zoo-schema.js';
@@ -90,6 +90,7 @@ const DESCENDANT_RELATION_SET = new Set<string>(ZOO_DESCENDANT_RELATIONS);
 const GATE_STATUS_SET = new Set<string>(ZOO_GATE_STATUSES);
 const GATE_ID_RE = /^G([1-9]|1[0-2])$/;
 const ORG_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const DEFAULT_ZOO_ORG = 'hanzo';
 
 function okEnvelope(action: string, data: unknown): ToolResult {
   return {
@@ -448,11 +449,13 @@ export const zooTool: Tool = {
     }
 
     if (action === 'dashboard_url') {
-      const apiBase = resolveHanzoApiBase();
-      return okEnvelope(action, {
-        dashboard_url: apiBase === 'https://api.hanzo.ai' ? 'https://zen-zoo.hanzo.app' : `${apiBase}/v1/zoo/dashboard`,
-        stream_url: `${apiBase}/v1/zoo/stream`,
-      });
+      let realtimeOrg: string;
+      try {
+        realtimeOrg = resolveOrg(args?.org) ?? resolveOrg(process.env.HANZO_ORG) ?? DEFAULT_ZOO_ORG;
+      } catch (e: any) {
+        return errEnvelope(action, 'INVALID_ARGS', e.message);
+      }
+      return okEnvelope(action, dashboardLinks(resolveHanzoApiBase(), realtimeOrg));
     }
 
     let org: string | undefined;

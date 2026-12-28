@@ -2,6 +2,27 @@
  * evidence verification, release decisions and IAM scope. */
 import fields from '../../rust/schema/zoo-research.json';
 
+function httpToWsBase(base: string): string {
+  if (/^https:\/\//i.test(base)) return `wss://${base.slice('https://'.length)}`;
+  if (/^http:\/\//i.test(base)) return `ws://${base.slice('http://'.length)}`;
+  return base;
+}
+
+// Discovery only. Private event subscriptions require separate IAM authorization.
+export function dashboardLinks(apiBase: string, org: string) {
+  const base = apiBase.replace(/\/+$/, '');
+  return {
+    dashboard_url: base === 'https://api.hanzo.ai' ? 'https://zen-zoo.hanzo.app' : `${base}/v1/zoo/dashboard`,
+    stream_url: `${base}/v1/zoo/stream`,
+    realtime: {
+      protocol: 'zap',
+      endpoint: `${base}/v1/zap`,
+      ws_endpoint: `${httpToWsBase(base)}/v1/ws`,
+      subjects: { public: `t-${org}-zoo.public`, private: `t-${org}-zoo.private` },
+    },
+  };
+}
+
 export const RESEARCH_ACTIONS = [
   'status',
   'portfolio',

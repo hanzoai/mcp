@@ -79,7 +79,7 @@ pub const ZOO_ACTIONS: &[&str] = &[
     "retract",
 ];
 
-pub const ZOO_DESCRIPTION: &str = "Hanzo Zoo research workspace (/v1/zoo). Track private agent declarations and managed work, link Science evidence and compare releases. Human IAM publishers may review, publish or retract a specific release. Zoo derives certification.";
+pub const ZOO_DESCRIPTION: &str = "Hanzo Zoo research workspace (/v1/zoo). Track private agent declarations and managed work, link Science evidence and compare releases. Human IAM publishers may review, publish or retract a specific release. Zoo derives certification. Application events use SSE at /v1/zoo/stream. Native clients use ZAP at /v1/zap or /v1/ws.";
 
 /// Full MCP tool schema for the canonical `zoo` tool.
 pub fn zoo_schema() -> Value {
@@ -121,7 +121,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "org": {
                     "type": "string",
-                    "description": "Optional organization slug (forwarded as X-Org-Id header and query/body scope)"
+                    "description": "Optional organization slug (forwarded as X-Org-Id header, query/body scope, and ZAP realtime subject prefix t-<org>-zoo.{public,private})"
                 },
                 "include_private": {
                     "type": "boolean",

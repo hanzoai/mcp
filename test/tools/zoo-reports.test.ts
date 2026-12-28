@@ -1,6 +1,18 @@
 import { expect, test } from '@jest/globals';
-import { liveRequest, validZooResult } from '../../src/tools/zoo-research.js';
+import { dashboardLinks, liveRequest, validZooResult } from '../../src/tools/zoo-research.js';
 import { matchesRelease, releaseSubject, reportRequest, reviewedArtifact, validAudit, validReport } from '../../src/tools/zoo-reports.js';
+
+test('dashboard discovery separates the app stream from native tenant topics', () => {
+  expect(dashboardLinks('https://api.hanzo.ai/', 'lab')).toEqual({
+    dashboard_url: 'https://zen-zoo.hanzo.app',
+    stream_url: 'https://api.hanzo.ai/v1/zoo/stream',
+    realtime: { protocol: 'zap', endpoint: 'https://api.hanzo.ai/v1/zap', ws_endpoint: 'wss://api.hanzo.ai/v1/ws',
+      subjects: { public: 't-lab-zoo.public', private: 't-lab-zoo.private' } },
+  });
+  const local = dashboardLinks('http://localhost:3000', 'lab');
+  expect(local.dashboard_url).toBe('http://localhost:3000/v1/zoo/dashboard');
+  expect(local.realtime.ws_endpoint).toBe('ws://localhost:3000/v1/ws');
+});
 
 test('confirm and revoke bind the only private audit matching artifact, evidence and revision', () => {
   const path = '/v1/zoo/families/zen/generations/zen7/confirm';
