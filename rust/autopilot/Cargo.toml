@@ -1,0 +1,27 @@
+[package]
+name = "hanzo-autopilot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Watches this computer's terminals and works the desktop for its person: Manual proposes, Cowork asks, Autopilot acts"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+hanzo-computer = { path = "../computer" }
+hanzo-shell = { path = "../shell" }
+png = "0.17"
+reqwest = { version = "0.11", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+hanzo-redact = { path = "../redact" }
+regex = "1"
+rusqlite = { git = "https://github.com/rusqlite/rusqlite.git", rev = "a1a23ea2a6a8a27bc07c8b10cbd363760287e1cc", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"

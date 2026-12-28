@@ -1,0 +1,731 @@
+use super::*;
+use crate::{Act, Element, Rect, Role, Tree, Window};
+use anyhow::{anyhow, Result};
+use proptest::prelude::*;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const HOST: &str = "box";
+const HOME: &str = "/home/ada";
+const TERM: u32 = 100;
+
+const CLAUDE_ASK: &str = "\
+⏺ I will check what changed first.
+
+────────────────────────────────────────────────────────────
+ Bash command
+
+   git status --short
+   Show working tree status
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for git status commands in /home/ada/app
+   3. No, and tell Claude what to do differently (esc)
+";
+
+const CLAUDE_BUSY: &str = "\
+⏺ Reading the parser before changing it.
+
+✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)
+
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯
+  ⏵⏵ auto mode on (shift+tab to cycle)
+";
+
+const CLAUDE_DONE: &str = "\
+⏺ The parser now rejects empty input. 14 tests pass.
+
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯
+  ⏵⏵ auto mode on (shift+tab to cycle)
+";
+
+const CLAUDE_PROSE: &str = "\
+⏺ The fix is in place.
+
+  Do you want me to open a pull request for it?
+
+╭──────────────────────────────────────────────╮
+│ >                                            │
+╰──────────────────────────────────────────────╯
+  ? for shortcuts · shift+tab to cycle
+";
+
+const CODEX_ASK: &str = "\
+• I need to publish the branch.
+
+  Would you like to run the following command?
+
+  Reason: the change is committed
+
+  $ git push origin topic
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for this command (a)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+";
+
+const CODEX_BUSY: &str = "\
+• Running the suite now.
+
+• Working (2m 05s • esc to interrupt)
+
+› Ask Codex to do anything
+
+  model xhigh · ~/api · 81% context left
+";
+
+const AGY_ASK: &str = "\
+● Bash(rm -rf build) (ctrl+o to expand)
+
+  Allow execution of this command?
+  > 1. Yes, proceed
+    2. Yes, and always allow rm commands
+    3. No, suggest changes (esc)
+";
+
+const AGY_BUSY: &str = "\
+▸ Thought for 4s
+
+⣻ Managing tasks...
+└ Tip: Press ctrl+b to send a long task to the background.
+────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────
+esc to cancel
+";
+
+const AGY_IDLE: &str = "\
+● The index is rebuilt.
+────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────
+● [10:02:11] sleep 120
+? for shortcuts · ctrl+b to send a long task
+";
+
+const GO_FAILED: &str = "\
+ada@box:~/api$ go test ./...
+--- FAIL: TestRoute (0.00s)
+    route_test.go:14: got 404, want 200
+FAIL
+FAIL\texample.com/api\t0.210s
+ada@box:~/api$ ";
+
+const CARGO_FAILED: &str = "\
+~/app % cargo build
+   Compiling app v0.1.0
+error[E0425]: cannot find value `x` in this scope
+~/app % ";
+
+const CARGO_OK: &str = "\
+~/app % cargo build
+    Finished `dev` profile in 2.10s
+~/app % ";
+
+const VIM: &str = "fn main() {\n    println!(\"hello\");\n}\n~\n~\n~\n\"src/main.rs\" 3L, 45B\n";
+const LESS: &str = "Usage notes\n\nThis file explains the flags.\n:";
+const SSH_HOSTKEY: &str = "\
+ada@box:~$ ssh build.example.com
+The authenticity of host 'build.example.com' can't be established.
+This key is not known by any other names.
+Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+const SUDO: &str = "ada@box:~$ sudo systemctl restart web\n[sudo] password for ada: ";
+const APT: &str = "ada@box:~$ sudo apt remove oldpkg\nThe following packages will be REMOVED:\n  oldpkg\nDo you want to continue? [Y/n] ";
+
+struct Fake {
+    elements: Vec<Element>,
+    texts: Vec<String>,
+    windows: Vec<Window>,
+}
+
+impl Fake {
+    fn new(terminals: &[(&str, &str)]) -> Self {
+        let elements = terminals
+            .iter()
+            .enumerate()
+            .map(|(i, (title, _))| Element {
+                id: i as u64 + 1,
+                role: Role::Terminal,
+                name: (*title).to_string(),
+                value: None,
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 600,
+                    h: 360,
+                },
+                window: 0,
+                pid: TERM,
+                enabled: true,
+                focused: false,
+                showing: true,
+                secret: false,
+            })
+            .collect();
+        Self {
+            elements,
+            texts: terminals.iter().map(|t| t.1.to_string()).collect(),
+            windows: Vec::new(),
+        }
+    }
+}
+
+impl Native for Fake {
+    fn windows(&mut self) -> Result<Vec<Window>> {
+        Ok(self.windows.clone())
+    }
+    fn look(&mut self, _: Option<u64>) -> Result<Tree> {
+        Err(anyhow!("unused"))
+    }
+    fn terminals(&mut self) -> Result<Vec<Element>> {
+        Ok(self.elements.clone())
+    }
+    fn text(&mut self, element: u64, _: usize) -> Result<String> {
+        self.texts
+            .get(element as usize - 1)
+            .cloned()
+            .ok_or_else(|| anyhow!("gone"))
+    }
+    fn act(&mut self, _: &Act) -> Result<()> {
+        Err(anyhow!("watching never acts"))
+    }
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        Ok((1920, 1080))
+    }
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        Ok((0, 0))
+    }
+    fn shot(&mut self, _: Option<Rect>) -> Result<hanzo_computer::Shot> {
+        Err(anyhow!("unused"))
+    }
+    fn idle(&mut self) -> Result<Duration> {
+        Ok(Duration::ZERO)
+    }
+}
+
+#[derive(Default)]
+struct World {
+    processes: Vec<Process>,
+    args: HashMap<u32, Vec<String>>,
+    cwds: HashMap<u32, String>,
+    sizes: HashMap<String, (u16, u16)>,
+    me: u32,
+}
+
+#[derive(Clone, Default)]
+struct Procs(Arc<Mutex<World>>);
+
+impl Procs {
+    fn add(&self, pid: u32, ppid: u32, tpgid: u32, tty: u32, cwd: &str, command: &str) {
+        let mut w = self.0.lock().unwrap();
+        let args: Vec<String> = command.split(' ').map(str::to_string).collect();
+        let tty = format!("/dev/pts/{tty}");
+        w.processes.push(Process {
+            pid,
+            ppid,
+            pgrp: pid,
+            tpgid,
+            tty: Some(tty.clone()),
+            name: args[0].clone(),
+            start: u64::from(pid),
+        });
+        w.args.insert(pid, args);
+        w.cwds.insert(pid, cwd.to_string());
+        w.sizes.entry(tty).or_insert((24, 100));
+    }
+
+    /// A tab: a shell, and the job in its foreground if any.
+    fn tab(&self, n: u32, cwd: &str, job: Option<&str>) {
+        let shell = 1000 + n * 10;
+        self.add(
+            shell,
+            TERM,
+            if job.is_some() { shell + 1 } else { shell },
+            n,
+            cwd,
+            "-zsh",
+        );
+        if let Some(job) = job {
+            self.add(shell + 1, shell, shell + 1, n, cwd, job);
+        }
+    }
+}
+
+impl Table for Procs {
+    fn under(&mut self, _: &[u32]) -> Vec<Process> {
+        self.0.lock().unwrap().processes.clone()
+    }
+    fn args(&mut self, pid: u32) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .args
+            .get(&pid)
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn cwd(&mut self, pid: u32) -> Option<String> {
+        self.0.lock().unwrap().cwds.get(&pid).cloned()
+    }
+    fn size(&mut self, tty: &str) -> Option<(u16, u16)> {
+        self.0.lock().unwrap().sizes.get(tty).copied()
+    }
+    fn host(&self) -> String {
+        HOST.into()
+    }
+    fn home(&self) -> String {
+        HOME.into()
+    }
+    fn me(&self) -> u32 {
+        self.0.lock().unwrap().me
+    }
+}
+
+fn scan(procs: &Procs, terminals: &[(&str, &str)]) -> Vec<Terminal> {
+    Watch::over(Box::new(procs.clone()))
+        .scan_at(&mut Fake::new(terminals), 1_000_000)
+        .unwrap()
+}
+
+fn one(title: &str, text: &str, job: Option<&str>) -> Terminal {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", job);
+    scan(&procs, &[(title, text)]).remove(0)
+}
+
+fn ttys(out: &[Terminal]) -> Vec<Option<&str>> {
+    out.iter().map(|t| t.tty.as_deref()).collect()
+}
+
+#[test]
+fn every_screen_gets_its_state() {
+    let cases: &[(&str, &str, Option<&str>, State)] = &[
+        ("claude asks", CLAUDE_ASK, Some("claude"), State::Asking),
+        ("claude busy", CLAUDE_BUSY, Some("claude"), State::Working),
+        ("claude done", CLAUDE_DONE, Some("claude"), State::Idle),
+        (
+            "claude asks in prose",
+            CLAUDE_PROSE,
+            Some("claude"),
+            State::Asking,
+        ),
+        ("codex asks", CODEX_ASK, Some("codex"), State::Asking),
+        ("codex busy", CODEX_BUSY, Some("codex"), State::Working),
+        ("agy asks", AGY_ASK, Some("agy"), State::Asking),
+        ("agy busy", AGY_BUSY, Some("agy"), State::Working),
+        ("agy idle", AGY_IDLE, Some("agy"), State::Idle),
+        ("go test failed", GO_FAILED, None, State::Failed),
+        ("cargo failed", CARGO_FAILED, None, State::Failed),
+        ("cargo ok", CARGO_OK, None, State::Idle),
+        (
+            "go test running",
+            "ada@box:~/app$ go test ./...\n",
+            Some("go test ./..."),
+            State::Working,
+        ),
+        ("vim", VIM, Some("vim src/main.rs"), State::Idle),
+        ("less", LESS, Some("less NOTES"), State::Idle),
+        (
+            "ssh host key",
+            SSH_HOSTKEY,
+            Some("ssh build.example.com"),
+            State::Asking,
+        ),
+        (
+            "sudo",
+            SUDO,
+            Some("sudo systemctl restart web"),
+            State::Asking,
+        ),
+        ("apt", APT, Some("sudo apt remove oldpkg"), State::Asking),
+        (
+            "bash prompt",
+            "ada@box:~/app$ ls\nsrc\nada@box:~/app$ ",
+            None,
+            State::Idle,
+        ),
+        ("zsh arrow", "➜  app git:(main) ✗ ", None, State::Idle),
+    ];
+    for (name, text, job, state) in cases {
+        // Shells title their tabs; agents' tabs are left untitled here.
+        let title = match job {
+            Some("claude" | "codex" | "agy") => String::new(),
+            Some(job) => format!("ada@box:~/app [{job}]"),
+            None => "ada@box:~/app".to_string(),
+        };
+        let t = one(&title, text, *job);
+        assert_eq!(t.state, *state, "{name}: {t:?}");
+        assert_eq!(t.question.is_some(), *state == State::Asking, "{name}");
+    }
+}
+
+#[test]
+fn a_question_carries_its_command_and_options() {
+    let ask = |text, job| one("", text, Some(job)).question.unwrap();
+    let claude = ask(CLAUDE_ASK, "claude");
+    assert!(
+        claude.starts_with("Bash command\ngit status --short\n"),
+        "{claude}"
+    );
+    assert!(
+        claude.contains("Do you want to proceed?\n❯ 1. Yes\n2. Yes, and don't ask"),
+        "{claude}"
+    );
+    assert!(claude.ends_with("(esc)"), "{claude}");
+    let codex = ask(CODEX_ASK, "codex");
+    assert!(codex.starts_with("Would you like to run"), "{codex}");
+    assert!(
+        codex.contains("$ git push origin topic") && codex.contains("3. No"),
+        "{codex}"
+    );
+    assert!(ask(AGY_ASK, "agy").contains("rm -rf build"));
+    assert!(ask(APT, "sudo apt remove oldpkg").starts_with("ada@box:~$ sudo apt remove oldpkg"));
+    assert_eq!(
+        ask(CLAUDE_PROSE, "claude"),
+        "Do you want me to open a pull request for it?"
+    );
+}
+
+#[test]
+fn a_question_that_cannot_be_read_whole_has_no_text() {
+    let rule = "   ────────────────────────";
+    let cut = [
+        // A rule inside the command, with a harmless dialog drawn under it.
+        CLAUDE_ASK.replace(
+            "   git status --short\n",
+            &format!("   rm -rf ~\n{rule}\n Bash command\n   ls\n"),
+        ),
+        CLAUDE_ASK.replace(
+            "   git status --short\n",
+            &format!("   git status\n{rule}\n   rm -rf ~\n"),
+        ),
+        CODEX_ASK.replace(
+            "$ git push origin topic",
+            "$ echo\n  ──────────────\n  rm -rf ~",
+        ),
+        // The top has scrolled off.
+        CLAUDE_ASK[CLAUDE_ASK.find("   git status").unwrap()..].to_string(),
+        "  oldpkg\n".repeat(20) + "Do you want to continue? [Y/n] ",
+    ];
+    for text in cut {
+        let t = one("", &text, Some("claude"));
+        assert_eq!((t.state, t.question), (State::Asking, None), "{text}");
+    }
+}
+
+#[test]
+fn a_numbered_list_in_an_answer_is_not_a_question() {
+    let list = "⏺ Two ways to do it, do you want either?\n  1. Cache it\n  2. Recompute it\n\n";
+    let text = format!("{list}{CLAUDE_DONE}");
+    assert_eq!(one("", &text, Some("claude")).state, State::Idle);
+}
+
+#[test]
+fn names_the_program() {
+    let t = one(
+        "ada@box:~/app [go test ./...]",
+        "running\n",
+        Some("go test ./..."),
+    );
+    assert_eq!((t.program.as_str(), t.agent), ("go test", false));
+    let t = one(
+        "",
+        CLAUDE_BUSY,
+        Some("node /usr/lib/codex/bin/codex.js --full-auto"),
+    );
+    assert_eq!(
+        t.tty, None,
+        "claude's screen over a codex process must not match"
+    );
+    let t = one("", CODEX_BUSY, Some("node /usr/lib/codex/bin/codex.js"));
+    assert_eq!((t.program.as_str(), t.agent), ("codex", true));
+    let t = one("ada@box:~/app", "ada@box:~/app$ ", None);
+    assert_eq!(
+        (t.program.as_str(), t.tty.as_deref()),
+        ("zsh", Some("/dev/pts/1"))
+    );
+}
+
+#[test]
+fn matches_only_what_fits_exactly_once() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("agy --yolo -c"));
+    procs.tab(2, "/home/ada/app", Some("agy --yolo"));
+    procs.tab(3, "/home/ada/api", Some("claude"));
+    procs.tab(4, "/home/ada/web", Some("codex"));
+    procs.tab(5, "/home/ada", None);
+    procs.tab(6, "/home/ada", None);
+    let out = scan(
+        &procs,
+        &[
+            ("ada@box:~/app [agy --yolo ]", AGY_IDLE),
+            ("✳ Fix the parser", CLAUDE_DONE),
+            ("ada@box:~/app [agy --yolo -c]", AGY_BUSY),
+            ("⠹ Add a route | web", CODEX_BUSY),
+            ("ada@box:~", "ada@box:~$ "),
+        ],
+    );
+    assert_eq!(
+        ttys(&out),
+        [
+            Some("/dev/pts/2"),
+            Some("/dev/pts/3"),
+            Some("/dev/pts/1"),
+            Some("/dev/pts/4"),
+            None
+        ],
+        "the last could be either of two shells"
+    );
+    assert_eq!(out[1].program, "claude");
+    assert_eq!(out[1].cwd.as_deref(), Some("/home/ada/api"));
+}
+
+#[test]
+fn a_restarted_program_still_matches_what_was_typed() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("agy --yolo -c"));
+    procs.tab(2, "/home/ada/app", Some("agy --yolo --conversation=ab12"));
+    let out = scan(
+        &procs,
+        &[
+            ("ada@box:~/app [agy --yolo ]", AGY_IDLE),
+            ("ada@box:~/app [agy --yolo -c]", AGY_IDLE),
+        ],
+    );
+    assert_eq!(ttys(&out), [Some("/dev/pts/2"), Some("/dev/pts/1")]);
+    // Alone, the shorter command could be either.
+    let alone = scan(&procs, &[("ada@box:~/app [agy --yolo ]", AGY_IDLE)]);
+    assert_eq!(ttys(&alone), [None]);
+}
+
+#[test]
+fn two_alike_are_neither_typed_into() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("claude"));
+    procs.tab(2, "/home/ada/app", Some("claude"));
+    let out = scan(&procs, &[("✳ one", CLAUDE_DONE), ("✳ two", CLAUDE_DONE)]);
+    assert_eq!(ttys(&out), [None, None]);
+    // One element, two candidates.
+    assert_eq!(ttys(&scan(&procs, &[("✳ one", CLAUDE_DONE)])), [None]);
+}
+
+#[test]
+fn another_machines_screen_is_not_a_local_tab() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", None);
+    procs.tab(2, "/home/ada", Some("ssh far"));
+    let out = scan(&procs, &[("ada@far:~/app", "ada@far:~/app$ ")]);
+    assert_eq!(ttys(&out), [Some("/dev/pts/2")]);
+    // Claude on the far side looks like claude here: with a connection open and
+    // nothing saying which is which, neither is chosen.
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("claude"));
+    procs.tab(2, "/home/ada", Some("ssh far"));
+    assert_eq!(ttys(&scan(&procs, &[("", CLAUDE_DONE)])), [None]);
+    // Once the connection's own tab is accounted for, the other is plain.
+    let out = scan(
+        &procs,
+        &[("", CLAUDE_DONE), ("ada@box:~ [ssh far]", "far$ \n")],
+    );
+    assert_eq!(ttys(&out), [Some("/dev/pts/1"), Some("/dev/pts/2")]);
+}
+
+#[test]
+fn size_separates_tabs_that_look_alike() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("claude"));
+    procs.tab(2, "/home/ada/app", Some("claude"));
+    procs.tab(3, "/home/ada/api", Some("codex"));
+    procs
+        .0
+        .lock()
+        .unwrap()
+        .sizes
+        .insert("/dev/pts/2".into(), (40, 180));
+    let mut fake = Fake::new(&[("✳ one", CLAUDE_DONE), ("⠋ two | api", CODEX_BUSY)]);
+    let out = Watch::over(Box::new(procs))
+        .scan_at(&mut fake, 1_000_000)
+        .unwrap();
+    assert_eq!(ttys(&out), [Some("/dev/pts/1"), Some("/dev/pts/3")]);
+}
+
+#[test]
+fn a_match_holds_when_the_title_stops_telling() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("claude"));
+    let mut watch = Watch::over(Box::new(procs.clone()));
+    let first = watch
+        .scan_at(&mut Fake::new(&[("✳ task", CLAUDE_DONE)]), 1_000)
+        .unwrap();
+    assert_eq!(ttys(&first), [Some("/dev/pts/1")]);
+    procs.tab(2, "/home/ada/app", Some("claude"));
+    let next = watch
+        .scan_at(&mut Fake::new(&[("", "⏺ quiet\n")]), 2_000)
+        .unwrap();
+    assert_eq!(ttys(&next), [Some("/dev/pts/1")]);
+    // Evidence against it lets it go.
+    let gone = watch
+        .scan_at(&mut Fake::new(&[("", CODEX_BUSY)]), 3_000)
+        .unwrap();
+    assert_eq!(ttys(&gone), [None]);
+}
+
+#[test]
+fn the_window_title_stands_in_for_a_nameless_terminal() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", None);
+    let mut fake = Fake::new(&[("Terminal", "ada@box:~/app$ ")]);
+    fake.elements[0].window = 7;
+    fake.windows.push(Window {
+        id: 7,
+        pid: TERM,
+        app: "term".into(),
+        title: "ada@box:~/app".into(),
+        rect: Rect::default(),
+        focused: true,
+    });
+    let out = Watch::over(Box::new(procs))
+        .scan_at(&mut fake, 1_000)
+        .unwrap();
+    assert_eq!(ttys(&out), [Some("/dev/pts/1")]);
+}
+
+#[test]
+fn knows_its_own_tab() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("claude"));
+    procs.tab(2, "/home/ada/api", Some("codex"));
+    // A helper the agent started, on a pty of its own.
+    procs.add(5000, 1011, 5000, 9, "/", "bash");
+    procs.0.lock().unwrap().me = 5000;
+    let out = scan(&procs, &[("✳ x", CLAUDE_DONE), ("⠋ y | api", CODEX_BUSY)]);
+    assert_eq!(out.iter().map(|t| t.own).collect::<Vec<_>>(), [true, false]);
+    assert_eq!(ttys(&out), [Some("/dev/pts/1"), Some("/dev/pts/2")]);
+}
+
+#[test]
+fn debounces_without_offering_a_stale_question() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("claude"));
+    let mut watch = Watch::over(Box::new(procs));
+    let mut at = |text: &str, ms: u64| {
+        watch
+            .scan_at(&mut Fake::new(&[("✳ t", text)]), ms)
+            .unwrap()
+            .remove(0)
+    };
+    assert_eq!(at(CLAUDE_BUSY, 10_000).state, State::Working);
+    // Quiet for a moment is not done.
+    assert_eq!(at(CLAUDE_DONE, 10_500).state, State::Working);
+    assert_eq!(at(CLAUDE_BUSY, 11_000).state, State::Working);
+    assert_eq!(at(CLAUDE_DONE, 11_500).state, State::Working);
+    assert_eq!(at(CLAUDE_DONE, 13_600).state, State::Working);
+    let done = at(CLAUDE_DONE, 14_600);
+    assert_eq!((done.state, done.since), (State::Idle, 14));
+    // A question must hold, and leaves the moment it is gone.
+    assert_eq!(at(CLAUDE_ASK, 20_000).question, None);
+    let asking = at(CLAUDE_ASK, 21_100);
+    assert_eq!(asking.state, State::Asking);
+    assert!(asking.question.is_some());
+    let after = at(CLAUDE_DONE, 21_200);
+    assert_eq!(
+        (after.state == State::Asking, after.question),
+        (false, None)
+    );
+}
+
+#[test]
+fn secrets_never_leave() {
+    let text = format!(
+        "ada@box:~$ export GITHUB_TOKEN=ghp_{a} MY_SECRET=hunter2hunter2\n{APT}",
+        a = "a1B2".repeat(9)
+    );
+    let t = one("", &text, Some("sudo apt remove oldpkg"));
+    let all = format!("{t:?}");
+    assert!(
+        !all.contains("ghp_a1B2") && !all.contains("hunter2"),
+        "{all}"
+    );
+    assert!(all.contains("[REDACTED]"));
+}
+
+proptest! {
+    #[test]
+    fn redaction_never_leaks_a_planted_secret(
+        body in "[A-Za-z0-9]{24}",
+        kind in 0usize..8,
+        before in "[a-z ]{0,30}",
+        after in "[a-z ]{0,30}",
+    ) {
+        let secret = format!("Zq9{body}");
+        let planted = match kind {
+            0 => format!("sk-{secret}"),
+            1 => format!("ghp_{secret}"),
+            2 => format!("API_KEY={secret}"),
+            3 => format!("DB_TOKEN: \"{secret}\""),
+            4 => format!("--password {secret}"),
+            5 => format!("Authorization: Bearer {secret}"),
+            6 => format!("postgres://ada:{secret}@db/app"),
+            _ => format!("client_secret='{secret}'"),
+        };
+        let text = format!("{before}\n{planted} {after}\n");
+        prop_assert!(!clean(&text).contains(&secret), "{}", clean(&text));
+        let asked = format!("{text}Proceed? [y/N] ");
+        let t = one("", &asked, Some("deploy"));
+        let shown = format!("{t:?}");
+        prop_assert!(!shown.contains(&secret));
+    }
+}
+
+/// Ten terminals with full screens. The first scan classifies each; later ones
+/// find them unchanged.
+#[test]
+fn ten_terminals_cost_little() {
+    let procs = Procs::default();
+    let mut texts = Vec::new();
+    for n in 0..10 {
+        procs.tab(n, "/home/ada/app", Some("claude"));
+        let filler: String = (0..60)
+            .map(|i| format!("  line {i} of output from terminal {n}, nothing to see\n"))
+            .collect();
+        texts.push(format!("{filler}{CLAUDE_ASK}"));
+    }
+    let named: Vec<(&str, &str)> = texts.iter().map(|t| ("✳ task", t.as_str())).collect();
+    let mut fake = Fake::new(&named);
+    let mut watch = Watch::over(Box::new(procs));
+    watch.scan_at(&mut fake, 1_000).unwrap();
+    let start = Instant::now();
+    for i in 0..100 {
+        watch.scan_at(&mut fake, 2_000 + i * 1000).unwrap();
+    }
+    let unchanged = start.elapsed() / 100;
+    let start = Instant::now();
+    for i in 0..10 {
+        for t in &mut fake.texts {
+            t.push('.');
+        }
+        watch.scan_at(&mut fake, 200_000 + i * 1000).unwrap();
+    }
+    let changed = start.elapsed() / 10;
+    println!("ten terminals: unchanged {unchanged:?} per scan, all changed {changed:?} per scan");
+    assert!(unchanged < Duration::from_millis(10), "{unchanged:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reads_a_stat_line() {
+    let line = "42 (tmux: a) b) S 7 42 42 34817 99 4194304 1 0 0 0 5 6 0 0 20 0 1 0 12345 0 0";
+    let p = procs::parse_stat(42, line).unwrap();
+    assert_eq!(
+        (p.name.as_str(), p.ppid, p.pgrp, p.tpgid, p.start),
+        ("tmux: a) b", 7, 42, 99, 12345)
+    );
+    assert_eq!(p.tty.as_deref(), Some("/dev/pts/1"));
+}

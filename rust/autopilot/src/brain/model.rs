@@ -1,0 +1,288 @@
+//! The models a request may be read by. hanzod on this computer first; a cloud
+//! only when the person turned it on. Every byte that leaves goes through
+//! `Models::send`, which is where that is enforced.
+
+use anyhow::{anyhow, bail, Context as _, Result};
+use reqwest::blocking::Client;
+use reqwest::{redirect::Policy, Url};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// hanzod on this computer.
+pub const LOCAL: &str = "http://127.0.0.1:3690/v1";
+/// The Hanzo cloud.
+pub const CLOUD: &str = "https://api.hanzo.ai/v1";
+/// What the setting that turns the cloud on must say.
+pub const CLOUD_NOTICE: &str =
+    "Text from your screen is sent to the Hanzo cloud, and may reach an outside model provider.";
+/// The model preferred over every other.
+const PREFERRED: &str = "zen7";
+
+/// The bearer token for this computer (`true`) or the cloud (`false`), asked of
+/// the app each time. It is never stored or printed here.
+pub type Token = Arc<dyn Fn(bool) -> Option<String> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Config {
+    pub local: String,
+    pub remote: String,
+    /// The person turned the cloud on. Off by default.
+    pub cloud: bool,
+    pub token: Token,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            local: LOCAL.into(),
+            remote: CLOUD.into(),
+            cloud: false,
+            token: Arc::new(|_| None),
+        }
+    }
+}
+
+/// A model ready to answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    pub name: String,
+    /// It runs on this computer.
+    pub local: bool,
+    pub vision: bool,
+    base: String,
+}
+
+/// An answer and what it cost.
+pub struct Said {
+    pub value: Value,
+    /// The model that answered: what the server says it ran, never an alias
+    /// when it says.
+    pub name: String,
+    pub ms: u64,
+}
+
+pub struct Models {
+    pub config: Config,
+    client: Client,
+}
+
+/// Whether the address is this computer's own.
+fn here(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) && u.username().is_empty()
+    })
+}
+
+/// What a server said was wrong, in its own words.
+fn reason(status: reqwest::StatusCode, body: &str) -> String {
+    let said: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let text = [&said["error"]["message"], &said["error"], &said["message"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or(body.trim());
+    let text: String = text.chars().take(400).collect();
+    format!("{} {text}", status.as_u16())
+}
+
+impl Models {
+    pub fn new(config: Config) -> Result<Models> {
+        // No proxy and no redirects: either would hand the screen to another host.
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .context("the model client could not be built")?;
+        Ok(Models { config, client })
+    }
+
+    /// The one way out. An address that is not this computer's needs the cloud on.
+    fn send(
+        &self,
+        base: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(Value, Option<String>)> {
+        let local = here(base);
+        if !local && !self.config.cloud {
+            bail!("the cloud is off");
+        }
+        let url = format!("{}{path}", base.trim_end_matches('/'));
+        let mut request = match body {
+            Some(body) => self.client.post(url).json(body),
+            None => self.client.get(url),
+        };
+        if let Some(token) = (self.config.token)(local) {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .map_err(|e| anyhow!("no answer: {}", e.without_url()))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("{}", reason(status, &response.text().unwrap_or_default()));
+        }
+        let ran = response
+            .headers()
+            .get("x-hanzo-rung")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let value = response
+            .json()
+            .map_err(|e| anyhow!("unreadable answer: {}", e.without_url()))?;
+        Ok((value, ran))
+    }
+
+    /// The models hanzod has in memory now. Asked before any chat request,
+    /// because naming a model that is not loaded would start a load.
+    fn loaded(&self, base: &str) -> Result<Vec<String>> {
+        let (status, _) = self.send(base, "/engine/status", None)?;
+        Ok(status["active_models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["loaded"].as_bool() != Some(false))
+            .filter_map(|m| m["id"].as_str().map(str::to_string))
+            .collect())
+    }
+
+    fn listed(&self, base: &str) -> Result<Vec<Value>> {
+        Ok(self.send(base, "/models", None)?.0["data"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn ready(&self, base: &str) -> Result<Vec<Model>> {
+        let local = here(base);
+        let model = |name: String, vision: bool| Model {
+            vision: vision || name == PREFERRED,
+            name,
+            local,
+            base: base.to_string(),
+        };
+        if !local {
+            // In the cloud only our own models are asked.
+            return Ok(self
+                .listed(base)?
+                .iter()
+                .filter_map(|m| Some(model(m["id"].as_str()?.to_string(), sees(m))))
+                .filter(|m| m.name.to_ascii_lowercase().starts_with("zen"))
+                .collect());
+        }
+        let loaded = self.loaded(base)?;
+        if loaded.is_empty() {
+            bail!("no engine is loaded");
+        }
+        let listed = self.listed(base).unwrap_or_default();
+        Ok(loaded
+            .into_iter()
+            .map(|name| {
+                let vision = listed
+                    .iter()
+                    .any(|m| m["id"].as_str() == Some(name.as_str()) && sees(m));
+                model(name, vision)
+            })
+            .collect())
+    }
+
+    /// The model to use: `zen7`, else the best one ready.
+    pub fn pick(&self, vision: bool) -> Result<Model> {
+        let mut why = Vec::new();
+        let mut bases = vec![self.config.local.as_str()];
+        if self.config.cloud {
+            bases.push(self.config.remote.as_str());
+        }
+        for base in bases {
+            let place = if here(base) { "this computer" } else { "cloud" };
+            match self.ready(base) {
+                Ok(mut ready) => {
+                    ready.retain(|m| !vision || m.vision);
+                    ready.sort_by_key(|m| rank(&m.name));
+                    match ready.into_iter().next() {
+                        Some(model) => return Ok(model),
+                        None => why.push(format!(
+                            "{place}: no {}model ready",
+                            if vision { "vision " } else { "" }
+                        )),
+                    }
+                }
+                Err(e) => why.push(format!("{place}: {e}")),
+            }
+        }
+        if !self.config.cloud {
+            why.push("cloud: off".into());
+        }
+        bail!(
+            "No model is ready ({}). Built-in commands still work.",
+            why.join("; ")
+        )
+    }
+
+    /// One schema-bound answer. Every question to a model goes through here.
+    pub fn ask(
+        &self,
+        model: &Model,
+        system: &str,
+        user: Value,
+        schema: Value,
+        tokens: u32,
+    ) -> Result<Said> {
+        if model.local && !self.loaded(&model.base)?.contains(&model.name) {
+            bail!("{} is no longer loaded", model.name);
+        }
+        let mut body = json!({
+            "model": model.name,
+            "temperature": 0,
+            "max_tokens": tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "choice", "strict": true, "schema": schema}},
+        });
+        if model.local {
+            body["enable_thinking"] = json!(false);
+        }
+        let start = Instant::now();
+        let (answer, ran) = self
+            .send(&model.base, "/chat/completions", Some(&body))
+            .map_err(|e| anyhow!("{} failed: {e}", model.name))?;
+        let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let content = answer["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or_else(|| anyhow!("{} said nothing", model.name))?;
+        let value = serde_json::from_str(content.trim())
+            .map_err(|_| anyhow!("{} did not answer in the given form", model.name))?;
+        Ok(Said {
+            value,
+            name: ran.unwrap_or_else(|| model.name.clone()),
+            ms,
+        })
+    }
+}
+
+fn sees(model: &Value) -> bool {
+    model["vision"].as_bool() == Some(true)
+        || model["model_type"].as_str() == Some("vlm")
+        || ["capabilities", "modalities", "input_modalities"]
+            .iter()
+            .any(|k| {
+                model[*k].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|v| matches!(v.as_str(), Some("vision" | "image")))
+                })
+            })
+}
+
+fn rank(name: &str) -> u8 {
+    let n = name.to_ascii_lowercase();
+    if n == PREFERRED {
+        0
+    } else if n.starts_with("zen7") {
+        1
+    } else if n.starts_with("zen") {
+        2
+    } else {
+        3
+    }
+}

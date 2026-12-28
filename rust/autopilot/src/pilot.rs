@@ -1,0 +1,282 @@
+//! One thread that owns the desktop: it watches the terminals, takes requests,
+//! asks `guard` about every step and runs what may run. `Pilot` is the handle
+//! the app holds.
+
+mod act;
+mod run;
+mod stand;
+#[cfg(test)]
+mod tests;
+
+use crate::brain::Brain;
+use crate::memory::Store;
+use crate::terminals::Watch;
+use crate::{Event, Mode, Native, Step, Terminal};
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Where terminals are read from.
+pub trait Scan {
+    fn scan(&mut self, native: &mut dyn Native) -> Result<Vec<Terminal>>;
+}
+
+impl Scan for Watch {
+    fn scan(&mut self, native: &mut dyn Native) -> Result<Vec<Terminal>> {
+        Watch::scan(self, native)
+    }
+}
+
+/// What the pilot owns, built on its own thread.
+pub struct Parts {
+    pub native: Box<dyn Native>,
+    pub watch: Box<dyn Scan>,
+    pub store: Store,
+    pub brain: Brain,
+}
+
+/// How long it waits.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// Between looks at the terminals.
+    pub tick: Duration,
+    /// How long the person must be quiet before Autopilot goes on.
+    pub quiet: Duration,
+    /// How long a screen has to change after an act.
+    pub settle: Duration,
+    /// How long an application has to open.
+    pub open: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace {
+            tick: Duration::from_secs(1),
+            quiet: Duration::from_secs(5),
+            settle: Duration::from_secs(2),
+            open: Duration::from_secs(10),
+        }
+    }
+}
+
+/// A step held for the person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub step: Step,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub mode: Mode,
+    /// Screen text may be sent to the cloud.
+    pub cloud: bool,
+    pub terminals: Vec<Terminal>,
+    pub pending: Vec<Pending>,
+    /// Why nothing is happening, when something should be.
+    pub paused: Option<String>,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<Snapshot>,
+    subscribers: Mutex<Vec<Sender<Event>>>,
+    /// Held while an act is checked and sent, so `stop` and `set_mode` fall
+    /// between acts.
+    gate: Mutex<()>,
+    /// Advanced by `stop`; work begun before is dropped.
+    epoch: AtomicU64,
+}
+
+/// A thread that panicked left plain data behind, so the lock is still good.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn publish(&self, event: &Event) {
+        lock(&self.subscribers).retain(|s| s.send(event.clone()).is_ok());
+    }
+}
+
+enum Command {
+    Ask {
+        text: String,
+        at: Instant,
+        epoch: u64,
+    },
+    Answer {
+        step: u64,
+        allow: bool,
+        always: bool,
+        at: Instant,
+        epoch: u64,
+    },
+    Cloud(bool),
+    Mode(Mode),
+    Stopped,
+    Quit,
+}
+
+pub struct Pilot {
+    commands: Sender<Command>,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Pilot {
+    /// Starts in Manual. `build` runs on the pilot's thread.
+    pub fn start(build: impl FnOnce() -> Result<Parts> + Send + 'static) -> Result<Pilot> {
+        Pilot::paced(build, Pace::default())
+    }
+
+    pub fn paced(
+        build: impl FnOnce() -> Result<Parts> + Send + 'static,
+        pace: Pace,
+    ) -> Result<Pilot> {
+        let shared = Arc::new(Shared::default());
+        let (commands, inbox) = channel();
+        let (ready, built) = channel();
+        let theirs = shared.clone();
+        let thread =
+            std::thread::Builder::new()
+                .name("autopilot".into())
+                .spawn(move || match build() {
+                    Ok(parts) => {
+                        lock(&theirs.state).cloud = parts.brain.cloud();
+                        let _ = ready.send(Ok(()));
+                        serve(run::Core::new(parts, theirs, pace), &inbox);
+                    }
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                    }
+                })?;
+        built
+            .recv()
+            .map_err(|_| anyhow!("Autopilot stopped while starting"))??;
+        Ok(Pilot {
+            commands,
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn mode(&self) -> Mode {
+        lock(&self.shared.state).mode
+    }
+
+    /// Takes effect before the next act.
+    pub fn set_mode(&self, mode: Mode) {
+        {
+            let _gate = lock(&self.shared.gate);
+            lock(&self.shared.state).mode = mode;
+        }
+        self.shared.publish(&Event::Mode { mode });
+        self.send(Command::Mode(mode));
+    }
+
+    /// Turns the use of cloud models on or off. `brain::CLOUD_NOTICE` says what
+    /// the person is turning on.
+    pub fn set_cloud(&self, on: bool) {
+        lock(&self.shared.state).cloud = on;
+        self.send(Command::Cloud(on));
+    }
+
+    pub fn ask(&self, text: impl Into<String>) {
+        let epoch = self.shared.epoch.load(Ordering::SeqCst);
+        self.send(Command::Ask {
+            text: text.into(),
+            at: Instant::now(),
+            epoch,
+        });
+    }
+
+    /// The person's word on a held step.
+    pub fn answer(&self, step: u64, allow: bool, always: bool) {
+        let epoch = self.shared.epoch.load(Ordering::SeqCst);
+        self.send(Command::Answer {
+            step,
+            allow,
+            always,
+            at: Instant::now(),
+            epoch,
+        });
+    }
+
+    /// Once this returns no further event is sent to the desktop, and the mode
+    /// is Manual.
+    pub fn stop(&self) {
+        self.shared.epoch.fetch_add(1, Ordering::SeqCst);
+        {
+            let _gate = lock(&self.shared.gate);
+            let mut state = lock(&self.shared.state);
+            state.mode = Mode::Manual;
+            state.pending.clear();
+            state.paused = None;
+        }
+        self.shared.publish(&Event::Mode { mode: Mode::Manual });
+        self.shared.publish(&Event::Paused {
+            reason: "stopped".into(),
+        });
+        self.send(Command::Stopped);
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        lock(&self.shared.state).clone()
+    }
+
+    pub fn subscribe(&self) -> Receiver<Event> {
+        let (sender, receiver) = channel();
+        lock(&self.shared.subscribers).push(sender);
+        receiver
+    }
+
+    /// The thread lives as long as the handle; a send fails only if it died.
+    fn send(&self, command: Command) {
+        if self.commands.send(command).is_err() {
+            self.shared.publish(&Event::Paused {
+                reason: "Autopilot is not running; restart the app".into(),
+            });
+        }
+    }
+}
+
+impl Drop for Pilot {
+    fn drop(&mut self) {
+        self.stop();
+        self.send(Command::Quit);
+        if let Some(thread) = self.thread.take() {
+            // A panic there has been reported by the failed sends.
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
+    let mut next = Instant::now();
+    loop {
+        match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Command::Ask { text, at, epoch }) => core.ask(&text, at, epoch),
+            Ok(Command::Answer {
+                step,
+                allow,
+                always,
+                at,
+                epoch,
+            }) => core.answer(step, allow, always, at, epoch),
+            Ok(Command::Cloud(on)) => core.cloud(on),
+            Ok(Command::Mode(mode)) => core.moded(mode),
+            Ok(Command::Stopped) => core.stopped(),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if Instant::now() >= next {
+            core.tick();
+            next = Instant::now() + core.pace.tick;
+        }
+    }
+}

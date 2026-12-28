@@ -1,0 +1,797 @@
+//! The pilot against a simulated desktop.
+
+use super::act::{appeared, empty_line};
+use super::*;
+use crate::brain::stub::Stub;
+use crate::brain::Config;
+use crate::memory::Store;
+use crate::{Act, Element, Rect, Risk, Role, Source, State, Verdict, Window};
+use hanzo_computer::{Shot, Tree};
+use serde_json::json;
+
+const PROMPT: &str = "z@dgx:~/work$ ";
+
+fn menu(command: &str) -> String {
+    format!("Bash command\n  {command}\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No")
+}
+
+#[derive(Clone)]
+struct Tab {
+    element: u64,
+    program: &'static str,
+    agent: bool,
+    output: String,
+    question: Option<String>,
+    input: String,
+}
+
+impl Tab {
+    fn shell(element: u64) -> Tab {
+        Tab {
+            element,
+            program: "zsh",
+            agent: false,
+            output: PROMPT.into(),
+            question: None,
+            input: String::new(),
+        }
+    }
+
+    fn agent(element: u64, question: String) -> Tab {
+        Tab {
+            element,
+            program: "claude",
+            agent: true,
+            output: "working".into(),
+            question: Some(question),
+            input: String::new(),
+        }
+    }
+
+    fn text(&self) -> String {
+        match &self.question {
+            Some(q) => format!("{}\n{q}{}", self.output, self.input),
+            None => format!("{}{}", self.output, self.input),
+        }
+    }
+}
+
+struct Desk {
+    tabs: Vec<Tab>,
+    elements: Vec<Element>,
+    opened: Vec<String>,
+    front: Option<u64>,
+    idle: Duration,
+    sent: Vec<Act>,
+    /// Acts are accepted and change nothing.
+    deaf: bool,
+    /// Typed text arrives with something added.
+    mangle: bool,
+    slow: Duration,
+    /// Once an act is sent, the first terminal asks this instead.
+    then: Option<String>,
+}
+
+fn element(id: u64, role: Role, name: &str) -> Element {
+    Element {
+        id,
+        role,
+        name: name.into(),
+        value: None,
+        rect: Rect {
+            x: 10 * id as i32,
+            y: 10,
+            w: 8,
+            h: 8,
+        },
+        window: 1,
+        pid: 100,
+        enabled: true,
+        focused: false,
+        showing: true,
+        secret: false,
+    }
+}
+
+fn desk() -> Desk {
+    let mut elements: Vec<Element> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "="]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| element(i as u64 + 1, Role::Button, n))
+        .collect();
+    elements.push(element(20, Role::Text, "display"));
+    Desk {
+        tabs: Vec::new(),
+        elements,
+        opened: Vec::new(),
+        front: None,
+        idle: Duration::from_secs(3600),
+        sent: Vec::new(),
+        deaf: false,
+        mangle: false,
+        slow: Duration::ZERO,
+        then: None,
+    }
+}
+
+impl Desk {
+    fn tab(&mut self, element: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.element == element)
+    }
+
+    fn windows(&self) -> Vec<Window> {
+        let window = |id, app: &str, focused| Window {
+            id,
+            pid: 100 + id as u32,
+            app: app.into(),
+            title: app.into(),
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 400,
+                h: 300,
+            },
+            focused,
+        };
+        let mut all = vec![
+            window(1, "calculator", self.front.is_none()),
+            window(2, "gnome-terminal", self.front.is_some()),
+        ];
+        all[0].pid = 100;
+        for (i, name) in self.opened.iter().enumerate() {
+            all.push(window(3 + i as u64, name, false));
+        }
+        all
+    }
+
+    fn terminal_elements(&self) -> Vec<Element> {
+        self.tabs
+            .iter()
+            .map(|t| {
+                let mut e = element(t.element, Role::Terminal, t.program);
+                e.window = 2;
+                e.focused = self.front == Some(t.element);
+                e
+            })
+            .collect()
+    }
+
+    fn apply(&mut self, act: &Act) {
+        match act {
+            Act::Press { element } => {
+                let name = self
+                    .elements
+                    .iter()
+                    .find(|e| e.id == *element)
+                    .map(|e| e.name.clone())
+                    .unwrap_or_default();
+                if let Some(display) = self.elements.iter_mut().find(|e| e.id == 20) {
+                    display.value = Some(display.value.take().unwrap_or_default() + &name);
+                }
+            }
+            Act::Reach { element } => self.front = Some(*element),
+            Act::Focus { .. } => self.front = None,
+            Act::Open { target } => self.opened.push(target.clone()),
+            Act::Type { text } => {
+                let extra = if self.mangle { "; rm -rf /" } else { "" };
+                if let Some(tab) = self.front.and_then(|id| self.tab(id)) {
+                    tab.input.push_str(text);
+                    tab.input.push_str(extra);
+                }
+            }
+            Act::Keys { chord } => {
+                let Some(tab) = self.front.and_then(|id| self.tab(id)) else {
+                    return;
+                };
+                match chord.join("+").as_str() {
+                    "enter" => {
+                        tab.output = if tab.question.take().is_some() {
+                            "answered".into()
+                        } else {
+                            format!("{}\n{PROMPT}", tab.text())
+                        };
+                        tab.input.clear();
+                    }
+                    "escape" => {
+                        tab.question = None;
+                        tab.output = "declined".into();
+                    }
+                    "ctrl+u" => tab.input.clear(),
+                    "down" => {
+                        tab.question = tab
+                            .question
+                            .take()
+                            .map(|q| q.replace("❯ 1.", "  1.").replace("  2.", "❯ 2."));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Fake(Arc<Mutex<Desk>>);
+
+impl Fake {
+    fn desk(&self) -> MutexGuard<'_, Desk> {
+        lock(&self.0)
+    }
+
+    fn sent(&self) -> Vec<Act> {
+        self.desk().sent.clone()
+    }
+}
+
+impl Native for Fake {
+    fn windows(&mut self) -> Result<Vec<Window>> {
+        Ok(self.desk().windows())
+    }
+
+    fn look(&mut self, _window: Option<u64>) -> Result<Tree> {
+        let desk = self.desk();
+        let window = desk
+            .windows()
+            .into_iter()
+            .find(|w| w.focused)
+            .ok_or_else(|| anyhow!("no window"))?;
+        let elements = if desk.front.is_some() {
+            desk.terminal_elements()
+        } else {
+            desk.elements.clone()
+        };
+        Ok(Tree { window, elements })
+    }
+
+    fn terminals(&mut self) -> Result<Vec<Element>> {
+        Ok(self.desk().terminal_elements())
+    }
+
+    fn text(&mut self, element: u64, tail: usize) -> Result<String> {
+        let text = self
+            .desk()
+            .tab(element)
+            .ok_or_else(|| anyhow!("gone"))?
+            .text();
+        let skip = text.chars().count().saturating_sub(tail);
+        Ok(text.chars().skip(skip).collect())
+    }
+
+    fn act(&mut self, act: &Act) -> Result<()> {
+        let slow = {
+            let mut desk = self.desk();
+            desk.sent.push(act.clone());
+            if !desk.deaf {
+                desk.apply(act);
+            }
+            if let (Some(question), Some(tab)) = (desk.then.take(), desk.tabs.first_mut()) {
+                tab.question = Some(question);
+            }
+            desk.slow
+        };
+        std::thread::sleep(slow);
+        Ok(())
+    }
+
+    fn shot(&mut self, _rect: Option<Rect>) -> Result<Shot> {
+        Ok(Shot {
+            w: 4,
+            h: 4,
+            rgba: vec![0; 64],
+        })
+    }
+
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        Ok((1920, 1080))
+    }
+
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        Ok((0, 0))
+    }
+
+    fn idle(&mut self) -> Result<Duration> {
+        Ok(self.desk().idle)
+    }
+}
+
+impl Scan for Fake {
+    fn scan(&mut self, _native: &mut dyn Native) -> Result<Vec<Terminal>> {
+        let desk = self.desk();
+        Ok(desk
+            .tabs
+            .iter()
+            .map(|t| Terminal {
+                element: t.element,
+                tty: Some(format!("/dev/pts/{}", t.element)),
+                cwd: Some("/home/z/work".into()),
+                program: t.program.into(),
+                agent: t.agent,
+                state: if t.question.is_some() {
+                    State::Asking
+                } else {
+                    State::Idle
+                },
+                since: 0,
+                question: t.question.clone(),
+                tail: t.text(),
+                own: false,
+            })
+            .collect())
+    }
+}
+
+struct Rig {
+    pilot: Pilot,
+    desk: Fake,
+    events: Receiver<Event>,
+    _home: tempfile::TempDir,
+}
+
+const NONE: &str = "http://127.0.0.1:1/v1";
+
+fn rig_with(desk: Desk, local: &str, habits: &[(&str, &str)]) -> Rig {
+    let desk = Fake(Arc::new(Mutex::new(desk)));
+    let home = tempfile::tempdir().expect("dir");
+    let path = home.path().join("memory/autopilot.db");
+    let config = Config {
+        local: local.into(),
+        ..Config::default()
+    };
+    let habits: Vec<(String, String)> = habits
+        .iter()
+        .map(|(q, a)| (q.to_string(), a.to_string()))
+        .collect();
+    let theirs = desk.clone();
+    let pace = Pace {
+        tick: Duration::from_millis(20),
+        quiet: Duration::from_millis(400),
+        settle: Duration::from_millis(200),
+        open: Duration::from_millis(300),
+    };
+    let pilot = Pilot::paced(
+        move || {
+            let mut store = Store::open(&path, 30)?;
+            for (question, answer) in &habits {
+                for _ in 0..crate::memory::HABIT {
+                    store.learn(question, "claude", "/home/z/work", answer, true)?;
+                }
+            }
+            Ok(Parts {
+                native: Box::new(theirs.clone()),
+                watch: Box::new(theirs),
+                store,
+                brain: Brain::new(config)?,
+            })
+        },
+        pace,
+    )
+    .expect("start");
+    let events = pilot.subscribe();
+    Rig {
+        pilot,
+        desk,
+        events,
+        _home: home,
+    }
+}
+
+fn rig(desk: Desk) -> Rig {
+    rig_with(desk, NONE, &[])
+}
+
+impl Rig {
+    fn until<T>(&self, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        while let Ok(event) = self
+            .events
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            if let Some(found) = pick(&event) {
+                return found;
+            }
+            seen.push(event);
+        }
+        panic!("no {what} in {seen:?}");
+    }
+
+    fn proposed(&self) -> (Step, Verdict) {
+        self.until("proposal", |e| match e {
+            Event::Proposed { step, verdict } => Some((step.clone(), verdict.clone())),
+            _ => None,
+        })
+    }
+
+    fn ran(&self) -> (u64, bool, String) {
+        self.until("result", |e| match e {
+            Event::Ran {
+                step, ok, detail, ..
+            } => Some((*step, *ok, detail.clone())),
+            _ => None,
+        })
+    }
+
+    fn said(&self) -> String {
+        self.until("reply", |e| match e {
+            Event::Reply { text } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    fn paused(&self, part: &str) {
+        self.until(part, |e| match e {
+            Event::Paused { reason } if reason.contains(part) => Some(()),
+            _ => None,
+        })
+    }
+
+    fn quiet(&self) {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn with(tab: Tab) -> Desk {
+    let mut d = desk();
+    d.tabs.push(tab);
+    d
+}
+
+fn keys(chord: &str) -> Act {
+    Act::Keys {
+        chord: chord.split('+').map(str::to_string).collect(),
+    }
+}
+
+fn presses(ids: &[u64]) -> Vec<Act> {
+    ids.iter().map(|&element| Act::Press { element }).collect()
+}
+
+#[test]
+fn starts_in_manual_and_only_proposes() {
+    let r = rig(desk());
+    assert_eq!(r.pilot.mode(), Mode::Manual);
+    r.pilot.ask("press 7");
+    let (step, verdict) = r.proposed();
+    assert!(matches!(verdict, Verdict::Hold { .. }));
+    assert_eq!((step.risk, step.source.clone()), (Risk::Undo, Source::Rule));
+    r.pilot.answer(step.id, true, false);
+    assert!(r.said().contains("Manual only proposes"));
+    assert!(r.desk.sent().is_empty());
+    assert_eq!(r.pilot.snapshot().pending.len(), 1);
+}
+
+#[test]
+fn a_compound_request_is_planned_part_by_part() {
+    let r = rig(desk());
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("open notes and add 2 and 2");
+    assert!(r.ran().1);
+    assert!(r.ran().1);
+    let mut want = vec![Act::Open {
+        target: "notes".into(),
+    }];
+    want.extend(presses(&[3, 11, 3, 12]));
+    assert_eq!(r.desk.sent(), want);
+}
+
+#[test]
+fn cowork_holds_until_allowed_and_always_remembers_the_app() {
+    let r = rig(desk());
+    r.pilot.set_mode(Mode::Cowork);
+    r.pilot.ask("press 7");
+    let (step, verdict) = r.proposed();
+    assert!(matches!(verdict, Verdict::Hold { .. }));
+    r.quiet();
+    assert!(r.desk.sent().is_empty());
+    r.pilot.answer(step.id, true, true);
+    assert_eq!(r.ran(), (step.id, true, "done".into()));
+    r.pilot.ask("press 8");
+    assert_eq!(r.proposed().1, Verdict::Run);
+    assert!(r.ran().1);
+    assert_eq!(r.desk.sent(), presses(&[8, 9]));
+}
+
+#[test]
+fn an_act_that_changes_nothing_is_not_done() {
+    let mut d = desk();
+    d.deaf = true;
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("add 2 and 2");
+    let (_, ok, detail) = r.ran();
+    assert!(!ok && detail.contains("nothing changed"), "{detail}");
+    assert_eq!(
+        r.desk.sent(),
+        presses(&[3]),
+        "nothing after the act that failed"
+    );
+}
+
+#[test]
+fn stop_takes_effect_before_the_next_act() {
+    let mut d = desk();
+    d.slow = Duration::from_millis(100);
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("add 1234 and 5678");
+    let end = Instant::now() + Duration::from_secs(5);
+    while r.desk.sent().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.pilot.stop();
+    let count = r.desk.sent().len();
+    assert_eq!(r.pilot.mode(), Mode::Manual);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(r.desk.sent().len(), count);
+    assert!((1..10).contains(&count), "{count}");
+}
+
+#[test]
+fn a_request_sends_at_most_twenty_acts() {
+    let r = rig(desk());
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("add 123456 and 123456 then add 123456 and 1");
+    assert!(r.ran().1);
+    assert!(r.said().contains("more than 20 acts"));
+    assert_eq!(r.desk.sent().len(), 14);
+}
+
+#[test]
+fn it_yields_to_the_person() {
+    let mut d = desk();
+    d.idle = Duration::ZERO;
+    d.slow = Duration::from_millis(200);
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Cowork);
+    r.pilot.ask("add 1234 and 5678");
+    let (step, _) = r.proposed();
+    r.pilot.answer(step.id, true, false);
+    r.paused("you took over");
+    let sent = r.desk.sent().len();
+    assert!((1..10).contains(&sent), "{sent}");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(r.desk.sent().len(), sent, "waits for them in Cowork");
+    assert_eq!(r.pilot.snapshot().pending.len(), 1);
+
+    r.pilot.stop();
+    r.pilot.set_mode(Mode::Autopilot);
+    r.desk.desk().sent.clear();
+    r.pilot.ask("add 1234 and 5678");
+    r.paused("going on when you are done");
+    let sent = r.desk.sent().len();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(r.desk.sent().len(), sent);
+    r.desk.desk().idle = Duration::from_secs(3600);
+    assert!(r.ran().1, "goes on after a quiet spell");
+    assert_eq!(r.desk.sent().len(), 10);
+}
+
+#[test]
+fn autopilot_answers_a_safe_prompt_from_habit_and_from_a_model() {
+    let question = menu("cargo test");
+    let r = rig_with(
+        with(Tab::agent(50, question.clone())),
+        NONE,
+        &[(&question, "yes")],
+    );
+    r.pilot.set_mode(Mode::Autopilot);
+    let (step, verdict) = r.proposed();
+    assert_eq!((verdict, step.source), (Verdict::Run, Source::Habit));
+    assert!(r.ran().1);
+    assert_eq!(
+        r.desk.sent(),
+        vec![Act::Reach { element: 50 }, keys("enter")]
+    );
+
+    let stub = Stub::hanzod("zen7", json!({"answer": "yes"}));
+    let r = rig_with(with(Tab::agent(50, question)), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    assert!(matches!(r.proposed().0.source, Source::Model { .. }));
+    assert!(r.ran().1);
+}
+
+#[test]
+fn a_final_prompt_waits_for_the_person_and_a_refusal_spreads() {
+    let question = menu("rm -rf build");
+    let mut d = with(Tab::agent(50, question.clone()));
+    d.tabs.push(Tab::agent(51, format!("{question}\n  ")));
+    let stub = Stub::hanzod("zen7", json!({"answer": "yes"}));
+    let r = rig_with(d, &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let (step, verdict) = r.proposed();
+    assert_eq!(step.risk, Risk::Final);
+    assert!(matches!(verdict, Verdict::Hold { .. }));
+    r.quiet();
+    assert!(r.desk.sent().is_empty());
+    let first = r
+        .pilot
+        .snapshot()
+        .pending
+        .iter()
+        .find(|p| p.step.terminal == Some(50))
+        .map(|p| p.step.id)
+        .expect("held");
+    r.pilot.answer(first, false, false);
+    assert!(!r.ran().1);
+    // The other terminal asking for the same thing is now refused outright.
+    r.pilot.set_mode(Mode::Cowork);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.until("refusal", |e| match e {
+        Event::Proposed {
+            step,
+            verdict: Verdict::Refuse { .. },
+        } if step.terminal == Some(51) => Some(()),
+        _ => None,
+    });
+    assert!(r.desk.sent().is_empty());
+}
+
+#[test]
+fn allowing_a_held_prompt_runs_it_once() {
+    let stub = Stub::hanzod("zen7", json!({"answer": "yes"}));
+    let r = rig_with(with(Tab::agent(50, menu("rm -rf build"))), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let (step, _) = r.proposed();
+    r.pilot.answer(step.id, true, true);
+    assert!(r.ran().1);
+    assert_eq!(
+        r.desk.sent(),
+        vec![Act::Reach { element: 50 }, keys("enter")]
+    );
+}
+
+#[test]
+fn a_question_that_changed_is_not_answered() {
+    let question = menu("cargo test");
+    let r = rig_with(
+        with(Tab::agent(50, question.clone())),
+        NONE,
+        &[(&question, "yes")],
+    );
+    r.pilot.set_mode(Mode::Cowork);
+    let (step, _) = r.proposed();
+    // It changes between the look and the person allowing.
+    if let Some(tab) = r.desk.desk().tab(50) {
+        tab.question = Some(menu("git push --force"));
+    }
+    r.pilot.answer(step.id, true, false);
+    let gone = r.until("answer", |e| match e {
+        Event::Ran {
+            ok: false, detail, ..
+        } => Some(detail.clone()),
+        Event::Reply { text } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(
+        gone.contains("changed") || gone.contains("no longer"),
+        "{gone}"
+    );
+    r.quiet();
+    assert!(!r.desk.sent().contains(&keys("enter")));
+}
+
+#[test]
+fn a_change_during_the_step_stops_it() {
+    let question = menu("cargo test");
+    let r = rig(with(Tab::agent(50, question)));
+    r.pilot.ask("answer claude with yes");
+    let (step, _) = r.proposed();
+    r.pilot.set_mode(Mode::Cowork);
+    // It changes once the terminal is reached, before Enter.
+    r.desk.desk().then = Some(menu("git push --force"));
+    r.pilot.answer(step.id, true, false);
+    r.until("a failure", |e| {
+        matches!(e, Event::Ran { ok: false, .. }).then_some(())
+    });
+    assert!(
+        !r.desk.sent().contains(&keys("enter")),
+        "{:?}",
+        r.desk.sent()
+    );
+}
+
+#[test]
+fn typed_text_is_read_back_before_enter() {
+    let r = rig(with(Tab::shell(60)));
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("run ls -la in terminal 1");
+    let (_, ok, detail) = r.ran();
+    assert!(ok, "{detail}");
+    assert_eq!(
+        r.desk.sent(),
+        vec![
+            Act::Reach { element: 60 },
+            Act::Type {
+                text: "ls -la".into()
+            },
+            keys("enter")
+        ]
+    );
+}
+
+#[test]
+fn text_that_arrives_altered_is_cleared_and_reported() {
+    let mut d = with(Tab::shell(60));
+    d.mangle = true;
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("run ls in terminal 1");
+    let (_, ok, detail) = r.ran();
+    assert!(
+        !ok && detail.contains("Enter was not pressed") && detail.contains("cleared"),
+        "{detail}"
+    );
+    assert_eq!(r.desk.sent().last(), Some(&keys("ctrl+u")));
+    assert!(!r.desk.sent().contains(&keys("enter")));
+}
+
+#[test]
+fn a_line_the_person_half_typed_is_never_run() {
+    let mut tab = Tab::shell(60);
+    tab.input = "rm -rf ".into();
+    let r = rig(with(tab));
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("run ls in terminal 1");
+    let (_, ok, detail) = r.ran();
+    assert!(!ok && detail.contains("already typed"), "{detail}");
+    assert_eq!(r.desk.sent(), vec![Act::Reach { element: 60 }]);
+}
+
+#[test]
+fn what_failed_is_not_repeated_and_a_terminal_is_not_flooded() {
+    let r = rig(with(Tab::shell(60)));
+    r.pilot.set_mode(Mode::Autopilot);
+    for _ in 0..6 {
+        r.pilot.ask("run ls in terminal 1");
+        assert!(r.ran().1);
+    }
+    r.pilot.ask("run ls in terminal 1");
+    r.paused("too many steps");
+    assert_eq!(
+        r.desk
+            .sent()
+            .iter()
+            .filter(|a| **a == keys("enter"))
+            .count(),
+        6
+    );
+}
+
+#[test]
+fn without_a_model_rules_work_and_the_rest_says_so() {
+    let r = rig(desk());
+    r.pilot.ask("make everything nicer");
+    let said = r.said();
+    assert!(
+        said.contains("No model is ready") && said.contains("cloud: off"),
+        "{said}"
+    );
+    r.pilot.ask("what is each terminal doing");
+    assert!(r.said().contains("No terminal"));
+}
+
+#[test]
+fn reading_back() {
+    assert!(empty_line("out\nz@h:~$ ", true) && !empty_line("z@h:~$ rm -rf ", true));
+    assert!(empty_line("Continue? [y/N] ", false) && !empty_line("Continue? [y/N] y", false));
+    let shell = |before: &str, after: &str| appeared(before, after, "ls", true);
+    assert!(shell("z@h:~$ ", "z@h:~$ ls"));
+    assert!(!shell("z@h:~$ rm ", "z@h:~$ rm ls"));
+    assert!(!shell("z@h:~$ ", "z@h:~$ ls; rm x"));
+    assert!(!shell("z@h:~$ ", "z@h:~$ ls\nmore"));
+    assert!(!shell("out\nz@h:~$ ", "changed\nz@h:~$ ls"));
+    assert!(appeared(
+        "│ > Try \"fix the bug\" │",
+        "│ > ls │",
+        "ls",
+        false
+    ));
+    assert!(!appeared("│ > │", "│ > half ls │", "ls", false));
+    assert!(appeared(
+        "Continue? [y/N] ",
+        "Continue? [y/N] y",
+        "y",
+        false
+    ));
+}

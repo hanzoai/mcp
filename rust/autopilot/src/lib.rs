@@ -1,0 +1,116 @@
+//! Autopilot: one loop that watches the desktop, decides one step, and runs it
+//! as far as the mode allows. No Tauri here, so all of it is tested without a
+//! window.
+
+use serde::{Deserialize, Serialize};
+
+pub mod brain;
+pub mod guard;
+pub mod memory;
+pub mod pilot;
+pub mod terminals;
+
+pub use hanzo_computer::{Act, Element, Native, Rect, Role, Tree, Window};
+
+/// How far it may go. Manual is the default and proposes only. Cowork runs a
+/// step the person allowed and yields when they touch the keyboard. Autopilot
+/// runs what `guard` calls safe and holds the rest for the person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Manual,
+    Cowork,
+    Autopilot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Output is moving, or a foreground job runs.
+    Working,
+    /// Stopped at a question only a person or Autopilot can answer.
+    Asking,
+    /// Its last job ended in an error.
+    Failed,
+    /// At a prompt with nothing running.
+    Idle,
+}
+
+/// One terminal tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    /// The accessibility element it is read from and typed into.
+    pub element: u64,
+    /// Its pty, when exactly one fits. `None` means Autopilot never types here.
+    pub tty: Option<String>,
+    pub cwd: Option<String>,
+    /// The program in the foreground: `claude`, `codex`, `agy`, `zsh`, `go test`.
+    pub program: String,
+    /// The program is a coding agent.
+    pub agent: bool,
+    pub state: State,
+    /// Unix seconds since it entered `state`.
+    pub since: u64,
+    /// The question it is stopped at, when `Asking`. `None` while `Asking` means
+    /// it cannot be read whole, so it is the person's to answer.
+    pub question: Option<String>,
+    /// Its last lines, secrets redacted.
+    pub tail: String,
+    /// This process runs inside it: never typed into.
+    pub own: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Risk {
+    /// Changes nothing.
+    Read,
+    /// Can be undone here, on this machine.
+    Undo,
+    /// Cannot: deletes, sends, publishes, deploys, pays, grants, or unknown.
+    Final,
+}
+
+/// Who chose the step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum Source {
+    Rule,
+    Habit,
+    Model { name: String, local: bool, ms: u64 },
+}
+
+/// One thing to do, with everything the person needs to judge it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub id: u64,
+    pub acts: Vec<Act>,
+    /// The window or terminal it works on, in words.
+    pub target: String,
+    pub terminal: Option<u64>,
+    /// One sentence.
+    pub why: String,
+    pub risk: Risk,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Verdict {
+    Run,
+    /// Held for the person.
+    Hold { reason: String },
+    Refuse { reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Mode { mode: Mode },
+    Terminals { terminals: Vec<Terminal> },
+    Proposed { step: Step, verdict: Verdict },
+    Ran { step: u64, ok: bool, detail: String, ms: u64 },
+    Paused { reason: String },
+    Reply { text: String },
+}

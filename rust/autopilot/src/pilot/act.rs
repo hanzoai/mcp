@@ -1,0 +1,356 @@
+//! Carrying a step out: look again, send one act, see that it happened.
+
+use super::lock;
+use super::run::{same, Core, End, Job};
+use crate::guard::{self, Context, Kind};
+use crate::terminals::typed;
+use crate::{Act, Element, State, Verdict};
+use anyhow::{anyhow, bail, Result};
+use std::time::{Duration, Instant};
+
+/// Input this close before a request is the person pressing Enter on it.
+const GRACE: Duration = Duration::from_millis(300);
+/// How much of a terminal is read.
+pub(super) const DEEP: usize = 8000;
+
+pub(super) enum Sent {
+    Yes,
+    Person,
+    Stopped,
+}
+
+fn cursor(question: &Option<String>) -> Option<usize> {
+    match guard::question(question.as_deref()?).kind {
+        Kind::Menu(choices) => choices.iter().position(|c| c.cursor),
+        _ => None,
+    }
+}
+
+/// Where the cursor stands after the arrows among `acts`.
+fn shift(from: usize, acts: &[Act]) -> usize {
+    acts.iter().fold(from, |at, act| match act {
+        Act::Keys { chord } if chord == &["down"] => at + 1,
+        Act::Keys { chord } if chord == &["up"] => at.saturating_sub(1),
+        _ => at,
+    })
+}
+
+/// A line without the box around it.
+fn inner(line: &str) -> &str {
+    line.trim()
+        .trim_matches(|c| matches!(c, '│' | '┃' | '║'))
+        .trim()
+}
+
+/// Whether the last line waits for input and holds none.
+pub(super) fn empty_line(text: &str, shell: bool) -> bool {
+    let last = text
+        .lines()
+        .map(inner)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("");
+    if shell {
+        typed(last) == Some("")
+    } else {
+        last.ends_with([']', ')', ':', '?'])
+    }
+}
+
+/// Whether the one thing that changed between `before` and `after` is `text`
+/// standing alone on an input line.
+pub(super) fn appeared(before: &str, after: &str, text: &str, shell: bool) -> bool {
+    let rows = |s: &str| {
+        let mut rows: Vec<String> = s.lines().map(|l| inner(l).to_string()).collect();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        rows
+    };
+    let (before, after) = (rows(before), rows(after));
+    if before.len() != after.len() {
+        return false;
+    }
+    let changed: Vec<usize> = (0..after.len())
+        .filter(|&i| before[i] != after[i])
+        .collect();
+    let &[at] = changed.as_slice() else {
+        return false;
+    };
+    let (was, now) = (before[at].as_str(), after[at].as_str());
+    let appended = now
+        .strip_prefix(was)
+        .is_some_and(|added| added == text || added == format!(" {text}"));
+    let empty = if shell {
+        typed(was) == Some("")
+    } else {
+        was.ends_with([']', ')', ':', '?', '>', '›', '❯'])
+    };
+    // A box with a placeholder shows the text alone after its marker.
+    let alone = !shell
+        && now
+            .strip_prefix(['>', '›', '❯'])
+            .is_some_and(|rest| rest.trim() == text)
+        && was.starts_with(['>', '›', '❯']);
+    (empty && appended) || alone
+}
+
+impl Core {
+    /// Whether the person has touched the computer since `since`.
+    fn person(&mut self, since: Instant) -> Result<bool> {
+        let idle = self
+            .parts
+            .native
+            .idle()
+            .map_err(|e| anyhow!("whether you are using the computer cannot be told: {e}"))?;
+        Ok(idle < since.elapsed().saturating_sub(GRACE))
+    }
+
+    /// Sends one act, unless stopped, the mode no longer allows it, or the
+    /// person took over. The check and the send are one under the gate.
+    fn send(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Sent> {
+        let shared = self.shared.clone();
+        let _gate = lock(&shared.gate);
+        if !self.live(job.epoch) {
+            return Ok(Sent::Stopped);
+        }
+        match guard::judge(self.mode(), &job.step, context) {
+            Verdict::Run => {}
+            Verdict::Hold { reason } | Verdict::Refuse { reason } => {
+                bail!("no longer allowed: {reason}")
+            }
+        }
+        if self.person(job.since)? {
+            return Ok(Sent::Person);
+        }
+        self.parts.native.act(act)?;
+        Ok(Sent::Yes)
+    }
+
+    /// Looks again before an act: the same terminal at the same question, or the
+    /// same window with the same control.
+    fn again(&mut self, job: &Job, act: &Act, typing: bool) -> Result<Context> {
+        if let Some(seen) = &job.seen.terminal {
+            let terminals = self.scan()?;
+            let Some(now) = terminals.iter().find(|t| t.element == seen.element) else {
+                bail!("the terminal is gone");
+            };
+            if now.tty != seen.tty || now.own != seen.own || now.program != seen.program {
+                bail!("the terminal now runs something else");
+            }
+            // Once text is typed the question's line holds it; reading it back covers that.
+            if !typing && same(&now.question) != same(&seen.question) {
+                bail!("the question changed; nothing was sent");
+            }
+            // The cursor must be where the step's remaining keys expect it.
+            if !typing && job.done > 0 {
+                let moved = job.step.acts[..job.done]
+                    .iter()
+                    .filter(|a| matches!(a, Act::Keys { .. }))
+                    .count();
+                if moved > 0
+                    && cursor(&now.question)
+                        != cursor(&seen.question).map(|c| shift(c, &job.step.acts[..job.done]))
+                {
+                    bail!("the cursor is not where it was put; nothing was chosen");
+                }
+            }
+            return self.context(Some(seen), &job.asked, job.once);
+        }
+        let context = self.context(None, &job.asked, job.once)?;
+        let window = context.window.as_ref().map(|w| w.id);
+        let opens = job
+            .step
+            .acts
+            .iter()
+            .any(|a| matches!(a, Act::Open { .. } | Act::Focus { .. }));
+        if !opens && window != job.seen.window {
+            bail!("another window is in front now; nothing was sent");
+        }
+        if let Act::Press { element } | Act::Reach { element } = act {
+            let was = job.seen.elements.iter().find(|e| e.id == *element);
+            let is = context.elements.iter().find(|e| e.id == *element);
+            match (was, is) {
+                (Some(a), Some(b))
+                    if a.name == b.name
+                        && a.role == b.role
+                        && a.window == b.window
+                        && b.enabled
+                        && b.showing => {}
+                _ => bail!("the control is no longer there as it was"),
+            }
+        }
+        if matches!(act, Act::Type { .. } | Act::Keys { .. }) && job.done == 0 {
+            let focus = |e: &[Element]| e.iter().find(|e| e.focused).map(|e| e.id);
+            if focus(&context.elements) != focus(&job.seen.elements) {
+                bail!("the keyboard is somewhere else now; nothing was sent");
+            }
+        }
+        Ok(context)
+    }
+
+    /// What the step could change, to see whether it did.
+    fn picture(&mut self, job: &Job) -> Result<String> {
+        let native = &mut self.parts.native;
+        if let Some(t) = &job.seen.terminal {
+            return native.text(t.element, DEEP);
+        }
+        let windows = native.windows()?;
+        let tree = native.look(None).ok();
+        Ok(format!("{windows:?}{tree:?}"))
+    }
+
+    /// Waits until the screen has changed from `before` and holds still, or the
+    /// time is up.
+    fn settle(&mut self, job: &Job, before: &str, limit: Duration) -> Result<Option<String>> {
+        let start = Instant::now();
+        let mut last: Option<String> = None;
+        let mut pause = Duration::from_millis(2);
+        loop {
+            let now = self.picture(job)?;
+            if now != before {
+                if last.as_ref() == Some(&now) || start.elapsed() >= limit {
+                    return Ok(Some(now));
+                }
+                last = Some(now);
+            }
+            if start.elapsed() >= limit || !self.live(job.epoch) {
+                return Ok(last);
+            }
+            // The platform gives no change events, so look again, ever less often.
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(Duration::from_millis(40));
+        }
+    }
+
+    fn focused(&mut self, element: u64) -> Result<bool> {
+        Ok(self
+            .parts
+            .native
+            .terminals()?
+            .iter()
+            .any(|e| e.id == element && e.focused))
+    }
+
+    pub(super) fn run(&mut self, mut job: Job) -> End {
+        match self.steps(&mut job) {
+            Ok(Sent::Yes) => End::Done("done".into()),
+            Ok(Sent::Stopped) => End::Stopped,
+            Ok(Sent::Person) => {
+                // Half-typed text is left as it is: clearing it would fight the person.
+                if job.step.acts[..job.done]
+                    .iter()
+                    .any(|a| matches!(a, Act::Type { .. }))
+                    && job.step.terminal.is_some()
+                {
+                    End::Failed("you took over; the text is typed but Enter was not pressed".into())
+                } else {
+                    End::Yield(Box::new(job))
+                }
+            }
+            Err(e) => End::Failed(e.to_string()),
+        }
+    }
+
+    fn steps(&mut self, job: &mut Job) -> Result<Sent> {
+        // Terminal text after our typing, which must still stand at Enter.
+        let mut typed_as: Option<String> = None;
+        while let Some(act) = job.step.acts.get(job.done).cloned() {
+            if !self.live(job.epoch) {
+                return Ok(Sent::Stopped);
+            }
+            if self.person(job.since)? {
+                return Ok(Sent::Person);
+            }
+            let context = self.again(job, &act, typed_as.is_some())?;
+            let terminal = job.step.terminal;
+            if let (Some(element), Act::Type { .. } | Act::Keys { .. }) = (terminal, &act) {
+                if !self.focused(element)? {
+                    bail!("the terminal does not have the keyboard; nothing was sent");
+                }
+            }
+            if let Some(expected) = &typed_as {
+                if self.picture(job)? != *expected {
+                    bail!("the line changed before Enter; it was not pressed");
+                }
+            }
+            let before = self.picture(job)?;
+            if let (Some(seen), Act::Type { .. }) = (&job.seen.terminal, &act) {
+                // What the person half typed is theirs: nothing is added to it.
+                if !seen.agent && !empty_line(&before, seen.state != State::Asking) {
+                    bail!("something is already typed there; nothing was sent");
+                }
+            }
+            match self.send(job, &act, &context)? {
+                Sent::Yes => job.done += 1,
+                other => return Ok(other),
+            }
+            let limit = if matches!(act, Act::Open { .. }) {
+                self.pace.open
+            } else {
+                self.pace.settle
+            };
+            match &act {
+                Act::Move { .. } => {}
+                Act::Focus { window } => {
+                    let start = Instant::now();
+                    while !self
+                        .parts
+                        .native
+                        .windows()?
+                        .iter()
+                        .any(|w| w.id == *window && w.focused)
+                    {
+                        if start.elapsed() >= limit {
+                            bail!("the window did not come to the front");
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                Act::Reach { element } => {
+                    let start = Instant::now();
+                    while terminal == Some(*element) && !self.focused(*element)? {
+                        if start.elapsed() >= limit {
+                            bail!("the terminal did not take the keyboard");
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                Act::Type { text } if terminal.is_some() => {
+                    let after = self
+                        .settle(job, &before, limit)?
+                        .unwrap_or_else(|| before.clone());
+                    let shell = job
+                        .seen
+                        .terminal
+                        .as_ref()
+                        .is_some_and(|t| !t.agent && t.state != State::Asking);
+                    if !appeared(&before, &after, text, shell) {
+                        let clear = Act::Keys {
+                            chord: vec!["ctrl".into(), "u".into()],
+                        };
+                        let cleared = matches!(self.send(job, &clear, &context), Ok(Sent::Yes));
+                        bail!(
+                            "what appeared was not what was typed; Enter was not pressed{}",
+                            if cleared {
+                                " and the line was cleared"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                    typed_as = Some(after);
+                }
+                _ => {
+                    typed_as = None;
+                    if self.settle(job, &before, limit)?.is_none() {
+                        if !self.live(job.epoch) {
+                            return Ok(Sent::Stopped);
+                        }
+                        bail!("nothing changed, so it is not counted as done");
+                    }
+                }
+            }
+        }
+        Ok(Sent::Yes)
+    }
+}
