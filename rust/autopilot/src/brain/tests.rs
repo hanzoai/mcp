@@ -112,13 +112,17 @@ impl<F: FnMut() -> Result<Shot>> Eyes for Pictures<F> {
 }
 
 fn plan(brain: &Brain, request: &str) -> Result<Thought> {
-    brain.think(request, &screen(), &mut Pictures(|| {
-        Ok(Shot {
-            w: 100,
-            h: 100,
-            rgba: vec![255; 40_000],
-        })
-    }))
+    brain.think(
+        request,
+        &screen(),
+        &mut Pictures(|| {
+            Ok(Shot {
+                w: 100,
+                h: 100,
+                rgba: vec![255; 40_000],
+            })
+        }),
+    )
 }
 
 fn acts(thought: Thought) -> Vec<Act> {
@@ -167,7 +171,8 @@ fn rules_need_no_model() {
     );
     assert_eq!(
         acts(plan(&brain, "add 2 and 2").expect("plan")),
-        [press(3), press(11), press(3), press(12)].concat()
+        // This keypad offers "Clear", so a number is still in it.
+        [press(13), press(3), press(11), press(3), press(12)].concat()
     );
     assert_eq!(
         acts(plan(&brain, "press ctrl+shift+t").expect("plan")),
@@ -220,7 +225,8 @@ fn rules_need_no_model() {
         vec![Act::Scroll {
             x: 50,
             y: 50,
-            lines: -3, across: 0
+            lines: -3,
+            across: 0
         }]
     );
     assert!(
@@ -443,13 +449,17 @@ fn a_picture_goes_to_the_vision_model_with_passwords_painted_out() {
     };
     screen.elements = vec![secret];
     let thought = brain
-        .think("click the red icon", &screen, &mut Pictures(|| {
-            Ok(Shot {
-                w: 100,
-                h: 100,
-                rgba: vec![255; 40_000],
-            })
-        }))
+        .think(
+            "click the red icon",
+            &screen,
+            &mut Pictures(|| {
+                Ok(Shot {
+                    w: 100,
+                    h: 100,
+                    rgba: vec![255; 40_000],
+                })
+            }),
+        )
         .expect("plan");
     assert_eq!(
         acts(thought),

@@ -282,10 +282,21 @@ impl Cx<'_> {
     }
 
     fn press(&mut self, e: &Element, peers: Vec<u64>, switch: bool) -> Out {
-        let out = self.act(
-            vec![Act::Press { element: e.id }],
-            format!("Press \"{}\".", e.name),
-        );
+        // A menu's own command, open or not, is pressed; a row on the screen is
+        // clicked.
+        let row = self.screen.elements.iter().any(|x| x.id == e.id);
+        let act = if row && e.role == Role::Item && e.showing && area(e.rect) > 0 {
+            let (x, y) = e.rect.center();
+            Act::Click {
+                x,
+                y,
+                button: Button::Left,
+                count: 1,
+            }
+        } else {
+            Act::Press { element: e.id }
+        };
+        let out = self.act(vec![act], format!("Press \"{}\".", e.name));
         if let Some(done) = &mut self.past.last {
             done.peers = peers;
             done.switch = switch;
@@ -372,7 +383,9 @@ impl Cx<'_> {
                 if let Some(chord) = chord(said) {
                     return self.act(vec![Act::Keys { chord }], format!("Press {}.", said.trim()));
                 }
-                self.worded(&want).unwrap_or(Out::Missing(want))
+                self.hidden(&want)
+                    .or_else(|| self.worded(&want))
+                    .unwrap_or(Out::Missing(want))
             }
             Err(out) => out,
         }
@@ -1058,7 +1071,28 @@ impl Cx<'_> {
     }
 
     fn keypad(&mut self, text: &str, joiner: Option<&str>) -> Option<Out> {
-        self.pads(&sum(text, joiner)?)
+        let mut out = self.pads(&sum(text, joiner)?)?;
+        // A keypad offering "Clear" still holds a number, which would be part of
+        // the sum. "All Clear" is what it offers when it holds none.
+        let clear = shown(self.screen).find(|e| e.enabled && find::label(&e.name) == "clear");
+        if let (Some(clear), Out::Act { plan, .. }) = (clear, &mut out) {
+            plan.acts.insert(0, Act::Press { element: clear.id });
+            if let Some(done) = &mut self.past.last {
+                done.acts.clone_from(&plan.acts);
+            }
+        }
+        Some(out)
+    }
+
+    /// The command of this name in a menu that is not open.
+    fn hidden(&mut self, want: &Name) -> Option<Out> {
+        let menu = self.eyes.menu().unwrap_or_default();
+        let found = find::matches(want, menu.iter().filter(|e| e.enabled));
+        let [e] = found.as_slice() else {
+            return None;
+        };
+        let why = format!("Choose \"{}\".", e.name);
+        Some(self.act(vec![Act::Press { element: e.id }], why))
     }
 
     /// The caret put in the field named; nothing is typed.
@@ -1404,7 +1438,9 @@ impl Cx<'_> {
             .collect();
         match found.as_slice() {
             [e] => self.press(e, Vec::new(), false),
-            [] => Out::Unknown { question: false },
+            [] => self
+                .hidden(&want)
+                .unwrap_or(Out::Unknown { question: false }),
             many => self.which(many),
         }
     }
