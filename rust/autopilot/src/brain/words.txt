@@ -58,6 +58,9 @@ lefthalf = super+left | - | super+left
 righthalf = super+right | - | super+right
 
 [en]
+w.send = send
+w.keywords = keywords
+c.kakaotalk = kakaotalk
 m.address = Did you mean {x}, or the address {v}?
 w.mine = my
 t.letter = write a new email to {f} with the subject {v} | write an email to {f} with the subject {v} | new email to {f} with the subject {v} | email {f} with the subject {v} | forward {x} to {f} | forward the {x} to {f}
@@ -209,7 +212,7 @@ w.bottom = bottom | lower
 w.left = left | leftmost
 w.right = right | rightmost
 w.num = zero | one | two | three | four | five | six | seven | eight | nine | ten | eleven | twelve | thirteen | fourteen | fifteen | sixteen | seventeen | eighteen | nineteen
-w.seen = click | tap | icon | image | picture | photo | logo | button | red | green | blue | yellow | corner
+w.seen = icon | image | picture | photo | logo | button | red | green | blue | yellow | corner
 w.secret = password | passcode | pin code | pin | verification code
 w.key_enter = enter | return
 w.key_escape = escape | esc
@@ -325,6 +328,9 @@ m.role_button = button
 m.role_other = control
 
 [zh]
+w.send = 发送
+w.keywords = 关键词
+c.kakaotalk = kakaotalk
 m.address = 你是指 {x}，还是地址 {v}？
 w.mine = 我的
 t.letter = 给{f}写一封主题为{v}的邮件
@@ -475,7 +481,7 @@ w.bottom = 下面 | 下边 | 底部
 w.left = 左边 | 左侧
 w.right = 右边 | 右侧
 w.num = 零 | 一 | 二 | 三 | 四 | 五 | 六 | 七 | 八 | 九 | 十
-w.seen = 点击 | 图标 | 图片 | 照片 | 按钮 | 红色 | 绿色 | 蓝色 | 黄色 | 角落
+w.seen = 图标 | 图片 | 照片 | 按钮 | 红色 | 绿色 | 蓝色 | 黄色 | 角落
 w.secret = 密码 | 口令 | 密碼
 w.key_enter = 回车 | 回车键 | 确认键
 w.key_escape = 退出键 | esc键
@@ -591,6 +597,9 @@ m.role_button = 按钮
 m.role_other = 控件
 
 [fr]
+w.send = envoie | envoyer
+w.keywords = mots clés
+c.kakaotalk = kakaotalk
 m.address = Voulez-vous dire {x}, ou l’adresse {v} ?
 w.mine = mes | mon | ma
 t.letter = écris un e-mail à {f} avec l'objet {v}
@@ -741,7 +750,7 @@ w.bottom = bas | en bas | du bas
 w.left = gauche | à gauche | de gauche
 w.right = droite | à droite | de droite
 w.num = zéro | un | deux | trois | quatre | cinq | six | sept | huit | neuf | dix | onze | douze
-w.seen = clique | icône | image | photo | logo | bouton | rouge | vert | bleu | jaune | coin
+w.seen = icône | image | photo | logo | bouton | rouge | vert | bleu | jaune | coin
 w.secret = mot de passe | code secret | mot de passe | code d'accès | code pin | code de vérification
 w.key_enter = entrée | la touche entrée
 w.key_escape = échap
@@ -812,7 +821,7 @@ c.terminal = terminal
 c.mail = courrier | messagerie
 c.music = musique
 c.photos = photos
-c.calendar = calendrier | agenda
+c.calendar = calendrier
 c.activity = moniteur d'activité
 c.mirroring = recopie de l'iphone
 c.findmy = localiser
@@ -857,6 +866,9 @@ m.role_button = bouton
 m.role_other = élément
 
 [ko]
+w.send = 보내
+w.keywords = 키워드
+c.kakaotalk = 카톡 | 카카오톡
 m.address = {x}를 말한 건가요, 아니면 {v} 주소인가요?
 w.mine = 내
 t.letter = {f}에게 제목이 {v}인 메일 써
@@ -1009,7 +1021,7 @@ w.bottom = 아래 | 아래쪽
 w.left = 왼쪽
 w.right = 오른쪽
 w.num = 영 | 일 | 이 | 삼 | 사 | 오 | 육 | 칠 | 팔 | 구 | 십
-w.seen = 클릭 | 아이콘 | 그림 | 사진 | 로고 | 버튼 | 빨간 | 초록 | 파란 | 노란 | 구석
+w.seen = 아이콘 | 그림 | 사진 | 로고 | 버튼 | 빨간 | 초록 | 파란 | 노란 | 구석
 w.secret = 비밀번호 | 암호 | 비밀번호 | 암호
 w.key_enter = 엔터 | 엔터키
 w.key_escape = 이에스씨
@@ -1125,6 +1137,9 @@ m.role_button = 버튼
 m.role_other = 항목
 
 [pl]
+w.send = wyślij
+w.keywords = słowa kluczowe
+c.kakaotalk = kakaotalk
 m.address = Chodzi o {x} czy o adres {v}?
 w.mine = moje | mój | moją
 t.letter = napisz e-mail do {f} z tematem {v}
@@ -1275,7 +1290,7 @@ w.bottom = dolny | na dole
 w.left = lewy | po lewej
 w.right = prawy | po prawej
 w.num = zero | jeden | dwa | trzy | cztery | pięć | sześć | siedem | osiem | dziewięć | dziesięć | jedenaście | dwanaście
-w.seen = kliknij | ikonę | obraz | zdjęcie | logo | przycisk | czerwony | zielony | niebieski | żółty | rogu
+w.seen = ikonę | obraz | zdjęcie | logo | przycisk | czerwony | zielony | niebieski | żółty | rogu
 w.secret = hasło | hasła | kod pin | hasło | kod dostępu
 w.key_enter = enter | klawisz enter
 w.key_escape = escape
@@ -1391,6 +1406,9 @@ m.role_button = przycisk
 m.role_other = element
 
 [es]
+w.send = envía | enviar
+w.keywords = palabras clave | palabra clave
+c.kakaotalk = kakaotalk
 m.address = ¿Quiere decir {x} o la dirección {v}?
 w.mine = mis | mi
 t.letter = escribe un correo a {f} con el asunto {v}
@@ -1541,7 +1559,7 @@ w.bottom = abajo | de abajo | inferior
 w.left = izquierda | de la izquierda
 w.right = derecha | de la derecha
 w.num = cero | uno | dos | tres | cuatro | cinco | seis | siete | ocho | nueve | diez | once | doce
-w.seen = clic | icono | imagen | foto | logo | botón | rojo | verde | azul | amarillo | esquina
+w.seen = icono | imagen | foto | logo | botón | rojo | verde | azul | amarillo | esquina
 w.secret = contraseña | clave | código pin | contraseña | código de acceso
 w.key_enter = intro | entrar
 w.key_escape = escape

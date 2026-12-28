@@ -97,6 +97,8 @@ pub(super) fn of(text: &str) -> String {
             }
             'b' | 'f' | 'p' | 'v' => push('p', &mut out),
             'd' | 't' => push('t', &mut out),
+            // An "r" closing a syllable is silent as Korean writes it.
+            'r' if !matches!(next, Some('a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'r')) => {}
             'l' | 'r' => push('l', &mut out),
             'j' | 's' | 'z' => push('s', &mut out),
             'm' | 'n' => push(c, &mut out),

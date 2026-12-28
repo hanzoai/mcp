@@ -50,7 +50,11 @@ fn named(app: &str, names: &[&str]) -> bool {
 
 /// Whether a label says it holds a password or a code.
 fn secretive(label: &str) -> bool {
-    let label = format!(" {} ", find::label(label));
+    let mut label = format!(" {} ", find::label(label));
+    // "palabras clave" are keywords, not a key.
+    for plain in lang::all("w.keywords") {
+        label = label.replace(plain, "");
+    }
     lang::all("w.secret").any(|w| {
         if w.is_ascii() {
             label.contains(&format!(" {w} "))
@@ -334,6 +338,22 @@ fn sentence(part: &str) -> &str {
     }
 }
 
+/// A line without the character an icon beside it was read as: a box shape, or
+/// one Latin letter before other script.
+fn behind_icon(line: &str) -> Option<&str> {
+    let mut chars = line.chars();
+    let first = chars.next()?;
+    let rest = chars.as_str();
+    let letter = first.is_ascii_alphabetic()
+        && rest.starts_with(' ')
+        && rest
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_ascii());
+    (letter || "口品回曰田□".contains(first)).then(|| rest.trim_start())
+}
+
 fn field(e: &Element) -> bool {
     matches!(e.role, Role::Field | Role::Text)
 }
@@ -423,7 +443,10 @@ impl Cx<'_> {
         let words = self.eyes.words().unwrap_or_default();
         let found: Vec<_> = words
             .iter()
-            .filter(|w| find::label(&w.text) == want.bare)
+            .filter(|w| {
+                let line = find::label(&w.text);
+                line == want.bare || behind_icon(&line) == Some(want.bare.as_str())
+            })
             .collect();
         let [word] = found.as_slice() else {
             return None;
