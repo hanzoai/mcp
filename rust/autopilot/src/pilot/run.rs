@@ -1,8 +1,9 @@
 //! What the pilot's thread does: plan, check, act, verify.
 
 use super::act::DEEP;
-use super::{lock, Pace, Parts, Pending, Shared};
+use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
+use crate::ask::{Answer, Ask, Question, Reply};
 use crate::brain::{Eyes, Goal, Next, Plan, Screen, STEPS};
 use crate::guard::{self, Context, Grant, Kind, Prompt};
 use crate::{Act, Caller, Element, Event, Mode, Native, Rect, Risk, Role, Step, Terminal, Verdict};
@@ -10,6 +11,7 @@ use anyhow::Result;
 use hanzo_computer::Shot;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -48,6 +50,8 @@ pub(super) struct Job {
 #[derive(Clone, Default)]
 pub(super) struct Seen {
     pub(super) terminal: Option<Terminal>,
+    /// The application the step lands in.
+    pub(super) app: String,
     pub(super) window: Option<u64>,
     pub(super) elements: Vec<Element>,
 }
@@ -81,6 +85,10 @@ pub(super) struct Core {
     pub(super) parts: Parts,
     pub(super) shared: Arc<Shared>,
     pub(super) pace: Pace,
+    /// Where held steps are put before the person.
+    ask: Option<Arc<dyn Ask>>,
+    /// Where their answers come back.
+    back: Sender<Command>,
     next: u64,
     held: HashMap<u64, Job>,
     /// Autopilot's jobs waiting for a quiet spell.
@@ -165,11 +173,19 @@ fn said(step: &Step, terminal: &Terminal) -> Option<String> {
 }
 
 impl Core {
-    pub(super) fn new(parts: Parts, shared: Arc<Shared>, pace: Pace) -> Core {
-        Core {
+    pub(super) fn new(
+        parts: Parts,
+        shared: Arc<Shared>,
+        pace: Pace,
+        ask: Option<Arc<dyn Ask>>,
+        back: Sender<Command>,
+    ) -> Core {
+        let mut core = Core {
             parts,
             shared,
             pace,
+            ask,
+            back,
             next: 0,
             held: HashMap::new(),
             waiting: VecDeque::new(),
@@ -181,7 +197,31 @@ impl Core {
             shown: Vec::new(),
             complaint: None,
             retry: Instant::now(),
+        };
+        match core.parts.store.get("mode") {
+            Ok(Some(mode)) => {
+                // Anything unreadable there leaves Manual.
+                lock(&core.shared.state).mode = serde_json::from_str(&mode).unwrap_or_default();
+            }
+            Ok(None) => {}
+            Err(e) => core.pause(format!("the settings could not be read: {e}")),
         }
+        core
+    }
+
+    /// Refuses what is still held, as the seat moves on.
+    pub(super) fn quit(&mut self) {
+        let held: Vec<u64> = self.held.keys().copied().collect();
+        for step in held {
+            self.emit(Event::Ran {
+                step,
+                ok: false,
+                detail: "the seat moved to another program".into(),
+                ms: 0,
+            });
+        }
+        self.held.clear();
+        lock(&self.shared.state).pending.clear();
     }
 
     pub(super) fn mode(&self) -> Mode {
@@ -219,6 +259,12 @@ impl Core {
     pub(super) fn moded(&mut self, mode: Mode) {
         if let Err(e) = self.parts.store.log(&Event::Mode { mode }) {
             self.pause(format!("the history could not be written: {e}"));
+        }
+        let kept = serde_json::to_string(&mode)
+            .map_err(anyhow::Error::from)
+            .and_then(|m| self.parts.store.set("mode", &m));
+        if let Err(e) = kept {
+            self.pause(format!("the mode could not be saved: {e}"));
         }
         // What waited on Autopilot waits on the person now, and the other way
         // round a question is looked at afresh.
@@ -446,7 +492,16 @@ impl Core {
             risk: Risk::Final,
             source: plan.source,
         };
+        let app = terminal
+            .as_ref()
+            .and_then(|t| screen.elements.iter().find(|e| e.id == t.element))
+            .map(|e| e.window)
+            .and_then(|w| screen.windows.iter().find(|x| x.id == w))
+            .or(screen.window.as_ref())
+            .map(|w| w.app.clone())
+            .unwrap_or_default();
         let seen = Seen {
+            app,
             terminal,
             window: screen.window.as_ref().map(|w| w.id),
             elements: screen.elements.clone(),
@@ -515,12 +570,84 @@ impl Core {
     }
 
     fn hold(&mut self, job: Job, reason: String) {
-        lock(&self.shared.state).pending.push(Pending {
+        let pending = Pending {
             step: job.step.clone(),
             reason,
             grant: job.grant.clone(),
-        });
+        };
+        lock(&self.shared.state).pending.push(pending.clone());
+        // Its own idle proposals are not worth a question in Manual.
+        let unasked = job.asked.is_empty() && self.mode() == Mode::Manual;
+        let app = job.seen.app.clone();
+        let (by, epoch) = (job.by.clone(), job.epoch);
         self.held.insert(job.step.id, job);
+        if !unasked {
+            self.question(Question {
+                caller: by,
+                app,
+                pending,
+            }, epoch);
+        }
+    }
+
+    /// Puts a held step before the person. Where it cannot be shown, the step
+    /// is refused with the reason.
+    fn question(&mut self, question: Question, epoch: u64) {
+        let Some(ask) = self.ask.clone() else {
+            return;
+        };
+        let id = question.pending.step.id;
+        let window = ask.window();
+        // One system question at a time; the rest wait in `status`.
+        if !window && self.shared.asking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let back = self.back.clone();
+        let shared = self.shared.clone();
+        let reply = Reply::new(move |answer| {
+            if !window {
+                shared.asking.store(false, Ordering::SeqCst);
+            }
+            let command = match answer {
+                Answer::Silence => Command::Silence { step: id, epoch },
+                _ => Command::Answer {
+                    step: id,
+                    allow: answer != Answer::No,
+                    always: answer == Answer::Always,
+                    at: Instant::now(),
+                    epoch,
+                },
+            };
+            // A pilot that has gone has nothing left to answer.
+            let _ = back.send(command);
+        });
+        if let Err(why) = ask.ask(question, reply) {
+            if !window {
+                self.shared.asking.store(false, Ordering::SeqCst);
+            }
+            self.drop_held(|job| job.step.id == id);
+            self.emit(Event::Ran {
+                step: id,
+                ok: false,
+                detail: why.clone(),
+                ms: 0,
+            });
+            self.reply(format!("Not done: {why}."));
+        }
+    }
+
+    /// Nobody answered: the step goes, and nothing is learned from it.
+    pub(super) fn silence(&mut self, id: u64, epoch: u64) {
+        if !self.live(epoch) || !self.held.contains_key(&id) {
+            return;
+        }
+        self.drop_held(|job| job.step.id == id);
+        self.emit(Event::Ran {
+            step: id,
+            ok: false,
+            detail: "nobody answered".into(),
+            ms: 0,
+        });
     }
 
     pub(super) fn drop_held(&mut self, gone: impl Fn(&Job) -> bool) {

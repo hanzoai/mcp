@@ -6,6 +6,7 @@ use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
 use crate::{Act, Element, State, Verdict};
 use anyhow::{anyhow, bail, Result};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Input this close before a request is the person pressing Enter on it.
@@ -127,6 +128,11 @@ impl Core {
     /// person took over. The check and the send are one under the gate.
     fn one(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Sent> {
         let shared = self.shared.clone();
+        // While the system's question is up nothing is sent, so no act can
+        // press its buttons.
+        while shared.asking.load(Ordering::SeqCst) && self.live(job.epoch) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _gate = lock(&shared.gate);
         if !self.live(job.epoch) {
             return Ok(Sent::Stopped);
@@ -277,6 +283,9 @@ impl Core {
         let mut typed_as: Option<String> = None;
         while let Some(act) = job.step.acts.get(job.done).cloned() {
             if !self.live(job.epoch) {
+                return Ok(Sent::Stopped);
+            }
+            if self.shared.leaving.load(Ordering::SeqCst) {
                 return Ok(Sent::Stopped);
             }
             if self.person(job.since)? {

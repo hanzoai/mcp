@@ -76,22 +76,16 @@ pub fn judge(mode: Mode, step: &Step, context: &Context) -> Verdict {
     if context.once {
         return Verdict::Run;
     }
-    // Mode is about what Hanzo does on its own and for the person. Another
-    // program's changing act needs the person's permission in every mode.
-    if context.by != Caller::Person {
-        return if risk == Risk::Read || granted {
-            Verdict::Run
-        } else {
-            hold("this needs your permission")
-        };
-    }
+    // Outside Autopilot an application is worked once allowed, for this step or
+    // for good. In Autopilot only what cannot be undone is asked, whoever wants it.
     match (mode, risk) {
-        (Mode::Manual, _) => hold("Manual only proposes"),
+        // Hanzo's own Manual proposes; another program is asked about.
+        (Mode::Manual, _) if context.by == Caller::Person => hold("Manual only proposes"),
         _ if granted => Verdict::Run,
         (_, Risk::Read) => Verdict::Run,
         (Mode::Autopilot, Risk::Undo) => Verdict::Run,
         (_, Risk::Final) => hold("this cannot be undone, or what it does is not known"),
-        (Mode::Cowork, Risk::Undo) => hold("Cowork asks first"),
+        (_, Risk::Undo) => hold("this needs your permission"),
     }
 }
 

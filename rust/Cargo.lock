@@ -1709,7 +1709,9 @@ name = "hanzo-autopilot"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-io",
  "base64 0.22.1",
+ "futures-util",
  "hanzo-computer",
  "hanzo-redact",
  "hanzo-shell",
@@ -1722,6 +1724,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "windows-sys 0.61.0",
+ "zapd",
+ "zbus",
 ]
 
 [[package]]

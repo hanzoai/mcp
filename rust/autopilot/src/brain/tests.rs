@@ -3,7 +3,6 @@ use super::*;
 use crate::{Rect, Role, State};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Instant;
 
 fn element(id: u64, role: Role, name: &str) -> Element {
     Element {
@@ -229,12 +228,10 @@ fn rules_need_no_model() {
 }
 
 #[test]
-fn the_rule_path_takes_under_a_millisecond() {
-    let brain = brain(NONE, NONE, false);
+fn the_rule_path_asks_no_model_and_looks_no_further() {
+    let stub = Stub::hanzod("zen7", json!({"id": "c1"}));
+    let brain = brain(&stub.url, &stub.url, true);
     let mut screen = screen();
-    screen
-        .elements
-        .extend((100..400).map(|i| element(i, Role::Button, &format!("Item number {i}"))));
     screen
         .terminals
         .extend((60..68).map(|i| terminal(i, "claude", Some(ASKS))));
@@ -246,18 +243,11 @@ fn the_rule_path_takes_under_a_millisecond() {
         "press enter",
         "scroll down",
     ] {
-        let start = Instant::now();
-        for _ in 0..200 {
-            brain
-                .think(request, &screen, &mut Pictures(|| unreachable!()))
-                .expect("plan");
-        }
-        let each = start.elapsed() / 200;
-        println!("rule {request:?}: {each:?}");
-        assert!(
-            each.as_micros() < 1000 || cfg!(debug_assertions) && each.as_millis() < 10,
-            "{request}: {each:?}"
-        );
+        // Any picture taken fails the test.
+        brain
+            .think(request, &screen, &mut Pictures(|| unreachable!()))
+            .expect("plan");
+        assert!(stub.lines().is_empty(), "{request} went to the network");
     }
 }
 

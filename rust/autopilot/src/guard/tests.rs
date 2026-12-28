@@ -749,7 +749,7 @@ fn only_what_is_installed_is_opened() {
 }
 
 #[test]
-fn another_program_needs_permission_in_every_mode() {
+fn another_program_is_asked_about_only_outside_autopilot() {
     let (step, mut context) = on(
         terminal("zsh", false, None),
         vec![
@@ -759,7 +759,7 @@ fn another_program_needs_permission_in_every_mode() {
         ],
     );
     context.by = crate::Caller::Agent { name: "cli/box/p1".into() };
-    assert_eq!(verdicts(&step, &context), ('H', 'H', 'H'));
+    assert_eq!(verdicts(&step, &context), ('H', 'H', 'R'));
     context.grants = grant(&step, &context).into_iter().collect();
     assert_eq!(verdicts(&step, &context), ('R', 'R', 'R'));
 }
