@@ -1,7 +1,6 @@
 //! macOS. Windows, input, capture and text go through `hanzo-computer`; what is
-//! left here is what that crate's contract has no word for: the pointer
-//! position, the display size, holding a key down, dragging with another button,
-//! and managing a window by title.
+//! left here is what that crate's contract has no word for: holding a key down,
+//! dragging with another button, and managing a window by title.
 
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
@@ -26,15 +25,6 @@ pub(crate) fn run_osascript(script: &str, args: &[&str]) -> Result<Output> {
         stdin.write_all(script.as_bytes())?;
     }
     Ok(child.wait_with_output()?)
-}
-
-/// Check macOS Accessibility and Screen Recording permissions natively via Quartz / AX.
-pub fn macos_permissions() -> (bool, bool) {
-    unsafe {
-        let ax = cg::AXIsProcessTrusted();
-        let screen = cg::CGPreflightScreenCaptureAccess();
-        (ax, screen)
-    }
 }
 
 /// Check macOS Accessibility and Screen Recording permissions natively via Quartz / AX.
@@ -64,8 +54,6 @@ mod cg {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
-        pub fn CGEventCreate(source: *const c_void) -> CGEventRef;
-        pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
         pub fn CGEventCreateMouseEvent(
             source: *const c_void,
             mouseType: u32,
@@ -75,9 +63,6 @@ mod cg {
         pub fn CGEventCreateKeyboardEvent(source: *const c_void, virtualKey: u16, keyDown: bool) -> CGEventRef;
         pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
         pub fn CGEventPost(tap: u32, event: CGEventRef);
-        pub fn CGDisplayPixelsWide(display: u32) -> usize;
-        pub fn CGDisplayPixelsHigh(display: u32) -> usize;
-        pub fn CGMainDisplayID() -> u32;
         pub fn CGPreflightScreenCaptureAccess() -> bool;
     }
 
@@ -169,27 +154,6 @@ impl Extra for MacOS {
             platform: "darwin".to_string(),
             native_available: true,
             backends,
-        }
-    }
-
-    fn mouse_position(&self) -> Result<(i32, i32)> {
-        // SAFETY: the event is checked for null and released once.
-        unsafe {
-            let event = cg::CGEventCreate(std::ptr::null());
-            if event.is_null() {
-                return Err(anyhow!("CGEventCreate returned null while reading mouse position"));
-            }
-            let point = cg::CGEventGetLocation(event);
-            cg::CFRelease(event);
-            Ok((point.x.round() as i32, point.y.round() as i32))
-        }
-    }
-
-    fn screen_size(&self) -> Result<(i32, i32)> {
-        // SAFETY: queries with no pointers.
-        unsafe {
-            let display = cg::CGMainDisplayID();
-            Ok((cg::CGDisplayPixelsWide(display) as i32, cg::CGDisplayPixelsHigh(display) as i32))
         }
     }
 

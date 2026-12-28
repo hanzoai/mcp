@@ -46,11 +46,16 @@ impl Drop for Bitmap {
     }
 }
 
+/// What `shot(None)` covers: the primary monitor, in pixels.
+pub fn size() -> (i32, i32) {
+    // SAFETY: GetSystemMetrics only reads.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
 /// The primary monitor when `rect` is `None`.
 pub fn shot(rect: Option<Rect>) -> Result<Shot> {
     let rect = rect.unwrap_or_else(|| {
-        // SAFETY: GetSystemMetrics only reads.
-        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let (w, h) = size();
         Rect { x: 0, y: 0, w, h }
     });
     let (w, h) = (

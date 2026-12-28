@@ -1,27 +1,46 @@
-//! The computer tool over `hanzo-computer`. A platform adds, as [`Extra`], what
-//! the crate's contract has no word for.
+//! The computer tool over `hanzo-computer`, the same on every system. A
+//! platform adds, as [`Extra`], what the crate's contract has no word for;
+//! what it does not add is refused by name.
 
 use anyhow::{anyhow, Context, Result};
-use hanzo_computer::{Act, Button, Native, Rect, Window};
+use hanzo_computer::{Act, Button, Native, Rect, Tree, Window};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
 use super::{NativeControl, PlatformInfo, WindowInfo};
 
+fn absent<T>(what: &str) -> Result<T> {
+    Err(anyhow!(
+        "{what} is not supported on this system: native desktop control has no operation for it"
+    ))
+}
+
 pub trait Extra: Default + Send + Sync {
     fn platform_info(&self) -> PlatformInfo;
-    fn mouse_position(&self) -> Result<(i32, i32)>;
-    fn screen_size(&self) -> Result<(i32, i32)>;
     /// Hold or release one key.
-    fn key(&self, key: &str, down: bool) -> Result<()>;
+    fn key(&self, _key: &str, _down: bool) -> Result<()> {
+        absent("holding or releasing a single key")
+    }
     /// Drag with the right or middle button.
-    fn drag(&self, start: (i32, i32), end: (i32, i32), button: &str) -> Result<()>;
-    fn minimize_window(&self, title: &str) -> Result<bool>;
-    fn maximize_window(&self, title: &str) -> Result<bool>;
-    fn resize_window(&self, title: &str, width: i32, height: i32) -> Result<bool>;
-    fn move_window(&self, title: &str, x: i32, y: i32) -> Result<bool>;
-    fn close_window(&self, title: &str) -> Result<bool>;
+    fn drag(&self, _start: (i32, i32), _end: (i32, i32), _button: &str) -> Result<()> {
+        absent("dragging with the right or middle button")
+    }
+    fn minimize_window(&self, _title: &str) -> Result<bool> {
+        absent("minimizing a window")
+    }
+    fn maximize_window(&self, _title: &str) -> Result<bool> {
+        absent("maximizing a window")
+    }
+    fn resize_window(&self, _title: &str, _width: i32, _height: i32) -> Result<bool> {
+        absent("resizing a window")
+    }
+    fn move_window(&self, _title: &str, _x: i32, _y: i32) -> Result<bool> {
+        absent("moving a window")
+    }
+    fn close_window(&self, _title: &str) -> Result<bool> {
+        absent("closing a window")
+    }
 }
 
 #[derive(Default)]
@@ -89,7 +108,7 @@ impl<P: Extra> Control<P> {
         f(slot.insert(native).as_mut())
     }
 
-    fn act(&self, act: Act) -> Result<()> {
+    fn send(&self, act: Act) -> Result<()> {
         self.with(|n| n.act(&act))
     }
 
@@ -112,15 +131,23 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn mouse_position(&self) -> Result<(i32, i32)> {
-        self.platform.mouse_position()
+        self.with(|n| n.pointer())
     }
 
     fn screen_size(&self) -> Result<(i32, i32)> {
-        self.platform.screen_size()
+        self.with(|n| n.screen())
+    }
+
+    fn look(&self, window: Option<u64>) -> Result<Tree> {
+        self.with(|n| n.look(window))
+    }
+
+    fn act(&self, act: &Act) -> Result<()> {
+        self.with(|n| n.act(act))
     }
 
     fn click(&self, x: i32, y: i32, name: &str) -> Result<()> {
-        self.act(Act::Click {
+        self.send(Act::Click {
             x,
             y,
             button: button(name),
@@ -129,7 +156,7 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn double_click(&self, x: i32, y: i32) -> Result<()> {
-        self.act(Act::Click {
+        self.send(Act::Click {
             x,
             y,
             button: Button::Left,
@@ -138,13 +165,13 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn move_to(&self, x: i32, y: i32) -> Result<()> {
-        self.act(Act::Move { x, y })
+        self.send(Act::Move { x, y })
     }
 
     fn drag(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, name: &str) -> Result<()> {
         let (from, to) = ((start_x, start_y), (end_x, end_y));
         match button(name) {
-            Button::Left => self.act(Act::Drag { from, to }),
+            Button::Left => self.send(Act::Drag { from, to }),
             _ => self.platform.drag(from, to, name),
         }
     }
@@ -152,9 +179,9 @@ impl<P: Extra> NativeControl for Control<P> {
     fn scroll(&self, amount: i32, x: Option<i32>, y: Option<i32>) -> Result<()> {
         let (x, y) = match (x, y) {
             (Some(x), Some(y)) => (x, y),
-            _ => self.platform.mouse_position()?,
+            _ => self.mouse_position()?,
         };
-        self.act(Act::Scroll {
+        self.send(Act::Scroll {
             x,
             y,
             lines: amount,
@@ -170,26 +197,26 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn press(&self, key: &str) -> Result<()> {
-        self.act(Act::Keys {
+        self.send(Act::Keys {
             chord: vec![key.to_string()],
         })
     }
 
     fn hotkey(&self, keys: &[String]) -> Result<()> {
-        self.act(Act::Keys {
+        self.send(Act::Keys {
             chord: keys.to_vec(),
         })
     }
 
     fn type_char(&self, c: char) -> Result<()> {
-        self.act(Act::Type {
+        self.send(Act::Type {
             text: c.to_string(),
         })
     }
 
     fn type_text(&self, text: &str, interval: f64) -> Result<()> {
         if interval <= 0.0 {
-            return self.act(Act::Type {
+            return self.send(Act::Type {
                 text: text.to_string(),
             });
         }
@@ -261,7 +288,7 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn open_app(&self, app: &str) -> Result<bool> {
-        self.act(Act::Open {
+        self.send(Act::Open {
             target: app.to_string(),
         })
         .map(|()| true)

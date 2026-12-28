@@ -100,6 +100,13 @@ impl Input {
         Ok(())
     }
 
+    pub fn pointer(&self) -> Result<(i32, i32)> {
+        let event =
+            CGEvent::new(None).ok_or_else(|| anyhow!("could not read the pointer position"))?;
+        let at = CGEvent::location(Some(&event));
+        Ok((at.x.round() as i32, at.y.round() as i32))
+    }
+
     pub fn moved(&self, at: (i32, i32)) -> Result<()> {
         self.mouse(CGEventType::MouseMoved, at, CGMouseButton::Left, 0)
     }

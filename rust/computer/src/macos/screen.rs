@@ -127,6 +127,12 @@ fn rect_of(r: CGRect) -> Rect {
     }
 }
 
+/// What `shot(None)` covers: the main display, in points.
+pub fn size() -> (i32, i32) {
+    let r = rect_of(CGDisplayBounds(CGMainDisplayID()));
+    (r.w, r.h)
+}
+
 /// The main display when `rect` is `None`.
 pub fn shot(rect: Option<Rect>) -> Result<Shot> {
     if !CGPreflightScreenCaptureAccess() {

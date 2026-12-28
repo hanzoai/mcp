@@ -321,6 +321,14 @@ impl Native for Windows {
         }
     }
 
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        Ok(screen::size())
+    }
+
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        input::pointer()
+    }
+
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
         screen::shot(rect)
     }

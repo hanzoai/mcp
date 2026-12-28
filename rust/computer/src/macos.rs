@@ -538,6 +538,14 @@ impl Native for Mac {
         })
     }
 
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        Ok(screen::size())
+    }
+
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        self.input.pointer()
+    }
+
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
         autoreleasepool(|_| screen::shot(rect))
     }

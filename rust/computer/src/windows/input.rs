@@ -13,8 +13,8 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetSystemMetrics, WindowFromPoint, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, WindowFromPoint, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WHEEL_DELTA,
 };
 use anyhow::{anyhow, bail, Result};
 use std::thread::sleep;
@@ -103,6 +103,13 @@ fn over((x, y): (i32, i32)) -> Result<()> {
     // SAFETY: any point is valid.
     open_to_us(unsafe { WindowFromPoint(POINT { x, y }) })?;
     send(&[position(x, y)])
+}
+
+pub fn pointer() -> Result<(i32, i32)> {
+    let mut at = POINT::default();
+    // SAFETY: `at` is a valid slot.
+    unsafe { GetCursorPos(&mut at) }?;
+    Ok((at.x, at.y))
 }
 
 pub fn moved(at: (i32, i32)) -> Result<()> {

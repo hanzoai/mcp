@@ -1,19 +1,17 @@
 //! Windows. Windows, input, capture and text go through `hanzo-computer`; what
-//! is left here is what that crate's contract has no word for: the pointer
-//! position, the display size, holding a key down, dragging with another button,
-//! and managing a window by title.
+//! is left here is what that crate's contract has no word for: holding a key
+//! down, dragging with another button, and managing a window by title.
 
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::thread;
 use std::time::Duration;
 use winapi::shared::minwindef::{BOOL, TRUE};
-use winapi::shared::windef::{POINT, RECT};
+use winapi::shared::windef::RECT;
 use winapi::um::winuser::{
-    FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowRect, MoveWindow, PostMessageW, SendInput,
-    SetCursorPos, SetProcessDPIAware, ShowWindow, INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYEVENTF_KEYUP,
-    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, SM_CXSCREEN,
-    SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, WM_CLOSE,
+    FindWindowW, GetWindowRect, MoveWindow, PostMessageW, SendInput, SetCursorPos, ShowWindow, INPUT,
+    INPUT_KEYBOARD, INPUT_MOUSE, KEYEVENTF_KEYUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, SW_MAXIMIZE, SW_MINIMIZE, WM_CLOSE,
 };
 
 use super::native::{Control, Extra};
@@ -73,19 +71,10 @@ fn button(flags: u32) -> Result<()> {
     send(input)
 }
 
+#[derive(Default)]
 pub struct Win32;
 
 pub type WindowsControl = Control<Win32>;
-
-impl Default for Win32 {
-    fn default() -> Self {
-        // So that pointer and window coordinates are physical pixels, as the
-        // crate's are.
-        // SAFETY: no arguments.
-        unsafe { SetProcessDPIAware() };
-        Self
-    }
-}
 
 impl Extra for Win32 {
     fn platform_info(&self) -> PlatformInfo {
@@ -100,20 +89,6 @@ impl Extra for Win32 {
             native_available: true,
             backends,
         }
-    }
-
-    fn mouse_position(&self) -> Result<(i32, i32)> {
-        let mut pt = POINT { x: 0, y: 0 };
-        // SAFETY: `pt` is a valid slot.
-        if unsafe { GetCursorPos(&mut pt) } == 0 {
-            return Err(anyhow!("Failed to get cursor position"));
-        }
-        Ok((pt.x, pt.y))
-    }
-
-    fn screen_size(&self) -> Result<(i32, i32)> {
-        // SAFETY: GetSystemMetrics only reads.
-        unsafe { Ok((GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))) }
     }
 
     fn key(&self, key: &str, down: bool) -> Result<()> {

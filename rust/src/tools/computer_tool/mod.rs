@@ -11,6 +11,7 @@
 /// - Screenshot: <50ms
 
 use anyhow::{anyhow, Result};
+use hanzo_computer::{Act, Tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -20,7 +21,6 @@ use std::time::Duration;
 pub mod health;
 pub mod mac_apps;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native;
 
 #[cfg(target_os = "macos")]
@@ -74,6 +74,9 @@ pub enum UiAction {
     GetScreens,
     ScreenSize,
     Position,
+    // Controls
+    Look,
+    Act,
     // Health & macOS native apps
     Health,
     MacCalendar,
@@ -133,6 +136,8 @@ impl std::str::FromStr for UiAction {
             "get_screens" | "getscreens" => Ok(Self::GetScreens),
             "screen_size" | "screensize" => Ok(Self::ScreenSize),
             "position" => Ok(Self::Position),
+            "look" => Ok(Self::Look),
+            "act" => Ok(Self::Act),
             "health" => Ok(Self::Health),
             "mac_calendar" | "calendar" => Ok(Self::MacCalendar),
             "mac_reminders" | "reminders" => Ok(Self::MacReminders),
@@ -205,6 +210,10 @@ pub struct ComputerToolArgs {
     pub timeout_ms: Option<u64>,
     // Batch
     pub actions: Option<Vec<Value>>,
+    /// `look`: the window to read, the focused one when absent.
+    pub window: Option<u64>,
+    /// `act`: what to do.
+    pub input: Option<Act>,
 }
 
 fn default_button() -> String {
@@ -321,6 +330,13 @@ pub trait NativeControl: Send + Sync {
 
     /// Launch or activate an application by name or bundle ID
     fn open_app(&self, app: &str) -> Result<bool>;
+
+    // Controls
+    /// The controls of one window, the focused one when `None`
+    fn look(&self, window: Option<u64>) -> Result<Tree>;
+
+    /// Press, click, type, focus or open
+    fn act(&self, act: &Act) -> Result<()>;
 }
 
 /// Probe native computer control platform capabilities for diagnostics (`hanzo-mcp doctor`).
@@ -719,6 +735,24 @@ impl ComputerTool {
                 json!({"success": true, "x": x, "y": y, "rgb": [r, g, b], "hex": format!("#{:02x}{:02x}{:02x}", r, g, b)})
             }
 
+            UiAction::Look => {
+                let window = args.window;
+                let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
+                match run_blocking(timeout_ms, move || ctrl.look(window)).await? {
+                    Some(tree) => json!({"success": true, "window": tree.window, "elements": tree.elements}),
+                    None => json!({"success": false, "timed_out": true, "error": format!("look timed out after {timeout_ms}ms")}),
+                }
+            }
+
+            UiAction::Act => {
+                let input = args.input.ok_or_else(|| anyhow!("input required: {{\"act\": ..}}"))?;
+                let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
+                match run_blocking(timeout_ms, move || ctrl.act(&input)).await? {
+                    Some(()) => json!({"success": true}),
+                    None => json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("act timed out after {timeout_ms}ms")}),
+                }
+            }
+
             UiAction::Health => {
                 let reap = args.clear;
                 let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
@@ -910,9 +944,9 @@ impl ComputerToolDefinition {
     pub fn new() -> Self {
         let platform = std::env::consts::OS;
         let backend = match platform {
-            "macos" => "quartz",
-            "linux" => "x11",
-            "windows" => "win32",
+            "macos" => "accessibility, quartz",
+            "linux" => "at-spi, x11",
+            "windows" => "ui automation, win32",
             _ => "unknown",
         };
 
@@ -941,6 +975,15 @@ SCREEN (< 50ms native):
 - screenshot() / screenshot_region(region) / get_pixel(x, y)
 - get_screens() / screen_size() / position()
 
+CONTROLS (prefer these to pixels):
+- look(window): the controls of a window (the focused one by default), each with id, role, name, value and rect
+- act(input), where input is one of
+  {{"act":"press","element":id}} {{"act":"reach","element":id}} {{"act":"focus","window":id}}
+  {{"act":"type","text":"..."}} {{"act":"keys","chord":["ctrl","c"]}}
+  {{"act":"click","x":0,"y":0,"button":"left","count":1}} {{"act":"move","x":0,"y":0}}
+  {{"act":"drag","from":[0,0],"to":[9,9]}} {{"act":"scroll","x":0,"y":0,"lines":-3}}
+  {{"act":"open","target":"name or URL"}}
+
 WINDOWS & APPS:
 - open_app(app): Launch/activate app by name or bundle ID
 - get_active_window() / list_windows() / focus_window(title)
@@ -960,7 +1003,7 @@ BATCH & INFO:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, get_screens, screen_size, position, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
+                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
                         "default": "info"
                     },
                     "x": {"type": "integer", "description": "X coordinate (or drag start X when end_x is set)"},
@@ -1010,6 +1053,8 @@ BATCH & INFO:
                     "days": {"type": "integer", "description": "Days ahead for mac_calendar list (default 7)"},
                     "limit": {"type": "integer", "description": "Max items for mac_* list/search"},
                     "timeout_ms": {"type": "integer", "description": "Per-action timeout in milliseconds"},
+                    "window": {"type": "integer", "description": "look: window id from a previous look"},
+                    "input": {"type": "object", "description": "act: {act, ...} as listed in the tool description"},
                     "actions": {
                         "type": "array",
                         "items": {"type": "object"},
@@ -1097,6 +1142,17 @@ mod tests {
             resolve_drag_coords(Some(80), Some(90), None, None, None, None, (12, 34)).unwrap(),
             ((12, 34), (80, 90))
         );
+    }
+
+    #[test]
+    fn act_input_parses() {
+        let args: ComputerToolArgs = serde_json::from_value(json!({
+            "action": "act",
+            "input": {"act": "keys", "chord": ["ctrl", "c"]}
+        }))
+        .unwrap();
+        assert_eq!(args.input, Some(Act::Keys { chord: vec!["ctrl".into(), "c".into()] }));
+        assert!("look".parse::<UiAction>().is_ok() && "act".parse::<UiAction>().is_ok());
     }
 
     #[test]
