@@ -2,10 +2,10 @@ import { describe, test, expect } from '@jest/globals';
 import { getConfiguredTools, resolveTool, ToolConfig } from '../../src/tools/index.js';
 import { createMCPServer } from '../../src/index.js';
 
-// HIP-0300 canonical 22-tool surface ("one and one way to do everything")
+// HIP-0300 canonical 23-tool surface ("one and one way to do everything")
 const UNIFIED_TOOLSET = [
   'fs', 'shell', 'repl', 'code', 'git', 'fetch', 'workspace', 'browser', 'computer', 'ui',
-  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'rsi', 'skills', 'zoo', 'hanzo',
+  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'science', 'rsi', 'skills', 'zoo', 'hanzo',
 ];
 
 describe('Configuration System', () => {
@@ -15,8 +15,8 @@ describe('Configuration System', () => {
       const names = tools.map((t) => t.name);
 
       expect(names).toEqual(UNIFIED_TOOLSET);
-      expect(names).toHaveLength(22);
-      expect(new Set(names).size).toBe(22);
+      expect(names).toHaveLength(23);
+      expect(new Set(names).size).toBe(23);
       for (const legacy of ['exec', 'kai_decide', 'kai_choice', 'tracker_boards', 'code_search', 'web_search', 'vault', 'connectors', 'llm', 'npx', 'uvx']) {
         expect(names).not.toContain(legacy);
       }

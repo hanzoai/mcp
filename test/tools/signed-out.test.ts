@@ -9,6 +9,7 @@ import { trackerBoardsTool } from '../../src/tools/tracker.js';
 import { kaiDecideTool } from '../../src/tools/kai.js';
 import { codingTool } from '../../src/tools/coding.js';
 import { researchTool } from '../../src/tools/research.js';
+import { scienceTool } from '../../src/tools/science.js';
 import { crmTool } from '../../src/tools/crm.js';
 import { llmTool } from '../../src/tools/llm.js';
 import { codeSearchTool } from '../../src/tools/code-intel.js';
@@ -48,7 +49,8 @@ describe('a 401 is signed out, in every tool', () => {
     ['tracker_boards', () => trackerBoardsTool.handler({})],
     ['kai_decide', () => kaiDecideTool.handler({ state: 'x', questions: { q: { type: 'noul', instructions: 'is it?' } } })],
     ['coding', () => codingTool.handler({ action: 'progress', session: 's1' })],
-    ['research', () => researchTool.handler({ action: 'studies' })],
+    ['research', () => researchTool.handler({ query: 'x' })],
+    ['science', () => scienceTool.handler({ action: 'runs' })],
     ['crm', () => crmTool.handler({ action: 'objects' })],
     ['llm models', () => llmTool.handler({ action: 'models' })],
     ['code search', () => codeSearchTool.handler({ q: 'x' })],

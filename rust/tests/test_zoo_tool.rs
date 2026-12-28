@@ -127,8 +127,8 @@ where
 fn zoo_is_registered_in_canonical_22_tool_surface() {
     let registry = ToolRegistry::with_defaults();
     let defs = registry.get_definitions();
-    assert_eq!(CANONICAL_TOOLS.len(), 22);
-    assert_eq!(defs.len(), 22);
+    assert_eq!(CANONICAL_TOOLS.len(), 23);
+    assert_eq!(defs.len(), 23);
     assert!(CANONICAL_TOOLS.contains(&"zoo"));
 
     let def = defs

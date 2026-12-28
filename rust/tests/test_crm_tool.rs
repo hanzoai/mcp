@@ -681,14 +681,14 @@ async fn tool_surface_stays_19_canonical_and_crm_executes_via_registry_and_hanzo
     static ENV_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
     let _guard = ENV_LOCK.lock().await;
 
-    // 1. Default surface remains the exact 22 HIP-0300 canonical tools.
+    // 1. Default surface remains the exact 23 HIP-0300 canonical tools.
     let registry = ToolRegistry::with_defaults();
     let defs = registry.get_definitions();
     let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
     assert_eq!(names.as_slice(), CANONICAL_TOOLS);
-    assert_eq!(defs.len(), 22);
+    assert_eq!(defs.len(), 23);
     assert!(LEGACY_ALIASES.contains(&"crm"));
-    assert!(!names.contains(&"crm"), "crm must not leak into default 22-tool tools/list");
+    assert!(!names.contains(&"crm"), "crm must not leak into default 23-tool tools/list");
 
     // 2. Explicit --tools restriction can expose `crm` with its full schema.
     let mut restricted = ToolRegistry::with_defaults();

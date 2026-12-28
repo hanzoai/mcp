@@ -6,7 +6,7 @@ fn canonical_tools_are_advertised_with_zero_legacy_leakage() {
     let defs = registry.get_definitions();
     let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
     assert_eq!(names.as_slice(), CANONICAL_TOOLS);
-    assert_eq!(defs.len(), 22);
+    assert_eq!(defs.len(), 23);
     assert!(names.contains(&"zoo"));
 
     // Zero fragmented tools in tools/list
@@ -128,7 +128,7 @@ async fn test_fs_execute() {
 #[test]
 fn test_version() {
     let v = version();
-    assert_eq!(v["tools"], 22);
+    assert_eq!(v["tools"], 23);
 }
 
 #[test]

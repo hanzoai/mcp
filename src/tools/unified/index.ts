@@ -1,7 +1,7 @@
 /**
- * HIP-0300: Canonical 22-Tool MCP Surface ("One and One Way to Do Everything")
+ * HIP-0300: Canonical 23-Tool MCP Surface ("One and One Way to Do Everything")
  *
- * Exact same 22 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
+ * Exact same 23 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
  * and Python (`hanzo-mcp`):
  *   fs, shell, repl, code, git, fetch, workspace, browser, computer, ui,
  *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, zoo, hanzo
@@ -30,6 +30,7 @@ import { tasksTool } from '../tasks.js';
 import { trackerTool, trackerTools } from '../tracker.js';
 import { codingTool } from '../coding.js';
 import { researchTool } from '../research.js';
+import { scienceTool } from '../science.js';
 import { rsiTool } from '../rsi.js';
 import { skillsTool } from '../skills.js';
 import { zooTool } from '../zoo.js';
@@ -86,6 +87,7 @@ export const CANONICAL_TOOL_NAMES = [
   'tracker',
   'coding',
   'research',
+  'science',
   'rsi',
   'skills',
   'zoo',
@@ -116,13 +118,14 @@ export const optionalTools: Tool[] = [
   trackerTool,
   codingTool,
   researchTool,
+  scienceTool,
   rsiTool,
   skillsTool,
   zooTool,
   hanzoTool,
 ];
 
-// The exact 22-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
+// The exact 23-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
 export const allUnifiedTools: Tool[] = [
   fsTool,
   execTool,
@@ -142,6 +145,7 @@ export const allUnifiedTools: Tool[] = [
   trackerTool,
   codingTool,
   researchTool,
+  scienceTool,
   rsiTool,
   skillsTool,
   zooTool,
@@ -233,7 +237,8 @@ export { workspaceTool } from './workspace.js';
 export { hanzoTool } from './hanzo.js';
 export { computerTool, computerTools } from '../computer.js';
 export { codingTool, codingTools } from '../coding.js';
-export { researchTool, researchTools, FLOW_EVENTS_PATH } from '../research.js';
+export { researchTool, researchTools } from '../research.js';
+export { scienceTool, scienceTools, SCIENCE_ACTIONS } from '../science.js';
 export { replTool, replTools, REPL_LANGS, parseReplLang, resetReplSession, resetAllReplSessions } from '../repl.js';
 export { rsiTool, rsiTools, RSI_ACTIONS, exactMcNemarPValue } from '../rsi.js';
 export { skillsTool, skillsTools } from '../skills.js';
@@ -281,4 +286,3 @@ export {
   revokeLocalApp,
   handleAppRegistryAction,
 } from '../app-registry.js';
-export { RESEARCH_ACTIONS, SCIENCE_RESEARCH_ACTIONS } from '../research.js';

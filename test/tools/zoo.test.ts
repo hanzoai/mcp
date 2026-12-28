@@ -109,10 +109,10 @@ afterEach(() => {
 });
 
 describe('zoo canonical registration & schema', () => {
-  test('registers zoo in canonical 22-tool HIP-0300 surface with all 29 actions and 10 species', () => {
-    expect(CANONICAL_TOOL_NAMES).toHaveLength(22);
+  test('registers zoo in canonical 23-tool HIP-0300 surface with all 29 actions and 10 species', () => {
+    expect(CANONICAL_TOOL_NAMES).toHaveLength(23);
     expect(CANONICAL_TOOL_NAMES).toContain('zoo');
-    expect(allUnifiedTools).toHaveLength(22);
+    expect(allUnifiedTools).toHaveLength(23);
     expect(allUnifiedTools.filter((t) => t.name === 'zoo')).toHaveLength(1);
     expect(ZOO_SPECIES).toEqual([
       'zen', 'kai', 'enso', 'sekai', 'jin', 'satori', 'zoo', 'search', 'guard', 'agents',

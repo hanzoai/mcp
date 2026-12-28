@@ -119,6 +119,8 @@ export {
   codingTools,
   researchTool,
   researchTools,
+  scienceTool,
+  scienceTools,
   replTool,
   replTools,
   rsiTool,
@@ -188,7 +190,7 @@ export {
   revokeLocalApp,
   handleAppRegistryAction,
 } from './app-registry.js';
-export { RESEARCH_ACTIONS, SCIENCE_RESEARCH_ACTIONS, FLOW_EVENTS_PATH } from './research.js';
+export { SCIENCE_ACTIONS } from './science.js';
 export { REPL_LANGS, parseReplLang, resetReplSession, resetAllReplSessions } from './repl.js';
 export { RSI_ACTIONS, exactMcNemarPValue } from './rsi.js';
 export { refactorTools } from './refactor.js';

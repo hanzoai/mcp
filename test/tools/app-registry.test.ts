@@ -17,7 +17,7 @@ import {
   getAppCoverage,
   getConfiguredTools,
   hanzoTool,
-  researchTool,
+  SCIENCE_ACTIONS,
   workspaceTool,
 } from '../../src/tools/index.js';
 import fleetCatalog from '../../src/tools/catalog.json';
@@ -52,7 +52,7 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  describe('1. Canonical 99-App Catalog Parity & 22-Tool Surface Discipline', () => {
+  describe('1. Canonical 99-App Catalog Parity & 23-Tool Surface Discipline', () => {
     it('loads all 99 canonical HIP-1418 apps across 11 suites of 9 with unique IDs and HIPs', () => {
       expect(APP_CATALOG.schema_version).toBe('1.0.0');
       expect(APP_CATALOG.initial_count).toBe(99);
@@ -75,13 +75,13 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
       }
     });
 
-    it('preserves the exact 22 canonical top-level tools without registering fake per-app tools', async () => {
+    it('preserves the exact 23 canonical top-level tools without registering fake per-app tools', async () => {
       const tools = getConfiguredTools({});
       expect(tools.map((t) => t.name)).toEqual([...CANONICAL_TOOL_NAMES]);
-      expect(tools).toHaveLength(22);
+      expect(tools).toHaveLength(23);
 
       const server = await createMCPServer({ name: 'test-99-apps', version: '1.0.0' });
-      expect(server.tools).toHaveLength(22);
+      expect(server.tools).toHaveLength(23);
       // Must NOT register unimplemented per-app top-level tools
       for (const fakeName of ['docs', 'sheets', 'slides', 'pdf', 'film', 'cad', '3d', 'maps', 'apps_list']) {
         expect(server.tools.some((t) => t.name === fakeName)).toBe(false);
@@ -131,7 +131,7 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
       expect(data.honesty_guarantee).toEqual({
         advertises_unimplemented_tools: false,
         placeholder_tools_registered: 0,
-        top_level_canonical_tool_count: 22,
+        top_level_canonical_tool_count: 23,
       });
 
       // Exact same output via hanzo(resource="apps", action="app_coverage")
@@ -483,91 +483,12 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
     });
   });
 
-  describe('6. Science & Evolution Operations via Existing Research API (/v1/research/*)', () => {
-    it('routes science candidate, lineage, evaluation, replication, evidence, and release_status actions to existing Research API', async () => {
-      process.env.HANZO_API_KEY = 'sk-science-test';
-      const calls: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
-      const realFetch = globalThis.fetch;
-      (globalThis as any).fetch = jest.fn(async (url: string, init: any = {}) => {
-        calls.push({
-          url: String(url),
-          method: init.method || 'GET',
-          headers: init.headers || {},
-          body: init.body,
-        });
-        return {
-          ok: true,
-          text: async () => JSON.stringify({ status: 'ok', url }),
-        };
-      });
-
-      try {
-        // 1. Candidate creation with Idempotency-Key (canonical one-way subaction=create)
-        const candRes = await researchTool.handler({
-          action: 'candidates',
-          subaction: 'create',
-          idempotency_key: 'cand-prop-1',
-          body: { title: 'Candidate A', hypothesis_id: 'hyp-1' },
-        });
-        expect(candRes.isError).toBeFalsy();
-
-        // 2. Lineage query (evidence dependents)
-        const linRes = await researchTool.handler({ action: 'lineage', id: 'ev-123' });
-        expect(linRes.isError).toBeFalsy();
-
-        // 3. Canonical paired run comparison
-        const evalRes = await researchTool.handler({
-          action: 'compare',
-          baseline: 'run-1',
-          candidate: 'run-2',
-        });
-        expect(evalRes.isError).toBeFalsy();
-
-        // 4. Replication of a claim
-        const repRes = await researchTool.handler({
-          action: 'replicate',
-          id: 'claim-42',
-          idempotency_key: 'rep-42',
-          body: { seed: 7 },
-        });
-        expect(repRes.isError).toBeFalsy();
-
-        // 5. Evidence lookup
-        const evRes = await researchTool.handler({ action: 'evidence', id: 'ev-123' });
-        expect(evRes.isError).toBeFalsy();
-
-        // 6. Release status (decisions)
-        const relRes = await researchTool.handler({ action: 'release_status', kind: 'decisions' });
-        expect(relRes.isError).toBeFalsy();
-
-        expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`)).toEqual([
-          'POST /v1/research/candidates',
-          'GET /v1/research/evidence/ev-123/dependents',
-          'GET /v1/research/compare?a=run-1&b=run-2',
-          'POST /v1/research/claims/claim-42/replicate',
-          'GET /v1/research/evidence/ev-123',
-          'GET /v1/research/decisions',
-        ]);
-        expect(calls[0].headers['Idempotency-Key']).toBe('cand-prop-1');
-        expect(calls[3].headers['Idempotency-Key']).toBe('rep-42');
-      } finally {
-        (globalThis as any).fetch = realFetch;
-      }
-    });
-
-    it('exposes science_api binding metadata on both science and research apps', async () => {
+  describe('6. Science binding', () => {
+    it('binds the science and research apps to the science tool', async () => {
       const sci = parseEnvelope(await workspaceTool.handler({ action: 'app_info', app_id: 'science' })).data;
       expect(sci.coverage).toBe('live');
-      expect(sci.science_api).toBeDefined();
-      expect(sci.science_api.tool).toBe('research');
-      expect(sci.science_api.actions).toEqual([
-        'candidates',
-        'lineage',
-        'evaluations',
-        'replicate',
-        'evidence',
-        'release_status',
-      ]);
+      expect(sci.science_api.tool).toBe('science');
+      expect(sci.science_api.actions).toEqual([...SCIENCE_ACTIONS]);
       expect(sci.implemented_fleet_subsystems).toEqual(['benchmark', 'experiment', 'research']);
     });
   });
