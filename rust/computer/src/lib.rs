@@ -68,6 +68,12 @@ pub struct Element {
     pub showing: bool,
     /// A password field.
     pub secret: bool,
+    /// A switch, check box, radio or checked menu command: whether it is on.
+    /// `None` for anything that is neither on nor off, and for a mixed one.
+    pub on: Option<bool>,
+    /// The names of what holds it, outermost first: a group, a table row, or
+    /// the menus that lead to a command.
+    pub within: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +92,32 @@ pub struct Tree {
     pub elements: Vec<Element>,
 }
 
+/// One display. The main one is first, and its `rect` starts at the origin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screen {
+    pub name: String,
+    pub rect: Rect,
+    /// Physical pixels per unit of `rect`, in hundredths: 200 on a Retina display.
+    pub scale: u32,
+}
+
+/// Text found in pixels, for what the platform does not describe.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Word {
+    pub text: String,
+    pub rect: Rect,
+}
+
+/// What a window can become.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    Minimized,
+    Maximized,
+    Full,
+    Normal,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Button {
@@ -102,15 +134,26 @@ pub enum Act {
     Press { element: u64 },
     Click { x: i32, y: i32, button: Button, count: u8 },
     Move { x: i32, y: i32 },
-    Drag { from: (i32, i32), to: (i32, i32) },
-    /// Lines; positive is up.
-    Scroll { x: i32, y: i32, lines: i32 },
+    Drag { from: (i32, i32), to: (i32, i32), button: Button },
+    /// Lines; positive is up, and `across` positive is right.
+    Scroll { x: i32, y: i32, lines: i32, across: i32 },
     /// Any Unicode text, whatever the keyboard layout.
     Type { text: String },
     /// One chord, held in order: ["ctrl", "shift", "t"].
     Keys { chord: Vec<String> },
+    /// Press keys and keep them down until `Release`. Whoever holds the `Native`
+    /// releases them when it is dropped, so no key outlives its holder.
+    Hold { chord: Vec<String> },
+    Release { chord: Vec<String> },
+    /// Replace a field's whole text, or set a slider to a number.
+    Set { element: u64, value: String },
     /// Raise a window and give it the keyboard.
     Focus { window: u64 },
+    Shape { window: u64, shape: Shape },
+    /// Move and size a window.
+    Place { window: u64, rect: Rect },
+    /// Ask a window to close, as its own close button does.
+    Close { window: u64 },
     /// Give one control the keyboard; a background tab comes to the front.
     Reach { element: u64 },
     /// An application by name, or a URL.
@@ -136,14 +179,25 @@ pub trait Native: Send {
     /// Returns once the platform has accepted the events. Refused when the
     /// element is gone.
     fn act(&mut self, act: &Act) -> Result<()>;
+    /// The commands in a window's menus, closed ones included, each `within` the
+    /// menus that lead to it. Nothing opens on the screen; `Act::Press` runs one.
+    fn menu(&mut self, window: Option<u64>) -> Result<Vec<Element>>;
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot>;
+    /// The words in that part of the screen, read on this machine.
+    fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>>;
     /// Width and height of what `shot(None)` covers, in the units of `Rect`.
     fn screen(&mut self) -> Result<(i32, i32)>;
+    fn screens(&mut self) -> Result<Vec<Screen>>;
+    /// The window a click at this point would reach.
+    fn over(&mut self, x: i32, y: i32) -> Result<Option<u64>>;
     /// Where the pointer is, in the same units.
     fn pointer(&mut self) -> Result<(i32, i32)>;
     /// Time since the person last used the mouse or keyboard. Input sent by
-    /// `act` does not count.
+    /// `act` does not count. An error when their input can no longer be seen.
     fn idle(&mut self) -> Result<Duration>;
+    /// Sleeps until a window, a control or a terminal's text changes, or the
+    /// person uses the mouse or keyboard. False when `within` passed first.
+    fn wait(&mut self, within: Duration) -> Result<bool>;
 }
 
 /// This platform's implementation, connected. Fails with the permission or
