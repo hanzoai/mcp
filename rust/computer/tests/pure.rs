@@ -1,6 +1,6 @@
 //! The platform-free rules of the macOS and Windows halves, run on any host.
 
-use hanzo_computer::{Rect, Role};
+use hanzo_computer::{Element, Rect, Role};
 use std::time::{Duration, Instant};
 
 #[path = "../src/common.rs"]
@@ -62,13 +62,149 @@ fn open_targets() {
 
 #[test]
 fn cache_expires_and_clears() {
-    let mut cache = common::Cache::new(Duration::from_millis(250));
+    let mut cache = common::Cache::new();
     let start = Instant::now();
-    cache.put(1u64, 'a', start);
-    assert_eq!(cache.get(&1, start + Duration::from_millis(200)), Some('a'));
-    assert_eq!(cache.get(&1, start + Duration::from_millis(250)), None);
+    let ttl = Duration::from_millis(250);
+    cache.put(1u64, 'a', 7, start, ttl);
+    assert_eq!(
+        cache.get(&1, start + Duration::from_millis(200)),
+        Some((7, 'a'))
+    );
+    assert_eq!(cache.get(&1, start + ttl), None);
     cache.clear();
     assert_eq!(cache.get(&1, start), None);
+}
+
+#[test]
+fn changes_disturb_their_process_and_the_person_disturbs_all() {
+    let changes = common::Changes::default();
+    let stamp = changes.stamp();
+    changes.changed(1);
+    assert!(!changes.quiet(1, stamp));
+    assert!(changes.quiet(2, stamp));
+    changes.person();
+    assert!(!changes.quiet(2, stamp));
+    assert!(changes.quiet(1, changes.stamp()));
+}
+
+#[test]
+fn a_wait_ends_on_a_change_or_on_time() {
+    let changes = std::sync::Arc::new(common::Changes::default());
+    let stamp = changes.stamp();
+    assert!(!changes.wait(stamp, Duration::from_millis(10)));
+    let other = changes.clone();
+    let sender = std::thread::spawn(move || other.changed(1));
+    assert!(changes.wait(stamp, Duration::from_secs(5)));
+    sender.join().unwrap();
+    // What happened before the call is not slept through.
+    assert!(changes.wait(stamp, Duration::ZERO));
+}
+
+fn element(role: Role, name: &str, x: i32, y: i32, on: Option<bool>) -> Element {
+    Element {
+        id: 0,
+        role,
+        name: name.into(),
+        value: None,
+        rect: Rect { x, y, w: 40, h: 20 },
+        window: 0,
+        pid: 0,
+        enabled: true,
+        focused: false,
+        showing: true,
+        secret: false,
+        on,
+        within: Vec::new(),
+    }
+}
+
+#[test]
+fn a_switch_takes_the_name_on_its_line() {
+    let mut found = [
+        element(Role::Text, "Wi-Fi", 0, 0, None),
+        element(Role::Text, "Bluetooth", 0, 40, None),
+        element(Role::Check, "", 300, 42, Some(false)),
+        element(Role::Check, "", 300, 200, Some(true)),
+        element(Role::Button, "", 300, 40, None),
+    ];
+    common::label_switches(&mut found);
+    let names: Vec<_> = found[2..].iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Bluetooth", "", ""]);
+}
+
+#[test]
+fn mac_switches_and_marks() {
+    assert_eq!(mac::switched("1"), Some(true));
+    assert_eq!(mac::switched("false"), Some(false));
+    assert_eq!(mac::switched("2"), None);
+    assert_eq!(mac::marked("\u{2713}"), Some(true));
+    assert_eq!(mac::marked("-"), None);
+    assert_eq!(mac::marked(""), None);
+}
+
+#[test]
+fn recognized_boxes_and_maximized_windows() {
+    let area = Rect {
+        x: 100,
+        y: 100,
+        w: 200,
+        h: 100,
+    };
+    // Shares are measured from the bottom left.
+    let top = mac::placed(area, 0.0, 0.9, 0.5, 0.1);
+    assert_eq!((top.x, top.y, top.w, top.h), (100, 100, 100, 10));
+    let display = Rect {
+        x: 0,
+        y: 0,
+        w: 1000,
+        h: 800,
+    };
+    let dock = |x, y, w, h| Some(Rect { x, y, w, h });
+    let free = |d| {
+        let r = mac::usable(display, 24, d);
+        (r.x, r.y, r.w, r.h)
+    };
+    assert_eq!(free(None), (0, 24, 1000, 776));
+    assert_eq!(free(dock(200, 730, 600, 70)), (0, 24, 1000, 706));
+    assert_eq!(free(dock(0, 100, 70, 600)), (70, 24, 930, 776));
+    assert_eq!(free(dock(930, 100, 70, 600)), (0, 24, 930, 776));
+    // A hidden dock waits off the display.
+    assert_eq!(free(dock(200, 900, 600, 70)), (0, 24, 1000, 776));
+}
+
+#[test]
+fn windows_menu_names_and_pictures() {
+    assert_eq!(win::menu_label("&Save\tCtrl+S"), "Save");
+    assert_eq!(win::menu_label("Find && &Replace..."), "Find & Replace...");
+    let two_by_two = [0u8, 0, 0, 255, 4, 4, 4, 255, 8, 8, 8, 255, 12, 12, 12, 255];
+    assert_eq!(
+        win::shrink(&two_by_two, 2, 2, 2),
+        (vec![6, 6, 6, 255], 1, 1)
+    );
+}
+
+#[test]
+fn a_refusal_is_not_asked_again_until_in_front() {
+    let mut asked = common::Subscriptions::default();
+    assert!(asked.want(1) && asked.want(2));
+    assert!(!asked.want(1), "asked once while it has not answered");
+    assert!(!asked.heard(1));
+    asked.answered(1, true);
+    asked.answered(2, false);
+    assert!(asked.heard(1) && !asked.heard(2));
+    assert!(!asked.want(1) && !asked.want(2));
+    asked.front(2);
+    assert!(asked.want(2), "in front again");
+    asked.answered(2, false);
+    asked.front(2);
+    assert!(!asked.want(2), "it never left the front");
+    asked.front(1);
+    asked.front(2);
+    assert!(asked.want(2));
+    assert_eq!(asked.keep(|k| k == 2), [1]);
+    assert!(!asked.none() && !asked.heard(1));
+    assert_eq!(asked.keep(|_| false), [2]);
+    assert!(asked.none());
 }
 
 #[test]

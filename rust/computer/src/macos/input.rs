@@ -3,6 +3,7 @@
 
 use super::common::{self, Piece};
 use super::rules;
+use super::watch::IsSecureEventInputEnabled;
 use crate::Button;
 use anyhow::{anyhow, bail, Result};
 use objc2_core_foundation::{CFRetained, CGPoint};
@@ -11,18 +12,15 @@ use objc2_core_graphics::{
     CGEventType, CGMouseButton, CGScrollEventUnit,
 };
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Written to `kCGEventSourceUserData`.
 pub const TAG: i64 = 0x48_41_4e_5a_4f;
 /// The longest string one keyboard event reliably carries.
 const UNITS: usize = 20;
 const GAP: Duration = Duration::from_millis(2);
-
-#[link(name = "Carbon", kind = "framework")]
-extern "C" {
-    fn IsSecureEventInputEnabled() -> u8;
-}
+/// How long a busy system may take to move the pointer.
+const ARRIVAL: Duration = Duration::from_millis(500);
 
 fn typing_allowed() -> Result<()> {
     // SAFETY: takes no arguments and only reads a global flag.
@@ -64,6 +62,8 @@ fn point((x, y): (i32, i32)) -> CGPoint {
 
 pub struct Input {
     source: CFRetained<CGEventSource>,
+    /// Keys a `Hold` put down and no `Release` has lifted.
+    held: Vec<u16>,
 }
 
 impl Input {
@@ -73,11 +73,21 @@ impl Input {
         CGEventSource::set_user_data(Some(&source), TAG);
         // Posting must not mute the person's own mouse and keyboard.
         CGEventSource::set_local_events_suppression_interval(Some(&source), 0.0);
-        Ok(Self { source })
+        Ok(Self {
+            source,
+            held: Vec::new(),
+        })
     }
 
     fn post(event: &CGEvent) {
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
+    }
+
+    /// The flags of the modifiers being held down.
+    fn flags(&self) -> u64 {
+        self.held
+            .iter()
+            .fold(0, |all, &code| all | rules::flag(code))
     }
 
     fn mouse(
@@ -96,6 +106,7 @@ impl Input {
                 clicks,
             );
         }
+        CGEvent::set_flags(Some(&event), CGEventFlags(self.flags()));
         Self::post(&event);
         Ok(())
     }
@@ -107,8 +118,24 @@ impl Input {
         Ok((at.x.round() as i32, at.y.round() as i32))
     }
 
+    /// Posting only queues the event, so wait until the pointer is there.
     pub fn moved(&self, at: (i32, i32)) -> Result<()> {
-        self.mouse(CGEventType::MouseMoved, at, CGMouseButton::Left, 0)
+        self.mouse(CGEventType::MouseMoved, at, CGMouseButton::Left, 0)?;
+        self.arrive(at)
+    }
+
+    fn arrive(&self, at: (i32, i32)) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            let now = self.pointer()?;
+            if (now.0 - at.0).abs() <= 1 && (now.1 - at.1).abs() <= 1 {
+                return Ok(());
+            }
+            if started.elapsed() > ARRIVAL {
+                bail!("the pointer did not reach {at:?}: it is at {now:?}");
+            }
+            sleep(GAP);
+        }
     }
 
     pub fn click(&self, at: (i32, i32), button: Button, count: u8) -> Result<()> {
@@ -121,8 +148,8 @@ impl Input {
         Ok(())
     }
 
-    pub fn drag(&self, from: (i32, i32), to: (i32, i32)) -> Result<()> {
-        let (down, up, dragged, button) = kinds(Button::Left);
+    pub fn drag(&self, from: (i32, i32), to: (i32, i32), button: Button) -> Result<()> {
+        let (down, up, dragged, button) = kinds(button);
         self.moved(from)?;
         self.mouse(down, from, button, 1)?;
         let steps = ((to.0 - from.0).abs().max((to.1 - from.1).abs()) / 10).clamp(1, 100);
@@ -134,22 +161,26 @@ impl Input {
             );
             self.mouse(dragged, at, button, 1)
         });
+        let moved = moved.and_then(|()| self.arrive(to));
         // The button comes up whatever happened on the way.
         self.mouse(up, to, button, 1)?;
         moved
     }
 
-    pub fn scroll(&self, at: (i32, i32), lines: i32) -> Result<()> {
+    /// `lines` positive is up; `across` positive is right.
+    pub fn scroll(&self, at: (i32, i32), lines: i32, across: i32) -> Result<()> {
         self.moved(at)?;
+        // The second wheel counts leftward.
         let event = CGEvent::new_scroll_wheel_event2(
             Some(&self.source),
             CGScrollEventUnit::Line,
-            1,
+            2,
             lines,
-            0,
+            across.saturating_neg(),
             0,
         )
         .ok_or_else(|| anyhow!("could not create a scroll event"))?;
+        CGEvent::set_flags(Some(&event), CGEventFlags(self.flags()));
         Self::post(&event);
         Ok(())
     }
@@ -169,8 +200,8 @@ impl Input {
     }
 
     fn tap(&self, code: u16, text: Option<&[u16]>) -> Result<()> {
-        self.key(code, true, 0, text)?;
-        self.key(code, false, 0, text)
+        self.key(code, true, self.flags(), text)?;
+        self.key(code, false, self.flags(), text)
     }
 
     pub fn text(&self, text: &str) -> Result<()> {
@@ -190,25 +221,70 @@ impl Input {
         Ok(())
     }
 
+    fn codes(chord: &[String]) -> Result<Vec<u16>> {
+        chord
+            .iter()
+            .map(|k| rules::keycode(k).ok_or_else(|| anyhow!("unknown key: {k}")))
+            .collect()
+    }
+
+    /// Put keys down in order and keep them there.
+    pub fn hold(&mut self, chord: &[String]) -> Result<()> {
+        typing_allowed()?;
+        for code in Self::codes(chord)? {
+            if !self.held.contains(&code) {
+                let flags = self.flags() | rules::flag(code);
+                self.key(code, true, flags, None)?;
+                self.held.push(code);
+            }
+        }
+        Ok(())
+    }
+
+    /// Lift those of these keys that are held.
+    pub fn release(&mut self, chord: &[String]) -> Result<()> {
+        let codes = Self::codes(chord)?;
+        self.lift(|code| codes.contains(&code))
+    }
+
+    /// Keys come up in the reverse of the order they went down.
+    fn lift(&mut self, which: impl Fn(u16) -> bool) -> Result<()> {
+        for at in (0..self.held.len()).rev() {
+            if which(self.held[at]) {
+                let code = self.held.remove(at);
+                self.key(code, false, self.flags(), None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Keys go down in order and come up in reverse.
     pub fn chord(&self, chord: &[String]) -> Result<()> {
         typing_allowed()?;
-        let codes = chord
-            .iter()
-            .map(|k| rules::keycode(k).ok_or_else(|| anyhow!("unknown key: {k}")))
-            .collect::<Result<Vec<_>>>()?;
-        let mut flags = 0;
-        let mut held = 0;
+        let codes = Self::codes(chord)?;
+        let mut flags = self.flags();
+        let mut down = 0;
         let pressed = codes.iter().try_for_each(|&code| {
             flags |= rules::flag(code);
             self.key(code, true, flags, None)?;
-            held += 1;
+            down += 1;
             Ok(())
         });
-        for &code in codes[..held].iter().rev() {
-            flags &= !rules::flag(code);
-            self.key(code, false, flags, None)?;
+        for &code in codes[..down].iter().rev() {
+            // A key that was held before the chord stays down.
+            if !self.held.contains(&code) {
+                flags &= !rules::flag(code);
+                self.key(code, false, flags, None)?;
+            }
         }
         pressed
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        // Nothing can be reported from here; a key that will not lift is one
+        // whose event could not even be made.
+        let _ = self.lift(|_| true);
     }
 }

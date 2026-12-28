@@ -8,9 +8,10 @@ use ::windows::Win32::Foundation::POINT;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    VIRTUAL_KEY,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, WindowFromPoint, SM_CXVIRTUALSCREEN,
@@ -125,8 +126,8 @@ pub fn click(at: (i32, i32), button: Button, count: u8) -> Result<()> {
     Ok(())
 }
 
-pub fn drag(from: (i32, i32), to: (i32, i32)) -> Result<()> {
-    let (down, up) = flags(Button::Left);
+pub fn drag(from: (i32, i32), to: (i32, i32), button: Button) -> Result<()> {
+    let (down, up) = flags(button);
     over(from)?;
     send(&[mouse(down, 0, 0, 0)])?;
     let steps = ((to.0 - from.0).abs().max((to.1 - from.1).abs()) / 10).clamp(1, 100);
@@ -142,14 +143,16 @@ pub fn drag(from: (i32, i32), to: (i32, i32)) -> Result<()> {
     moved
 }
 
-pub fn scroll(at: (i32, i32), lines: i32) -> Result<()> {
+/// `lines` positive is up; `across` positive is right.
+pub fn scroll(at: (i32, i32), lines: i32, across: i32) -> Result<()> {
     over(at)?;
-    send(&[mouse(
-        MOUSEEVENTF_WHEEL,
-        0,
-        0,
-        lines.saturating_mul(WHEEL_DELTA as i32),
-    )])
+    for (wheel, count) in [(MOUSEEVENTF_WHEEL, lines), (MOUSEEVENTF_HWHEEL, across)] {
+        if count != 0 {
+            let delta = count.saturating_mul(WHEEL_DELTA as i32);
+            send(&[mouse(wheel, 0, 0, delta)])?;
+        }
+    }
+    Ok(())
 }
 
 fn tap(vk: u16) -> [INPUT; 2] {
@@ -211,27 +214,83 @@ fn resolve(name: &str) -> Result<Vec<(u16, bool)>> {
     Ok(keys)
 }
 
-/// Keys go down in order and come up in reverse.
-pub fn chord(chord: &[String]) -> Result<()> {
-    // SAFETY: no arguments.
-    open_to_us(unsafe { GetForegroundWindow() })?;
+fn event((vk, extended): (u16, bool), up: bool) -> INPUT {
+    let mut flags = if extended {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    keyboard(vk, 0, flags)
+}
+
+fn codes(chord: &[String]) -> Result<Vec<(u16, bool)>> {
     let mut keys = Vec::new();
     for name in chord {
         keys.extend(resolve(name)?);
     }
-    let event = |&(vk, extended): &(u16, bool), up: bool| {
-        let mut flags = if extended {
-            KEYEVENTF_EXTENDEDKEY
-        } else {
-            KEYBD_EVENT_FLAGS(0)
-        };
-        if up {
-            flags |= KEYEVENTF_KEYUP;
+    Ok(keys)
+}
+
+/// Keys a `Hold` put down and no `Release` has lifted. Dropping lifts them.
+#[derive(Default)]
+pub struct Held(Vec<(u16, bool)>);
+
+impl Held {
+    /// Put keys down in order and keep them there.
+    pub fn hold(&mut self, chord: &[String]) -> Result<()> {
+        // SAFETY: no arguments.
+        open_to_us(unsafe { GetForegroundWindow() })?;
+        for key in codes(chord)? {
+            if !self.0.contains(&key) {
+                send(&[event(key, false)])?;
+                self.0.push(key);
+            }
         }
-        keyboard(vk, 0, flags)
-    };
-    let downs = keys.iter().map(|k| event(k, false));
-    let ups = keys.iter().rev().map(|k| event(k, true));
-    // One call, so nothing of the person's can fall inside the chord.
-    send(&downs.chain(ups).collect::<Vec<_>>())
+        Ok(())
+    }
+
+    /// Lift those of these keys that are held.
+    pub fn release(&mut self, chord: &[String]) -> Result<()> {
+        let keys = codes(chord)?;
+        self.lift(|key| keys.contains(&key))
+    }
+
+    /// Keys come up in the reverse of the order they went down. A key stays
+    /// listed until Windows has taken its release.
+    fn lift(&mut self, which: impl Fn((u16, bool)) -> bool) -> Result<()> {
+        for at in (0..self.0.len()).rev() {
+            if which(self.0[at]) {
+                send(&[event(self.0[at], true)])?;
+                self.0.remove(at);
+            }
+        }
+        Ok(())
+    }
+
+    /// Keys go down in order and come up in reverse.
+    pub fn chord(&self, chord: &[String]) -> Result<()> {
+        // SAFETY: no arguments.
+        open_to_us(unsafe { GetForegroundWindow() })?;
+        let keys = codes(chord)?;
+        let downs = keys.iter().map(|&k| event(k, false));
+        // A key that was held before the chord stays down.
+        let ups = keys
+            .iter()
+            .rev()
+            .filter(|k| !self.0.contains(k))
+            .map(|&k| event(k, true));
+        // One call, so nothing of the person's can fall inside the chord.
+        send(&downs.chain(ups).collect::<Vec<_>>())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Nothing to report to from here; Windows refuses only while another
+        // desktop has the input, and then the keys are not down on it.
+        let _ = self.lift(|_| true);
+    }
 }

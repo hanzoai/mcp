@@ -1,6 +1,6 @@
 //! What macOS calls things. No platform calls.
 
-use crate::Role;
+use crate::{Rect, Role};
 
 /// Applications whose text areas are terminals.
 const TERMINALS: &[&str] = &[
@@ -62,6 +62,56 @@ pub fn role(ax: &str, subrole: &str, terminal: bool, tabbed: bool) -> Role {
         "AXStaticText" | "AXHeading" => Role::Text,
         _ => Role::Other,
     }
+}
+
+/// Whether a switch, check box or radio button with this value is on; mixed is
+/// neither.
+pub fn switched(value: &str) -> Option<bool> {
+    match value {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a menu command's mark says it is checked. A dash marks a mix.
+pub fn marked(mark: &str) -> Option<bool> {
+    (!mark.is_empty() && mark != "-").then_some(true)
+}
+
+/// A box given in shares of `area` from its bottom left corner, as text
+/// recognition reports it, in the units of `area`.
+pub fn placed(area: Rect, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    let (width, height) = (f64::from(area.w), f64::from(area.h));
+    Rect {
+        x: area.x + (x * width).round() as i32,
+        y: area.y + ((1.0 - y - h) * height).round() as i32,
+        w: (w * width).round() as i32,
+        h: (h * height).round() as i32,
+    }
+}
+
+/// The part of a display a maximized window takes: below a bar `top` high, and
+/// clear of a dock along one of its other edges.
+pub fn usable(display: Rect, top: i32, dock: Option<Rect>) -> Rect {
+    let mut out = Rect {
+        y: display.y + top,
+        h: display.h - top,
+        ..display
+    };
+    // A hidden dock waits outside the display and takes nothing.
+    let Some(dock) = dock.filter(|d| display.holds(d.center().0, d.center().1)) else {
+        return out;
+    };
+    if dock.w > dock.h {
+        out.h = dock.y - out.y;
+    } else if dock.center().0 < display.center().0 {
+        out.w -= dock.x + dock.w - out.x;
+        out.x = dock.x + dock.w;
+    } else {
+        out.w = dock.x - out.x;
+    }
+    out
 }
 
 /// Virtual key code of a key by name, on the ANSI layout.
