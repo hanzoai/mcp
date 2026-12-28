@@ -19,10 +19,6 @@ fn reaches(elements: Vec<Element>, part: &str, name: &str) -> bool {
     let mut desk = Desk::new("Test", elements);
     let stub = desk.model(json!({"id": "none"}));
     let decided = desk.think(part);
-    eprintln!(
-        "RANK {part}: {decided} {:?}",
-        stub.chats().first().map(|c| c.body["messages"].to_string())
-    );
     decided == format!("press {name}")
         || stub
             .chats()
