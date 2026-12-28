@@ -30,12 +30,69 @@
     "replicated_from",
     "discovery_kind",
     "notes",
-    "revision"
+    "revision",
+    "assignment"
   ],
   "scientist": [
     "harness",
     "model",
     "model_revision",
     "host"
-  ]
+  ],
+  "assignment": {
+    "type": "object",
+    "description": "Optional for one unscored Research run in the default IAM project. Supply the Tasks workflow ID (job_id), execution ID (run_id), namespace and attempt. A link is not execution proof.",
+    "required": [
+      "namespace",
+      "workflow_id",
+      "execution_id",
+      "attempt"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "namespace": {
+        "type": "string",
+        "enum": [
+          "gpu",
+          "gpu-jobs"
+        ]
+      },
+      "workflow_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "execution_id": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "attempt": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2147483647
+      }
+    }
+  },
+  "assignment_caller": [
+    "action",
+    "kind",
+    "idempotency_key",
+    "body",
+    "project",
+    "scientist",
+    "agent_model",
+    "agent_harness",
+    "mcp_client",
+    "experiment_group"
+  ],
+  "assignment_reserved": [
+    "default",
+    "unknown",
+    "unattributed",
+    "none",
+    "null",
+    "unspecified",
+    "undefined",
+    "localhost"
+  ],
+  "assignment_sensitive": "(?:^|[./_+:-])(?:sk[-_]|hk[-_]|gh[pousr]_|github_pat_|hf_|eyJ[A-Za-z0-9_-]{5,}\\.|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|xox[baprs]-|bearer[-._]|token[-._]|password[-._]|secret[-._])|\\.(?:local|zt|internal|lan|svc|localhost)$|^[0-9]{1,3}(?:\\.[0-9]{1,3}){3}$"
 }

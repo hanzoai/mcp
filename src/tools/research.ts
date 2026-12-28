@@ -24,7 +24,7 @@
 
 import { Tool, ToolResult } from '../types/index.js';
 import { liveRequest, validZooResult } from './zoo-research.js';
-import { registration, acknowledged } from './research-registration.js';
+import { registration, acknowledged, assignedStart, assignmentSchema, assignedPost } from './research-registration.js';
 import { listScienceRuns, ScienceListingError } from './research-runs.js';
 import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
 import {
@@ -428,10 +428,11 @@ async function jsonReq(
   if (idempotencyKey && method !== 'GET') {
     headers['Idempotency-Key'] = idempotencyKey;
   }
+  const assigned = assignedPost(method, path, body);
   const r = await hanzoFetch(`${apiBase()}${path}`, {
     method,
     headers,
-    ...(path.startsWith('/v1/zoo/') ? { redirect: 'error' as const, cache: 'no-store' as const } : {}),
+    ...(path.startsWith('/v1/zoo/') || assigned ? { redirect: 'error' as const, cache: 'no-store' as const } : {}),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const txt = await r.text();
@@ -535,7 +536,10 @@ export const researchTool: Tool = {
       full: { type: 'boolean', description: 'Return the complete raw job record, input and result included, instead of the summary (action=status, for a job id)' },
       cursor: { type: 'string', description: 'Resume runs with the previous next value and the same filters, or jobs with nextCursor.' },
       page_size: { type: 'integer', description: 'Server page size. For runs, 1–200, at most 50 pages per call. For jobs, return raw activities.' },
-      body: { type: 'object', description: 'Payload for write actions (start, ledger, candidates, evaluations, replicate, evidence, jobs submit, schedule create)' },
+      body: {
+        type: 'object', description: 'Write payload. For start with kind run, supply a run or runs envelope. A single unscored run can link its exact Tasks assignment.',
+        properties: { assignment: assignmentSchema, runs: { items: { properties: { assignment: assignmentSchema } } } },
+      },
     },
   },
   handler: async (args: any = {}): Promise<ToolResult> => {
@@ -618,6 +622,11 @@ export const researchTool: Tool = {
         case 'start': {
           const kind = args.kind ?? 'run';
           if (kind === 'study' || kind === 'experiment') {
+            try {
+              assignedStart(args);
+            } catch (error) {
+              return fail(action, 'INVALID_ARGS', (error as Error).message);
+            }
             const endpoint = kind === 'study' ? '/v1/research/studies' : '/v1/research/experiments';
             return envelope(await jsonReq(endpoint, key, 'POST', args.body ?? args, idempotencyKey), 'start');
           }
@@ -629,8 +638,8 @@ export const researchTool: Tool = {
             return fail(action, 'INVALID_ARGS', (error as Error).message);
           }
           const receipt = await jsonReq('/v1/research/runs', key, 'POST', request, idempotencyKey);
-          if (!acknowledged(receipt))
-            return fail(action, 'INCOMPLETE', 'Missing Science registration receipt. Reconcile the run ID before retrying.');
+          if (!acknowledged(receipt, request))
+            return fail(action, 'INCOMPLETE', 'Missing Science registration or assignment acknowledgement. Reconcile the existing run before retrying.');
           return envelope(receipt, 'start');
         }
 

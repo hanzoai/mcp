@@ -1045,7 +1045,13 @@ impl ResearchTool {
                     "full": { "type": "boolean", "description": "Return the complete raw job record, input and result included, instead of the summary (action=status, for a job id)" },
                     "cursor": { "type": "string", "description": "Resume runs with the previous next value and the same filters, or jobs with nextCursor." },
                     "page_size": { "type": "integer", "description": "Server page size. For runs, 1–200, at most 50 pages per call. For jobs, return raw activities." },
-                    "body": { "type": "object", "description": "JSON payload for write actions (start, ledger, candidates create/qualify/retract, jobs submit, schedule create)" }
+                    "body": {
+                        "type": "object", "description": "Write payload. For start with kind run, supply a run or runs envelope. A single unscored run can link its exact Tasks assignment.",
+                        "properties": {
+                            "assignment": science::registration::assignment_schema(),
+                            "runs": { "items": { "properties": { "assignment": science::registration::assignment_schema() } } }
+                        }
+                    }
                 }
             }
         })
@@ -1078,10 +1084,11 @@ impl ResearchTool {
                 headers.push(("Idempotency-Key", key.to_string()));
             }
         }
+        let assigned = body.as_ref().is_some_and(science::registration::has_assignment);
         match self.api.call(method, path, body, &headers).await {
             Ok(answer) if action == "start" && path == "/v1/research/runs" &&
-                !science::registration::acknowledged(&answer.body) => ToolResult::ok(envelope_err(
-                    "research", action, "INCOMPLETE", "Missing Science registration receipt. Reconcile the run ID before retrying.",
+                !science::registration::acknowledged(&answer.body, assigned) => ToolResult::ok(envelope_err(
+                    "research", action, "INCOMPLETE", "Missing Science registration or assignment acknowledgement. Reconcile the existing run before retrying.",
                 )),
             Ok(answer) => ToolResult::ok(envelope_ok("research", action, answer.body)),
             Err(e) => refused("research", action, &e).unwrap_or_else(|| {
@@ -1992,7 +1999,27 @@ impl MCPTool for ResearchTool {
             return Ok(self.execute_live(&params, &action).await);
         }
 
-        let prov = resolve_provenance(&args, ctx);
+        let assigned = if action == "start" {
+            match science::registration::assigned_start(&params) {
+                Ok(assigned) => assigned,
+                Err(e) => return Ok(ToolResult::ok(envelope_err("research", "start", "INVALID_ARGS", e))),
+            }
+        } else {
+            false
+        };
+        let prov = if assigned {
+            // Keep the submitter's controller declaration distinct from the
+            // managed workload. Never infer identity from the MCP host.
+            AgentProvenance {
+                agent_model: args.agent_model.clone(),
+                agent_harness: args.agent_harness.clone(),
+                mcp_client: args.mcp_client.clone().unwrap_or_default(),
+                experiment_group: args.experiment_group.clone(),
+                ..Default::default()
+            }
+        } else {
+            resolve_provenance(&args, ctx)
+        };
 
         let mut qparams: Vec<(&str, String)> = Vec::new();
         if let Some(v) = non_empty(&args.id) {
@@ -2056,11 +2083,13 @@ impl MCPTool for ResearchTool {
                 if kind == "run" && args.body.is_none() {
                     if let Some(obj) = raw_payload.as_object_mut() {
                         for k in ["action", "kind", "idempotency_key", "scientist"] { obj.remove(k); }
+                        if assigned { obj.remove("project"); }
                     }
                 }
                 let mut defaults = Map::new();
                 stamp_provenance_obj(&mut defaults, &prov);
-                let payload = match science::record(endpoint, prepare_start_payload(kind, raw_payload, &prov), args.scientist.as_ref(), &defaults) {
+                let prepared = if assigned { raw_payload } else { prepare_start_payload(kind, raw_payload, &prov) };
+                let payload = match science::record(endpoint, prepared, args.scientist.as_ref(), &defaults) {
                     Ok(v) => v,
                     Err(e) => return Ok(ToolResult::ok(envelope_err("research","start","INVALID_ARGS",e))),
                 };

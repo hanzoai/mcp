@@ -44,20 +44,35 @@ pub fn shared_http_client() -> reqwest::Client {
     shared_http_client_ref().clone()
 }
 
-/// Process-wide pooled HTTP/2 + TLS client with redirects disabled (for secret
-/// reads and private artifact uploads that must never replay to a redirect target).
+// Hold the exact initialization result. Assigned run payloads can only use
+// a client that successfully installed the no-redirect policy.
+fn private_client_pool() -> &'static std::result::Result<reqwest::Client, reqwest::Error> {
+    static CLIENT: OnceLock<std::result::Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(120))
+            .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
+            .build()
+    })
+}
+
+/// Reuse the existing shared private client and preserve legacy initialization behavior.
 pub fn shared_no_redirect_client() -> reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(120))
-                .user_agent(concat!("hanzo-mcp/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        })
+    static FALLBACK: OnceLock<reqwest::Client> = OnceLock::new();
+    private_client_pool()
+        .as_ref()
+        .unwrap_or_else(|_| FALLBACK.get_or_init(reqwest::Client::new))
         .clone()
+}
+
+fn assignment_post(method: &reqwest::Method, path: &str, body: Option<&Value>) -> bool {
+    method == reqwest::Method::POST
+        && path == "/v1/research/runs"
+        && body
+            .and_then(|v| v.get("runs"))
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|r| r.get("assignment").is_some()))
 }
 
 /// Default base URL for the Hanzo cloud API.
@@ -427,7 +442,14 @@ impl HanzoApi {
         headers: &[(&str, String)],
     ) -> Result<Answer> {
         let research_read = method == reqwest::Method::GET && path.starts_with("/v1/research/");
-        let mut req = self.client().request(method, join_url(&self.base_url, path));
+        let client = if assignment_post(&method, path, body.as_ref()) {
+            private_client_pool()
+                .as_ref()
+                .map_err(|_| anyhow!("Cannot register an assignment with redirects enabled"))?
+        } else {
+            self.client()
+        };
+        let mut req = client.request(method, join_url(&self.base_url, path));
         for (k, v) in headers {
             req = req.header(*k, v);
         }
@@ -946,6 +968,32 @@ fn join_url(base: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assigned_run_writes_only_use_the_private_policy() {
+        use reqwest::Method;
+        let route = "/v1/research/runs";
+        let body = json!({"runs":[{"id":"first"},{"assignment":{"namespace":"gpu","workflow_id":"task","execution_id":"execution","attempt":1}}]});
+        assert!(assignment_post(&Method::POST, route, Some(&body)));
+        for method in [Method::GET, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert!(!assignment_post(&method, route, Some(&body)));
+        }
+        for other in [
+            "/v1/research/studies",
+            "/v1/science/runs",
+            "/v1/research/runs/other",
+        ] {
+            assert!(!assignment_post(&Method::POST, other, Some(&body)));
+        }
+        assert!(!assignment_post(&Method::POST, route, None));
+        for plain in [
+            json!({"runs":[{"id":"r"}]}),
+            json!({"runs":[]}),
+            json!({"runs":[{"notes":"assignment"}]}),
+        ] {
+            assert!(!assignment_post(&Method::POST, route, Some(&plain)));
+        }
+    }
 
     /// Write `body` as an executable shell script at `path`. A file just written can fail to spawn with
     /// "Text file busy" while another test thread's fork still holds its write descriptor, so it is run

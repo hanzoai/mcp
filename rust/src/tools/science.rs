@@ -441,6 +441,9 @@ pub(super) fn record(
         .as_array_mut()
         .filter(|rows| !rows.is_empty() && (key != "runs" || rows.len() <= 20_000))
         .ok_or("empty or invalid envelope")?;
+    if key == "runs" && rows.len() != 1 && rows.iter().any(|r| r.get("assignment").is_some()) {
+        return Err("Register one assigned run at a time".into());
+    }
     for value in rows {
         let row = value.as_object_mut().ok_or("invalid row")?;
         if key == "runs" {
