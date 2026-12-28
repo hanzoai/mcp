@@ -102,7 +102,7 @@ pub fn read(path: &Path) -> anyhow::Result<Screen> {
 /// A brain with no model to reach: whatever rules do not decide is not decided.
 pub fn rules_only() -> anyhow::Result<Brain> {
     Brain::new(Config {
-        local: "http://127.0.0.1:1/v1".into(),
+        local: super::support::NO_MODEL.into(),
         ..Config::default()
     })
 }

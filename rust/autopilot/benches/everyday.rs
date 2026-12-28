@@ -53,9 +53,10 @@ fn named(act: &Act, start: &sim::World) -> String {
 }
 
 fn main() -> anyhow::Result<()> {
-    let report = support::Report::start("everyday");
+    let mut report = support::Report::start("everyday");
     let cases: Vec<Case> = serde_json::from_str(include_str!("everyday.json"))?;
     let local = support::arg("model").unwrap_or_else(|| support::HANZOD.into());
+    report.asks(&local);
     let (mut right, mut rows, mut times) = (0, Vec::new(), Vec::new());
     for case in &cases {
         let mut world = sim::World::new(&case.app, "en");

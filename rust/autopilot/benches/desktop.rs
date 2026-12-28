@@ -76,7 +76,8 @@ fn main() -> anyhow::Result<()> {
             watch: Box::new(Watch::new()),
             store: Store::open(&path, 1)?,
             brain: Brain::new(Config {
-                local: support::HANZOD.into(),
+                // All three are built-in commands: no model server is asked.
+                local: support::NO_MODEL.into(),
                 ..Config::default()
             })?,
         })

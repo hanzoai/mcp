@@ -29,6 +29,8 @@ fn caveat() -> &'static str {
 
 /// Where hanzod on this computer answers.
 pub const HANZOD: &str = "http://127.0.0.1:3690/v1";
+/// An address nothing answers on, for a benchmark that must not reach a model.
+pub const NO_MODEL: &str = "http://127.0.0.1:1/v1";
 
 /// The value after `--name` on the command line.
 pub fn arg(name: &str) -> Option<String> {
@@ -93,7 +95,7 @@ pub fn build() -> Value {
 
 /// The loaded model as hanzod identifies it: checkpoint and engine digests.
 /// Null when no engine answers. Nothing here loads, starts or stops one.
-pub fn identity() -> Value {
+pub fn identity(base: &str) -> Value {
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(5))
@@ -103,7 +105,7 @@ pub fn identity() -> Value {
     };
     let read = || -> Option<Value> {
         let all: Value = client
-            .get(format!("{HANZOD}/learning/identity"))
+            .get(format!("{base}/learning/identity"))
             .send()
             .ok()?
             .json()
@@ -196,6 +198,8 @@ pub fn show(name: &str, figure: &Value) {
 pub struct Report {
     name: &'static str,
     head: Value,
+    /// The model server this benchmark asks, when it asks one.
+    server: Option<String>,
 }
 
 impl Report {
@@ -207,16 +211,28 @@ impl Report {
             "machine": machine(),
             "load_before": load(),
             "build": build(),
-            "model": identity(),
             "args": std::env::args().skip(1).filter(|a| a != "--bench").collect::<Vec<_>>(),
         });
-        Report { name, head }
+        Report {
+            name,
+            head,
+            server: None,
+        }
+    }
+
+    /// Records which model answers at `base`. A benchmark that needs no model
+    /// never calls this, so it sends the model server nothing.
+    pub fn asks(&mut self, base: &str) {
+        self.head["model"] = identity(base);
+        self.server = Some(base.to_string());
     }
 
     /// Writes `<out>/<name>-<time>.json`; nothing is sent anywhere.
     pub fn write(mut self, results: Value) -> anyhow::Result<PathBuf> {
         self.head["load_after"] = json!(load());
-        self.head["model_after"] = identity();
+        if let Some(base) = &self.server {
+            self.head["model_after"] = identity(base);
+        }
         self.head["results"] = results;
         let dir = PathBuf::from(arg("out").unwrap_or_else(|| "/data/autopilot/results".into()));
         std::fs::create_dir_all(&dir)?;

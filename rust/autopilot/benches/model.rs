@@ -70,7 +70,7 @@ fn drawn(target: [i32; 4]) -> Shot {
 }
 
 fn main() -> anyhow::Result<()> {
-    let report = support::Report::start("model");
+    let mut report = support::Report::start("model");
     let runs = support::number("runs", 30);
     let seconds = support::number("seconds", 60) as u64;
     let target: Vec<i32> = support::arg("box")
@@ -88,6 +88,7 @@ fn main() -> anyhow::Result<()> {
         true => vision::stub(i64::from((target[0] + target[2]) / 2), i64::from((target[1] + target[3]) / 2))?,
         false => support::HANZOD.into(),
     };
+    report.asks(&local);
     let brain = Brain::new(Config {
         local,
         ..Config::default()

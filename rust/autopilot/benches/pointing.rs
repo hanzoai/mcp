@@ -168,13 +168,15 @@ fn main() -> anyhow::Result<()> {
     if support::arg("fetch").is_some() {
         return fetch(&list, &shots);
     }
-    let report = support::Report::start("pointing");
+    let mut report = support::Report::start("pointing");
     let stubbed = support::arg("stub").is_some();
+    let local = match stubbed {
+        true => vision::stub(10, 10)?,
+        false => support::HANZOD.into(),
+    };
+    report.asks(&local);
     let brain = Brain::new(Config {
-        local: match stubbed {
-            true => vision::stub(10, 10)?,
-            false => support::HANZOD.into(),
-        },
+        local,
         ..Config::default()
     })?;
     if let Err(e) = brain.model() {

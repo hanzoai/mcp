@@ -126,7 +126,7 @@ fn solve(task: &Task, world: &mut sim::World) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let report = support::Report::start("tasks");
+    let mut report = support::Report::start("tasks");
     let text = match support::arg("cases") {
         Some(path) => std::fs::read_to_string(path)?,
         None => include_str!("tasks.json").into(),
@@ -138,6 +138,7 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(!splits.is_empty(), "no task in that split");
     let solving = std::env::args().any(|a| a == "--solve");
     let local = support::arg("model").unwrap_or_else(|| support::HANZOD.into());
+    report.asks(&local);
     let mut results = serde_json::Map::new();
     for (split, tasks) in splits {
         let (mut passed, mut times, mut rows) = (0, Vec::new(), Vec::new());
