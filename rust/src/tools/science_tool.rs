@@ -2,7 +2,12 @@
 //!
 //! Every build, test, benchmark, eval, training and model run starts at
 //! `POST /v1/science/runs`; cloud names the machine and says why a run waits.
-//! Evidence, artifacts, candidates, compare and correlate stay on `/v1/research`.
+//! `record` posts a finished run to the same route without dispatch. Evidence,
+//! experiments, evaluations, claims, artifacts, candidates, compare, correlate
+//! and release decisions stay on `/v1/research`.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -19,20 +24,34 @@ const RUNS_PATH: &str = "/v1/science/runs";
 const MACHINES_PATH: &str = "/v1/science/machines";
 const STUDIES_PATH: &str = "/v1/science/studies";
 const HYPOTHESES_PATH: &str = "/v1/science/hypotheses";
+const LIVE_PATH: &str = "/v1/research/scientists/live";
+const EVIDENCE_PATH: &str = "/v1/research/evidence";
+const EXPERIMENTS_PATH: &str = "/v1/research/experiments";
+const EVALUATIONS_PATH: &str = "/v1/research/evaluations";
+const CLAIMS_PATH: &str = "/v1/research/claims";
 
 const ACTIONS: &[&str] = &[
     "run",
+    "record",
+    "start",
     "runs",
     "status",
     "cancel",
     "machines",
+    "live",
+    "scientists",
     "studies",
     "hypotheses",
     "ledger",
+    "evidence",
     "artifacts",
     "candidates",
     "compare",
     "correlate",
+    "evaluations",
+    "lineage",
+    "replicate",
+    "release_status",
 ];
 const KINDS: &[&str] = &["build", "test", "bench", "eval", "train", "serve"];
 
@@ -46,13 +65,7 @@ const MEANT: &[(&str, &str)] = &[
     ("dispatch", "use `run`"),
     ("submit", "use `run`"),
     ("schedule", "use `run`"),
-    (
-        "start",
-        "use `run` to start work, `ledger` to record a result",
-    ),
-    ("scientists", "use `correlate`"),
-    ("live", "use `runs` and `machines`"),
-    ("who", "use `runs` and `machines`"),
+    ("who", "use `live`"),
     ("fleet", "use `machines`"),
     ("workers", "use `machines`"),
     ("get", "use `status`"),
@@ -65,15 +78,7 @@ const MEANT: &[(&str, &str)] = &[
     ("candidate", "use `candidates`"),
     ("leaderboard", "use `correlate`"),
     ("compare_agents", "use `correlate`"),
-    ("evidence", "use `ledger`"),
     ("search", "use the `research` tool"),
-    ("lineage", "use the `hanzo` tool, resource `research`"),
-    ("evaluations", "use the `hanzo` tool, resource `research`"),
-    ("replicate", "use the `hanzo` tool, resource `research`"),
-    (
-        "release_status",
-        "use the `hanzo` tool, resource `research`",
-    ),
 ];
 
 const CANDIDATES_VERBS: &[&str] = &["list", "frontier", "create", "qualify", "retract"];
@@ -171,14 +176,7 @@ fn with_query(path: &str, query: &[(&str, String)]) -> String {
 
 /// `{count, data}` for a list answer, as `hanzo science machines` prints it.
 fn counted(body: &Value, keys: &[&str]) -> Value {
-    let rows: Vec<Value> = match body {
-        Value::Array(rows) => rows.clone(),
-        Value::Object(obj) => keys
-            .iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_array).cloned())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
+    let rows = rows(body, keys);
     json!({ "count": rows.len(), "data": rows })
 }
 
@@ -362,8 +360,13 @@ fn run_id(args: &ScienceArgs) -> std::result::Result<&str, String> {
 }
 
 /// The body `POST /v1/science/runs` takes: `body`, overlaid with the named
-/// arguments, always dispatched.
-fn run_payload(args: &ScienceArgs, prov: &AgentProvenance) -> std::result::Result<Value, String> {
+/// arguments. `dispatch` is the action's to say: `run` queues a command,
+/// `record` files a finished one.
+fn run_payload(
+    args: &ScienceArgs,
+    prov: &AgentProvenance,
+    dispatch: bool,
+) -> std::result::Result<Value, String> {
     let mut run = match &args.body {
         None => Map::new(),
         Some(Value::Object(body)) => body.clone(),
@@ -397,6 +400,17 @@ fn run_payload(args: &ScienceArgs, prov: &AgentProvenance) -> std::result::Resul
             run.insert(field.into(), value.clone());
         }
     }
+    stamp_provenance_obj(&mut run, prov);
+    if !dispatch {
+        if let Some(value) = non_empty(&args.study) {
+            run.entry("study_id").or_insert_with(|| json!(value));
+        }
+        if let Some(value) = non_empty(&args.completion) {
+            run.insert("completion".into(), json!(value));
+        }
+        run.remove("dispatch");
+        return Ok(Value::Object(run));
+    }
     let kind = run.get("kind").and_then(Value::as_str).unwrap_or("");
     if !KINDS.contains(&kind) {
         return Err(format!("kind must be one of: {}", KINDS.join(", ")));
@@ -416,9 +430,112 @@ fn run_payload(args: &ScienceArgs, prov: &AgentProvenance) -> std::result::Resul
             return Err(format!("{field} must be a positive integer"));
         }
     }
-    stamp_provenance_obj(&mut run, prov);
     run.insert("dispatch".into(), json!(true));
     Ok(Value::Object(run))
+}
+
+/// One path segment out of an id; `.` and `..` are not ids.
+fn segment(id: &str) -> std::result::Result<String, String> {
+    if id.chars().all(|c| c == '.') {
+        return Err(format!("invalid id {id:?}"));
+    }
+    Ok(encode_component(id))
+}
+
+static EXPERIMENT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// The envelope `POST /v1/research/experiments` takes, each trial stamped with
+/// who declared it and given an id when it has none.
+fn experiment_payload(
+    args: &ScienceArgs,
+    prov: &AgentProvenance,
+) -> std::result::Result<Value, String> {
+    match non_empty(&args.kind)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("experiment") => {}
+        Some("study") => return Err("start registers an experiment; use `studies`".into()),
+        Some(_) => return Err("start registers an experiment; use `run` or `record`".into()),
+    }
+    let Some(Value::Object(body)) = &args.body else {
+        return Err("body object required: the experiment".into());
+    };
+    let mut body = body.clone();
+    let stamp = |trial: &mut Map<String, Value>| {
+        stamp_provenance_obj(trial, prov);
+        if trial
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+        {
+            let task = trial.get("task").and_then(Value::as_str).unwrap_or("exp");
+            let ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let seq = EXPERIMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let id = format!("{task}-{ms}-{seq}");
+            trial.insert("id".into(), json!(id));
+        }
+    };
+    if let Some(trials) = body.get_mut("experiments") {
+        let trials = trials
+            .as_array_mut()
+            .filter(|t| !t.is_empty())
+            .ok_or("experiments must be a list of trials")?;
+        for trial in trials {
+            stamp(trial.as_object_mut().ok_or("invalid experiment")?);
+        }
+        return Ok(Value::Object(body));
+    }
+    if !["subject", "kind", "id"]
+        .iter()
+        .any(|k| body.contains_key(*k))
+    {
+        return Err("expected id or experiments".into());
+    }
+    stamp(&mut body);
+    Ok(json!({ "experiments": [body], "attempts": [] }))
+}
+
+/// The list under the first of `keys`, or the body when it is the list.
+fn rows(body: &Value, keys: &[&str]) -> Vec<Value> {
+    keys.iter()
+        .find_map(|k| body.get(*k).and_then(Value::as_array))
+        .or_else(|| body.as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn is_not_found(e: &anyhow::Error) -> bool {
+    let msg = e.to_string();
+    msg.starts_with("404") || msg.to_ascii_lowercase().contains("not found")
+}
+
+/// One scientist per harness and model seen in `runs`.
+fn infer_scientists(runs: &[Value]) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for run in runs {
+        let harness = run["agent_harness"]
+            .as_str()
+            .and_then(attribution::canonicalize_harness);
+        let model = run["agent_model"]
+            .as_str()
+            .and_then(attribution::canonicalize_model);
+        if (harness.is_none() && model.is_none()) || !seen.insert((harness.clone(), model.clone()))
+        {
+            continue;
+        }
+        out.push(json!({
+            "harness": harness,
+            "model": model,
+            "study": run["study"],
+            "benchmark": run["benchmark"],
+        }));
+    }
+    out
 }
 
 pub struct ScienceTool {
@@ -441,11 +558,11 @@ impl ScienceTool {
         let whole = |about: &str| json!({ "type": "integer", "minimum": 1, "description": about });
         let properties: Map<String, Value> = [
             ("action", json!({ "type": "string", "enum": ACTIONS, "default": "runs",
-                "description": "run (start a build, test, bench, eval, train or serve), runs, status, cancel, machines, studies, hypotheses, ledger, artifacts, candidates, compare, correlate" })),
+                "description": "run (start a build, test, bench, eval, train or serve), record (file a finished bench, eval or train), start (register an experiment), runs, status, cancel, machines, live, scientists, studies, hypotheses, ledger, evidence, artifacts, candidates, compare, correlate, evaluations, lineage, replicate, release_status" })),
             ("subaction", text("candidates: list (default), frontier, create, qualify, retract")),
-            ("id", text("Run id (status, cancel), or a study, hypothesis, candidate or artifact run id")),
+            ("id", text("Run id (status, cancel), or a study, hypothesis, candidate, evidence, experiment, claim or artifact run id")),
             ("run_id", text("Run id; on run, the id to record under")),
-            ("kind", text("run: build, test, bench, eval, train or serve. runs: filter. artifacts: artifact kind")),
+            ("kind", text("run: build, test, bench, eval, train or serve. record: bench, eval, train, dataset or neural_edit. runs: filter. artifacts: artifact kind. lineage: experiment or evidence. release_status: decisions (default), commitments, standard")),
             ("command", text("run: the command to execute")),
             ("target", text("run: device id or machine name; cloud resolves it")),
             ("required_backend", text("run: CPU, CUDA, NVFP4, METAL, ROCM or VULKAN")),
@@ -483,14 +600,14 @@ impl ScienceTool {
             ("git_sha", text("artifacts: producing commit")),
             ("since", text("artifacts: Unix seconds")),
             ("limit", whole("Most items to return")),
-            ("body", json!({ "type": "object", "description": "run: further fields. studies, hypotheses, ledger, candidates: the record to write" })),
+            ("body", json!({ "type": "object", "description": "run, record: further fields. start: the experiment. studies, hypotheses, ledger, evidence, candidates, evaluations, replicate: the record to write" })),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         json!({
             "name": "science",
-            "description": "Hanzo Science: run every build, test, benchmark, eval, training and model serve on the fleet (a waiting run says why), and read or write studies, hypotheses, the evidence ledger, artifacts, candidates, compare and correlate.",
+            "description": "Hanzo Science: run every build, test, benchmark, eval, training and model serve on the fleet (a waiting run says why), record finished runs, see who is working, and read or write studies, experiments, hypotheses, evidence, evaluations, claims, artifacts, candidates and release decisions.",
             "inputSchema": { "type": "object", "properties": properties }
         })
     }
@@ -551,8 +668,13 @@ impl ScienceTool {
         }
     }
 
-    async fn execute_run(&self, args: &ScienceArgs, prov: &AgentProvenance) -> ToolResult {
-        match run_payload(args, prov) {
+    async fn execute_run(
+        &self,
+        action: &str,
+        args: &ScienceArgs,
+        prov: &AgentProvenance,
+    ) -> ToolResult {
+        match run_payload(args, prov, action == "run") {
             Ok(run) => {
                 let key = run
                     .get("idempotency_key")
@@ -560,7 +682,7 @@ impl ScienceTool {
                     .map(str::to_string);
                 let headers = Self::provenance_headers(prov);
                 self.send(
-                    "run",
+                    action,
                     Method::POST,
                     RUNS_PATH,
                     Some(run),
@@ -569,7 +691,7 @@ impl ScienceTool {
                 )
                 .await
             }
-            Err(msg) => ToolResult::ok(envelope_err("science", "run", "INVALID_ARGS", msg)),
+            Err(msg) => ToolResult::ok(envelope_err("science", action, "INVALID_ARGS", msg)),
         }
     }
 
@@ -623,6 +745,232 @@ impl ScienceTool {
                     e.to_string(),
                 ))
             }),
+        }
+    }
+
+    /// `start`: register an experiment, which `run` and `record` do not.
+    async fn execute_start(&self, args: &ScienceArgs, prov: &AgentProvenance) -> ToolResult {
+        match experiment_payload(args, prov) {
+            Ok(payload) => {
+                let key = non_empty(&args.idempotency_key);
+                let headers = Self::provenance_headers(prov);
+                self.send(
+                    "start",
+                    Method::POST,
+                    EXPERIMENTS_PATH,
+                    Some(payload),
+                    key,
+                    headers,
+                )
+                .await
+            }
+            Err(msg) => ToolResult::ok(envelope_err("science", "start", "INVALID_ARGS", msg)),
+        }
+    }
+
+    /// `live`: who is working, on which machine, on what. Runs infer the
+    /// scientists while cloud has no live route.
+    async fn execute_live(&self, args: &ScienceArgs) -> ToolResult {
+        let mut scope: Vec<(&str, String)> = Vec::new();
+        if let Some(v) = non_empty(&args.project) {
+            scope.push(("project", v.to_string()));
+        }
+        if let Some(v) = args.limit {
+            scope.push(("limit", v.to_string()));
+        }
+        let mut live = scope.clone();
+        if let Some(v) = non_empty(&args.study).or_else(|| non_empty(&args.study_id)) {
+            live.push(("study", v.to_string()));
+        }
+        let live_path = with_query(LIVE_PATH, &live);
+        let runs_path = with_query(RUNS_PATH, &scope);
+        let (live, machines, runs) = tokio::join!(
+            self.api.call(Method::GET, &live_path, None, &[]),
+            self.api.call(Method::GET, MACHINES_PATH, None, &[]),
+            self.api.call(Method::GET, &runs_path, None, &[]),
+        );
+        for res in [&live, &machines, &runs] {
+            if let Err(e) = res {
+                if let Some(r) = refused("science", "live", e) {
+                    return r;
+                }
+            }
+        }
+        let mut degraded: Vec<Value> = Vec::new();
+        let mut body = |source: &str, res: Result<crate::hanzo_api::Answer>| match res {
+            Ok(answer) => Some(answer.body),
+            Err(e) => {
+                if !(source == LIVE_PATH && is_not_found(&e)) {
+                    degraded.push(json!({ "source": source, "error": e.to_string() }));
+                }
+                None
+            }
+        };
+        let live = body(LIVE_PATH, live);
+        let machines = body(MACHINES_PATH, machines);
+        let runs = body(RUNS_PATH, runs);
+        if live.is_none() && machines.is_none() && runs.is_none() {
+            return ToolResult::ok(envelope_err(
+                "science",
+                "live",
+                "UPSTREAM",
+                format!("all live sources unavailable: {}", json!(degraded)),
+            ));
+        }
+        let machines = machines
+            .map(|b| rows(&b, &["machines", "data"]))
+            .unwrap_or_default();
+        let online = machines.iter().filter(|m| m["online"] == true).count();
+        let queued = runs
+            .as_ref()
+            .map(|b| rows(b, &["runs"]))
+            .unwrap_or_default();
+        let recent = runs
+            .as_ref()
+            .map(|b| rows(&b["upstream"], &["data", "runs"]))
+            .unwrap_or_default();
+        let scientists = match &live {
+            Some(b) => rows(b, &["scientists", "agents", "data"]),
+            None => infer_scientists(&recent),
+        };
+        let mut out = json!({
+            "source": if live.is_some() { "live" } else { "runs" },
+            "scientists": scientists,
+            "machines": { "online": online, "total": machines.len(), "data": machines },
+            "runs": queued,
+            "recent_runs": recent,
+        });
+        if !degraded.is_empty() {
+            out["degraded"] = Value::Array(degraded);
+        }
+        ToolResult::ok(envelope_ok("science", "live", out))
+    }
+
+    /// `scientists`: one study and benchmark's runs, grouped by who declared them.
+    async fn execute_scientists(&self, args: &ScienceArgs) -> ToolResult {
+        const A: &str = "scientists";
+        let study = non_empty(&args.study_id).or_else(|| non_empty(&args.study));
+        let (Some(study), Some(benchmark)) = (study, non_empty(&args.benchmark)) else {
+            return ToolResult::ok(envelope_err(
+                "science",
+                A,
+                "INVALID_ARGS",
+                "study_id and benchmark required (who is working now is `live`)",
+            ));
+        };
+        let mut query = vec![("benchmark", benchmark.to_string())];
+        if let Some(v) = non_empty(&args.project) {
+            query.push(("project", v.to_string()));
+        }
+        let path = with_query("/v1/research/runs", &query);
+        match self.api.call(Method::GET, &path, None, &[]).await {
+            Ok(answer) => match attribution::report(&answer.body, study, benchmark) {
+                Ok(v) => ToolResult::ok(envelope_ok("science", A, v)),
+                Err(e) => ToolResult::ok(envelope_err("science", A, "INCOMPLETE", e)),
+            },
+            Err(e) => refused("science", A, &e).unwrap_or_else(|| {
+                ToolResult::ok(envelope_err("science", A, "UPSTREAM", e.to_string()))
+            }),
+        }
+    }
+
+    /// A research record set: a `body` writes one, without it they are listed.
+    async fn execute_records(
+        &self,
+        action: &str,
+        path: &str,
+        args: &ScienceArgs,
+        prov: &AgentProvenance,
+        mut query: Vec<(&str, String)>,
+    ) -> ToolResult {
+        if let Some(body) = args.body.clone() {
+            let headers = Self::provenance_headers(prov);
+            let key = non_empty(&args.idempotency_key);
+            return self
+                .send(action, Method::POST, path, Some(body), key, headers)
+                .await;
+        }
+        if let Some(limit) = args.limit {
+            query.push(("limit", limit.to_string()));
+        }
+        self.list(action, path, query, args.limit).await
+    }
+
+    /// One record under `path`, by id, with the project it is scoped to.
+    async fn execute_one(
+        &self,
+        action: &str,
+        path: &str,
+        id: &str,
+        tail: &str,
+        args: &ScienceArgs,
+    ) -> ToolResult {
+        match segment(id) {
+            Ok(id) => {
+                let query = non_empty(&args.project)
+                    .map(|p| ("project", p.to_string()))
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                let path = with_query(&format!("{path}/{id}{tail}"), &query);
+                self.call_json(action, Method::GET, &path, None, None).await
+            }
+            Err(msg) => ToolResult::ok(envelope_err("science", action, "INVALID_ARGS", msg)),
+        }
+    }
+
+    /// `lineage`: the versions of an experiment, or what depends on a piece of evidence.
+    async fn execute_lineage(&self, args: &ScienceArgs, query: Vec<(&str, String)>) -> ToolResult {
+        const A: &str = "lineage";
+        let id = non_empty(&args.id);
+        if non_empty(&args.kind).is_some_and(|k| k.eq_ignore_ascii_case("experiment")) {
+            return match id {
+                Some(id) => {
+                    self.execute_one(A, EXPERIMENTS_PATH, id, "/versions", args)
+                        .await
+                }
+                None => {
+                    let path = format!("{EXPERIMENTS_PATH}/versions");
+                    self.list(A, &path, query, args.limit).await
+                }
+            };
+        }
+        match id {
+            Some(id) => {
+                self.execute_one(A, EVIDENCE_PATH, id, "/dependents", args)
+                    .await
+            }
+            None => ToolResult::ok(envelope_err(
+                "science",
+                A,
+                "INVALID_ARGS",
+                "id required for evidence lineage (or set kind=\"experiment\")",
+            )),
+        }
+    }
+
+    /// `replicate`: with an `id`, replicate that claim; otherwise write or list claims.
+    async fn execute_replicate(
+        &self,
+        args: &ScienceArgs,
+        prov: &AgentProvenance,
+        query: Vec<(&str, String)>,
+    ) -> ToolResult {
+        const A: &str = "replicate";
+        let Some(id) = non_empty(&args.id) else {
+            return self
+                .execute_records(A, CLAIMS_PATH, args, prov, query)
+                .await;
+        };
+        match segment(id) {
+            Ok(id) => {
+                let path = format!("{CLAIMS_PATH}/{id}/replicate");
+                let body = args.body.clone().unwrap_or_else(|| json!({}));
+                let key = non_empty(&args.idempotency_key);
+                let headers = Self::provenance_headers(prov);
+                self.send(A, Method::POST, &path, Some(body), key, headers)
+                    .await
+            }
+            Err(msg) => ToolResult::ok(envelope_err("science", A, "INVALID_ARGS", msg)),
         }
     }
 
@@ -886,7 +1234,32 @@ impl MCPTool for ScienceTool {
         }
 
         match action.as_str() {
-            "run" => Ok(self.execute_run(&args, &prov).await),
+            "run" | "record" => Ok(self.execute_run(&action, &args, &prov).await),
+            "start" => Ok(self.execute_start(&args, &prov).await),
+            "live" => Ok(self.execute_live(&args).await),
+            "scientists" => Ok(self.execute_scientists(&args).await),
+            "evidence" => match non_empty(&args.id).filter(|_| args.body.is_none()) {
+                Some(id) => Ok(self
+                    .execute_one("evidence", EVIDENCE_PATH, id, "", &args)
+                    .await),
+                None => Ok(self
+                    .execute_records("evidence", EVIDENCE_PATH, &args, &prov, qparams)
+                    .await),
+            },
+            "evaluations" => Ok(self
+                .execute_records("evaluations", EVALUATIONS_PATH, &args, &prov, qparams)
+                .await),
+            "lineage" => Ok(self.execute_lineage(&args, qparams).await),
+            "replicate" => Ok(self.execute_replicate(&args, &prov, qparams).await),
+            "release_status" => {
+                let set = non_empty(&args.kind).map(str::to_ascii_lowercase);
+                let path = match set.as_deref() {
+                    Some("commitments") => "/v1/research/commitments",
+                    Some("standard") => "/v1/research/standard",
+                    _ => "/v1/research/decisions",
+                };
+                Ok(self.list("release_status", path, qparams, args.limit).await)
+            }
             "runs" => {
                 let mut q = qparams;
                 for (key, value) in [("candidate", &args.candidate_id), ("kind", &args.kind)] {
@@ -909,41 +1282,9 @@ impl MCPTool for ScienceTool {
                 .execute_register("hypotheses", HYPOTHESES_PATH, &args, &prov)
                 .await),
 
-            "ledger" => {
-                if let Some(payload) = args.body.clone() {
-                    Ok(
-                        match self.api.post("/v1/research/evidence", payload).await {
-                            Ok(b) => ToolResult::ok(envelope_ok("science", "ledger", b)),
-                            Err(e) => ToolResult::ok(envelope_err(
-                                "science",
-                                "ledger",
-                                "UPSTREAM",
-                                e.to_string(),
-                            )),
-                        },
-                    )
-                } else {
-                    let mut q = qparams;
-                    if let Some(lim) = args.limit {
-                        q.push(("limit", lim.to_string()));
-                    }
-                    Ok(match self.api.get("/v1/research/evidence", &q).await {
-                        Ok(b) => ToolResult::ok(envelope_ok(
-                            "science",
-                            "ledger",
-                            apply_limit(b, args.limit),
-                        )),
-                        Err(e) => refused("science", "ledger", &e).unwrap_or_else(|| {
-                            ToolResult::ok(envelope_err(
-                                "science",
-                                "ledger",
-                                "UPSTREAM",
-                                e.to_string(),
-                            ))
-                        }),
-                    })
-                }
-            }
+            "ledger" => Ok(self
+                .execute_records("ledger", EVIDENCE_PATH, &args, &prov, qparams)
+                .await),
 
             "artifacts" => {
                 if let Some(b64) = args.content_b64.clone() {

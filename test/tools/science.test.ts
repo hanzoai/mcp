@@ -97,8 +97,9 @@ describe('the tool surface', () => {
     expect(CANONICAL_TOOL_NAMES).toContain('research');
     expect(scienceTool.inputSchema.properties.action.enum).toEqual([...SCIENCE_ACTIONS]);
     expect(SCIENCE_ACTIONS).toEqual([
-      'run', 'runs', 'status', 'cancel', 'machines', 'studies', 'hypotheses', 'ledger',
-      'artifacts', 'candidates', 'compare', 'correlate',
+      'run', 'record', 'start', 'runs', 'status', 'cancel', 'machines', 'live', 'scientists', 'studies',
+      'hypotheses', 'ledger', 'evidence', 'artifacts', 'candidates', 'compare', 'correlate', 'evaluations',
+      'lineage', 'replicate', 'release_status',
     ]);
     const said = JSON.stringify([scienceTool.description, scienceTool.inputSchema]);
     for (const gone of ['/v1/flow', '/v1/workflow', 'gpu-jobs', 'namespace', 'queue', 'dispatch']) {
@@ -177,6 +178,11 @@ describe('science runs', () => {
       { action: 'compare', baseline: 'only-one' },
       { action: 'candidates', subaction: 'create' },
       { action: 'runs', limit: 0 },
+      { action: 'start', kind: 'run', body: { id: 'x' } },
+      { action: 'start', body: {} },
+      { action: 'lineage' },
+      { action: 'lineage', id: '..' },
+      { action: 'scientists' },
     ]) {
       expect((await call(args)).error.code).toBe('INVALID_ARGS');
     }
@@ -186,7 +192,7 @@ describe('science runs', () => {
   test('answers an old name with the new one in one line', async () => {
     for (const [old, now] of [
       ['jobs', 'use `runs`'], ['dispatch', 'use `run`'], ['schedule', 'use `run`'],
-      ['search', 'use the `research` tool'], ['evidence', 'use `ledger`'], ['fleet', 'use `machines`'],
+      ['search', 'use the `research` tool'], ['who', 'use `live`'], ['fleet', 'use `machines`'],
     ]) {
       const said: string = (await call({ action: old })).error.message;
       expect(said.startsWith(`science: no verb \`${old}\`; ${now}`)).toBe(true);
@@ -230,6 +236,78 @@ describe('science evidence', () => {
       'POST /v1/research/candidates/cand-2/retract',
     ]);
     expect(recorded[2].headers['idempotency-key']).toBe('idem-2');
+  });
+});
+
+describe('science records', () => {
+  test('record and start file without dispatching', async () => {
+    await call({
+      action: 'record', kind: 'eval', study_id: 'st-1', benchmark: 'gpqa', completion: 'complete',
+      body: { answered: 198, dispatch: true },
+    });
+    await call({ action: 'start', body: { id: 'exp-1', subject: 'zen' } });
+    expect(seen()).toEqual(['POST /v1/science/runs', 'POST /v1/research/experiments']);
+    expect(sent(0)).not.toHaveProperty('dispatch');
+    expect(sent(0)).toMatchObject({ study_id: 'st-1', benchmark_id: 'gpqa', completion: 'complete', answered: 198 });
+    expect(sent(1)).toEqual({ experiments: [{ id: 'exp-1', subject: 'zen' }], attempts: [] });
+  });
+
+  test('evidence, evaluations, lineage, claims and release status', async () => {
+    for (const args of [
+      { action: 'evidence', id: 'ev-1' },
+      { action: 'evidence', body: { id: 'ev-2' } },
+      { action: 'evaluations', benchmark: 'gpqa' },
+      { action: 'lineage', id: 'ev-1' },
+      { action: 'lineage', kind: 'experiment', id: 'exp-1' },
+      { action: 'replicate' },
+      { action: 'replicate', id: 'cl-1' },
+      { action: 'release_status' },
+      { action: 'release_status', kind: 'standard' },
+    ]) {
+      expect((await call(args)).ok).toBe(true);
+    }
+    expect(seen()).toEqual([
+      'GET /v1/research/evidence/ev-1',
+      'POST /v1/research/evidence',
+      'GET /v1/research/evaluations?benchmark=gpqa',
+      'GET /v1/research/evidence/ev-1/dependents',
+      'GET /v1/research/experiments/exp-1/versions',
+      'GET /v1/research/claims',
+      'POST /v1/research/claims/cl-1/replicate',
+      'GET /v1/research/decisions',
+      'GET /v1/research/standard',
+    ]);
+  });
+
+  test('scientists groups by declaration and live joins machines and runs', async () => {
+    const by = JSON.stringify({
+      schema: 'scientist/v1', agent_id: 'a', model: 'm', model_revision: '1', harness: 'h',
+      harness_revision: '2', mcp_version: '3', protocol: 'p', trial: 't',
+    });
+    const row = (id: string, who: string) => ({ id, study: 's', benchmark: 'b', by: who });
+    nextResponses = [{ body: { total: 2, data: [row('r-1', by), row('r-2', '')] } }];
+    const grouped = await call({ action: 'scientists', study_id: 's', benchmark: 'b' });
+    expect(grouped.data.groups).toHaveLength(1);
+    expect(grouped.data.unattributed_run_ids).toEqual(['r-2']);
+    expect(seen()).toEqual(['GET /v1/research/runs?benchmark=b']);
+
+    recorded.length = 0;
+    // The three reads race, so the stand-in answers each with the same body.
+    const both = {
+      scientists: [{ host: 'dgx' }],
+      machines: [{ name: 'dgx', online: true }, { name: 'evo', online: false }],
+      runs: [{ run_id: 'r-1' }],
+    };
+    nextResponses = [{ body: both }, { body: both }, { body: both }];
+    const now = await call({ action: 'live' });
+    expect(now.data.source).toBe('live');
+    expect(now.data.machines.online).toBe(1);
+    expect(now.data.runs).toEqual([{ run_id: 'r-1' }]);
+    expect(seen().sort()).toEqual([
+      'GET /v1/research/scientists/live',
+      'GET /v1/science/machines',
+      'GET /v1/science/runs',
+    ]);
   });
 });
 

@@ -5,6 +5,10 @@
  * Every build, test, benchmark, eval, training and model run starts at
  * POST /v1/science/runs; cloud names the machine and says why a run waits.
  *   run          POST /v1/science/runs
+ *   record       POST /v1/science/runs, without dispatch: a finished run
+ *   start        POST /v1/research/experiments
+ *   live         GET  /v1/research/scientists/live, machines and runs
+ *   scientists   GET  /v1/research/runs, grouped by declared scientist
  *   runs         GET  /v1/science/runs
  *   status       GET  /v1/science/runs/{run_id}
  *   cancel       POST /v1/science/runs/{run_id}/cancel
@@ -16,6 +20,11 @@
  *   candidates   GET/POST /v1/research/candidates
  *   compare      GET  /v1/research/compare
  *   correlate    GET  /v1/research/correlate
+ *   evidence     GET/POST /v1/research/evidence[/{id}]
+ *   evaluations  GET/POST /v1/research/evaluations
+ *   lineage      GET  /v1/research/{experiments/.../versions, evidence/{id}/dependents}
+ *   replicate    GET/POST /v1/research/claims[/{id}/replicate]
+ *   release_status  GET /v1/research/{decisions, commitments, standard}
  */
 
 import { Tool, ToolResult } from '../types/index.js';
@@ -25,20 +34,34 @@ const RUNS_PATH = '/v1/science/runs';
 const MACHINES_PATH = '/v1/science/machines';
 const STUDIES_PATH = '/v1/science/studies';
 const HYPOTHESES_PATH = '/v1/science/hypotheses';
+const LIVE_PATH = '/v1/research/scientists/live';
+const EVIDENCE_PATH = '/v1/research/evidence';
+const EXPERIMENTS_PATH = '/v1/research/experiments';
+const EVALUATIONS_PATH = '/v1/research/evaluations';
+const CLAIMS_PATH = '/v1/research/claims';
 
 export const SCIENCE_ACTIONS = [
   'run',
+  'record',
+  'start',
   'runs',
   'status',
   'cancel',
   'machines',
+  'live',
+  'scientists',
   'studies',
   'hypotheses',
   'ledger',
+  'evidence',
   'artifacts',
   'candidates',
   'compare',
   'correlate',
+  'evaluations',
+  'lineage',
+  'replicate',
+  'release_status',
 ] as const;
 
 const KINDS = ['build', 'test', 'bench', 'eval', 'train', 'serve'];
@@ -50,10 +73,7 @@ const MEANT: Record<string, string> = {
   dispatch: 'use `run`',
   submit: 'use `run`',
   schedule: 'use `run`',
-  start: 'use `run` to start work, `ledger` to record a result',
-  scientists: 'use `correlate`',
-  live: 'use `runs` and `machines`',
-  who: 'use `runs` and `machines`',
+  who: 'use `live`',
   fleet: 'use `machines`',
   workers: 'use `machines`',
   get: 'use `status`',
@@ -66,12 +86,7 @@ const MEANT: Record<string, string> = {
   candidate: 'use `candidates`',
   leaderboard: 'use `correlate`',
   compare_agents: 'use `correlate`',
-  evidence: 'use `ledger`',
   search: 'use the `research` tool',
-  lineage: 'use the `hanzo` tool, resource `research`',
-  evaluations: 'use the `hanzo` tool, resource `research`',
-  replicate: 'use the `hanzo` tool, resource `research`',
-  release_status: 'use the `hanzo` tool, resource `research`',
 };
 
 const CANDIDATES_VERBS = ['list', 'frontier', 'create', 'qualify', 'retract'];
@@ -195,8 +210,11 @@ function runId(args: any): { id: string } | { error: string } {
   return { id };
 }
 
-/** The body POST /v1/science/runs takes: `body`, overlaid with the named arguments, always dispatched. */
-function runPayload(args: any): { run: Record<string, unknown> } | { error: string } {
+/**
+ * The body POST /v1/science/runs takes: `body`, overlaid with the named arguments. `dispatch` is the
+ * action's to say: `run` queues a command, `record` files a finished one.
+ */
+function runPayload(args: any, dispatch: boolean): { run: Record<string, unknown> } | { error: string } {
   if (args.body !== undefined && !isObject(args.body)) return { error: 'body must be an object' };
   const run: Record<string, unknown> = { ...(args.body ?? {}) };
   const text: Array<[string, unknown]> = [
@@ -225,6 +243,14 @@ function runPayload(args: any): { run: Record<string, unknown> } | { error: stri
   for (const field of ['memory_gb', 'timeout_seconds', 'artifact_paths']) {
     if (args[field] !== undefined) run[field] = args[field];
   }
+  if (!dispatch) {
+    const study = nonEmpty(args.study);
+    if (study && run.study_id === undefined) run.study_id = study;
+    const completion = nonEmpty(args.completion);
+    if (completion) run.completion = completion;
+    delete run.dispatch;
+    return { run };
+  }
   if (!KINDS.includes(run.kind as string)) return { error: `kind must be one of: ${KINDS.join(', ')}` };
   if (!nonEmpty(run.command)) return { error: 'command required' };
   for (const field of ['memory_gb', 'timeout_seconds']) {
@@ -237,13 +263,167 @@ function runPayload(args: any): { run: Record<string, unknown> } | { error: stri
   return { run };
 }
 
+/** One path segment out of an id; `.` and `..` are not ids. */
+function segment(id: string): string | undefined {
+  return /^\.+$/.test(id) ? undefined : encodeURIComponent(id);
+}
+
+let experimentSeq = 0;
+
+/** The envelope POST /v1/research/experiments takes, each trial given an id when it has none. */
+function experimentPayload(args: any): { payload: Record<string, unknown> } | { error: string } {
+  const kind = nonEmpty(args.kind)?.toLowerCase();
+  if (kind === 'study') return { error: 'start registers an experiment; use `studies`' };
+  if (kind && kind !== 'experiment') return { error: 'start registers an experiment; use `run` or `record`' };
+  if (!isObject(args.body)) return { error: 'body object required: the experiment' };
+  const stamp = (trial: Record<string, unknown>): Record<string, unknown> => {
+    const out = { ...trial };
+    for (const field of ['agent_model', 'agent_harness', 'mcp_client', 'experiment_group']) {
+      const s = nonEmpty(args[field]);
+      if (s && !nonEmpty(out[field])) out[field] = s;
+    }
+    if (!nonEmpty(out.id)) out.id = `${nonEmpty(out.task) ?? 'exp'}-${Date.now()}-${experimentSeq++}`;
+    return out;
+  };
+  const body: Record<string, unknown> = args.body;
+  if (body.experiments !== undefined) {
+    const trials = body.experiments;
+    if (!Array.isArray(trials) || trials.length === 0 || !trials.every(isObject)) {
+      return { error: 'experiments must be a list of trials' };
+    }
+    return { payload: { ...body, experiments: trials.map(stamp) } };
+  }
+  if (!['subject', 'kind', 'id'].some((k) => k in body)) return { error: 'expected id or experiments' };
+  return { payload: { experiments: [stamp(body)], attempts: [] } };
+}
+
+/** The list under the first of `keys`, or the body when it is the list. */
+function rows(body: any, keys: string[]): any[] {
+  if (Array.isArray(body)) return body;
+  for (const k of keys) if (Array.isArray(body?.[k])) return body[k];
+  return [];
+}
+
+/** One scientist per harness and model seen in `runs`. */
+function inferScientists(runs: any[]): Array<Record<string, unknown>> {
+  const seen = new Map<string, Record<string, unknown>>();
+  for (const run of runs) {
+    const harness = nonEmpty(run?.agent_harness) ?? null;
+    const model = nonEmpty(run?.agent_model) ?? null;
+    if (!harness && !model) continue;
+    const key = `${harness}|${model}`;
+    if (!seen.has(key)) seen.set(key, { harness, model, study: run.study ?? null, benchmark: run.benchmark ?? null });
+  }
+  return [...seen.values()];
+}
+
+/** Who is working, on which machine, on what. Runs infer the scientists while cloud has no live route. */
+async function live(args: any, key: string, limit: number | undefined): Promise<ToolResult> {
+  const scope = { project: args.project, limit };
+  const degraded: Array<{ source: string; error: string }> = [];
+  const read = async (source: string, query: string): Promise<any> => {
+    try {
+      return await jsonReq(`${source}${query}`, key);
+    } catch (e: any) {
+      if (e instanceof SignedOut || e instanceof RunCredentialError) throw e;
+      const message = e?.message || String(e);
+      if (!(source === LIVE_PATH && message.startsWith('404'))) degraded.push({ source, error: message });
+      return undefined;
+    }
+  };
+  const [who, fleet, queued] = await Promise.all([
+    read(LIVE_PATH, qs({ ...scope, study: nonEmpty(args.study) ?? nonEmpty(args.study_id) })),
+    read(MACHINES_PATH, ''),
+    read(RUNS_PATH, qs(scope)),
+  ]);
+  if (who === undefined && fleet === undefined && queued === undefined) {
+    return fail('live', 'UPSTREAM', `all live sources unavailable: ${JSON.stringify(degraded)}`);
+  }
+  const machines = rows(fleet, ['machines', 'data']);
+  const recent = rows(queued?.upstream, ['data', 'runs']);
+  return envelope(
+    {
+      source: who === undefined ? 'runs' : 'live',
+      scientists: who === undefined ? inferScientists(recent) : rows(who, ['scientists', 'agents', 'data']),
+      machines: { online: machines.filter((m) => m?.online === true).length, total: machines.length, data: machines },
+      runs: rows(queued, ['runs']),
+      recent_runs: recent,
+      ...(degraded.length ? { degraded } : {}),
+    },
+    'live',
+  );
+}
+
+const DECLARED = [
+  'agent_id',
+  'model',
+  'model_revision',
+  'harness',
+  'harness_revision',
+  'mcp_version',
+  'protocol',
+  'trial',
+];
+
+/**
+ * Group the runs of one study and benchmark by the scientist that declared them.
+ * Declarations are not attestations, and an incomplete one is never pooled.
+ */
+function report(body: any, study: string, benchmark: string): Record<string, unknown> | string {
+  const data: any[] | undefined = Array.isArray(body?.data) ? body.data : body?.total === 0 ? [] : undefined;
+  if (!data) return 'missing runs';
+  if (body.total !== data.length) return 'incomplete runs page';
+  const groups = new Map<string, { key: Record<string, unknown>; attempts: unknown[] }>();
+  const unattributed: unknown[] = [];
+  for (const row of data.filter((r) => r.study === study && r.benchmark === benchmark)) {
+    let who: any = {};
+    try {
+      who = JSON.parse(row.by ?? '') ?? {};
+    } catch {
+      who = {};
+    }
+    // Legacy runs can be reviewed but must not be pooled with declared efforts.
+    const key: Record<string, unknown> = { reasoning_effort: nonEmpty(who.reasoning_effort) ?? 'unknown' };
+    let incomplete = who.schema !== 'scientist/v1';
+    for (const field of DECLARED) {
+      const s = nonEmpty(who[field]);
+      incomplete ||= !s || s.toLowerCase() === 'unknown';
+      key[field] = who[field] ?? null;
+    }
+    if (incomplete) {
+      unattributed.push(row.id ?? null);
+      continue;
+    }
+    for (const field of ['study', 'benchmark', 'project', 'split', 'system', 'version', 'candidate', 'dataset_digest', 'prompt_digest']) {
+      key[field] = row[field] ?? null;
+    }
+    const name = JSON.stringify(key);
+    const group = groups.get(name) ?? { key, attempts: [] };
+    group.attempts.push({
+      id: row.id,
+      attempt: who.attempt ?? null,
+      completion: row.completion,
+      measures: row.measures,
+      worker: who.worker ?? null,
+    });
+    groups.set(name, group);
+  }
+  return {
+    scope: 'observed_only',
+    identity: 'declared',
+    ranking: false,
+    groups: [...groups.values()],
+    unattributed_run_ids: unattributed,
+  };
+}
+
 const text = (description: string) => ({ type: 'string', description });
 const whole = (description: string) => ({ type: 'integer', minimum: 1, description });
 
 export const scienceTool: Tool = {
   name: 'science',
   description:
-    'Hanzo Science: run every build, test, benchmark, eval, training and model serve on the fleet (a waiting run says why), and read or write studies, hypotheses, the evidence ledger, artifacts, candidates, compare and correlate.',
+    'Hanzo Science: run every build, test, benchmark, eval, training and model serve on the fleet (a waiting run says why), record finished runs, see who is working, and read or write studies, experiments, hypotheses, evidence, evaluations, claims, artifacts, candidates and release decisions.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -252,12 +432,12 @@ export const scienceTool: Tool = {
         enum: [...SCIENCE_ACTIONS],
         default: 'runs',
         description:
-          'run (start a build, test, bench, eval, train or serve), runs, status, cancel, machines, studies, hypotheses, ledger, artifacts, candidates, compare, correlate',
+          'run (start a build, test, bench, eval, train or serve), record (file a finished bench, eval or train), start (register an experiment), runs, status, cancel, machines, live, scientists, studies, hypotheses, ledger, evidence, artifacts, candidates, compare, correlate, evaluations, lineage, replicate, release_status',
       },
       subaction: text('candidates: list (default), frontier, create, qualify, retract'),
-      id: text('Run id (status, cancel), or a study, hypothesis, candidate or artifact run id'),
+      id: text('Run id (status, cancel), or a study, hypothesis, candidate, evidence, experiment, claim or artifact run id'),
       run_id: text('Run id; on run, the id to record under'),
-      kind: text('run: build, test, bench, eval, train or serve. runs: filter. artifacts: artifact kind'),
+      kind: text('run: build, test, bench, eval, train or serve. record: bench, eval, train, dataset or neural_edit. runs: filter. artifacts: artifact kind. lineage: experiment or evidence. release_status: decisions (default), commitments, standard'),
       command: text('run: the command to execute'),
       target: text('run: device id or machine name; cloud resolves it'),
       required_backend: text('run: CPU, CUDA, NVFP4, METAL, ROCM or VULKAN'),
@@ -292,7 +472,7 @@ export const scienceTool: Tool = {
       sha256: text('artifacts: content address to read'),
       content_b64: text('artifacts: bytes to upload, base64'),
       limit: whole('Most items to return'),
-      body: { type: 'object', description: 'run: further fields. studies, hypotheses, ledger, candidates: the record to write' },
+      body: { type: 'object', description: 'run, record: further fields. start: the experiment. studies, hypotheses, ledger, evidence, candidates, evaluations, replicate: the record to write' },
     },
   },
   handler: async (args: any = {}): Promise<ToolResult> => {
@@ -319,12 +499,86 @@ export const scienceTool: Tool = {
       study: nonEmpty(args.study) ?? nonEmpty(args.study_id),
     };
 
+    const one = async (path: string, id: string, tail: string): Promise<ToolResult> => {
+      const part = segment(id);
+      if (!part) return fail(action, 'INVALID_ARGS', `invalid id "${id}"`);
+      return envelope(await jsonReq(`${path}/${part}${tail}${qs({ project: args.project })}`, key), action);
+    };
+    const list = async (path: string): Promise<ToolResult> =>
+      envelope(applyLimit(await jsonReq(`${path}${qs({ ...filters, limit })}`, key), limit), action);
+    /** A research record set: a `body` writes one, without it they are listed. */
+    const records = async (path: string): Promise<ToolResult> =>
+      args.body ? envelope(await jsonReq(path, key, 'POST', args.body, idem), action) : list(path);
+
     try {
       switch (action) {
-        case 'run': {
-          const p = runPayload(args);
-          if ('error' in p) return fail('run', 'INVALID_ARGS', p.error);
-          return envelope(await jsonReq(RUNS_PATH, key, 'POST', p.run, nonEmpty(p.run.idempotency_key)), 'run');
+        case 'run':
+        case 'record': {
+          const p = runPayload(args, action === 'run');
+          if ('error' in p) return fail(action, 'INVALID_ARGS', p.error);
+          return envelope(await jsonReq(RUNS_PATH, key, 'POST', p.run, nonEmpty(p.run.idempotency_key)), action);
+        }
+
+        case 'start': {
+          const p = experimentPayload(args);
+          if ('error' in p) return fail('start', 'INVALID_ARGS', p.error);
+          return envelope(await jsonReq(EXPERIMENTS_PATH, key, 'POST', p.payload, idem), 'start');
+        }
+
+        case 'live':
+          return await live(args, key, limit);
+
+        case 'scientists': {
+          const study = nonEmpty(args.study_id) ?? nonEmpty(args.study);
+          const benchmark = nonEmpty(args.benchmark);
+          if (!study || !benchmark) {
+            return fail('scientists', 'INVALID_ARGS', 'study_id and benchmark required (who is working now is `live`)');
+          }
+          const out = report(
+            await jsonReq(`/v1/research/runs${qs({ benchmark, project: args.project })}`, key),
+            study,
+            benchmark,
+          );
+          return typeof out === 'string' ? fail('scientists', 'INCOMPLETE', out) : envelope(out, 'scientists');
+        }
+
+        case 'ledger':
+          return await records(EVIDENCE_PATH);
+
+        case 'evidence': {
+          const id = nonEmpty(args.id);
+          return id && !args.body ? await one(EVIDENCE_PATH, id, '') : await records(EVIDENCE_PATH);
+        }
+
+        case 'evaluations':
+          return await records(EVALUATIONS_PATH);
+
+        case 'lineage': {
+          const id = nonEmpty(args.id);
+          if (nonEmpty(args.kind)?.toLowerCase() === 'experiment') {
+            return id
+              ? await one(EXPERIMENTS_PATH, id, '/versions')
+              : await list(`${EXPERIMENTS_PATH}/versions`);
+          }
+          if (!id) return fail('lineage', 'INVALID_ARGS', 'id required for evidence lineage (or set kind="experiment")');
+          return await one(EVIDENCE_PATH, id, '/dependents');
+        }
+
+        case 'replicate': {
+          const id = nonEmpty(args.id);
+          if (!id) return await records(CLAIMS_PATH);
+          const part = segment(id);
+          if (!part) return fail('replicate', 'INVALID_ARGS', `invalid id "${id}"`);
+          return envelope(
+            await jsonReq(`${CLAIMS_PATH}/${part}/replicate`, key, 'POST', args.body ?? {}, idem),
+            'replicate',
+          );
+        }
+
+        case 'release_status': {
+          const set = nonEmpty(args.kind)?.toLowerCase();
+          const name = set === 'commitments' || set === 'standard' ? set : 'decisions';
+          return await list(`/v1/research/${name}`);
         }
 
         case 'runs': {
@@ -360,13 +614,6 @@ export const scienceTool: Tool = {
           const path = action === 'studies' ? STUDIES_PATH : HYPOTHESES_PATH;
           if (args.body) return envelope(await jsonReq(path, key, 'POST', args.body, idem), action);
           return envelope(applyLimit(await jsonReq(`${path}${qs({ id: args.id })}`, key), limit), action);
-        }
-
-        case 'ledger': {
-          if (args.body) {
-            return envelope(await jsonReq('/v1/research/evidence', key, 'POST', args.body, idem), 'ledger');
-          }
-          return envelope(applyLimit(await jsonReq(`/v1/research/evidence${qs(filters)}`, key), limit), 'ledger');
         }
 
         case 'artifacts': {

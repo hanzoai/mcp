@@ -456,6 +456,10 @@ export async function getAppInfo(args: Record<string, any> = {}) {
             hypotheses: '/v1/science/hypotheses',
             ledger: '/v1/research/evidence',
             candidates: '/v1/research/candidates',
+            experiments: '/v1/research/experiments',
+            evaluations: '/v1/research/evaluations',
+            claims: '/v1/research/claims',
+            decisions: '/v1/research/decisions',
           },
         }
       : undefined;

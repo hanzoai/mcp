@@ -212,7 +212,7 @@ export const workspaceTool: Tool = {
               tracker: 'Cloud /v1/tracker boards & issues: boards, issues, create, update',
               coding: 'Cloud /v1/agent/coding autonomous runs: start, progress, changes, artifacts, tree, blob, steer, pull, merge, stop',
               research: 'Source-cited web research: one question',
-              science: 'Hanzo Science: run, runs, status, cancel, machines, studies, hypotheses, ledger, artifacts, candidates, compare, correlate',
+              science: 'Hanzo Science: run, record, start, runs, status, cancel, machines, live, scientists, studies, hypotheses, ledger, evidence, artifacts, candidates, compare, correlate, evaluations, lineage, replicate, release_status',
               skills: 'Hanzo Skills search, detection & SKILL.md installer: search, detect, get, install, list',
               hanzo: 'Unified Hanzo Cloud platform router: apps (99-app discovery/launch), auth, iam, kms/vault, connectors, crm, platform, compute, billing, s3, social, 120+ services',
             },

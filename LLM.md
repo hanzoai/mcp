@@ -28,7 +28,7 @@ The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accep
 15. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
 16. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
 17. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
-18. `research` — source-cited web research: one `query` to `/v1/ask`; `science` — Hanzo Science (`run`, `runs`, `status`, `cancel`, `machines`, `studies`, `hypotheses`, `ledger`, `artifacts`, `candidates`, `compare`, `correlate`)
+18. `research` — source-cited web research: one `query` to `/v1/ask`; `science` — Hanzo Science (`run`, `record`, `start`, `runs`, `status`, `cancel`, `machines`, `live`, `scientists`, `studies`, `hypotheses`, `ledger`, `evidence`, `artifacts`, `candidates`, `compare`, `correlate`, `evaluations`, `lineage`, `replicate`, `release_status`)
 19. `rsi` — Pure-Rust `hanzo-rsi` Recursive Self-Improvement toolkit enforcing HIP-0369 §14 immutable safety boundaries (`corpus`, `probe`, `edit`, `quant`, `memory`, `harness`, `eval`)
 20. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
 21. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
@@ -376,7 +376,12 @@ stays `<status>: <sentence>` (in Rust, the `UPSTREAM` envelope).
 
 `science` (Rust `rust/src/tools/science_tool.rs`, TypeScript `src/tools/science.ts`) starts every build, test,
 bench, eval, train and serve at `POST /v1/science/runs` with `dispatch: true`; `target` is a device id or a
-name that cloud resolves. Evidence, artifacts, candidates, compare and correlate stay on `/v1/research`.
+name that cloud resolves. `record` files a finished bench, eval or train at the same route without `dispatch`
+(cloud refuses a finished build, test or serve). `start` registers an experiment, which neither does; a study is
+`studies`. `live` joins `/v1/research/scientists/live`, machines and runs. `scientists` groups a study's runs by
+the `by` declaration on the ledger row, which `/v1/science/runs` does not take, so `record`ed runs list as
+unattributed. Evidence, experiments, evaluations, claims, artifacts, candidates, compare, correlate and release
+decisions stay on `/v1/research`.
 Rust also stamps the agent's model, harness and host (`rust/src/tools/attribution.rs`) on writes.
 
 ## `research` — one door, one question

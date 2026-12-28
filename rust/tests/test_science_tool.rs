@@ -86,17 +86,26 @@ async fn science_and_research_are_advertised() {
         def("science")["inputSchema"]["properties"]["action"]["enum"],
         json!([
             "run",
+            "record",
+            "start",
             "runs",
             "status",
             "cancel",
             "machines",
+            "live",
+            "scientists",
             "studies",
             "hypotheses",
             "ledger",
+            "evidence",
             "artifacts",
             "candidates",
             "compare",
-            "correlate"
+            "correlate",
+            "evaluations",
+            "lineage",
+            "replicate",
+            "release_status"
         ])
     );
     let said = def("science").to_string();
@@ -281,6 +290,126 @@ async fn science_studies_hypotheses_ledger_and_correlate() {
 }
 
 #[tokio::test]
+async fn science_record_and_start_file_without_dispatching() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json((0..2).map(|_| (201, json!({}))).collect()).await;
+    let tool = tool_for(&base, "sk-record");
+    for args in [
+        json!({
+            "action": "record", "kind": "eval", "study_id": "st-1", "benchmark": "gpqa",
+            "completion": "complete", "body": { "answered": 198, "dispatch": true }
+        }),
+        json!({ "action": "start", "body": { "id": "exp-1", "subject": "zen" } }),
+    ] {
+        let out = tool.execute(args).await.unwrap().content;
+        assert_eq!(out["ok"], true, "{out}");
+    }
+    let seen = served.await.expect("server");
+    assert_eq!(seen[0].start, "POST /v1/science/runs HTTP/1.1");
+    assert_eq!(seen[0].body.get("dispatch"), None);
+    assert_eq!(seen[0].body["study_id"], "st-1");
+    assert_eq!(seen[0].body["benchmark_id"], "gpqa");
+    assert_eq!(seen[0].body["completion"], "complete");
+    assert_eq!(seen[0].body["answered"], 198);
+    assert_eq!(seen[1].start, "POST /v1/research/experiments HTTP/1.1");
+    assert_eq!(seen[1].body["experiments"][0]["id"], "exp-1");
+    assert_eq!(seen[1].body["attempts"], json!([]));
+}
+
+#[tokio::test]
+async fn science_evidence_evaluations_lineage_claims_and_release_status() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json((0..9).map(|_| (200, json!({}))).collect()).await;
+    let tool = tool_for(&base, "sk-research");
+    for args in [
+        json!({ "action": "evidence", "id": "ev-1" }),
+        json!({ "action": "evidence", "body": { "id": "ev-2" } }),
+        json!({ "action": "evaluations", "benchmark": "gpqa" }),
+        json!({ "action": "lineage", "id": "ev-1" }),
+        json!({ "action": "lineage", "kind": "experiment", "id": "exp-1" }),
+        json!({ "action": "replicate" }),
+        json!({ "action": "replicate", "id": "cl-1" }),
+        json!({ "action": "release_status" }),
+        json!({ "action": "release_status", "kind": "standard" }),
+    ] {
+        let out = tool.execute(args).await.unwrap().content;
+        assert_eq!(out["ok"], true, "{out}");
+    }
+    let seen = served.await.expect("server");
+    let starts: Vec<&str> = seen.iter().map(|s| s.start.as_str()).collect();
+    assert_eq!(
+        starts,
+        [
+            "GET /v1/research/evidence/ev-1 HTTP/1.1",
+            "POST /v1/research/evidence HTTP/1.1",
+            "GET /v1/research/evaluations?benchmark=gpqa HTTP/1.1",
+            "GET /v1/research/evidence/ev-1/dependents HTTP/1.1",
+            "GET /v1/research/experiments/exp-1/versions HTTP/1.1",
+            "GET /v1/research/claims HTTP/1.1",
+            "POST /v1/research/claims/cl-1/replicate HTTP/1.1",
+            "GET /v1/research/decisions HTTP/1.1",
+            "GET /v1/research/standard HTTP/1.1",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn science_scientists_groups_by_declaration_and_live_infers_from_runs() {
+    let _g = env_guard().await;
+    let by = json!({
+        "schema": "scientist/v1", "agent_id": "a", "model": "m", "model_revision": "1",
+        "harness": "h", "harness_revision": "2", "mcp_version": "3", "protocol": "p", "trial": "t"
+    })
+    .to_string();
+    let row = |id: &str, by: &str| json!({ "id": id, "study": "s", "benchmark": "b", "by": by });
+    let page = json!({ "total": 2, "data": [row("r-1", &by), row("r-2", "")] });
+    let (base, served) = serve_json(vec![(200, page)]).await;
+    let tool = tool_for(&base, "sk-who");
+    let out = tool
+        .execute(json!({ "action": "scientists", "study_id": "s", "benchmark": "b" }))
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(out["data"]["groups"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(out["data"]["unattributed_run_ids"], json!(["r-2"]));
+    assert_eq!(
+        served.await.expect("server")[0].start,
+        "GET /v1/research/runs?benchmark=b HTTP/1.1"
+    );
+
+    // The three reads race, so the stand-in answers each with the same body.
+    let both = json!({
+        "scientists": [{ "host": "dgx" }],
+        "machines": [{ "name": "dgx", "online": true }, { "name": "evo", "online": false }],
+        "runs": [{ "run_id": "r-1" }]
+    });
+    let (base, served) = serve_json((0..3).map(|_| (200, both.clone())).collect()).await;
+    let out = tool_for(&base, "sk-who")
+        .execute(json!({ "action": "live" }))
+        .await
+        .unwrap()
+        .content;
+    assert_eq!(out["data"]["source"], "live", "{out}");
+    assert_eq!(out["data"]["machines"]["online"], 1);
+    assert_eq!(out["data"]["runs"], json!([{ "run_id": "r-1" }]));
+    let mut starts: Vec<String> = served
+        .await
+        .expect("server")
+        .into_iter()
+        .map(|s| s.start)
+        .collect();
+    starts.sort();
+    assert_eq!(
+        starts,
+        [
+            "GET /v1/research/scientists/live HTTP/1.1",
+            "GET /v1/science/machines HTTP/1.1",
+            "GET /v1/science/runs HTTP/1.1",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn science_refuses_bad_arguments_without_a_request() {
     let _g = env_guard().await;
     let tool = tool_for("http://127.0.0.1:1", "sk-validate");
@@ -296,6 +425,11 @@ async fn science_refuses_bad_arguments_without_a_request() {
         json!({ "action": "compare", "baseline": "only-one" }),
         json!({ "action": "candidates", "subaction": "create" }),
         json!({ "action": "runs", "limit": 0 }),
+        json!({ "action": "start", "kind": "run", "body": { "id": "x" } }),
+        json!({ "action": "start", "body": {} }),
+        json!({ "action": "lineage" }),
+        json!({ "action": "lineage", "id": ".." }),
+        json!({ "action": "scientists" }),
     ] {
         let out = tool.execute(args.clone()).await.unwrap().content;
         assert_eq!(out["error"]["code"], "INVALID_ARGS", "{args}: {out}");
@@ -311,7 +445,7 @@ async fn science_answers_an_old_name_with_the_new_one_in_one_line() {
         ("dispatch", "use `run`"),
         ("schedule", "use `run`"),
         ("search", "use the `research` tool"),
-        ("evidence", "use `ledger`"),
+        ("who", "use `live`"),
         ("fleet", "use `machines`"),
     ] {
         let out = tool

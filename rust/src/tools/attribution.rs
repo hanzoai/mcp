@@ -1,5 +1,5 @@
 //! Attribution is a declaration, never a model attestation or an authorization.
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::Path;
 
 fn valid_label(label: &str) -> bool {
@@ -240,4 +240,88 @@ pub(super) fn detect_model_from_local_config(
         }
         _ => None,
     }
+}
+
+/// Group the runs of one study and benchmark by the scientist that declared them.
+/// Declarations are not attestations, and an incomplete one is never pooled.
+pub(super) fn report(body: &Value, study: &str, benchmark: &str) -> Result<Value, String> {
+    let rows = match &body["data"] {
+        Value::Array(v) => v.as_slice(),
+        Value::Null if body["total"] == 0 => &[],
+        _ => return Err("missing runs".into()),
+    };
+    if body["total"].as_u64() != Some(rows.len() as u64) {
+        return Err("incomplete runs page".into());
+    }
+    let mut groups = std::collections::BTreeMap::<String, Value>::new();
+    let mut missing = vec![];
+    for row in rows
+        .iter()
+        .filter(|r| r["study"] == study && r["benchmark"] == benchmark)
+    {
+        let who: Value = serde_json::from_str(row["by"].as_str().unwrap_or("")).unwrap_or_default();
+        let mut key = json!({});
+        // Legacy runs can be reviewed but must not be pooled with declared efforts.
+        key["reasoning_effort"] = json!(who["reasoning_effort"].as_str().unwrap_or("unknown"));
+        let mut incomplete = who["schema"] != "scientist/v1";
+        for field in [
+            "agent_id",
+            "model",
+            "model_revision",
+            "harness",
+            "harness_revision",
+            "mcp_version",
+            "protocol",
+            "trial",
+        ] {
+            incomplete |= who[field]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty() || s.eq_ignore_ascii_case("unknown"));
+            key[field] = who[field].clone();
+        }
+        if incomplete {
+            missing.push(row["id"].clone());
+            continue;
+        }
+        for field in [
+            "study",
+            "benchmark",
+            "project",
+            "split",
+            "system",
+            "version",
+            "candidate",
+            "dataset_digest",
+            "prompt_digest",
+        ] {
+            key[field] = row[field].clone();
+        }
+        let group = groups
+            .entry(key.to_string())
+            .or_insert_with(|| json!({"key":key,"attempts":[]}));
+        group["attempts"].as_array_mut().unwrap().push(json!({"id":row["id"],"attempt":who["attempt"],"completion":row["completion"],"measures":row["measures"],"worker":who["worker"]}));
+    }
+    Ok(
+        json!({"scope":"observed_only","identity":"declared","ranking":false,"groups":groups.into_values().collect::<Vec<_>>(),"unattributed_run_ids":missing}),
+    )
+}
+
+#[test]
+fn retries_and_unknowns() {
+    let mut who = json!({"schema":"scientist/v1","agent_id":"a","model":"m","model_revision":"1","harness":"h","harness_revision":"2","mcp_version":"3","protocol":"p","trial":"t"});
+    let row = |id: u32, w: &Value| json!({"study":"s","benchmark":"b","id":id,"by":w.to_string()});
+    let a = row(1, &who);
+    who["attempt"] = json!(2);
+    let b = row(2, &who);
+    who["harness_revision"] = json!("3");
+    let c = row(3, &who);
+    who["model"] = json!("unknown");
+    let d = row(4, &who);
+    let mut page = json!({"total":4,"data":[a,b,c,d]});
+    let r = report(&page, "s", "b").unwrap();
+    assert_eq!(r["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(r["groups"][0]["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(r["unattributed_run_ids"], json!([4]));
+    page["total"] = json!(5);
+    assert!(report(&page, "s", "b").is_err());
 }
