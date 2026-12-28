@@ -1,5 +1,6 @@
 //! Naming terminals, saying what they do, and answering them.
 
+use super::lang;
 use super::rules::keys;
 use super::{Plan, Thought};
 use crate::guard::{self, words, Kind};
@@ -12,9 +13,10 @@ pub fn reply(terminal: &Terminal, answer: &str) -> Option<Vec<Act>> {
     let reach = Act::Reach {
         element: terminal.element,
     };
-    let said = answer.trim().to_ascii_lowercase();
-    let yes = matches!(said.as_str(), "yes" | "y" | "allow" | "approve");
-    let no = matches!(said.as_str(), "no" | "n" | "deny" | "reject");
+    let said = lang::plain(answer);
+    let yes = lang::is("w.yes", &said);
+    let no = lang::is("w.no", &said);
+    let always = lang::is("w.always", &said);
     match prompt.kind {
         Kind::Menu(choices) => {
             if no {
@@ -24,7 +26,7 @@ pub fn reply(terminal: &Terminal, answer: &str) -> Option<Vec<Act>> {
                 let l = c.label.to_ascii_lowercase();
                 if yes {
                     guard::once(&c.label)
-                } else if said == "always" {
+                } else if always {
                     l.starts_with("yes")
                         && (l.contains("don't ask")
                             || l.contains("always")
@@ -113,25 +115,20 @@ pub(super) fn status(found: Vec<(usize, &Terminal)>) -> Thought {
     })
 }
 
-fn number(word: &str) -> Option<usize> {
-    const NAMES: &[&str] = &[
-        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-    ];
-    word.parse()
-        .ok()
-        .or_else(|| NAMES.iter().position(|n| *n == word).map(|i| i + 1))
-}
-
 /// The terminals `text` names, by number, program, directory or what they show.
 pub(super) fn terminals<'a>(text: &str, all: &'a [Terminal]) -> Vec<(usize, &'a Terminal)> {
-    const FILLER: &[&str] = &[
-        "the", "my", "a", "that", "this", "tab", "terminal", "window", "session", "question",
-        "prompt", "agent", "in", "on",
-    ];
-    let mut wanted = words(text);
-    wanted.retain(|w| !FILLER.contains(&w.as_str()));
+    // An unspaced script writes the number against the word for a terminal.
+    let mut text = lang::folded(text);
+    for word in lang::all("w.terminal").filter(|w| !w.is_ascii()) {
+        text = text.replace(word, " ");
+    }
+    let mut wanted = words(&text);
+    wanted.retain(|w| !lang::is("w.fill", w));
     let numbered: Vec<(usize, &Terminal)> = all.iter().enumerate().collect();
-    if let Some(n) = wanted.iter().find_map(|w| number(w)) {
+    if let Some(n) = wanted
+        .iter()
+        .find_map(|w| lang::number(w).and_then(|n| usize::try_from(n).ok()))
+    {
         return numbered.into_iter().filter(|(i, _)| i + 1 == n).collect();
     }
     if wanted.is_empty() {

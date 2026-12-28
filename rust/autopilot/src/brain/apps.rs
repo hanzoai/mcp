@@ -1,0 +1,480 @@
+//! The applications installed here. Read once, then again only when the file
+//! system says a directory changed: a request never scans.
+
+use super::find::{near, Name};
+use super::lang::{self, plain};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct App {
+    pub name: String,
+    /// What `Act::Open` is given.
+    pub open: String,
+    /// Every name it goes by, folded.
+    keys: Vec<String>,
+}
+
+pub(super) struct Apps {
+    roots: Vec<PathBuf>,
+    list: Vec<App>,
+    watch: watch::Watch,
+}
+
+/// Menus nest applications one or two folders down.
+const DEPTH: u8 = 3;
+
+impl Apps {
+    /// The applications of this system.
+    pub fn system() -> Apps {
+        Apps::new(roots())
+    }
+
+    pub fn new(roots: Vec<PathBuf>) -> Apps {
+        let mut apps = Apps {
+            roots,
+            list: Vec::new(),
+            watch: watch::Watch::default(),
+        };
+        apps.read();
+        apps
+    }
+
+    fn read(&mut self) {
+        let mut list = Vec::new();
+        // Watched before it is read, so nothing falls between.
+        let mut watch = watch::Watch::default();
+        for root in &self.roots {
+            // A root that is not there yet is seen through its parent.
+            let mut at = root.as_path();
+            while !at.is_dir() {
+                match at.parent() {
+                    Some(parent) => at = parent,
+                    None => break,
+                }
+            }
+            watch.add(at);
+            walk(root, DEPTH, &mut watch, &mut list);
+        }
+        // The first root wins, as the person's own entry does.
+        let mut seen = std::collections::HashSet::new();
+        list.retain(|(id, _): &(String, Option<App>)| seen.insert(id.clone()));
+        self.list = list.into_iter().filter_map(|(_, app)| app).collect();
+        self.list.sort_by(|a, b| a.name.cmp(&b.name));
+        self.watch = watch;
+    }
+
+    /// The applications a name means: exactly, by meaning, by its words, or
+    /// nearly. More than one means they fit equally well.
+    pub fn find(&mut self, want: &Name) -> Vec<App> {
+        let found = self.said(want);
+        match &want.stem {
+            Some(stem) if found.is_empty() => self.find(stem),
+            _ => found,
+        }
+    }
+
+    fn said(&mut self, want: &Name) -> Vec<App> {
+        if self.watch.changed() {
+            self.read();
+        }
+        if want.bare.is_empty() {
+            return Vec::new();
+        }
+        let meant = lang::meanings(&want.bare);
+        let tier =
+            |app: &App| -> Option<u8> {
+                if app.keys.iter().any(|k| *k == want.bare) {
+                    return Some(0);
+                }
+                if app
+                    .keys
+                    .iter()
+                    .any(|k| lang::meanings(k).iter().any(|m| meant.contains(m)))
+                {
+                    return Some(1);
+                }
+                // "calculator" is the application called "GNOME Calculator".
+                if app.keys.iter().any(|k| {
+                    k.split(' ').any(|w| w == want.bare) || k.replace(' ', "") == want.bare
+                }) {
+                    return Some(2);
+                }
+                app.keys.iter().any(|k| near(&want.bare, k)).then_some(3)
+            };
+        let best = self.list.iter().filter_map(tier).min();
+        self.list
+            .iter()
+            .filter(|a| best.is_some() && tier(a) == best)
+            .cloned()
+            .collect()
+    }
+}
+
+/// Each entry with the id that hides a later one of the same name. `None` is an
+/// entry that says not to be shown.
+fn walk(dir: &Path, depth: u8, watch: &mut watch::Watch, out: &mut Vec<(String, Option<App>)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    watch.add(dir);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match ext {
+            "desktop" => {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    out.push((file.clone(), desktop(&file, &text)));
+                }
+            }
+            "app" | "lnk" => {
+                let app = App {
+                    open: stem.clone(),
+                    keys: vec![plain(&stem)],
+                    name: stem,
+                };
+                out.push((file, Some(app)));
+            }
+            _ if depth > 0 && path.is_dir() => walk(&path, depth - 1, watch, out),
+            _ => {}
+        }
+    }
+}
+
+/// A desktop entry, by the freedesktop.org specification.
+fn desktop(file: &str, text: &str) -> Option<App> {
+    let mut inside = false;
+    let (mut name, mut exec, mut keys) = (None, None, Vec::new());
+    for line in text.lines() {
+        if line.starts_with('[') {
+            inside = line.trim() == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !inside {
+            continue;
+        }
+        let (key, value) = (key.trim(), value.trim());
+        match key {
+            "Name" => {
+                name = Some(value.to_string());
+                keys.push(plain(value));
+            }
+            "Exec" => exec = Some(value.to_string()),
+            "Type" if value != "Application" => return None,
+            "NoDisplay" | "Hidden" if value == "true" => return None,
+            _ if key.starts_with("Name[") => keys.push(plain(value)),
+            _ => {}
+        }
+    }
+    let name = name?;
+    Some(App {
+        open: program(exec.as_deref()?).unwrap_or_else(|| file.to_string()),
+        name,
+        keys,
+    })
+}
+
+/// The program an `Exec` line runs, when running it alone is the application.
+fn program(exec: &str) -> Option<String> {
+    let first = exec.split_whitespace().next()?.trim_matches('"');
+    let program = first.rsplit('/').next()?;
+    let wrapper = matches!(
+        program,
+        "env" | "flatpak" | "snap" | "sh" | "bash" | "python" | "python3" | "gtk-launch" | "pkexec"
+    );
+    (!wrapper && !program.starts_with('-')).then(|| program.to_string())
+}
+
+fn roots() -> Vec<PathBuf> {
+    let env = |key: &str| std::env::var_os(key).map(PathBuf::from);
+    let home = env("HOME").or_else(|| env("USERPROFILE"));
+    if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Applications"))
+            .into_iter()
+            .chain(["/Applications".into(), "/System/Applications".into()])
+            .collect()
+    } else if cfg!(windows) {
+        ["APPDATA", "ProgramData"]
+            .iter()
+            .filter_map(|k| env(k))
+            .map(|d| d.join("Microsoft/Windows/Start Menu/Programs"))
+            .collect()
+    } else {
+        let own = env("XDG_DATA_HOME").or_else(|| home.map(|h| h.join(".local/share")));
+        let shared = std::env::var("XDG_DATA_DIRS")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        own.clone()
+            .into_iter()
+            .chain(own.map(|d| d.join("flatpak/exports/share")))
+            .chain(shared.split(':').map(PathBuf::from))
+            .chain([
+                "/var/lib/flatpak/exports/share".into(),
+                "/var/lib/snapd/desktop".into(),
+            ])
+            .map(|d| d.join("applications"))
+            .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod watch {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    /// inotify, asked without waiting.
+    #[derive(Default)]
+    pub struct Watch(Option<OwnedFd>);
+
+    impl Watch {
+        pub fn add(&mut self, dir: &Path) {
+            if self.0.is_none() {
+                // SAFETY: a new descriptor, owned here when it is one.
+                let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+                // SAFETY: `fd` is open and nothing else holds it.
+                self.0 = (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) });
+            }
+            let (Some(fd), Ok(path)) =
+                (&self.0, std::ffi::CString::new(dir.as_os_str().as_bytes()))
+            else {
+                return;
+            };
+            let mask = libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_CLOSE_WRITE
+                | libc::IN_DELETE_SELF;
+            // SAFETY: the path ends in NUL and outlives the call.
+            unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) };
+        }
+
+        /// Whether anything happened since it was made. Without a watcher the
+        /// answer is yes, so the list is never stale.
+        pub fn changed(&mut self) -> bool {
+            let Some(fd) = &self.0 else {
+                return true;
+            };
+            let mut buffer = [0u8; 4096];
+            // SAFETY: reads at most the buffer's length into it.
+            let n = unsafe { libc::read(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            n > 0
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod watch {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::path::Path;
+
+    /// kqueue on each directory, asked without waiting.
+    #[derive(Default)]
+    pub struct Watch {
+        queue: Option<OwnedFd>,
+        dirs: Vec<std::fs::File>,
+    }
+
+    impl Watch {
+        pub fn add(&mut self, dir: &Path) {
+            if self.queue.is_none() {
+                // SAFETY: a new descriptor, owned here when it is one.
+                let fd = unsafe { libc::kqueue() };
+                // SAFETY: `fd` is open and nothing else holds it.
+                self.queue = (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) });
+            }
+            let Some(queue) = &self.queue else {
+                return;
+            };
+            let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_EVTONLY)
+                .open(dir)
+            else {
+                return;
+            };
+            // SAFETY: an all-zero kevent is a valid one, then filled.
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            event.ident = file.as_raw_fd() as libc::uintptr_t;
+            event.filter = libc::EVFILT_VNODE;
+            event.flags = libc::EV_ADD | libc::EV_CLEAR;
+            event.fflags = libc::NOTE_WRITE | libc::NOTE_DELETE | libc::NOTE_RENAME;
+            // SAFETY: one change, no events asked for.
+            unsafe {
+                libc::kevent(
+                    queue.as_raw_fd(),
+                    &event,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            self.dirs.push(file);
+        }
+
+        pub fn changed(&mut self) -> bool {
+            let Some(queue) = &self.queue else {
+                return true;
+            };
+            // SAFETY: an all-zero kevent is a valid place to write one.
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            let now = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: room for one event, and a zero wait.
+            let n = unsafe {
+                libc::kevent(queue.as_raw_fd(), std::ptr::null(), 0, &mut event, 1, &now)
+            };
+            n != 0
+        }
+    }
+}
+
+#[cfg(windows)]
+mod watch {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstChangeNotificationW(path: *const u16, subtree: i32, filter: u32)
+            -> *mut c_void;
+        fn FindNextChangeNotification(handle: *mut c_void) -> i32;
+        fn FindCloseChangeNotification(handle: *mut c_void) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+    }
+
+    /// Names of files and directories, and writes.
+    const FILTER: u32 = 0x1 | 0x2 | 0x10;
+    const SIGNALED: u32 = 0;
+
+    /// A change notification for each directory, asked without waiting.
+    #[derive(Default)]
+    pub struct Watch(Vec<usize>);
+
+    impl Watch {
+        pub fn add(&mut self, dir: &Path) {
+            let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: the path ends in NUL and outlives the call.
+            let handle = unsafe { FindFirstChangeNotificationW(path.as_ptr(), 0, FILTER) };
+            // INVALID_HANDLE_VALUE is all ones.
+            if !handle.is_null() && handle as usize != usize::MAX {
+                self.0.push(handle as usize);
+            }
+        }
+
+        pub fn changed(&mut self) -> bool {
+            if self.0.is_empty() {
+                return true;
+            }
+            let mut changed = false;
+            for &handle in &self.0 {
+                let handle = handle as *mut c_void;
+                // SAFETY: the handle is open until drop.
+                if unsafe { WaitForSingleObject(handle, 0) } == SIGNALED {
+                    // SAFETY: as above; re-arms it.
+                    unsafe { FindNextChangeNotification(handle) };
+                    changed = true;
+                }
+            }
+            changed
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            for &handle in &self.0 {
+                // SAFETY: opened by `add`, closed once.
+                unsafe { FindCloseChangeNotification(handle as *mut c_void) };
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+mod watch {
+    use std::path::Path;
+
+    /// No file events here, so the list is read at each request.
+    #[derive(Default)]
+    pub struct Watch;
+
+    impl Watch {
+        pub fn add(&mut self, _dir: &Path) {}
+        pub fn changed(&mut self) -> bool {
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::find::name;
+    use super::*;
+
+    fn entry(dir: &Path, file: &str, body: &str) {
+        std::fs::write(
+            dir.join(file),
+            format!("[Desktop Entry]\nType=Application\n{body}\n"),
+        )
+        .expect("write");
+    }
+
+    fn opened(apps: &mut Apps, said: &str) -> Vec<String> {
+        apps.find(&name(said, 0))
+            .into_iter()
+            .map(|a| a.open)
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_index_follows_the_directory() {
+        let home = tempfile::tempdir().expect("dir");
+        let dir = home.path().join("applications");
+        // Not there yet: its parent is watched.
+        let mut apps = Apps::new(vec![dir.clone()]);
+        assert!(opened(&mut apps, "calculator").is_empty());
+        std::fs::create_dir(&dir).expect("mkdir");
+        entry(
+            &dir,
+            "org.gnome.Calculator.desktop",
+            "Name=Calculator\nName[fr]=Calculatrice\nName[pl]=Kalkulator\nExec=/usr/bin/gnome-calculator %U",
+        );
+        entry(
+            &dir,
+            "hidden.desktop",
+            "Name=Secret\nNoDisplay=true\nExec=x",
+        );
+        for said in ["calculator", "the calculatrice", "计算器", "calculadora"] {
+            assert_eq!(opened(&mut apps, said), ["gnome-calculator"], "{said}");
+        }
+        assert!(opened(&mut apps, "secret").is_empty());
+        let nested = dir.join("kde");
+        std::fs::create_dir(&nested).expect("mkdir");
+        entry(
+            &nested,
+            "a.desktop",
+            "Name=GIMP\nExec=flatpak run org.gimp.GIMP",
+        );
+        assert_eq!(opened(&mut apps, "gimp"), ["a.desktop"]);
+        entry(&nested, "b.desktop", "Name=Paint\nExec=paint");
+        assert_eq!(opened(&mut apps, "paint"), ["paint"]);
+        std::fs::remove_file(nested.join("b.desktop")).expect("remove");
+        assert!(opened(&mut apps, "paint").is_empty());
+        assert!(!apps.watch.changed(), "quiet until something happens");
+    }
+}
