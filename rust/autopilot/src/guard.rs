@@ -18,7 +18,6 @@ mod screen;
 mod tongues;
 
 pub use prompt::{declines, headers, once, read as question, Choice, Kind, Prompt};
-pub(crate) use screen::prompting;
 pub use screen::terminal as terminal_window;
 pub use screen::web as web_window;
 pub(crate) use screen::words;
@@ -353,7 +352,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         if screen::guarded(window) {
             return Err("a password or permission prompt is the person's to answer");
         }
-        if screen::vault(window) {
+        if matches!(context.by, Caller::Agent { .. }) && screen::vault(window) {
             return Err("a password manager is the person's alone");
         }
     }

@@ -267,7 +267,7 @@ const AGREE: &[&str] = &[
     "繼續",
 ];
 
-/// Word groups that agree: keeping nothing, or giving something up.
+/// Word groups that agree to keeping nothing.
 const YIELDS: &[&str] = &[
     "don t save",
     "no guardar",
@@ -282,13 +282,6 @@ const YIELDS: &[&str] = &[
     "不儲存",
     "不保存",
     "不存储",
-    "cancel subscription",
-    "cancelar suscripcion",
-    "annuler l abonnement",
-    "anuluj subskrypcje",
-    "주문 취소",
-    "取消訂閱",
-    "取消订阅",
 ];
 
 /// What a dialog says when agreeing cannot be taken back, found anywhere in it.

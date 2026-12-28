@@ -1163,15 +1163,6 @@ impl Cx<'_> {
             let why = format!("Choose \"{}\".", e.name);
             return self.act(vec![Act::Press { element: e.id }], why);
         }
-        // A mail program's keys for a new window write a new message.
-        let app = self.app().to_lowercase();
-        let mail = named(
-            &app,
-            &["mail", "outlook", "thunderbird", "evolution", "geary"],
-        );
-        if what == "newwindow" && mail {
-            return Out::No(self.say("m.nocommand", &[("x", &self.app())]));
-        }
         let terminal = self
             .screen
             .window

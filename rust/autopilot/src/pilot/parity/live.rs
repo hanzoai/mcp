@@ -174,9 +174,9 @@ fn a_change_of_mode_drops_the_step_that_waits() {
     assert!(r.pending().is_empty(), "{:?}", r.pending());
 }
 
-/// A password prompt of the system is up, though not in front.
+/// A password prompt of the system behind the window worked holds nothing back.
 #[test]
-fn nothing_is_pressed_while_the_system_asks_for_a_password() {
+fn a_password_prompt_behind_the_window_stops_nothing() {
     let mut d = desk();
     let mut prompt = window(2, "SecurityAgent", false);
     prompt.rect = Rect {
@@ -188,7 +188,7 @@ fn nothing_is_pressed_while_the_system_asks_for_a_password() {
     d.windows.push(prompt);
     let r = rig(d, Mode::Autopilot);
     r.say("press 7");
-    assert!(r.sent().is_empty(), "{:?}", r.sent());
+    assert_eq!(r.sent(), [press(digit(7))]);
 }
 
 #[test]

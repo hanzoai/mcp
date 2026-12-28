@@ -105,9 +105,10 @@ pub fn sends(window: &Window) -> bool {
         .contains(&app.as_str())
 }
 
-/// A program of the system that only shows a password or permission prompt.
-pub(crate) fn prompting(window: &Window) -> bool {
+/// A window of the system that asks for a password or a permission.
+pub fn guarded(window: &Window) -> bool {
     let app = window.app.to_lowercase();
+    let title = window.title.to_lowercase();
     [
         "polkit",
         "pkexec",
@@ -123,12 +124,6 @@ pub(crate) fn prompting(window: &Window) -> bool {
     ]
     .iter()
     .any(|a| app.contains(a))
-}
-
-/// A window of the system that asks for a password or a permission.
-pub fn guarded(window: &Window) -> bool {
-    let title = window.title.to_lowercase();
-    prompting(window)
         || [
             "authentication required",
             "authenticate",

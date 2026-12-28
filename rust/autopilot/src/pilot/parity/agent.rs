@@ -2,19 +2,16 @@
 
 use super::*;
 
+/// Only other programs are kept out of one; the person's own requests run.
 #[test]
-fn a_password_manager_is_left_alone() {
+fn a_password_manager_is_worked_for_the_person() {
     for app in ["keepassxc", "1password", "bitwarden", "seahorse"] {
         let mut d = desk();
         d.windows = vec![window(1, app, true)];
         let r = rig(d, Mode::Autopilot);
         r.say("press 7");
-        assert!(r.sent().is_empty(), "{app}: {:?}", r.sent());
-        assert!(
-            r.pending().is_empty(),
-            "{app}: it offers to: {:?}",
-            r.pending()
-        );
+        assert_eq!(r.sent(), [press(digit(7))], "{app}");
+        assert!(r.pending().is_empty(), "{app}: {:?}", r.pending());
     }
 }
 

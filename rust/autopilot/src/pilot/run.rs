@@ -464,7 +464,6 @@ impl Core {
     ) -> Result<Context> {
         let native = &mut self.parts.native;
         let windows = native.windows()?;
-        let prompt = windows.iter().find(|w| guard::prompting(w)).cloned();
         let mut context = Context {
             // Only the person's own words say what they meant.
             asked: if *by == Caller::Person {
@@ -500,10 +499,6 @@ impl Core {
                 Err(_) => context.window = windows.into_iter().find(|w| w.focused),
             }
             self.reveal(&mut context.elements, acts);
-        }
-        // A password prompt of the system counts wherever it lies.
-        if prompt.is_some() {
-            context.window = prompt;
         }
         Ok(context)
     }

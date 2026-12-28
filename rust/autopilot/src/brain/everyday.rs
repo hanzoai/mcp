@@ -210,8 +210,8 @@ fn tabs_and_windows_by_their_usual_names() {
 
 #[test]
 fn a_new_window_is_not_a_new_message() {
-    // Where the keys for a new window write a new message, nothing is sent them.
-    front("Mail").check(&[("open a new window", "-")]);
+    // Mail has the same keys for a new window as everything else.
+    front("Mail").check(&[("open a new window", "@newwindow")]);
     front("Finder").check(&[("open a new window", "@newwindow")]);
 }
 
