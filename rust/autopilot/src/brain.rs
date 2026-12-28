@@ -15,6 +15,8 @@ mod corrections;
 mod desk;
 #[cfg(test)]
 mod everyday;
+#[cfg(test)]
+mod fields;
 mod find;
 mod goal;
 #[cfg(test)]
@@ -33,9 +35,13 @@ mod planning;
 mod ranking;
 #[cfg(test)]
 mod route;
+#[cfg(test)]
+mod rows;
 mod rules;
 #[cfg(test)]
 mod spoken;
+#[cfg(test)]
+mod steps;
 #[cfg(test)]
 pub(crate) mod stub;
 mod sum;

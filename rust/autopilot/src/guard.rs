@@ -4,6 +4,8 @@
 //! stricter and nothing else.
 
 #[cfg(test)]
+mod agents;
+#[cfg(test)]
 mod combos;
 #[cfg(test)]
 mod controls;
