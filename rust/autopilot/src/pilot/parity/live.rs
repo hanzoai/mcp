@@ -319,8 +319,8 @@ fn opening_an_application_is_checked_without_reading_its_controls() {
     assert_eq!(r.sent().len(), 1);
     assert_eq!(
         r.desk.desk().looks,
-        1,
-        "one read of the screen after opening"
+        0,
+        "nothing is read once the window is there"
     );
 }
 
