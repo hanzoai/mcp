@@ -67,7 +67,7 @@ const DOMAIN_HINTS: Array<{ domain: string; match: RegExp }> = [
   { domain: 'network', match: /^(fetch|web_search|web_read|curl|browser|cdp|playwright)$/i },
   { domain: 'cloud', match: /^(hanzo|cloud|vault|kms|connectors|crm|tracker|coding|research|skills|zoo|iam|s3)$/i },
   { domain: 'ai', match: /^(kai|kai_.*|think|llm|plan|memory|tasks|todo|mode|rsi|agent.*)$/i },
-  { domain: 'ui', match: /^(ui|ui_.*|figma|component|theme|desktop|computer|autogui|gimp)$/i },
+  { domain: 'ui', match: /^(ui|ui_.*|figma|component|theme|desktop|computer|gimp)$/i },
   { domain: 'workspace', match: /^(workspace|config|system|repo|version)$/i },
 ];
 

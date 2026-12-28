@@ -30,7 +30,7 @@ const __dirname = dirname(__filename);
 // Import our tools
 import {
   getConfiguredTools, ToolConfig, coreTools, optionalTools, codeIntelTools, trackerTools, kaiTools, uiTools,
-  autoguiTools, orchestrationTools, uiRegistryTools, githubUITools, desktopTools, cryptuonCommunityTools,
+  orchestrationTools, uiRegistryTools, githubUITools, desktopTools, cryptuonCommunityTools,
   resolveTool,
 } from './tools/index.js';
 import { Tool, listed } from './types/index.js';
@@ -62,14 +62,12 @@ program
   .option('--code-mode', 'Expose compact 4-tool Code Mode surface (catalog_search, catalog_load, execute, whoami)')
   .option('--full-surface', 'Enable full legacy tool surface (multi-word aliases and optional categories)')
   .option('--enable-ui', 'Enable UI tools')
-  .option('--enable-autogui', 'Enable AutoGUI tools')
   .option('--enable-orchestration', 'Enable orchestration tools')
   .option('--enable-ui-registry', 'Enable UI registry tools')
   .option('--enable-github-ui', 'Enable GitHub UI tools')
   .option('--enable-desktop', 'Enable desktop/playwright tools')
   .option('--enable-community-cryptuon', 'Enable cryptuon community tools (tesseract.deploy/health_check/monitor, compress.solana)')
   .option('--disable-ui', 'Disable UI tools for component development')
-  .option('--disable-autogui', 'Disable AutoGUI tools for computer control')
   .option('--disable-orchestration', 'Disable orchestration tools for agent management')
   .option('--core-only', 'Offer only the core tools: fs, shell, repl, code, git, fetch, workspace, ui')
   .option('--disable-tools <tools>', 'Comma-separated list of tools to disable')
@@ -102,9 +100,6 @@ program
     if (toolConfig.enableUI) {
       console.error('UI tools enabled');
     }
-    if (toolConfig.enableAutoGUI) {
-      console.error('AutoGUI tools enabled');
-    }
     if (toolConfig.enableOrchestration) {
       console.error('Orchestration tools enabled');
     }
@@ -131,17 +126,15 @@ program
   .option('--code-mode', 'List the compact 4-tool Code Mode surface')
   .option('--full-surface', 'Enable full legacy tool surface (multi-word aliases and optional categories)')
   .option('--enable-ui', 'Include UI tools')
-  .option('--enable-autogui', 'Include AutoGUI tools')
   .option('--enable-orchestration', 'Include orchestration tools')
   .option('--enable-ui-registry', 'Include UI registry tools')
   .option('--enable-github-ui', 'Include GitHub UI tools')
   .option('--enable-desktop', 'Include desktop/playwright tools')
   .option('--enable-community-cryptuon', 'Include cryptuon community tools')
   .option('--disable-ui', 'Exclude UI tools from listing')
-  .option('--disable-autogui', 'Exclude AutoGUI tools from listing')
   .option('--disable-orchestration', 'Exclude orchestration tools from listing')
   .option('--core-only', 'List only the core tools')
-  .option('--category <group>', 'List one group: core, optional, code intelligence, tracker, kai, ui, autogui, orchestration, ui registry, github ui, desktop, community, other')
+  .option('--category <group>', 'List one group: core, optional, code intelligence, tracker, kai, ui, orchestration, ui registry, github ui, desktop, community, other')
   .action(async (options) => {
     const tools = getConfiguredTools(surface(options));
     const left = new Map(tools.map(t => [t.name, t]));
@@ -154,7 +147,6 @@ program
       ['tracker', trackerTools],
       ['kai', kaiTools],
       ['ui', uiTools],
-      ['autogui', autoguiTools],
       ['orchestration', orchestrationTools],
       ['ui registry', uiRegistryTools],
       ['github ui', githubUITools],
@@ -631,7 +623,6 @@ function surface(options: any): ToolConfig {
       ? { codeModeOptions: { permissions: { allowedPaths: allowPaths } } }
       : {}),
     enableUI: !core && !betaSafe && (full ? !options.disableUi : Boolean(options.enableUi) && !options.disableUi),
-    enableAutoGUI: !core && !betaSafe && (full ? !options.disableAutogui : Boolean(options.enableAutogui) && !options.disableAutogui),
     enableOrchestration: !core && !betaSafe && (full ? !options.disableOrchestration : Boolean(options.enableOrchestration) && !options.disableOrchestration),
     enableUIRegistry: !core && !betaSafe && (full || Boolean(options.enableUiRegistry)),
     enableGitHubUI: !core && !betaSafe && (full || Boolean(options.enableGithubUi)),

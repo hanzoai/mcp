@@ -7,7 +7,7 @@ A comprehensive, language-agnostic test suite for Model Context Protocol (MCP) i
 The MCP Test Suite provides:
 
 - 🌍 **Language-agnostic testing** - Test any MCP implementation (TypeScript, Rust, Python, Go, etc.)
-- 🔧 **Comprehensive tool coverage** - Tests for all 45+ tools across core, UI, and AutoGUI categories
+- 🔧 **Comprehensive tool coverage** - Tests for all 45+ tools across core and UI categories
 - ⚡ **Parallel execution** - Concurrent testing for performance
 - 📊 **Rich reporting** - HTML and JSON reports with detailed results
 - 🎯 **Parity validation** - Ensures implementations behave identically
@@ -82,7 +82,6 @@ test-suite/
 ├── specs/
 │   ├── core-tools.ts        # Core tool test specifications
 │   ├── ui-tools.ts          # UI tool test specifications
-│   ├── autogui-tools.ts     # AutoGUI tool test specifications
 │   └── index.ts             # Unified specifications
 ├── configs/
 │   └── implementations.ts   # Implementation configurations
@@ -155,7 +154,6 @@ npx ts-node src/cli.ts validate rust
 - **Shell**: `bash`, `run_command`, `run_background`, `list_processes`, `kill_process`
 - **Edit**: Text editing and manipulation tools
 - **UI**: Component and design system tools
-- **AutoGUI**: GUI automation tools
 
 ### Test Case Structure
 

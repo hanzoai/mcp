@@ -46,9 +46,9 @@ export type SkipDecision =
  *
  * Order: `skipFor` implementation ids → `skipFor` environment tags → `onlyFor`
  * allow-list. Note that every skipped case is counted for EVERY configured
- * implementation: an autogui case tagged `skipFor: ['ci']` is reported as
+ * implementation: a case tagged `skipFor: ['ci']` is reported as
  * skipped for typescript, python, rust, go, … even when the implementation
- * does not expect the autogui category at all.
+ * does not expect its category at all.
  */
 export function shouldSkipTestCase(
   testCase: SkipDirectives,

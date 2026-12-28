@@ -19,7 +19,7 @@ The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accep
 6. `fetch` — HTTP requests, live web search, web reader & multimodal vision (`get`, `request`, `search`, `read`, `vision`)
 7. `workspace` — Project discovery, roots, config, mode & host system info (`detect`, `projects`, `config`, `system`, `mode`, `version`)
 8. `browser` — Web browser & CDP automation over ZAP (`navigate`, `snapshot`, `click`, `type`, `screenshot`, `evaluate`, `cdp`)
-9. `computer` — Native OS desktop GUI control & GIMP image scripting (`screenshot`, `click`, `move`, `type`, `key`, `window`, `gimp`)
+9. `computer` — The desktop through one engine, plus GIMP image scripting. TypeScript and Python are clients of the seat (`desktop/<host>/computer` on the ZAP router; with no holder, the installed native `hanzo-mcp` over stdio for that call)
 10. `ui` — `@hanzo/ui` & `@hanzo/gui` component registry (`search`, `get`, `blocks`, `install`, `tokens`)
 11. `kai` — Unified Kai decision model & verified action engine (`decide`, `choice`, `score`, `noul`, `run`, `plan`, `list`, `triggers`, `compact`, `tool_select`, `next_action`, `command_guard`, `injection_screen`, `extract`, `log_triage`, `recover`, `agent_step`)
 12. `think` — Structured reasoning, multi-voice consensus, LLM & sub-agent delegation (`think`, `critic`, `consensus`, `llm`, `query`, `models`, `limits`, `feedback`, `agent`)
@@ -542,8 +542,8 @@ normalises spelling and renames nothing; one thing has one name.
 `Retry-After` (seconds or an HTTP date, at most a minute) or backs off with jitter; a 500, 502, 503, 504, a
 timeout, a reset or a refused connection is tried again; four tries; any other answer is the answer. A
 failure is tried again only for a read (`get_*`) or a write that carries a `requestId` (the cloud answers
-it once); `post_agent_coding` is given one per call, the same on every try. `@lancedb/lancedb`,
-`@xenova/transformers` and `jsautogui` are optional peers, never installed with the package and loaded on
+it once); `post_agent_coding` is given one per call, the same on every try. `@lancedb/lancedb` and
+`@xenova/transformers` are optional peers, never installed with the package and loaded on
 first use; the tool that needs one answers with the install command. An empty-cache `npx -y` start
 answered `initialize` in 52.7s with them as optional dependencies (241 packages) and 8.5s without (101).
 
@@ -619,7 +619,7 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 | cdp (browser) | yes `src/tools/browser.ts` | yes `rust/src/tools/cdp_tool.rs` |
 | playwright (browser) | partial (`browser` with `BROWSER_BACKEND=playwright`) | partial (same) |
 | code (code) | partial `src/tools/unified/code.ts` (search/context/ask/index are `code_*`) | partial `rust/src/tools/code_tool.rs` |
-| computer (computer) | partial `src/autogui/` (opt-in; no touch/record/regions) | partial `rust/src/tools/computer_tool/` (no touch, record, locate, pixel, regions) |
+| computer (computer) | client of the seat (`src/tools/computer.ts`) | partial `rust/src/tools/computer_tool/` (no touch, record, locate, pixel, regions) |
 | config (config) | missing | yes `rust/src/tools/config_tool.rs` |
 | mode (config) | partial `src/tools/mode-preset.ts` (no activate, show) | yes `rust/src/tools/mode_tool.rs` |
 | workspace (config) | yes `src/tools/unified/workspace.ts` | yes `rust/src/tools/workspace_tool.rs` |

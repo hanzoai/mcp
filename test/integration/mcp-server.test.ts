@@ -35,7 +35,7 @@ describe('MCP Server Integration', () => {
     expect(toolNames).toHaveLength(UNIFIED_TOOLS.length);
 
     // No UI extensions by default
-    expect(toolNames.some((name: string) => name.startsWith('autogui_'))).toBe(false);
+    expect(toolNames.some((name: string) => name === 'hanzo_desktop')).toBe(false);
     expect(toolNames).not.toContain('spawn_agent');
   });
 
@@ -146,7 +146,6 @@ describe('MCP Server Integration', () => {
     const fullServer = await createMCPServer({
       toolConfig: {
         enableUI: true,
-        enableAutoGUI: true,
         enableOrchestration: true,
         enableUIRegistry: true,
         enableGitHubUI: true,
@@ -159,7 +158,7 @@ describe('MCP Server Integration', () => {
     expect(names).toContain('exec');
     // UI extensions present
     expect(names).toContain('spawn_agent');
-    expect(names).toContain('autogui_status');
+    expect(names).toContain('computer');
   });
 
   test('works with minimal custom-only configuration', async () => {

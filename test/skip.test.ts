@@ -2,7 +2,7 @@
  * Tests for environment-aware skip handling (issue #14).
  *
  * Before this change, test cases tagged `skipFor: ['ci', 'headless']`
- * matched no implementation id, so on CI (GitHub Actions) the 21 autogui
+ * matched no implementation id, so on CI (GitHub Actions) the 21 GUI
  * screen-control cases ran anyway and typically failed — and skipped cases
  * were never counted (`skipped: 0 // TODO`). These tests lock in:
  *   1. environment tag resolution,
@@ -15,19 +15,18 @@ import {
   shouldSkipTestCase,
   partitionTestCases
 } from '../test-suite/src/skip.js';
-import { autoguiToolSpecs } from '../test-suite/specs/autogui-tools.js';
 import { MCPTestRunner } from '../test-suite/src/test-runner.js';
 
 const IMPLEMENTATION_IDS = ['typescript', 'typescript-core', 'python', 'rust', 'go'];
 
-const AUTOGUI_CASES = autoguiToolSpecs.reduce(
-  (n, spec) => n + spec.testCases.length,
-  0
-);
-const CI_TAGGED = autoguiToolSpecs.reduce(
-  (n, spec) => n + spec.testCases.filter(tc => tc.skipFor?.includes('ci')).length,
-  0
-);
+// Three cases that need a screen and one that runs anywhere.
+const SPECS = [{
+  name: 'screen', category: 'screen', description: 'cases that need a display',
+  testCases: [
+    ...[1, 2, 3].map((n) => ({ name: `tagged ${n}`, params: {}, skipFor: ['ci', 'headless'] })),
+    { name: 'plain', params: {} },
+  ],
+}];
 
 describe('environmentTags', () => {
   test('CI=1 yields the ci tag', () => {
@@ -84,50 +83,33 @@ describe('shouldSkipTestCase', () => {
   });
 });
 
-describe('autogui environment-tag skips (issue #14)', () => {
-  test('the autogui spec carries exactly the 21 ci/headless-tagged cases', () => {
-    expect(CI_TAGGED).toBe(21);
-    expect(AUTOGUI_CASES).toBeGreaterThanOrEqual(21);
-  });
-
-  test('CI=1: the 21 tagged cases are skipped for EVERY implementation', () => {
+describe('environment-tag skips (issue #14)', () => {
+  test('CI=1: tagged cases are skipped for EVERY implementation', () => {
     for (const implId of IMPLEMENTATION_IDS) {
-      const { skipped, runnable } = partitionTestCases(autoguiToolSpecs, {
-        implementationId: implId,
-        envTags: ['ci']
-      });
-      const envSkips = skipped.filter(s => s.reason === 'environment');
-      expect(envSkips.length).toBe(21);
+      const { skipped, runnable } = partitionTestCases(SPECS, { implementationId: implId, envTags: ['ci'] });
+      expect(skipped.filter(s => s.reason === 'environment').length).toBe(3);
       // none of these skips is an implementation-id skip
       expect(skipped.filter(s => s.reason === 'skipFor').length).toBe(0);
-      expect(runnable.length).toBe(AUTOGUI_CASES - 21);
+      expect(runnable.length).toBe(1);
     }
   });
 
   test('without CI and with a display the same cases run (not skipped)', () => {
     const envTags = environmentTags({ DISPLAY: ':0' }, 'linux');
     expect(envTags).toEqual([]);
-    for (const implId of IMPLEMENTATION_IDS) {
-      const { skipped, runnable } = partitionTestCases(autoguiToolSpecs, {
-        implementationId: implId,
-        envTags
-      });
-      expect(skipped.length).toBe(0);
-      expect(runnable.length).toBe(AUTOGUI_CASES);
-    }
+    const { skipped, runnable } = partitionTestCases(SPECS, { implementationId: 'typescript', envTags });
+    expect(skipped.length).toBe(0);
+    expect(runnable.length).toBe(4);
   });
 
   test('skips are counted even when the implementation does not expect the category', () => {
-    // Runner behaviour: autogui is not in expectedCategories for these
-    // implementations, yet the tagged cases must still be counted as skipped
-    // instead of silently vanishing from totals.
-    const { skipped, runnable } = partitionTestCases(autoguiToolSpecs, {
+    const { skipped, runnable } = partitionTestCases(SPECS, {
       implementationId: 'typescript',
       envTags: ['ci'],
       isRelevant: () => false
     });
     expect(runnable.length).toBe(0);
-    expect(skipped.filter(s => s.reason === 'environment').length).toBe(21);
+    expect(skipped.filter(s => s.reason === 'environment').length).toBe(3);
   });
 });
 
