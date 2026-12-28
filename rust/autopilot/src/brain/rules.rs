@@ -1162,8 +1162,19 @@ impl Cx<'_> {
                 // "did it open?" is worded like a command and is not one.
                 if !matches!(
                     request.kind,
-                    "ask" | "sum" | "sum_add" | "sum_multiply" | "screen" | "state" | "reads"
-                        | "where" | "pointwhat" | "status" | "doing" | "pick" | "answer"
+                    "ask"
+                        | "sum"
+                        | "sum_add"
+                        | "sum_multiply"
+                        | "screen"
+                        | "state"
+                        | "reads"
+                        | "where"
+                        | "pointwhat"
+                        | "status"
+                        | "doing"
+                        | "pick"
+                        | "answer"
                 ) && lang::asks(part)
                 {
                     return Out::Unknown { question: true };

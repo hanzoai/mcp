@@ -1119,7 +1119,11 @@ fn a_question_reaches_a_model_with_nothing_to_press() {
     for chat in chats {
         let answers = &chat.body["response_format"]["json_schema"]["schema"]["properties"];
         assert_eq!(
-            answers.as_object().expect("form").keys().collect::<Vec<_>>(),
+            answers
+                .as_object()
+                .expect("form")
+                .keys()
+                .collect::<Vec<_>>(),
             ["answer"]
         );
     }
@@ -1151,6 +1155,9 @@ fn a_command_worded_politely_still_acts() {
         "search for why is the sky blue",
     ] {
         let got = think(&brain, &desk(), &mut Look::default(), request);
-        assert!(!got.starts_with("say") && !got.starts_with("error"), "{request}: {got}");
+        assert!(
+            !got.starts_with("say") && !got.starts_with("error"),
+            "{request}: {got}"
+        );
     }
 }

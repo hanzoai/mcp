@@ -413,11 +413,17 @@ impl Brain {
         let schema = json!({"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"], "additionalProperties": false});
         let value = if self.models.pick(true).is_ok() {
             let (_, picture) = Self::picture(screen, eyes)?;
-            self.view(&picture, DESCRIBE, part.to_string(), schema, 200)?.0
+            self.view(&picture, DESCRIBE, part.to_string(), schema, 200)?
+                .0
         } else {
             let model = match self.models.pick(false) {
                 Ok(model) => model,
-                Err(why) => return Ok(format!("{} ({why})", rules::summary(screen, lang::guess(part)))),
+                Err(why) => {
+                    return Ok(format!(
+                        "{} ({why})",
+                        rules::summary(screen, lang::guess(part))
+                    ))
+                }
             };
             let shown: String = screen
                 .elements

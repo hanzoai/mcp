@@ -603,9 +603,10 @@ pub(super) fn asks(text: &str) -> bool {
     let request = read(text);
     let worded = request.as_ref().map(|r| r.kind);
     // Text to type, send or look for may itself be a question.
-    if request.as_ref().is_some_and(|r| {
-        literal(r.kind) || matches!(r.kind, "find_text" | "web")
-    }) {
+    if request
+        .as_ref()
+        .is_some_and(|r| literal(r.kind) || matches!(r.kind, "find_text" | "web"))
+    {
         return false;
     }
     let low = folded(&trimmed(text));
@@ -621,8 +622,16 @@ pub(super) fn asks(text: &str) -> bool {
         && matches!(
             worded,
             None | Some(
-                "ask" | "sum" | "screen" | "state" | "reads" | "where" | "pointwhat" | "status"
-                    | "doing" | "pick"
+                "ask"
+                    | "sum"
+                    | "screen"
+                    | "state"
+                    | "reads"
+                    | "where"
+                    | "pointwhat"
+                    | "status"
+                    | "doing"
+                    | "pick"
             )
         )
 }
