@@ -667,8 +667,9 @@ pub(super) fn composed(text: &str) -> String {
 
 /// What kind of request this is, or `None` when no pattern covers it.
 pub(super) fn read(text: &str) -> Option<Request> {
-    let whole = text.trim();
-    let text = stopped(text);
+    let put = composed(text);
+    let whole = put.trim();
+    let text = stopped(&put);
     let raw = exact(text);
     // Text to be typed keeps its own full stop and polite words.
     if raw.as_ref().is_some_and(|r| literal(r.kind)) {
@@ -755,7 +756,12 @@ pub(super) fn asks(text: &str) -> bool {
     // "can you tell me" is itself the question, before the polite words go.
     let whole = folded(text);
     let opens = all("w.asks").any(|w| {
-        [&low, &whole].iter().any(|said| {
+        let both: &[&String] = if w.contains(' ') {
+            &[&low, &whole]
+        } else {
+            &[&low]
+        };
+        both.iter().any(|said| {
             said.strip_prefix(w)
                 .is_some_and(|r| r.is_empty() || r.starts_with([' ', '?', '\'']))
         })

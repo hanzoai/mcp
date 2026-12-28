@@ -697,7 +697,11 @@ impl Cx<'_> {
         match found.as_slice() {
             // Some languages open what English turns on.
             [e] if self.eyes.on(e).is_some() => return self.switch(said, true),
-            [e] if e.enabled && want.role != Some("app") => {
+            // An application's own name means the application, not a link.
+            [e] if e.enabled
+                && want.role != Some("app")
+                && !(e.role == Role::Link && self.installed(&want.bare)) =>
+            {
                 return self.press(e, Vec::new(), false)
             }
             [] | [_] => {}
@@ -826,6 +830,15 @@ impl Cx<'_> {
     }
 
     /// Whether no installed application could be listed.
+    /// Whether an application goes by exactly this name.
+    fn installed(&self, name: &str) -> bool {
+        let mut apps = self
+            .apps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        apps.get_or_insert_with(Apps::system).called(name)
+    }
+
     fn installed_nothing(&self) -> bool {
         let mut apps = self
             .apps

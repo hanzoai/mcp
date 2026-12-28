@@ -41,6 +41,7 @@ mod route;
 #[cfg(test)]
 mod rows;
 mod rules;
+mod sound;
 #[cfg(test)]
 mod spoken;
 #[cfg(test)]

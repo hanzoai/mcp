@@ -249,7 +249,15 @@ impl Cx<'_> {
     /// The application, or the web, that what is asked for lives in.
     pub(super) fn implied(&mut self, part: &str) -> Option<Out> {
         let low = plain(part);
-        if !starts(&low, "w.fetch") || any(&low, "w.the_word") {
+        // "this email" is the one in front.
+        if !starts(&low, "w.fetch")
+            || any(&low, "w.the_word")
+            || low.split(' ').any(|w| {
+                lang::list(self.lang, "w.demonstrative")
+                    .iter()
+                    .any(|d| d == w)
+            })
+        {
             return None;
         }
         if any(&low, "w.online") || any(&low, "w.sites") {
