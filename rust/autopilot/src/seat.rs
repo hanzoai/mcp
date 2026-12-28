@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use zapd::frame::{self, Descriptor, Frame};
 
@@ -446,8 +445,8 @@ async fn provide(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
 }
 
 /// Waits at the daemon's door for callers from other computers and serves each.
+#[cfg(unix)]
 async fn offer(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
-    let at = std::env::var("HANZOD_HTTP_ADDR").unwrap_or_else(|_| "127.0.0.1:3690".into());
     let first = Duration::from_millis(50);
     let mut wait = first;
     loop {
@@ -456,7 +455,7 @@ async fn offer(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
         }
         let met = tokio::select! {
             _ = ended.changed() => return,
-            met = meet(&at) => met,
+            met = meet() => met,
         };
         match met {
             Ok((stream, person)) => {
@@ -480,13 +479,26 @@ async fn offer(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
     }
 }
 
+/// The daemon takes callers on unix only.
+#[cfg(not(unix))]
+async fn offer(_: Arc<Inner>, _: watch::Receiver<bool>) {}
+
+/// The daemon's socket: this login's daemon, else the system service's.
+#[cfg(unix)]
+async fn door() -> io::Result<tokio::net::UnixStream> {
+    if let Some(own) = dirs::data_local_dir() {
+        if let Ok(stream) = tokio::net::UnixStream::connect(own.join("hanzo/door.sock")).await {
+            return Ok(stream);
+        }
+    }
+    tokio::net::UnixStream::connect("/run/hanzo/door.sock").await
+}
+
 /// One wait at the door: the caller's stream, and whether a person dialled.
-async fn meet(at: &str) -> io::Result<(TcpStream, bool)> {
-    let mut stream = TcpStream::connect(at).await?;
-    stream.set_nodelay(true)?;
-    let ask = format!(
-        "GET /v1/computer/seat HTTP/1.1\r\nHost: {at}\r\nUpgrade: zapd\r\nConnection: Upgrade\r\n\r\n"
-    );
+#[cfg(unix)]
+async fn meet() -> io::Result<(tokio::net::UnixStream, bool)> {
+    let mut stream = door().await?;
+    let ask = "GET /v1/computer/seat HTTP/1.1\r\nUpgrade: zapd\r\nConnection: Upgrade\r\n\r\n";
     stream.write_all(ask.as_bytes()).await?;
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {

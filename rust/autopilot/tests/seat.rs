@@ -12,8 +12,7 @@ use hanzo_autopilot::{Act, Element, Mode, Native, Rect, Role, Terminal, Tree, Wi
 use hanzo_computer::Shot;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -244,7 +243,7 @@ fn seat_id() -> String {
 }
 
 /// The daemon's door: takes the seat's next wait and joins a caller to it.
-fn dialled(door: &TcpListener, caller: &str) -> TcpStream {
+fn dialled(door: &UnixListener, caller: &str) -> UnixStream {
     let (mut stream, _) = door.accept().expect("the seat dials");
     stream.set_read_timeout(Some(HUNG)).unwrap();
     let mut head = Vec::new();
@@ -261,7 +260,7 @@ fn dialled(door: &TcpListener, caller: &str) -> TcpStream {
     stream
 }
 
-fn ask(stream: &mut TcpStream, action: &str, args: Value) -> Value {
+fn ask(stream: &mut UnixStream, action: &str, args: Value) -> Value {
     let route = Frame::new(
         frame::ROUTE,
         "far/test",
@@ -291,13 +290,16 @@ fn next(stream: &mut impl Read, typ: u8) -> Frame {
 
 #[test]
 fn one_seat_answers_the_login() {
-    let home = tempfile::tempdir().unwrap();
+    // Short, so that a socket under it has a name the system takes.
+    let home = tempfile::tempdir_in("/tmp").unwrap();
     let run = tempfile::tempdir().unwrap();
     // Before any thread of this process exists: the only test in this file.
     std::env::set_var("HOME", home.path());
     std::env::set_var("XDG_RUNTIME_DIR", run.path());
-    let door = TcpListener::bind("127.0.0.1:0").unwrap();
-    std::env::set_var("HANZOD_HTTP_ADDR", door.local_addr().unwrap().to_string());
+    std::env::remove_var("XDG_DATA_HOME");
+    let data = dirs::data_local_dir().unwrap().join("hanzo");
+    std::fs::create_dir_all(&data).unwrap();
+    let door = UnixListener::bind(data.join("door.sock")).unwrap();
     let store = home.path().join("autopilot.db");
     let desk = Desk::default();
 
