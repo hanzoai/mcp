@@ -637,6 +637,9 @@ impl Listener {
     }
 }
 
+/// For each clip, every turn's keyword score and whether the recognizer agreed.
+type Clips = Vec<Vec<(f32, bool)>>;
+
 /// The thresholds tried, lowest first.
 const SURES: [f32; 7] = [0.02, 0.05, 0.10, 0.15, 0.20, 0.30, 0.40];
 
@@ -652,7 +655,7 @@ fn wake(models: &Path, dir: &Path) -> Result<()> {
         show: false,
     };
     // [tune, held] of [with a request, the phrase alone].
-    let mut asked: [[Vec<Vec<(f32, bool)>>; 2]; 2] = Default::default();
+    let mut asked: [[Clips; 2]; 2] = Default::default();
     for (_, noise) in NOISES {
         for voice in 0..10 {
             let set = usize::from(voice >= 5);
