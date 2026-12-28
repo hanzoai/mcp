@@ -5,10 +5,20 @@
 mod apps;
 #[cfg(test)]
 mod cases;
+#[cfg(test)]
+mod context;
+#[cfg(test)]
+mod desk;
 mod find;
 mod goal;
+#[cfg(test)]
+mod instant;
 mod lang;
 mod model;
+#[cfg(test)]
+mod named;
+#[cfg(test)]
+mod route;
 mod rules;
 #[cfg(test)]
 pub(crate) mod stub;
@@ -16,6 +26,8 @@ mod sum;
 mod terminal;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tongues;
 
 pub use goal::{Goal, Next, STEPS};
 pub use lang::split;
