@@ -1,5 +1,285 @@
 //! Attribution is a declaration, never a model attestation or an authorization.
 use serde_json::{json, Map, Value};
+use std::path::Path;
+
+fn valid_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 128
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-:/@+".contains(&b))
+}
+
+fn is_sentinel(s: &str) -> bool {
+    let t = s.trim();
+    t.is_empty()
+        || t.eq_ignore_ascii_case("unknown")
+        || t.eq_ignore_ascii_case("unattributed")
+        || t.eq_ignore_ascii_case("none")
+        || t.eq_ignore_ascii_case("null")
+        || t.eq_ignore_ascii_case("default")
+}
+
+/// Sanitized short local hostname (strips `.local`/domain suffix, lowercase).
+pub(super) fn detect_hostname() -> Option<String> {
+    #[cfg(unix)]
+    let raw = {
+        let mut buf = [0u8; 256];
+        let rc = unsafe { nix::libc::gethostname(buf.as_mut_ptr() as *mut nix::libc::c_char, buf.len()) };
+        if rc == 0 {
+            let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            String::from_utf8(buf[..len].to_vec()).ok()
+        } else {
+            None
+        }
+        .or_else(|| std::env::var("HOSTNAME").ok())
+    };
+    #[cfg(not(unix))]
+    let raw = std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok());
+
+    let raw = raw?;
+    sanitize_host(&raw)
+}
+
+pub(super) fn sanitize_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let short = trimmed.split('.').next().unwrap_or(trimmed).trim();
+    let cleaned: String = short
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    if cleaned.is_empty() || is_sentinel(&cleaned) {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Canonicalizes an agent harness or MCP `clientInfo` string (e.g. `antigravity-client@v1.0.0`,
+/// `claude-code@1.0.24`, `codex-cli`, `hanzo-dev`) to its canonical lowercase harness name.
+pub(super) fn canonicalize_harness(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if is_sentinel(trimmed) {
+        return None;
+    }
+    let base = trimmed.split('@').next().unwrap_or(trimmed).trim();
+    let lower = base.to_ascii_lowercase();
+    if is_sentinel(&lower) || lower == "hanzo-mcp" || lower == "mcp" {
+        return None;
+    }
+    let mapped = match lower.as_str() {
+        "claude" | "claude-code" | "claude_code" | "claudecode" | "claude-cli"
+        | "claude-code-cli" => "claude-code",
+        "codex" | "codex-cli" | "codex_cli" | "openai-codex" | "codex-mcp" => "codex",
+        "antigravity" | "antigravity-client" | "antigravity_client" | "agy" | "agy-cli" => {
+            "antigravity"
+        }
+        "hanzo-dev" | "hanzo_dev" | "hanzo-code" | "hanzo-cli" | "hanzo" => "hanzo-dev",
+        "cursor" | "cursor-vscode" => "cursor",
+        "windsurf" | "codeium-windsurf" => "windsurf",
+        "aider" => "aider",
+        "opencode" => "opencode",
+        "gemini-cli" | "gemini_cli" => "gemini-cli",
+        "gen" | "hanzo-gen" => "gen",
+        other if other.starts_with("claude-code") || other.starts_with("claude_code") => {
+            "claude-code"
+        }
+        other if other.starts_with("antigravity") => "antigravity",
+        other if other.starts_with("codex") => "codex",
+        other if other.starts_with("hanzo-dev") || other.starts_with("hanzo_dev") => "hanzo-dev",
+        other => {
+            if valid_label(other) {
+                return Some(other.to_string());
+            }
+            return None;
+        }
+    };
+    Some(mapped.to_string())
+}
+
+/// Extracts the `@version` revision suffix from an MCP `clientInfo` string if present and valid.
+pub(super) fn extract_client_revision(client_info: &str) -> Option<String> {
+    let (_, ver) = client_info.trim().split_once('@')?;
+    let v = ver.trim();
+    if !is_sentinel(v) && valid_label(v) {
+        Some(v.to_string())
+    } else {
+        None
+    }
+}
+
+/// Canonicalizes a model identifier so runs never land as `unattributed` due to
+/// harmless formatting variations (`models/` prefix, whitespace, `[1m]` context tags).
+pub(super) fn canonicalize_model(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if is_sentinel(s) {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix("models/").or_else(|| s.strip_prefix("MODELS/")) {
+        s = rest.trim();
+    }
+    if let Some((head, _)) = s.split_once('[') {
+        s = head.trim();
+    }
+    let normalized: String = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    if is_sentinel(&normalized) || !valid_label(&normalized) {
+        return None;
+    }
+    Some(normalized)
+}
+
+/// Infers harness from ambient session environment markers when no explicit harness or
+/// MCP `clientInfo` is present.
+pub(super) fn detect_harness_from_session_env() -> Option<String> {
+    if std::env::var_os("CLAUDECODE").is_some()
+        || std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some()
+    {
+        return Some("claude-code".to_string());
+    }
+    if std::env::var_os("CODEX_THREAD_ID").is_some()
+        || std::env::var_os("CODEX_SANDBOX").is_some()
+        || std::env::var_os("CODEX_CI").is_some()
+    {
+        return Some("codex".to_string());
+    }
+    if std::env::var_os("ANTIGRAVITY_AGENT").is_some()
+        || std::env::var_os("ANTIGRAVITY_SESSION_ID").is_some()
+    {
+        return Some("antigravity".to_string());
+    }
+    if std::env::var_os("HANZO_DEV_SESSION").is_some() {
+        return Some("hanzo-dev".to_string());
+    }
+    None
+}
+
+/// Harness-scoped environment variables for model detection.
+pub(super) fn detect_model_from_harness_env(harness: &str) -> Option<String> {
+    let vars: &[&str] = match harness {
+        "claude-code" => &["ANTHROPIC_MODEL", "CLAUDE_MODEL"],
+        "codex" => &["CODEX_MODEL", "OPENAI_MODEL"],
+        "antigravity" | "gemini-cli" => &["ANTIGRAVITY_MODEL", "GEMINI_MODEL"],
+        "hanzo-dev" | "gen" => &["HANZO_MODEL", "HANZO_DEV_MODEL"],
+        _ => &[],
+    };
+    for name in vars {
+        if let Ok(val) = std::env::var(name) {
+            if let Some(m) = canonicalize_model(&val) {
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
+/// Reads the default configured model ONLY from the config file matching `harness`.
+/// Strictly reads only the `model` key — never touches tokens, API keys, or secrets.
+pub(super) fn detect_model_from_local_config(
+    harness: &str,
+    home_dir: Option<&Path>,
+) -> Option<String> {
+    let home = home_dir?;
+    match harness {
+        "claude-code" => {
+            let text = std::fs::read_to_string(home.join(".claude/settings.json")).ok()?;
+            let val: Value = serde_json::from_str(&text).ok()?;
+            val.get("model")
+                .and_then(Value::as_str)
+                .and_then(canonicalize_model)
+        }
+        "codex" => {
+            let text = std::fs::read_to_string(home.join(".codex/config.toml")).ok()?;
+            let val: toml::Value = toml::from_str(&text).ok()?;
+            val.get("model")
+                .and_then(toml::Value::as_str)
+                .and_then(canonicalize_model)
+        }
+        "hanzo-dev" | "gen" => {
+            for rel in [".hanzo/dev.toml", ".hanzo/config.toml"] {
+                if let Ok(text) = std::fs::read_to_string(home.join(rel)) {
+                    if let Ok(val) = toml::from_str::<toml::Value>(&text) {
+                        let m = val
+                            .get("model")
+                            .and_then(toml::Value::as_str)
+                            .or_else(|| {
+                                val.get("dev")
+                                    .and_then(|d| d.get("model"))
+                                    .and_then(toml::Value::as_str)
+                            });
+                        if let Some(canon) = m.and_then(canonicalize_model) {
+                            return Some(canon);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        "antigravity" | "gemini-cli" => {
+            for rel in [".gemini/antigravity/settings.json", ".gemini/settings.json"] {
+                if let Ok(text) = std::fs::read_to_string(home.join(rel)) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                        if let Some(canon) = val
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .and_then(canonicalize_model)
+                        {
+                            return Some(canon);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Reads optional reasoning effort from matching local harness config (`codex` / `claude-code`).
+pub(super) fn detect_reasoning_effort_from_local_config(
+    harness: &str,
+    home_dir: Option<&Path>,
+) -> Option<String> {
+    let home = home_dir?;
+    match harness {
+        "codex" => {
+            let text = std::fs::read_to_string(home.join(".codex/config.toml")).ok()?;
+            let val: toml::Value = toml::from_str(&text).ok()?;
+            val.get("model_reasoning_effort")
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !is_sentinel(s) && valid_label(s))
+                .map(str::to_ascii_lowercase)
+        }
+        "claude-code" => {
+            let text = std::fs::read_to_string(home.join(".claude/settings.json")).ok()?;
+            let val: Value = serde_json::from_str(&text).ok()?;
+            val.get("effortLevel")
+                .or_else(|| val.get("reasoningEffort"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !is_sentinel(s) && valid_label(s))
+                .map(str::to_ascii_lowercase)
+        }
+        _ => None,
+    }
+}
 
 fn identity(raw: Option<&Value>) -> Result<Value, String> {
     if raw.is_some_and(|v| !v.is_object()) {
@@ -25,15 +305,28 @@ fn identity(raw: Option<&Value>) -> Result<Value, String> {
             None => configured.as_deref().unwrap_or("unknown"),
         }
         .trim();
-        if label.is_empty()
-            || label.len() > 128
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-:/@+".contains(&b))
-        {
+        if !valid_label(label) {
             return Err(format!("invalid scientist.{key}"));
         }
         out[key] = json!(label);
+    }
+    if let Some(host_val) = raw.and_then(|v| v.get("host")) {
+        let host = host_val
+            .as_str()
+            .ok_or_else(|| "invalid scientist.host".to_string())?
+            .trim();
+        if !valid_label(host) {
+            return Err("invalid scientist.host".into());
+        }
+        out["host"] = json!(host);
+    } else if let Ok(env_host) = std::env::var("HANZO_SCIENTIST_HOST") {
+        let host = env_host.trim();
+        if !host.is_empty() {
+            if !valid_label(host) {
+                return Err("invalid scientist.host".into());
+            }
+            out["host"] = json!(host);
+        }
     }
     Ok(out)
 }
@@ -41,17 +334,59 @@ fn identity(raw: Option<&Value>) -> Result<Value, String> {
 fn declared_identity(raw: Option<&Value>, row: &mut Map<String, Value>) -> Result<Value, String> {
     let mut who = raw.cloned().unwrap_or_else(|| json!({}));
     if let Some(obj) = who.as_object_mut() {
-        for (key, source) in [("model", "agent_model"), ("harness", "agent_harness")] {
+        for (key, source) in [
+            ("model", "agent_model"),
+            ("harness", "agent_harness"),
+            ("host", "agent_host"),
+        ] {
             if let Some(value) = row.get(source).and_then(Value::as_str) {
-                obj.entry(key).or_insert_with(|| json!(value));
+                if !is_sentinel(value) {
+                    obj.entry(key).or_insert_with(|| json!(value));
+                }
+            }
+        }
+        if !obj.contains_key("harness_revision") {
+            if let Some(rev) = row
+                .get("mcp_client")
+                .and_then(Value::as_str)
+                .and_then(extract_client_revision)
+            {
+                obj.insert("harness_revision".into(), json!(rev));
+            }
+        }
+        if !obj.contains_key("agent_id") {
+            let harness = obj
+                .get("harness")
+                .and_then(Value::as_str)
+                .filter(|s| !is_sentinel(s))
+                .map(str::to_string);
+            let host = obj
+                .get("host")
+                .and_then(Value::as_str)
+                .filter(|s| !is_sentinel(s))
+                .map(str::to_string);
+            if let Some(h) = harness {
+                let aid = match host {
+                    Some(ho) => format!("{h}@{ho}"),
+                    None => h,
+                };
+                if valid_label(&aid) {
+                    obj.insert("agent_id".into(), json!(aid));
+                }
             }
         }
     }
     let identity = identity(Some(&who))?;
     // Keep cloud correlation and the scientist receipt consistent on mixed batches.
-    for (field, flat) in [("model", "agent_model"), ("harness", "agent_harness")] {
-        if identity[field] != "unknown" || row.contains_key(flat) {
-            row.insert(flat.into(), identity[field].clone());
+    for (field, flat) in [
+        ("model", "agent_model"),
+        ("harness", "agent_harness"),
+        ("host", "agent_host"),
+    ] {
+        if let Some(v) = identity.get(field).filter(|v| !v.is_null()) {
+            if v != "unknown" || row.contains_key(flat) {
+                row.insert(flat.into(), v.clone());
+            }
         }
     }
     Ok(identity)
@@ -260,5 +595,106 @@ mod tests {
         assert_eq!(job["scientist"]["model"], "unknown");
         assert!(job["scientist"].get("unknown_field").is_none());
         assert!(identity(Some(&json!({"model":"bad\ninput"}))).is_err());
+    }
+
+    #[test]
+    fn harness_and_model_canonicalization() {
+        assert_eq!(
+            canonicalize_harness("antigravity-client@v1.0.0").as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(
+            canonicalize_harness("claude-code@1.0.24").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            canonicalize_harness("codex-cli@0.180.0").as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            canonicalize_harness("hanzo-dev@8.6.4").as_deref(),
+            Some("hanzo-dev")
+        );
+        assert_eq!(canonicalize_harness("hanzo-mcp@1.1.45"), None);
+        assert_eq!(canonicalize_harness("unattributed"), None);
+        assert_eq!(canonicalize_harness("unknown"), None);
+
+        assert_eq!(
+            extract_client_revision("antigravity-client@v1.0.0").as_deref(),
+            Some("v1.0.0")
+        );
+        assert_eq!(extract_client_revision("codex"), None);
+
+        assert_eq!(
+            canonicalize_model("models/Gemini-2.5-Pro").as_deref(),
+            Some("gemini-2.5-pro")
+        );
+        assert_eq!(
+            canonicalize_model("claude-opus-4-6[1m]").as_deref(),
+            Some("claude-opus-4-6")
+        );
+        assert_eq!(
+            canonicalize_model("gpt-6.2-astra").as_deref(),
+            Some("gpt-6.2-astra")
+        );
+        assert_eq!(canonicalize_model("fable").as_deref(), Some("fable"));
+        assert_eq!(canonicalize_model("unattributed"), None);
+        assert_eq!(canonicalize_model("unknown"), None);
+        assert_eq!(sanitize_host("ra.local").as_deref(), Some("ra"));
+        assert_eq!(sanitize_host("DGX.hanzo.zt").as_deref(), Some("dgx"));
+    }
+
+    #[test]
+    fn local_config_model_detection_is_strictly_harness_scoped() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".claude")).unwrap();
+        std::fs::create_dir_all(tmp.path().join(".codex")).unwrap();
+        std::fs::write(
+            tmp.path().join(".claude/settings.json"),
+            r#"{"model":"claude-opus-4-6[1m]","effortLevel":"high"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join(".codex/config.toml"),
+            "model = \"gpt-6.2-astra\"\nmodel_reasoning_effort = \"low\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            detect_model_from_local_config("claude-code", Some(tmp.path())).as_deref(),
+            Some("claude-opus-4-6")
+        );
+        assert_eq!(
+            detect_reasoning_effort_from_local_config("claude-code", Some(tmp.path())).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            detect_model_from_local_config("codex", Some(tmp.path())).as_deref(),
+            Some("gpt-6.2-astra")
+        );
+        assert_eq!(
+            detect_reasoning_effort_from_local_config("codex", Some(tmp.path())).as_deref(),
+            Some("low")
+        );
+        // Antigravity must never borrow claude or codex configs.
+        assert_eq!(
+            detect_model_from_local_config("antigravity", Some(tmp.path())),
+            None
+        );
+    }
+
+    #[test]
+    fn declared_identity_derives_agent_id_host_and_revision() {
+        let mut row = Map::new();
+        row.insert("agent_harness".into(), json!("claude-code"));
+        row.insert("agent_model".into(), json!("claude-opus-4-6"));
+        row.insert("agent_host".into(), json!("ra"));
+        row.insert("mcp_client".into(), json!("claude-code@1.0.24"));
+        let id = declared_identity(None, &mut row).unwrap();
+        assert_eq!(id["harness"], "claude-code");
+        assert_eq!(id["model"], "claude-opus-4-6");
+        assert_eq!(id["host"], "ra");
+        assert_eq!(id["harness_revision"], "1.0.24");
+        assert_eq!(id["agent_id"], "claude-code@ra");
     }
 }

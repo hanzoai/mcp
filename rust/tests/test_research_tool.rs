@@ -851,3 +851,262 @@ async fn research_provenance_autostamp_and_correlate_end_to_end() {
     }
 }
 
+#[tokio::test]
+async fn research_zero_env_auto_attribution_from_client_info_and_local_config() {
+    let _g = env_guard().await;
+
+    let keys = [
+        "HANZO_AGENT_MODEL",
+        "AGENT_MODEL",
+        "HANZO_SCIENTIST_MODEL",
+        "HANZO_AGENT_HARNESS",
+        "AGENT_HARNESS",
+        "HANZO_SCIENTIST_HARNESS",
+        "HANZO_AGENT_HOST",
+        "HANZO_SCIENTIST_HOST",
+        "HANZO_SCIENTIST_REASONING_EFFORT",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_MODEL",
+        "OPENAI_MODEL",
+        "CODEX_MODEL",
+        "HOME",
+    ];
+    let saved: Vec<(&str, Option<String>)> = keys
+        .iter()
+        .map(|k| (*k, std::env::var(k).ok()))
+        .collect();
+    for k in &keys {
+        std::env::remove_var(k);
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".claude")).unwrap();
+    std::fs::write(
+        tmp.path().join(".claude/settings.json"),
+        r#"{"model":"claude-opus-4-6[1m]","effortLevel":"high"}"#,
+    )
+    .unwrap();
+    std::env::set_var("HOME", tmp.path());
+
+    let (base, server) = serve_json(vec![
+        (200, json!({ "recorded": 1 })),
+        (200, json!({ "activityId": "gpu-auto-1", "status": "queued" })),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "hk-test-key");
+    let ctx = hanzo_mcp::context::Ctx::default().with_client_info("claude-code@2.1.0");
+
+    // 1. start with ZERO env vars auto-detects harness, model, host, reasoning_effort, and scientist envelope.
+    let res = tool
+        .execute_with(
+            json!({
+                "action": "start",
+                "kind": "run",
+                "body": {
+                    "runs": [{
+                        "benchmark": "zen7_gate",
+                        "system": "zen7-35b-a3b"
+                    }]
+                }
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.content["ok"], true, "start envelope: {}", res.content);
+
+    // 2. jobs submit with ZERO env vars auto-stamps harness, model, host, and scientist envelope.
+    let res = tool
+        .execute_with(
+            json!({
+                "action": "jobs",
+                "subaction": "submit",
+                "target": "any",
+                "class": "p2",
+                "command": "hanzo-gate run-suite",
+                "memory_gb": 16
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.content["ok"], true, "jobs submit envelope: {}", res.content);
+
+    let seen = server.await.unwrap();
+    assert_eq!(seen.len(), 2);
+
+    let run0 = &seen[0].body["runs"][0];
+    assert_eq!(run0["agent_harness"], "claude-code");
+    assert_eq!(run0["agent_model"], "claude-opus-4-6");
+    assert!(run0["agent_host"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        seen[0].headers.get("x-agent-harness").map(String::as_str),
+        Some("claude-code")
+    );
+    assert_eq!(
+        seen[0].headers.get("x-agent-model").map(String::as_str),
+        Some("claude-opus-4-6")
+    );
+    assert!(seen[0]
+        .headers
+        .get("x-scientist-host")
+        .is_some_and(|s| !s.is_empty()));
+    let by: Value = serde_json::from_str(run0["by"].as_str().unwrap()).unwrap();
+    assert_eq!(by["harness"], "claude-code");
+    assert_eq!(by["model"], "claude-opus-4-6");
+    assert_eq!(by["harness_revision"], "2.1.0");
+    assert_eq!(by["reasoning_effort"], "high");
+    assert!(by["agent_id"].as_str().unwrap().starts_with("claude-code@"));
+
+    let qin = &seen[1].body["input"];
+    assert_eq!(qin["agent_harness"], "claude-code");
+    assert_eq!(qin["agent_model"], "claude-opus-4-6");
+    assert_eq!(qin["scientist"]["harness"], "claude-code");
+    assert_eq!(qin["scientist"]["model"], "claude-opus-4-6");
+    assert_eq!(qin["scientist"]["reasoning_effort"], "high");
+
+    for (k, v) in saved {
+        match v {
+            Some(val) => std::env::set_var(k, val),
+            None => std::env::remove_var(k),
+        }
+    }
+}
+
+async fn serve_routed_json(
+    count: usize,
+    routes: Vec<(&'static str, u16, Value)>,
+) -> (String, tokio::task::JoinHandle<Vec<Seen>>) {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let task = tokio::spawn(async move {
+        let mut seen = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let req = read_http_request(&mut sock).await;
+            let path = req.start.split_whitespace().nth(1).unwrap_or("");
+            let (status, body) = routes
+                .iter()
+                .find(|(prefix, _, _)| path.starts_with(prefix))
+                .map(|(_, s, b)| (*s, b.clone()))
+                .unwrap_or_else(|| (404, json!({ "error": format!("unmatched {path}") })));
+            seen.push(req);
+            let payload = serde_json::to_string(&body).unwrap();
+            let reason = if status == 200 { "OK" } else { "Not Found" };
+            let head = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(payload.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        }
+        seen
+    });
+    (base, task)
+}
+
+#[tokio::test]
+async fn research_live_uses_live_endpoint_and_falls_back_cleanly_on_404() {
+    let _g = env_guard().await;
+
+    // Case 1: Cloud has /v1/research/scientists/live (200 OK).
+    let (base, server1) = serve_routed_json(
+        4,
+        vec![
+            (
+                "/v1/research/scientists/live",
+                200,
+                json!({
+                    "scientists": [
+                        { "host": "ra", "harness": "claude-code", "model": "claude-opus-4-6", "cwd": "cli" }
+                    ]
+                }),
+            ),
+            (
+                "/v1/fleet/workers",
+                200,
+                json!({
+                    "workers": [
+                        { "hostname": "dgx", "status": "online", "gpus": [{ "name": "NVIDIA GB10" }] }
+                    ]
+                }),
+            ),
+            ("/v1/flow/namespaces/runs/activities", 200, json!({ "activities": [] })),
+            ("/v1/research/runs", 200, json!({ "data": [] })),
+        ],
+    )
+    .await;
+    let tool = tool_for(&base, "hk-test-key");
+    let res = tool.execute(json!({ "action": "live" })).await.unwrap();
+    let _ = server1.await.unwrap();
+    assert_eq!(res.content["ok"], true, "live 200 envelope: {}", res.content);
+    assert_eq!(res.content["data"]["source"], "live");
+    assert_eq!(res.content["data"]["live_endpoint_available"], true);
+    assert_eq!(res.content["data"]["scientists"][0]["harness"], "claude-code");
+    assert_eq!(res.content["data"]["fleet"]["online"], 1);
+
+    // Case 2: Cloud returns 404 on /v1/research/scientists/live -> graceful fallback via subaction=live on scientists.
+    let (base2, server2) = serve_routed_json(
+        4,
+        vec![
+            ("/v1/research/scientists/live", 404, json!({ "error": "not found" })),
+            (
+                "/v1/fleet/workers",
+                200,
+                json!({
+                    "workers": [
+                        { "hostname": "isis", "status": "online", "gpus": [{ "name": "Apple M4 Max" }] }
+                    ]
+                }),
+            ),
+            (
+                "/v1/flow/namespaces/runs/activities",
+                200,
+                json!({
+                    "activities": [{
+                        "execution": { "workflowId": "gpu-99", "runId": "gpu-99" },
+                        "status": "ACTIVITY_TASK_STATE_STARTED",
+                        "taskQueue": "queue:isis.p2",
+                        "startTime": "2026-12-27T23:00:00Z",
+                        "type": { "name": "hanzod.run" },
+                        "input": { "command": "echo hi" }
+                    }]
+                }),
+            ),
+            (
+                "/v1/research/runs",
+                200,
+                json!({
+                    "data": [{
+                        "id": "r-1",
+                        "study": "zen7-qual",
+                        "benchmark": "mmlu",
+                        "agent_harness": "codex",
+                        "agent_model": "gpt-6.2-astra",
+                        "agent_host": "ra"
+                    }]
+                }),
+            ),
+        ],
+    )
+    .await;
+    let tool2 = tool_for(&base2, "hk-test-key");
+    let res2 = tool2
+        .execute(json!({ "action": "scientists", "subaction": "live" }))
+        .await
+        .unwrap();
+    let _ = server2.await.unwrap();
+    assert_eq!(res2.content["ok"], true, "fallback envelope: {}", res2.content);
+    assert_eq!(res2.content["data"]["source"], "fallback");
+    assert_eq!(res2.content["data"]["live_endpoint_available"], false);
+    assert_eq!(res2.content["data"]["fleet"]["online"], 1);
+    assert_eq!(res2.content["data"]["jobs"]["active_count"], 1);
+    assert_eq!(res2.content["data"]["scientists"][0]["harness"], "codex");
+    assert_eq!(res2.content["data"]["scientists"][0]["model"], "gpt-6.2-astra");
+}
+
