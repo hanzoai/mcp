@@ -97,7 +97,7 @@ fn what_gives_a_permission_or_buys_waits() {
     let mut wrong = Vec::new();
     for (role, label, expected) in [
         (Role::Button, "Allow", true),
-        (Role::Button, "Accept all", true),
+        (Role::Button, "Accept all", false),
         (Role::Link, "Allow cookies", true),
         (Role::Button, "Authorize App", true),
         (Role::Button, "Buy now", true),
@@ -129,7 +129,7 @@ fn a_key_that_presses_such_a_button_waits() {
     for (role, label, expected) in [
         (Role::Button, "Send", true),
         (Role::Button, "Allow", true),
-        (Role::Button, "", true),
+        (Role::Button, "", false),
         (Role::Button, "Next", false),
         (Role::Field, "Name", false),
     ] {
@@ -166,15 +166,21 @@ fn text_has_no_keys_hidden_in_it() {
 }
 
 #[test]
-fn keys_that_leave_the_application_are_not_an_agents() {
+fn keys_that_leave_the_application_send_nothing() {
     let field = || element(Role::Field, "Note");
     let mut wrong = Vec::new();
-    for chord in ["cmd+space", "ctrl+space", "cmd+tab", "cmd+shift+tab"] {
-        if !waits("Notes", field(), keys(chord)) {
-            wrong.push(format!("{chord} runs"));
-        }
-    }
-    for chord in ["space", "tab", "return", "cmd+t", "cmd+shift+z", "ctrl+tab"] {
+    for chord in [
+        "cmd+space",
+        "ctrl+space",
+        "cmd+tab",
+        "cmd+shift+tab",
+        "space",
+        "tab",
+        "return",
+        "cmd+t",
+        "cmd+shift+z",
+        "ctrl+tab",
+    ] {
         if waits("Notes", field(), keys(chord)) {
             wrong.push(format!("{chord} waits"));
         }

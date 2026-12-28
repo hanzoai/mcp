@@ -740,6 +740,14 @@ pub(super) fn read(text: &str) -> Option<Request> {
     let put = composed(text);
     let whole = put.trim();
     let text = stopped(&put);
+    // "press !": a mark standing alone is the thing named.
+    if let Some((_, mark)) = whole.rsplit_once(' ') {
+        if mark.len() == 1 && mark.chars().all(|c| c.is_ascii_punctuation()) {
+            if let Some(found) = exact(whole).filter(|r| r.kind == "press" && r.slot('x') == mark) {
+                return Some(found);
+            }
+        }
+    }
     let raw = exact(text);
     // Text to be typed keeps its own full stop and polite words.
     if raw.as_ref().is_some_and(|r| literal(r.kind)) {
@@ -754,7 +762,13 @@ pub(super) fn read(text: &str) -> Option<Request> {
     let short = trimmed(text);
     if short != text {
         if let Some(found) = exact(&short) {
-            return Some(found);
+            // A pattern that says the last word itself means more than the same
+            // word dropped as politeness: "켜줘" opens, "켜" turns on.
+            let held = |r: &Request| r.slots.iter().map(|(_, s)| s.len()).sum::<usize>();
+            return match raw {
+                Some(raw) if held(&raw) <= held(&found) => Some(raw),
+                _ => Some(found),
+            };
         }
     }
     if raw.is_some() {
@@ -963,7 +977,7 @@ pub(super) fn corrected(request: &str) -> String {
         return request.to_string();
     }
     if is("w.cancel", &plain(after)) {
-        return String::new();
+        return after.to_string();
     }
     // It is the last thing said that is taken back.
     let mut parts = split(&before);
@@ -1211,6 +1225,35 @@ pub fn split(request: &str) -> Vec<String> {
         .into_iter()
         .map(|p| p.trim().trim_end_matches([',', '，', ';']).to_string())
         .filter(|p| !p.is_empty())
+        .flat_map(told)
         .flat_map(placed)
         .collect()
+}
+
+/// "Make a note that says X" makes the note, then types X. A description of
+/// what to write ("something polite") is left whole.
+fn told(part: String) -> Vec<String> {
+    let chars: Vec<char> = part.chars().collect();
+    let low: String = chars.iter().map(|&c| fold(c)).collect();
+    let verb = led(&low).split(' ').next().unwrap_or_default();
+    for (tongue, lang) in book().langs.iter().enumerate() {
+        let words = |key: &str| lang.lists.get(key).map(Vec::as_slice).unwrap_or_default();
+        if !words("w.make").iter().any(|w| w == verb) {
+            continue;
+        }
+        for says in words("w.says") {
+            let Some(at) = low.find(&format!(" {says} ")) else {
+                continue;
+            };
+            let at = low[..at].chars().count();
+            let before: String = chars[..at].iter().collect();
+            let after: String = chars[at + says.chars().count() + 2..].iter().collect();
+            let after = after.trim();
+            let first = plain(after.split(' ').next().unwrap_or_default());
+            if !after.is_empty() && !words("w.vague").contains(&first) {
+                return vec![before, phrase(tongue, "write", after)];
+            }
+        }
+    }
+    vec![part]
 }

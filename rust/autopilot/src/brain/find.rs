@@ -63,6 +63,12 @@ pub(super) fn name(said: &str, tongue: usize) -> Name {
         .trim_matches(|c: char| "\"'“”«»「」".contains(c))
         .trim()
         .to_string();
+    // "the calculator app, please".
+    let said = if said.contains(',') {
+        lang::trimmed(&said)
+    } else {
+        said
+    };
     let mut full = plain(&said);
     let strip = |text: &mut String| loop {
         let next = lang::list(tongue, "w.article")
@@ -80,6 +86,12 @@ pub(super) fn name(said: &str, tongue: usize) -> Name {
         .find_map(|particle| {
             let rest = said.strip_suffix(particle.as_str())?.trim_end();
             (rest.chars().count() >= 2).then(|| Box::new(name(rest, tongue)))
+        })
+        // "documents folder" is Documents; "new folder" is not New.
+        .or_else(|| {
+            let rest = lang::all("w.holder")
+                .find_map(|w| before(&full, w).or_else(|| after(&full, w)))?;
+            (!lang::is("w.position", rest)).then(|| Box::new(name(rest, tongue)))
         });
     let mut bare = full.clone();
     let mut role = None;
@@ -287,6 +299,9 @@ fn said<'a>(want: &Name, pool: &[&'a Element]) -> Vec<&'a Element> {
     if let Some(role) = want.role {
         if found.iter().any(|e| fits(role, e)) {
             found.retain(|e| fits(role, e));
+        } else if lang::is("w.position", &want.bare) {
+            // "the next tab" is not a button called Next.
+            found.clear();
         }
     }
     found.sort_by_key(|e| (e.rect.y, e.rect.x));

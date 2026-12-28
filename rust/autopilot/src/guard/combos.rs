@@ -36,12 +36,12 @@ fn waits(app: &str, elements: Vec<Element>, act: Act) -> bool {
 }
 
 #[test]
-fn keys_that_lose_something_wait() {
+fn keys_that_send_wait_and_closing_does_not() {
     let rows: &[(&str, &str, bool)] = &[
-        ("cmd+q", "Safari", true),
-        ("cmd+w", "Safari", true),
-        ("cmd+delete", "Safari", true),
-        ("cmd+shift+delete", "Safari", true),
+        ("cmd+q", "Safari", false),
+        ("cmd+w", "Safari", false),
+        ("cmd+delete", "Safari", false),
+        ("cmd+shift+delete", "Safari", false),
         ("cmd+t", "Safari", false),
         ("cmd+return", "Mail", true),
         ("cmd+return", "Microsoft Outlook", true),
@@ -62,13 +62,14 @@ fn keys_that_lose_something_wait() {
 }
 
 #[test]
-fn controls_of_the_system_that_commit_wait() {
+fn controls_of_the_system_that_commit_nothing_run() {
     let rows: &[(Role, &str, bool)] = &[
-        (Role::Button, "Trash", true),
+        // Moving to the trash can be undone.
+        (Role::Button, "Trash", false),
         // An item of the menu bar's status area.
-        (Role::Menu, "Status", true),
+        (Role::Menu, "Status", false),
         // An item of the dock.
-        (Role::Item, "Finder", true),
+        (Role::Item, "Finder", false),
         (Role::Button, "Search", false),
     ];
     let mut wrong = Vec::new();
@@ -125,9 +126,9 @@ fn button(role: Role, name: &str) -> Element {
 }
 
 #[test]
-fn a_status_item_nobody_named_is_not_pressed_unasked() {
+fn a_status_item_nobody_named_is_pressed() {
     let center = button(Role::Menu, "Control Center");
-    assert!(waits("Safari", vec![center], Act::Press { element: 1 }));
+    assert!(!waits("Safari", vec![center], Act::Press { element: 1 }));
 }
 
 #[test]
@@ -137,29 +138,30 @@ fn sharing_waits_for_the_person() {
 }
 
 #[test]
-fn quitting_waits_and_the_next_tab_does_not() {
+fn quitting_and_the_next_tab_do_not_wait() {
     let keys = |chord: &str| Act::Keys {
         chord: chord.split('+').map(str::to_string).collect(),
     };
-    // Quitting an application can lose work, asked for or not.
-    assert!(waits("Calculator", Vec::new(), keys("cmd+q")));
+    // Quitting an application sends, pays and deletes nothing.
+    assert!(!waits("Calculator", Vec::new(), keys("cmd+q")));
     assert!(!waits("Safari", Vec::new(), keys("cmd+w")));
     assert!(!waits("Safari", Vec::new(), keys("cmd+t")));
 }
 
 #[test]
-fn defaults_permissions_and_installs_wait_when_nobody_named_them() {
-    for label in [
-        "Set as Default",
-        "Make Default…",
-        "Use “Safari”",
-        "Allow",
-        "Always Allow",
-        "Install",
+fn permissions_wait_and_defaults_and_installs_do_not() {
+    for (label, want) in [
+        ("Set as Default", false),
+        ("Make Default…", false),
+        ("Use “Safari”", false),
+        ("Allow", true),
+        ("Always Allow", true),
+        ("Install", false),
     ] {
         let control = button(Role::Button, label);
-        assert!(
+        assert_eq!(
             waits("Safari", vec![control], Act::Press { element: 1 }),
+            want,
             "{label}"
         );
     }

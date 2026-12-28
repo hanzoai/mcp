@@ -141,6 +141,21 @@ fn value(word: &str) -> Option<u64> {
 /// The keys of a sum, in order, ending in `=`. `joiner` is what "and" means
 /// after "add" or "multiply".
 pub(super) fn sum(text: &str, joiner: Option<&str>) -> Option<Vec<String>> {
+    keyed(text, joiner).or_else(|| {
+        // "add one hundred and five": with one number there is nothing to add,
+        // so the last "and" parts two of them.
+        let joiner = joiner?;
+        lang::all("w.join").find_map(|word| {
+            let (a, b) = text.rsplit_once(&format!(" {word} "))?;
+            keyed(
+                &format!("{} {joiner} {}", spelled(a), spelled(b)),
+                Some(joiner),
+            )
+        })
+    })
+}
+
+fn keyed(text: &str, joiner: Option<&str>) -> Option<Vec<String>> {
     let text = spelled(text.trim_end_matches(['?', '.', '=', '？', '。']));
     let spaced = spaced(&text, joiner);
     let mut keys = Vec::new();

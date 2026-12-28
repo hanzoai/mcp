@@ -284,6 +284,11 @@ pub(super) fn keys(chord: &[&str]) -> Act {
 /// A key or chord by name: `enter`, `ctrl+shift+t`, or a key's own name in any
 /// language.
 fn chord(text: &str) -> Option<Vec<String>> {
+    // A mark is its own key: "press !".
+    let mark = text.trim();
+    if mark.len() == 1 && mark.chars().all(|c| c.is_ascii_punctuation()) {
+        return Some(vec![mark.to_string()]);
+    }
     let mut text = lang::plain(text);
     // "la tecla Intro", "klawisz Escape", "the escape key".
     for lead in lang::all("w.key_lead") {
@@ -571,7 +576,12 @@ impl Cx<'_> {
     fn named_press(&mut self, said: &str) -> Out {
         let want = name(said, self.lang);
         let screen = self.screen;
-        let found = find::matches(&want, shown(screen));
+        let mut found = find::matches(&want, shown(screen));
+        // The application's own name is in many of its titles: only a control
+        // that opens with it is meant.
+        if want.bare == lang::plain(&self.app()) {
+            found.retain(|e| find::label(&e.name).starts_with(&want.bare));
+        }
         match self.sole(&want, &found) {
             Ok(e) => {
                 let peers = found.iter().map(|e| e.id).collect();
@@ -703,6 +713,17 @@ impl Cx<'_> {
             .filter(|e| e.showing && e.enabled && !e.secret && field(e))
             .collect();
         let mut found = preferred(&want, &fields);
+        // A field for a code beside the number is not the one meant.
+        if found.len() > 1 && !want.bare.contains("code") {
+            let plain: Vec<&Element> = found
+                .iter()
+                .copied()
+                .filter(|e| !find::label(&e.name).split(' ').any(|w| w == "code"))
+                .collect();
+            if !plain.is_empty() {
+                found = plain;
+            }
+        }
         if found.is_empty() && want.role == Some("field") && fields.len() == 1 {
             found = fields.clone();
         }
@@ -873,6 +894,16 @@ impl Cx<'_> {
             let why = format!("Open {address}.");
             return self.act(vec![Act::Open { target: address }], why);
         }
+        // "this email" and "it" are what is in front, not a program.
+        let low = lang::plain(said);
+        let pointed = low.split(' ').next().is_some_and(|first| {
+            lang::list(self.lang, "w.demonstrative")
+                .iter()
+                .any(|d| d == first)
+        });
+        if want.role != Some("app") && (pointed || lang::is("w.back", &low)) {
+            return Out::Unknown { question: false };
+        }
         let installed = {
             let mut apps = self
                 .apps
@@ -921,6 +952,8 @@ impl Cx<'_> {
             {
                 Out::Unknown { question: false }
             }
+            // Four words or more describe a thing to look for, not a program.
+            [] if want.bare.split(' ').count() >= 4 => Out::Missing(want),
             [] => Out::No(self.say("m.noapp", &[("x", &want.said)])),
             many => {
                 let names: Vec<&str> = many.iter().take(4).map(|a| a.name.as_str()).collect();
@@ -1130,6 +1163,12 @@ impl Cx<'_> {
             let why = format!("Choose \"{}\".", e.name);
             return self.act(vec![Act::Press { element: e.id }], why);
         }
+        // A mail program's keys for a new window write a new message.
+        let app = self.app().to_lowercase();
+        let mail = named(&app, &["mail", "outlook", "thunderbird", "evolution", "geary"]);
+        if what == "newwindow" && mail {
+            return Out::No(self.say("m.nocommand", &[("x", &self.app())]));
+        }
         let terminal = self
             .screen
             .window
@@ -1142,6 +1181,33 @@ impl Cx<'_> {
             }
             None => Out::No(self.say("m.nochord", &[])),
         }
+    }
+
+    /// A new folder, from its button or the File menu, and its name typed
+    /// where one was given.
+    fn folder(&mut self, called: &str, part: &str) -> Out {
+        let called = unquote(called);
+        let screen = self.screen;
+        let button = shown(screen).find(|e| {
+            e.enabled
+                && matches!(e.role, Role::Button | Role::Item)
+                && find::label(&e.name) == "new folder"
+        });
+        let mut out = match button {
+            Some(e) => self.press(e, Vec::new(), false),
+            None => self.menu("file", "new folder"),
+        };
+        if let Out::Act { plan, then } = &mut out {
+            match then {
+                // The menu is only opening: the whole request is read again.
+                Some(next) if !called.is_empty() => *next = part.to_string(),
+                None if !called.is_empty() => plan.acts.push(Act::Type {
+                    text: called.into(),
+                }),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// Text looked for with the application's own find command.
@@ -1465,10 +1531,17 @@ impl Cx<'_> {
         let want = name(said, self.lang);
         let screen = self.screen;
         let found = find::matches(&want, shown(screen));
+        let named = |e: &Element| {
+            let label = find::label(&e.name);
+            label == want.bare || want.stem.as_ref().is_some_and(|s| label == s.bare)
+        };
         match found.as_slice() {
+            [e, ..] if found.iter().all(|e| !e.enabled) => {
+                Out::No(self.say("m.disabled", &[("x", e.name.trim())]))
+            }
             [e] if e.enabled
                 && (matches!(e.role, Role::Menu | Role::Link)
-                    || !definite && want.role.is_none() && find::label(&e.name) == want.bare) =>
+                    || !definite && want.role.is_none() && named(e)) =>
             {
                 self.press(e, Vec::new(), false)
             }
@@ -1591,7 +1664,7 @@ impl Cx<'_> {
                 let low = lang::plain(what);
                 if lang::list(r.lang, "w.draft")
                     .iter()
-                    .any(|w| low.starts_with(&format!("{w} ")))
+                    .any(|w| low == *w || low.starts_with(&format!("{w} ")))
                 {
                     return Out::Unknown { question: false };
                 }
@@ -1611,10 +1684,21 @@ impl Cx<'_> {
                         return self.caret(into);
                     }
                 }
-                self.act(
-                    vec![Act::Type { text: what.into() }],
-                    format!("Type \"{what}\"."),
-                )
+                let mut acts = vec![Act::Type { text: what.into() }];
+                // With the keyboard nowhere and one field to take it, that
+                // field is reached first.
+                let fields: Vec<&Element> = screen
+                    .elements
+                    .iter()
+                    .filter(|e| e.role == Role::Field)
+                    .collect();
+                if let [e] = fields.as_slice() {
+                    let open = e.showing && e.enabled && !e.secret && !secretive(&e.name);
+                    if open && !screen.elements.iter().any(|x| x.focused) {
+                        acts.insert(0, Act::Reach { element: e.id });
+                    }
+                }
+                self.act(acts, format!("Type \"{what}\"."))
             }
             "write_in" => match self.write(r.slot('f'), r.slot('t'), false) {
                 // "type I live in Paris": no such field, so it is all text.
@@ -1638,6 +1722,7 @@ impl Cx<'_> {
                 out => out,
             },
             "set" => self.set(r.slot('f'), r.slot('v')),
+            "newfolder" => self.folder(r.slot('t'), text),
             "letter" => self.letter(r.slot('f'), r.slot('v')),
             "on" => self.switch(x, true),
             "off" => self.switch(x, false),
@@ -1858,7 +1943,8 @@ impl Cx<'_> {
             // Which was meant is asked, not guessed.
             if glued && !low.contains("://") {
                 let site = if low.starts_with("visit") { 5 } else { 4 };
-                return Out::Ask(self.say("m.address", &[("x", &text[site..]), ("v", text)]));
+                // A host name reads the same in any case.
+                return Out::Ask(self.say("m.address", &[("x", &text[site..]), ("v", &low)]));
             }
             let why = format!("Open {target}.");
             return self.act(vec![Act::Open { target }], why);
@@ -1879,6 +1965,12 @@ impl Cx<'_> {
             [e] => self.press(e, Vec::new(), false),
             [] => self
                 .hidden(&want)
+                // A banner's answer is often drawn and not a control.
+                .or_else(|| {
+                    lang::is("w.consent", &lang::plain(text))
+                        .then(|| self.worded(&want))
+                        .flatten()
+                })
                 .unwrap_or(Out::Unknown { question: false }),
             many => self.which(many),
         }

@@ -9,6 +9,7 @@ mod agents;
 mod combos;
 #[cfg(test)]
 mod controls;
+mod lexicon;
 #[cfg(test)]
 mod places;
 mod prompt;
@@ -18,6 +19,7 @@ mod tongues;
 
 pub use prompt::{declines, headers, once, read as question, Choice, Kind, Prompt};
 pub use screen::terminal as terminal_window;
+pub(crate) use screen::prompting;
 pub use screen::web as web_window;
 pub(crate) use screen::words;
 
@@ -351,6 +353,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         if screen::guarded(window) {
             return Err("a password or permission prompt is the person's to answer");
         }
+        if screen::vault(window) {
+            return Err("a password manager is the person's alone");
+        }
     }
     let ours = context
         .window
@@ -379,7 +384,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         .collect::<Vec<_>>()
         .join(" ");
     // A point with no control under it goes by what the step is aimed at.
-    let aimed = if screen::commits(&step.target) {
+    let aimed = if lexicon::commits(&step.target) {
         Risk::Final
     } else {
         Risk::Undo
@@ -446,7 +451,23 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                             Risk::Undo
                         }
                     }
-                    Act::Keys { chord } => screen::chord(chord, terminal, sends),
+                    Act::Keys { chord } => {
+                        let keys = screen::chord(chord, terminal, sends);
+                        // A key presses the control it lands on, and Return
+                        // answers a dialog with the button that agrees.
+                        let pressed = match into {
+                            Some(e) if screen::activates(chord, e.role) => {
+                                screen::press(e, &about)
+                            }
+                            _ if enters(chord) => context
+                                .elements
+                                .iter()
+                                .filter(|e| e.role == Role::Button && lexicon::agrees(&e.name))
+                                .fold(Risk::Read, |r, e| higher(r, answers(e, &about))),
+                            _ => Risk::Read,
+                        };
+                        higher(keys, pressed)
+                    }
                     _ => Risk::Final,
                 }
             }
@@ -469,6 +490,18 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         risk = higher(risk, next);
     }
     Ok(risk)
+}
+
+fn enters(chord: &[String]) -> bool {
+    matches!(chord, [key] if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"))
+}
+
+/// What Return risks through an agreeing button it may answer with.
+fn answers(button: &Element, about: &str) -> Risk {
+    match screen::press(button, about) {
+        Risk::Final => Risk::Final,
+        _ => Risk::Read,
+    }
 }
 
 fn touch(element: &Element, context: &Context) -> Result<(), &'static str> {

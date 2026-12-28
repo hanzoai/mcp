@@ -322,6 +322,10 @@ impl Brain {
         if visible && !related {
             return self.locate(part, screen, eyes, tongue).or_else(offer);
         }
+        // A switch that hides is the other sense of the thing named.
+        if lang::read(part).is_some_and(|r| matches!(r.kind, "on" | "off")) {
+            candidates.retain(|e| !find::label(&e.name).starts_with("hide "));
+        }
         let missing = lang::say(tongue, "m.missing", &[("x", part)]);
         if candidates.is_empty() {
             return Ok(Thought::Say(missing));

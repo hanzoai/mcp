@@ -58,6 +58,13 @@ lefthalf = super+left | - | super+left
 righthalf = super+right | - | super+right
 
 [en]
+w.says = that says | saying | that reads
+w.make = create | make | start | new | add
+w.vague = something | anything
+w.consent = accept all | reject all | decline all | allow all
+w.holder = folder | directory
+w.position = next | previous | last | new
+t.newfolder = new folder | create a new folder | make a new folder | create a new folder called {t} | create a new folder named {t} | make a new folder called {t} | new folder called {t}
 w.send = send
 w.keywords = keywords
 c.kakaotalk = kakaotalk
@@ -100,7 +107,7 @@ t.on = turn on {x} | turn {x} on | switch on {x} | switch {x} on | enable {x} | 
 t.off = turn off {x} | turn {x} off | switch off {x} | switch {x} off | disable {x} | deactivate {x} | uncheck {x}
 t.up = scroll up | scroll up {n} | scroll up {n} lines | page up | scroll up by {n}
 t.down = scroll down | scroll down {n} | scroll down {n} lines | page down | scroll down by {n}
-t.show = show me {x} | show {x} | show me. {x}
+t.show = show me {x} | show {x} | show me. {x} | look at {x}
 t.caret = put the caret in {x} | put the cursor in {x} | click into {x}
 t.compose = compose new message | compose a new message | create new message | create a new message | write a new email | compose an email | compose a new email | start a new mail | start a new email
 t.clear = clear the calculator | clear calculator
@@ -191,7 +198,7 @@ w.role_menu = menu
 w.role_check = checkbox | check box | switch | toggle | option | setting | mode
 w.role_app = app | application | program
 w.role_page = page | screen | section
-w.then = and then | , and then | , then | then | ; | . then
+w.then = and then | , and then | , then | then | ; | . then | and afterwards | , and afterwards | afterwards | and after that | , and after that | after that
 w.and = and | , | .
 w.correct = , no, | , no wait, | , actually | , sorry, | , i mean | , i meant | , wait, | no wait
 w.yes = yes | y | allow | approve | yeah | yep | sure | ok | okay
@@ -329,6 +336,7 @@ m.role_button = button
 m.role_other = control
 
 [zh]
+w.holder = 文件夹 | 資料夾
 w.send = 发送
 w.keywords = 关键词
 c.kakaotalk = kakaotalk
@@ -599,6 +607,10 @@ m.role_button = 按钮
 m.role_other = 控件
 
 [fr]
+w.says = qui dit
+w.make = crée | créez | fais | nouvelle | ajoute
+w.vague = quelque
+w.holder = dossier
 w.send = envoie | envoyer
 w.keywords = mots clés
 c.kakaotalk = kakaotalk
@@ -869,6 +881,7 @@ m.role_button = bouton
 m.role_other = élément
 
 [ko]
+w.holder = 폴더
 w.send = 보내
 w.keywords = 키워드
 c.kakaotalk = 카톡 | 카카오톡
@@ -1141,6 +1154,10 @@ m.role_button = 버튼
 m.role_other = 항목
 
 [pl]
+w.says = o treści | z treścią
+w.make = utwórz | zrób | nowa | dodaj
+w.vague = coś
+w.holder = folder | katalog
 w.send = wyślij
 w.keywords = słowa kluczowe
 c.kakaotalk = kakaotalk
@@ -1204,7 +1221,7 @@ t.pointpress = kliknij to | kliknij tutaj | kliknij tu | naciśnij to
 t.pointwhat = co to jest | co to robi | do czego to służy | co robi ten przycisk
 t.undo = cofnij to | cofnij ostatnie | anuluj to
 t.other = nie, ten drugi | ten drugi | nie ten, drugi | nie, ta druga
-t.again = jeszcze raz | dalej | ponownie
+t.again = jeszcze raz | dalej | ponownie | więcej
 t.actually = właściwie {x} | nie, {x} | chodziło mi o {x} | przepraszam, {x}
 t.pick = ten na {x} | ten {x}
 t.ask = dlaczego {x} | jak {x} | który {x}
@@ -1411,6 +1428,10 @@ m.role_button = przycisk
 m.role_other = element
 
 [es]
+w.says = que diga | que dice
+w.make = crea | haz | nueva | añade
+w.vague = algo
+w.holder = carpeta
 w.send = envía | enviar
 w.keywords = palabras clave | palabra clave
 c.kakaotalk = kakaotalk

@@ -218,9 +218,11 @@ fn walk(dir: &Path, depth: u8, watch: &mut watch::Watch, out: &mut Vec<(String, 
                 }
             }
             "app" | "lnk" => {
+                let mut keys = names(&stem);
+                keys.extend(translated(&path));
                 let app = App {
                     open: stem.clone(),
-                    keys: names(&stem),
+                    keys,
                     name: stem,
                 };
                 out.push((file, Some(app)));
@@ -228,6 +230,51 @@ fn walk(dir: &Path, depth: u8, watch: &mut watch::Watch, out: &mut Vec<(String, 
             _ if depth > 0 && path.is_dir() => walk(&path, depth - 1, watch, out),
             _ => {}
         }
+    }
+}
+
+/// The folders a bundle keeps its names in, for the languages requests are
+/// read in.
+const TONGUES: &[&str] = &[
+    "zh-Hans", "zh-Hant", "zh_CN", "zh_TW", "fr", "ko", "pl", "es", "es-419",
+];
+
+/// What a bundle is called in other languages, from its strings files.
+fn translated(bundle: &Path) -> Vec<String> {
+    let resources = bundle.join("Contents/Resources");
+    let mut out = Vec::new();
+    for tongue in TONGUES {
+        let file = resources.join(format!("{tongue}.lproj/InfoPlist.strings"));
+        let Ok(bytes) = std::fs::read(file) else {
+            continue;
+        };
+        for line in text(&bytes).lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().trim_matches('"');
+            if matches!(key, "CFBundleDisplayName" | "CFBundleName") {
+                let value = value.trim().trim_end_matches(';').trim_matches('"');
+                out.push(plain(value));
+            }
+        }
+    }
+    out
+}
+
+/// A strings file as text: UTF-16 with a byte order mark, else UTF-8.
+fn text(bytes: &[u8]) -> String {
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|b| unit([b[0], b[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
@@ -293,7 +340,12 @@ fn roots() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
         home.map(|h| h.join("Applications"))
             .into_iter()
-            .chain(["/Applications".into(), "/System/Applications".into()])
+            .chain([
+                "/Applications".into(),
+                "/System/Applications".into(),
+                // The simulators and tools Xcode carries inside itself.
+                "/Applications/Xcode.app/Contents/Developer/Applications".into(),
+            ])
             .collect()
     } else if cfg!(windows) {
         ["APPDATA", "ProgramData"]

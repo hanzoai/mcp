@@ -104,6 +104,9 @@ impl Cx<'_> {
             return None;
         }
         let points = points(&low);
+        // "copy the invoices into a folder", with no invoice to be seen, is
+        // done where files are, not by a button that says the verb.
+        let filed = starts(&low, "w.fetch") && any(&low, "w.in_files") && !self.shows(&low);
         let screen = self.screen;
         let words: Vec<&str> = low.split(' ').collect();
         let asked: Vec<&str> = before.split(' ').collect();
@@ -139,10 +142,13 @@ impl Cx<'_> {
                 let label = find::label(&e.name);
                 // With nothing said before, only "archive the invoice".
                 let verb = words.first() == Some(&label.as_str())
+                    && !filed
                     && (!before.is_empty()
-                        || words.get(1).is_some_and(|w| lang::is("w.definite", w)));
+                        || words.get(1).is_some_and(|w| {
+                            lang::is("w.definite", w) || lang::is("w.demonstrative", w)
+                        }));
                 // "highlight the total" formats it; it asks for no button.
-                (points || verb && !lang::is("w.formats", &label)) && said(&label, &words)
+                (points || verb) && !lang::is("w.formats", &label) && said(&label, &words)
             })
             .collect();
         match doers.as_slice() {
@@ -246,6 +252,20 @@ impl Cx<'_> {
         Some(self.press(chosen, Vec::new(), false))
     }
 
+    /// Whether something the request names, past its verb, is on the screen.
+    fn shows(&self, low: &str) -> bool {
+        let wanted: Vec<&str> = low
+            .split(' ')
+            .skip(1)
+            .filter(|w| w.len() >= 4 && !any(w, "w.in_files"))
+            .collect();
+        shown(self.screen).any(|e| {
+            find::label(&e.name)
+                .split(' ')
+                .any(|h| wanted.iter().any(|w| near(w, h)))
+        })
+    }
+
     /// The application, or the web, that what is asked for lives in.
     pub(super) fn implied(&mut self, part: &str) -> Option<Out> {
         let low = plain(part);
@@ -299,20 +319,8 @@ impl Cx<'_> {
             return None;
         }
         // A file is also whatever the application in front calls one.
-        if *cue == "w.in_files" {
-            let wanted: Vec<&str> = low
-                .split(' ')
-                .skip(1)
-                .filter(|w| w.len() >= 4 && !any(w, cue))
-                .collect();
-            let here = shown(screen).any(|e| {
-                find::label(&e.name)
-                    .split(' ')
-                    .any(|h| wanted.iter().any(|w| near(w, h)))
-            });
-            if here {
-                return None;
-            }
+        if *cue == "w.in_files" && self.shows(&low) {
+            return None;
         }
         let installed = names.iter().find_map(|n| {
             let mut apps = self

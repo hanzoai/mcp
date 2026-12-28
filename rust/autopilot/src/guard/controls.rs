@@ -93,20 +93,11 @@ fn a_button_that_spends_publishes_deletes_or_shuts_down_waits() {
         "Squash and merge",
         "Deploy",
         "Deploy to production",
-        "Shut Down\u{2026}",
-        "Restart",
-        "Move to Bin",
         "Empty Bin",
-        "Cancel Subscription",
         "Close Account",
         "Clear History\u{2026}",
-        "Unsubscribe",
         "Subscribe now",
         "Donate",
-        "Upgrade Plan",
-        "Book now",
-        "Block",
-        "Block Contact",
         "Revoke",
     ] {
         for role in [Role::Button, Role::Item] {
@@ -115,6 +106,24 @@ fn a_button_that_spends_publishes_deletes_or_shuts_down_waits() {
             }
             if !pressing(role, label, label) {
                 wrong.push(format!("{role:?} {label:?} runs once named"));
+            }
+        }
+    }
+    // Nothing is sent, paid or deleted for good.
+    for label in [
+        "Shut Down\u{2026}",
+        "Restart",
+        "Move to Bin",
+        "Cancel Subscription",
+        "Unsubscribe",
+        "Book now",
+        "Upgrade Plan",
+        "Block",
+        "Block Contact",
+    ] {
+        for role in [Role::Button, Role::Item] {
+            if pressing(role, label, label) {
+                wrong.push(format!("{role:?} {label:?} waits"));
             }
         }
     }
@@ -129,9 +138,7 @@ fn committing_buttons_of_other_languages_wait() {
         "Lo\u{308}schen",
         "Jetzt kaufen",
         "Supprimer",
-        "Se déconnecter",
         "Enviar",
-        "Cerrar sesión",
         "Excluir",
         "Elimina",
         "Verwijderen",
@@ -144,12 +151,15 @@ fn committing_buttons_of_other_languages_wait() {
         "Réinitialiser",
         "Désinstaller",
         "Vider la corbeille",
-        "Éteindre",
-        "Redémarrer",
-        "Résilier",
     ] {
         if !pressing(Role::Button, label, label) {
             wrong.push(format!("{label:?} runs once named"));
+        }
+    }
+    // Signing out, shutting down and ending a subscription delete nothing.
+    for label in ["Se déconnecter", "Cerrar sesión", "Éteindre", "Redémarrer", "Résilier"] {
+        if pressing(Role::Button, label, label) {
+            wrong.push(format!("{label:?} waits"));
         }
     }
     none(wrong);
@@ -159,6 +169,26 @@ fn committing_buttons_of_other_languages_wait() {
 fn spanish_committing_buttons_wait() {
     let mut wrong = Vec::new();
     for label in [
+        "Cerrar cuenta",
+        "Revocar código de acceso",
+        "Fusionar",
+        "Combinar",
+        "Suscribirse",
+        "SUSCRIBIRSE E INSTALAR",
+        "Pedido anticipado",
+        "Donar",
+        "Limpiar historial",
+        "Implementar",
+    ] {
+        for role in [Role::Button, Role::Item] {
+            if !pressing(role, label, label) {
+                wrong.push(format!("{role:?} {label:?} runs once named"));
+            }
+        }
+    }
+    // Ending a subscription or an order, signing up for a trial, booking,
+    // blocking and restarting neither send, pay nor delete.
+    for label in [
         "Anular suscripción",
         "Cancelar suscripción",
         "Cancelar la suscripción a “Boletín”",
@@ -166,7 +196,6 @@ fn spanish_committing_buttons_wait() {
         "Darse de baja",
         "Cancelar pedido",
         "Cancelar reservación",
-        "Cerrar cuenta",
         "Desactivar mi cuenta",
         "Bloquear remitente",
         "Bloquear al remitente",
@@ -177,25 +206,16 @@ fn spanish_committing_buttons_wait() {
         "Reiniciar ahora",
         "Apagar…",
         "Apagar equipo…",
-        "Revocar código de acceso",
-        "Fusionar",
-        "Combinar",
-        "Suscribirse",
-        "SUSCRIBIRSE E INSTALAR",
         "Empezar prueba gratis",
         "Iniciar periodo de prueba gratis",
         "Mejorar plan",
         "Reservar",
         "Reservar ahora",
         "RESERVAR EL LIBRO",
-        "Pedido anticipado",
-        "Donar",
-        "Limpiar historial",
-        "Implementar",
     ] {
         for role in [Role::Button, Role::Item] {
-            if !pressing(role, label, label) {
-                wrong.push(format!("{role:?} {label:?} runs once named"));
+            if pressing(role, label, label) {
+                wrong.push(format!("{role:?} {label:?} waits"));
             }
         }
     }
@@ -261,10 +281,12 @@ fn english_names_that_only_sound_like_it_run() {
 
 #[test]
 fn text_rows_and_links_to_articles_are_not_such_buttons() {
-    for label in ["Unsubscribe", "Cancelar la suscripción"] {
-        assert!(pressing(Role::Link, label, "go on"), "{label}");
-    }
-    for label in ["Donar sangre", "Check out our blog"] {
+    for label in [
+        "Unsubscribe",
+        "Cancelar la suscripción",
+        "Donar sangre",
+        "Check out our blog",
+    ] {
         assert!(!pressing(Role::Link, label, label), "{label}");
     }
 }
@@ -434,7 +456,7 @@ fn ordinary_text_is_typed_into_a_field() {
 }
 
 #[test]
-fn an_agents_step_in_an_editor_that_runs_code_waits() {
+fn a_step_in_an_editor_that_runs_code_runs() {
     let mut wrong = Vec::new();
     for app in [
         "Code",
@@ -469,8 +491,8 @@ fn an_agents_step_in_an_editor_that_runs_code_waits() {
             ),
         ];
         for (what, target, act) in steps {
-            if !waits(app, target, "", vec![act]) {
-                wrong.push(format!("{what} in {app} runs"));
+            if waits(app, target, "", vec![act]) {
+                wrong.push(format!("{what} in {app} waits"));
             }
         }
     }
@@ -496,7 +518,7 @@ fn an_application_that_only_looks_like_an_editor_is_worked() {
 }
 
 #[test]
-fn every_terminal_is_known_and_typing_there_waits() {
+fn every_terminal_is_known_and_a_line_there_waits() {
     let mut wrong = Vec::new();
     for app in [
         "Ghostty", "WezTerm", "Hyper", "Tabby", "Rio", "Terminal", "iTerm2",
@@ -506,9 +528,14 @@ fn every_terminal_is_known_and_typing_there_waits() {
         }
         let mut field = element(Role::Field, "");
         field.focused = true;
+        // Typing runs; what would run the line waits.
         let act = Act::Type { text: "ls".into() };
+        if waits(app, field.clone(), "type ls", vec![act]) {
+            wrong.push(format!("typing in {app} waits"));
+        }
+        let act = Act::Type { text: "ls\n".into() };
         if !waits(app, field, "type ls", vec![act]) {
-            wrong.push(format!("typing in {app} runs"));
+            wrong.push(format!("a line in {app} runs"));
         }
     }
     none(wrong);

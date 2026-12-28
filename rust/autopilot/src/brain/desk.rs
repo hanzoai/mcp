@@ -290,9 +290,11 @@ impl Desk {
 /// Whether a line decides nothing to do.
 pub(super) fn idle(line: &str) -> bool {
     line.split(" / ").all(|part| {
-        ["say ", "ask ", "missing ", "model", "question"]
-            .iter()
-            .any(|p| part.starts_with(p))
+        // Nothing at all: the request was taken back.
+        part.is_empty()
+            || ["say ", "ask ", "missing ", "model", "question"]
+                .iter()
+                .any(|p| part.starts_with(p))
     })
 }
 

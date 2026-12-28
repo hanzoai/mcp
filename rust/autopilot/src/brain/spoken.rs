@@ -145,6 +145,8 @@ fn opening_said_in_spanish_with_words_around_it() {
         ("¿Puedes abrir Safari?", "open safari"),
         ("oye, quiero abrir Safari ya", "open safari"),
         ("abre mi correo", "open mail"),
+        // A note is where notes are kept.
+        ("abre la nota de la compra", "open notes"),
         ("ve a Safari", "open safari"),
         ("cambia a Mail", "open mail"),
         ("inicia Calculadora", "open calculator"),
@@ -175,7 +177,6 @@ fn what_names_no_application_opens_none_in_spanish() {
         "abre este correo",
         "abre la carpeta Descargas",
         "abre el archivo de ayer",
-        "abre la nota de la compra",
         "abre youtube en Safari",
         "cierra el correo de Ana",
         "cierra este aviso",
@@ -255,7 +256,7 @@ fn an_address_and_a_search_on_a_site_in_spanish() {
         page.fresh();
         assert_eq!(
             page.say(&format!("busca {query}")),
-            format!("reach Buscar, type {query}")
+            format!("reach Buscar, type {query}, keys enter")
         );
     }
 }
@@ -267,10 +268,13 @@ fn two_spanish_requests_in_one_are_both_done() {
         ("abre Notas, escribe hola", "open notes / type hola"),
         ("escribe hola y pulsa intro", "type hola / keys enter"),
         ("escribe hola, pulsa intro", "type hola / keys enter"),
-        ("baja y recarga", "scroll -5 / @reload"),
         ("pulsa 7 y 8", "keys 7, keys 8"),
     ]);
-    front("Safari").check(&[("cierra Safari y abre Notas", "@quit / open notes")]);
+    front("Safari").check(&[
+        ("cierra Safari y abre Notas", "@quit / open notes"),
+        // Only a browser or a folder window has a page to reload.
+        ("baja y recarga", "scroll -5 / @reload"),
+    ]);
     let mut desk = front("studio");
     for (request, first) in [
         ("abre Safari y busca gatos", "open safari"),

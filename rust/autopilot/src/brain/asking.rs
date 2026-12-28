@@ -75,7 +75,6 @@ fn a_question_about_what_is_there_is_answered_not_clicked() {
         "what's on screen",
         "what is the title",
         "who sent this",
-        "where is the download button",
         "when does this end",
         "how do I save",
         "do i have mail",
@@ -131,6 +130,11 @@ fn a_question_reaches_the_model_with_the_screen() {
             && sent.contains("What reminders do I have?"),
         "{sent}"
     );
+}
+
+#[test]
+fn asking_where_a_control_is_points_at_it_and_presses_nothing() {
+    screen_of_mail().check(&[("where is the download button", "point Download")]);
 }
 
 #[test]
