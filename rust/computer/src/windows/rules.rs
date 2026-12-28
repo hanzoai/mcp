@@ -111,7 +111,7 @@ pub fn normalize(at: i32, origin: i32, span: i32) -> i32 {
 
 /// GDI's BGRX rows as opaque RGBA.
 pub fn rgba(mut pixels: Vec<u8>) -> Vec<u8> {
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         p[3] = 255;
     }

@@ -27,11 +27,6 @@ mod prove {
     use hanzo_computer::{native, Act, Button, Element, Native, Rect, Role, Shape, Window};
     use std::time::{Duration, Instant};
 
-    const EDITOR: &str = if cfg!(target_os = "macos") {
-        "TextEdit"
-    } else {
-        "notepad"
-    };
     const COMMAND: &str = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -133,15 +128,20 @@ mod prove {
         Ok(())
     }
 
+    /// The window's place once it is as asked: full screen moves in its own time.
+    fn settled(desktop: &mut dyn Native, id: u64, is: impl Fn(Rect) -> bool) -> Result<Rect> {
+        Ok(window(desktop, |w| w.id == id && is(w.rect))?.rect)
+    }
+
     fn editor(desktop: &mut dyn Native, report: &mut Report) -> Result<()> {
         let before: Vec<u64> = desktop.windows()?.iter().map(|w| w.id).collect();
+        let file = std::env::temp_dir().join("hanzo-proof.txt");
+        std::fs::write(&file, "")?;
         desktop.act(&Act::Open {
-            target: EDITOR.into(),
+            target: file.to_string_lossy().into_owned(),
         })?;
-        let opened = window(desktop, |w| {
-            !before.contains(&w.id) && w.app.eq_ignore_ascii_case(EDITOR)
-        })
-        .map_err(|e| anyhow!("{EDITOR} opened no new window ({e}); close it and run again"))?;
+        let opened = window(desktop, |w| w.title.contains("hanzo-proof"))?;
+        let ours = !before.contains(&opened.id);
         let id = opened.id;
         focus(desktop, id)?;
         let field = element(desktop, id, |e| e.role == Role::Field)?;
@@ -325,28 +325,31 @@ mod prove {
         report.check("full then normal, or refused by name", || {
             match shape(desktop, id, Shape::Full) {
                 Ok(()) => {
-                    let full = now(desktop)?;
+                    let width = desktop.screen()?.0;
+                    let full = settled(desktop, id, |r| r.w >= width)?;
                     shape(desktop, id, Shape::Normal)?;
+                    settled(desktop, id, |r| r.w < width)?;
                     Ok(format!("full {full:?}"))
                 }
                 Err(error) if cfg!(target_os = "windows") => Ok(format!("refused: {error}")),
                 Err(error) => Err(error),
             }
         });
-        report.check("close asks the window to close", || {
-            desktop.act(&Act::Set {
-                element: field.id,
-                value: String::new(),
-            })?;
-            desktop.act(&Act::Close { window: id })?;
-            desktop.wait(Duration::from_secs(2))?;
-            let open = desktop.windows()?.iter().any(|w| w.id == id);
-            Ok(if open {
-                "asked; the editor is still asking whether to save".into()
-            } else {
-                "closed".into()
-            })
-        });
+        if ours {
+            report.check("close asks the window to close", || {
+                desktop.act(&Act::Set {
+                    element: field.id,
+                    value: String::new(),
+                })?;
+                desktop.act(&Act::Close { window: id })?;
+                until(desktop, |d| {
+                    Ok((!d.windows()?.iter().any(|w| w.id == id)).then_some(()))
+                })?;
+                Ok(String::new())
+            });
+        } else {
+            println!("SKIP close: the editor put our file in a window that was already open");
+        }
         Ok(())
     }
 
@@ -393,6 +396,22 @@ mod prove {
                 e.id == slider.id && e.value.as_deref().is_some_and(|v| v.starts_with('7'))
             })?;
             Ok(String::new())
+        });
+        report.check("our page's tabs are closed again", || {
+            // Only a tab showing our page gets the key, so no other one closes.
+            for _ in 0..4 {
+                let open = desktop
+                    .windows()?
+                    .into_iter()
+                    .find(|w| w.title.contains("Hanzo proof page"));
+                let Some(open) = open else {
+                    return Ok(String::new());
+                };
+                focus(desktop, open.id)?;
+                keys(desktop, &[COMMAND, "w"])?;
+                desktop.wait(Duration::from_secs(2))?;
+            }
+            bail!("a tab with our page is still open")
         });
         Ok(())
     }
