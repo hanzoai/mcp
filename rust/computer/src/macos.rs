@@ -13,7 +13,7 @@ mod menu;
 mod rules;
 mod screen;
 mod stream;
-mod text;
+pub(crate) mod text;
 mod walk;
 mod watch;
 mod window;

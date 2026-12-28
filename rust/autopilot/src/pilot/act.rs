@@ -19,18 +19,25 @@ const AGAIN: Duration = Duration::from_millis(40);
 /// How long a scroll has to show before the page counts as at its end.
 const END: Duration = Duration::from_millis(250);
 
-/// More than one pixel in a thousand differs, which a blinking caret does not.
+/// More than one pixel in a thousand differs away from the edges, where scroll
+/// bars and overshoot glows come and go.
 fn differs(a: &Shot, b: &Shot) -> bool {
     if (a.w, a.h) != (b.w, b.h) {
         return true;
     }
-    let changed = a
-        .rgba
-        .chunks_exact(4)
-        .zip(b.rgba.chunks_exact(4))
-        .filter(|(x, y)| x != y)
-        .count();
-    changed * 1000 > a.w as usize * a.h as usize
+    let (w, h) = (a.w as usize, a.h as usize);
+    let (side, top) = (w / 16, h / 16);
+    let changed: usize = (top..h - top)
+        .map(|row| {
+            let across = (row * w + side) * 4..(row * w + w - side) * 4;
+            a.rgba[across.clone()]
+                .chunks_exact(4)
+                .zip(b.rgba[across].chunks_exact(4))
+                .filter(|(x, y)| x != y)
+                .count()
+        })
+        .sum();
+    changed * 1000 > w * h
 }
 
 /// How much of a terminal is read.
@@ -290,15 +297,18 @@ impl Core {
         limit: Duration,
     ) -> Result<bool> {
         let start = Instant::now();
+        let mut last: Option<Shot> = None;
         loop {
             let now = self.parts.native.shot(rect)?;
-            if differs(before, &now) {
-                return Ok(true);
+            // What holds still is compared: a glow at the end of a page fades.
+            let held = last.as_ref().is_some_and(|last| !differs(last, &now));
+            let over = start.elapsed() >= limit || !self.live(job.epoch);
+            if held && differs(before, &now) || over {
+                return Ok(differs(before, &now));
             }
-            if start.elapsed() >= limit || !self.live(job.epoch) {
-                return Ok(false);
-            }
-            self.parts.native.wait(AGAIN)?;
+            // Unchanged so far may only mean not yet drawn.
+            last = Some(now);
+            self.parts.native.wait(HOLDS)?;
         }
     }
 

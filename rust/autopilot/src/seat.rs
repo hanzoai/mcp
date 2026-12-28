@@ -371,6 +371,8 @@ pub fn hold(
     let thread = std::thread::Builder::new()
         .name("seat".into())
         .spawn(move || zapd::block_on(provide(theirs, ended)))?;
+    // The first word-reading must not be a request's wait. It ends by itself.
+    std::thread::spawn(hanzo_computer::warm);
     Ok(Seat {
         inner,
         thread: Some(thread),

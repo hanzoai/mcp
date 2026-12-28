@@ -10,6 +10,9 @@
 //! window it did not open, or that follows the person touching the mouse or
 //! keyboard, ends the run with status 99. Otherwise the exit status is the
 //! number of checks that failed.
+//!
+//! The times of reads are `latency`'s: `latency 30 Calculator`, and `latency 30
+//! Safari` with a page holding links, a switch, a field and a button.
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {
