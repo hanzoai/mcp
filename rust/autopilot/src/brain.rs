@@ -2,20 +2,60 @@
 //! rules with no model, then a model choosing from the controls on screen, then
 //! a picture of the window to a vision model.
 
+#[cfg(test)]
+mod addresses;
 mod apps;
 #[cfg(test)]
+mod asking;
+#[cfg(test)]
 mod cases;
+#[cfg(test)]
+mod context;
+#[cfg(test)]
+mod corrections;
+#[cfg(test)]
+mod desk;
+#[cfg(test)]
+mod everyday;
+#[cfg(test)]
+mod fields;
 mod find;
 mod goal;
+#[cfg(test)]
+mod instant;
 mod lang;
+#[cfg(test)]
+mod menus;
 mod model;
+#[cfg(test)]
+mod named;
+#[cfg(test)]
+mod phrasing;
+#[cfg(test)]
+mod planning;
+#[cfg(test)]
+mod ranking;
+mod refer;
+#[cfg(test)]
+mod route;
+#[cfg(test)]
+mod rows;
 mod rules;
+mod sound;
+#[cfg(test)]
+mod spoken;
+#[cfg(test)]
+mod steps;
 #[cfg(test)]
 pub(crate) mod stub;
 mod sum;
+#[cfg(test)]
+mod switches;
 mod terminal;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tongues;
 
 pub use goal::{Goal, Next, STEPS};
 #[cfg(test)]
@@ -93,6 +133,9 @@ pub trait Eyes {
     }
     /// Whether a switch, check box or radio is on; `None` when it cannot be told.
     fn on(&self, element: &Element) -> Option<bool> {
+        if element.on.is_some() {
+            return element.on;
+        }
         let value = lang::plain(element.value.as_deref()?);
         let is = |key| lang::is(key, &value);
         matches!(
@@ -103,8 +146,8 @@ pub trait Eyes {
         .and_then(|(on, off)| (on != off).then_some(on))
     }
     /// The names of what holds a control, outermost first.
-    fn within(&self, _element: &Element) -> Vec<String> {
-        Vec::new()
+    fn within(&self, element: &Element) -> Vec<String> {
+        element.within.clone()
     }
 }
 

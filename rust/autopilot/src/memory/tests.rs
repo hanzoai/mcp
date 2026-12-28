@@ -268,7 +268,11 @@ fn logs_changes_and_sums_up_what_happened() {
     // A question too long to read whole still says what it showed last.
     s.log_at(&terminal(5, State::Asking, None, "? [y/N]"), start + 5)
         .unwrap();
-    assert_eq!(s.summary(start).unwrap().stuck[1].detail, "", "no screen is stored");
+    assert_eq!(
+        s.summary(start).unwrap().stuck[1].detail,
+        "",
+        "no screen is stored"
+    );
     assert_eq!(
         ids(&s.summary(now() + 10).unwrap().stuck),
         [4, 5],
@@ -405,7 +409,14 @@ fn typed_text_is_never_stored() {
         bytes.extend(std::fs::read(file.unwrap().path()).unwrap());
     }
     let all = String::from_utf8_lossy(&bytes);
-    for secret in ["993311", "hunter2", "correct horse", "swordfish", "trombone", "lovelace"] {
+    for secret in [
+        "993311",
+        "hunter2",
+        "correct horse",
+        "swordfish",
+        "trombone",
+        "lovelace",
+    ] {
         assert!(!all.contains(secret), "{secret} is stored");
     }
 }

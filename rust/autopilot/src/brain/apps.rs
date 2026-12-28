@@ -1,8 +1,9 @@
 //! The applications installed here. Read once, then again only when the file
 //! system says a directory changed: a request never scans.
 
-use super::find::{near, Name};
-use super::lang::{self, plain};
+use super::find::{name, near, Name};
+use super::lang::{self, edits, plain};
+use super::sound;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,11 @@ pub(super) struct Apps {
 }
 
 impl Apps {
+    /// Whether an application's own name is exactly `name`.
+    pub fn called(&self, name: &str) -> bool {
+        self.list.iter().any(|a| plain(&a.name) == name)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
@@ -28,6 +34,20 @@ impl Apps {
 
 /// Menus nest applications one or two folders down.
 const DEPTH: u8 = 3;
+
+/// The browser and the mail application each system comes with, then others.
+const BROWSERS: &[&str] = if cfg!(target_os = "macos") {
+    &["safari", "google chrome", "chrome", "firefox"]
+} else if cfg!(windows) {
+    &["microsoft edge", "google chrome", "firefox"]
+} else {
+    &["firefox", "google chrome", "chromium", "chrome"]
+};
+const MAIL: &[&str] = if cfg!(windows) {
+    &["outlook", "mail", "thunderbird"]
+} else {
+    &["mail", "thunderbird", "outlook"]
+};
 
 impl Apps {
     /// The applications of this system.
@@ -72,7 +92,15 @@ impl Apps {
     /// The applications a name means: exactly, by meaning, by its words, or
     /// nearly. More than one means they fit equally well.
     pub fn find(&mut self, want: &Name) -> Vec<App> {
-        let found = self.said(want);
+        let mut found = self.said(want);
+        // "aside browser": the word for its kind is not part of the name.
+        if found.is_empty() {
+            if let Some((head, last)) = want.bare.rsplit_once(' ') {
+                if lang::meanings(last).contains(&"browser") {
+                    found = self.said(&name(head, 0));
+                }
+            }
+        }
         match &want.stem {
             Some(stem) if found.is_empty() => self.find(stem),
             _ => found,
@@ -87,47 +115,79 @@ impl Apps {
             return Vec::new();
         }
         let meant = lang::meanings(&want.bare);
-        let tier =
-            |app: &App| -> Option<u8> {
-                if app.keys.contains(&want.bare) {
-                    return Some(0);
-                }
-                if app
-                    .keys
-                    .iter()
-                    .any(|k| lang::meanings(k).iter().any(|m| meant.contains(m)))
-                {
-                    return Some(1);
-                }
-                // "calculator" is the application called "GNOME Calculator".
-                // Two letters are too little to be part of a name.
-                if want.bare.chars().count() == 2 && want.bare.is_ascii() {
-                    return None;
-                }
-                if app.keys.iter().any(|k| {
-                    k.split(' ').any(|w| w == want.bare) || k.replace(' ', "") == want.bare
-                }) {
-                    return Some(2);
-                }
-                // Every word said is a word of the name: "t3 code".
-                let holds = |k: &String| {
-                    want.bare.len() >= 3
-                        && want
-                            .bare
-                            .split(' ')
-                            .all(|w| k.split([' ', '-']).any(|h| h == w))
-                };
-                if app.keys.iter().any(holds) {
-                    return Some(3);
-                }
-                app.keys.iter().any(|k| near(&want.bare, k)).then_some(4)
+        let tier = |app: &App| -> Option<u8> {
+            // Its own name before what another is called in some language.
+            if app.keys.contains(&want.bare) {
+                return Some(u8::from(plain(&app.name) != want.bare));
+            }
+            if app
+                .keys
+                .iter()
+                .any(|k| lang::meanings(k).iter().any(|m| meant.contains(m)))
+            {
+                return Some(2);
+            }
+            // "calculator" is the application called "GNOME Calculator".
+            // Two letters are too little to be part of a name.
+            if want.bare.chars().count() == 2 && want.bare.chars().all(|c| c.is_ascii_alphabetic())
+            {
+                return None;
+            }
+            if app
+                .keys
+                .iter()
+                .any(|k| k.split(' ').any(|w| w == want.bare) || k.replace(' ', "") == want.bare)
+            {
+                return Some(3);
+            }
+            // Every word said is a word of the name: "t3 code".
+            let holds = |k: &String| {
+                want.bare.len() >= 3
+                    && want
+                        .bare
+                        .split(' ')
+                        .all(|w| k.split([' ', '-']).any(|h| h == w))
             };
+            if app.keys.iter().any(holds) {
+                return Some(4);
+            }
+            if app.keys.iter().any(|k| near(&want.bare, k)) {
+                return Some(5);
+            }
+            // Said in other letters, or one word heard wrong: "male".
+            let heard = |k: &String| {
+                if want.bare.is_ascii() {
+                    !want.bare.contains(' ')
+                        && want.bare.len() >= 4
+                        && want.bare.len() == k.len()
+                        && want.bare.as_bytes()[0] == k.as_bytes()[0]
+                        && edits(&want.bare, k) <= 2
+                        && sound::of(&want.bare) == sound::of(k)
+                } else {
+                    sound::alike(&want.bare, k)
+                }
+            };
+            app.keys.iter().any(heard).then_some(6)
+        };
         let best = self.list.iter().filter_map(tier).min();
-        self.list
+        let found: Vec<App> = self
+            .list
             .iter()
             .filter(|a| best.is_some() && tier(a) == best)
             .cloned()
-            .collect()
+            .collect();
+        // "the browser" is one of those installed: the system's own first.
+        for (kind, order) in [("browser", BROWSERS), ("mail", MAIL)] {
+            if meant.contains(&kind) && (found.len() > 1 || found.is_empty()) {
+                let pick = order
+                    .iter()
+                    .find_map(|name| self.list.iter().find(|a| a.keys.iter().any(|k| k == name)));
+                if let Some(app) = pick {
+                    return vec![app.clone()];
+                }
+            }
+        }
+        found
     }
 }
 
@@ -155,7 +215,7 @@ fn walk(dir: &Path, depth: u8, watch: &mut watch::Watch, out: &mut Vec<(String, 
             "app" | "lnk" => {
                 let app = App {
                     open: stem.clone(),
-                    keys: vec![plain(&stem)],
+                    keys: names(&stem),
                     name: stem,
                 };
                 out.push((file, Some(app)));
@@ -164,6 +224,15 @@ fn walk(dir: &Path, depth: u8, watch: &mut watch::Watch, out: &mut Vec<(String, 
             _ => {}
         }
     }
+}
+
+/// A name, and without the note in brackets after it.
+fn names(name: &str) -> Vec<String> {
+    let mut out = vec![plain(name)];
+    if let Some((short, _)) = name.split_once(" (") {
+        out.push(plain(short));
+    }
+    out
 }
 
 /// A desktop entry, by the freedesktop.org specification.
@@ -185,7 +254,7 @@ fn desktop(file: &str, text: &str) -> Option<App> {
         match key {
             "Name" => {
                 name = Some(value.to_string());
-                keys.push(plain(value));
+                keys.extend(names(value));
             }
             "Exec" => exec = Some(value.to_string()),
             "Type" if value != "Application" => return None,

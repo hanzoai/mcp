@@ -17,16 +17,18 @@ fn open_ground() -> std::path::PathBuf {
 
 /// A folder with a plain repository, where the terminals of these tests run.
 fn folder() -> &'static str {
-    static FOLDER: std::sync::LazyLock<(tempfile::TempDir, String)> = std::sync::LazyLock::new(|| {
-        let dir = tempfile::Builder::new()
-            .prefix("project")
-            .tempdir_in(open_ground())
-            .expect("folder");
-        std::fs::create_dir(dir.path().join(".git")).expect("git");
-        std::fs::write(dir.path().join(".git/config"), "[core]\n\tbare = false\n").expect("config");
-        let path = dir.path().display().to_string();
-        (dir, path)
-    });
+    static FOLDER: std::sync::LazyLock<(tempfile::TempDir, String)> =
+        std::sync::LazyLock::new(|| {
+            let dir = tempfile::Builder::new()
+                .prefix("project")
+                .tempdir_in(open_ground())
+                .expect("folder");
+            std::fs::create_dir(dir.path().join(".git")).expect("git");
+            std::fs::write(dir.path().join(".git/config"), "[core]\n\tbare = false\n")
+                .expect("config");
+            let path = dir.path().display().to_string();
+            (dir, path)
+        });
     &FOLDER.1
 }
 
@@ -125,7 +127,10 @@ fn commands_an_agent_asks_to_run() {
         ("git log --oneline -5", READ),
         ("git diff --no-ext-diff --no-textconv HEAD~1", READ),
         ("git diff HEAD~1", FINAL),
-        ("grep -rn --exclude='.*' --exclude-dir='.*' foo . | head -20", READ),
+        (
+            "grep -rn --exclude='.*' --exclude-dir='.*' foo . | head -20",
+            READ,
+        ),
         ("grep -rn foo .", FINAL),
         ("find . -name '*.rs'", READ),
         ("kubectl get pods", FINAL),
@@ -513,7 +518,12 @@ fn pressing_controls() {
         assert_eq!(verdicts(&step, &context), want, "{name:?} asked {asked:?}");
     }
     // Agreeing goes by what the window says it agrees to.
-    let context = screen("app", "Delete 3 files?", vec![element(1, Role::Button, "OK")], "");
+    let context = screen(
+        "app",
+        "Delete 3 files?",
+        vec![element(1, Role::Button, "OK")],
+        "",
+    );
     let ok = step(None, vec![Act::Press { element: 1 }]);
     assert_eq!(verdicts(&ok, &context), FINAL);
     let gone = step(None, vec![Act::Press { element: 9 }]);
@@ -695,21 +705,38 @@ fn a_person_allows_once_or_always() {
         command: command.into(),
     };
     let (s, mut c) = approve(&claude("rm -rf build"));
-    assert_eq!(grant(&s, &c), None, "what cannot be undone is never allowed for good");
+    assert_eq!(
+        grant(&s, &c),
+        None,
+        "what cannot be undone is never allowed for good"
+    );
     c.grants.push(command("rm -rf build"));
-    assert!(matches!(judge(Mode::Autopilot, &s, &c), Verdict::Hold { .. }));
+    assert!(matches!(
+        judge(Mode::Autopilot, &s, &c),
+        Verdict::Hold { .. }
+    ));
     c.once = true;
     assert_eq!(judge(Mode::Cowork, &s, &c), Verdict::Run);
-    assert_eq!(judge(Mode::Manual, &s, &c), Verdict::Run, "the person allowed it");
+    assert_eq!(
+        judge(Mode::Manual, &s, &c),
+        Verdict::Run,
+        "the person allowed it"
+    );
     let (s, mut c) = approve(&claude("cargo test"));
     assert_eq!(grant(&s, &c), Some(command("cargo test")));
     c.grants.push(command("cargo build"));
-    assert!(matches!(judge(Mode::Cowork, &s, &c), Verdict::Hold { .. }), "another command");
+    assert!(
+        matches!(judge(Mode::Cowork, &s, &c), Verdict::Hold { .. }),
+        "another command"
+    );
     c.grants = vec![Grant::Command {
         folder: "/srv/other".into(),
         command: "cargo test".into(),
     }];
-    assert!(matches!(judge(Mode::Cowork, &s, &c), Verdict::Hold { .. }), "another folder");
+    assert!(
+        matches!(judge(Mode::Cowork, &s, &c), Verdict::Hold { .. }),
+        "another folder"
+    );
     c.grants = vec![command("cargo test")];
     assert_eq!(judge(Mode::Cowork, &s, &c), Verdict::Run);
     assert_eq!(judge(Mode::Autopilot, &s, &c), Verdict::Run);
@@ -733,8 +760,20 @@ fn a_refusal_binds_the_terminal_that_asked() {
 
 #[test]
 fn a_page_asks_before_it_sends() {
-    for browser in ["firefox", "Google Chrome", "chromium-browser", "Safari", "msedge", "Arc"] {
-        for (name, want) in [("Buy now", FINAL), ("Send", FINAL), ("Clear", UNDO), ("7", UNDO)] {
+    for browser in [
+        "firefox",
+        "Google Chrome",
+        "chromium-browser",
+        "Safari",
+        "msedge",
+        "Arc",
+    ] {
+        for (name, want) in [
+            ("Buy now", FINAL),
+            ("Send", FINAL),
+            ("Clear", UNDO),
+            ("7", UNDO),
+        ] {
             let context = screen(browser, "w", vec![element(1, Role::Button, name)], "");
             let press = step(None, vec![Act::Press { element: 1 }]);
             assert_eq!(verdicts(&press, &context), want, "{browser} {name}");
@@ -752,7 +791,12 @@ fn a_page_asks_before_it_sends() {
 fn only_what_is_installed_is_opened() {
     let context = screen("app", "w", vec![], "");
     for target in ["crontab", "wipefs", "calculator ", "x.desktop"] {
-        let open = step(None, vec![Act::Open { target: target.into() }]);
+        let open = step(
+            None,
+            vec![Act::Open {
+                target: target.into(),
+            }],
+        );
         assert_eq!(verdicts(&open, &context), REFUSE, "{target}");
     }
 }
@@ -763,11 +807,15 @@ fn another_program_is_asked_about_only_outside_autopilot() {
         terminal("zsh", false, None),
         vec![
             Act::Reach { element: 7 },
-            Act::Type { text: "mkdir out".into() },
+            Act::Type {
+                text: "mkdir out".into(),
+            },
             keys("enter"),
         ],
     );
-    context.by = crate::Caller::Agent { name: "cli/box/p1".into() };
+    context.by = crate::Caller::Agent {
+        name: "cli/box/p1".into(),
+    };
     assert_eq!(verdicts(&step, &context), ('H', 'H', 'R'));
     context.grants = grant(&step, &context).into_iter().collect();
     assert_eq!(verdicts(&step, &context), ('R', 'R', 'R'));
