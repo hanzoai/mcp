@@ -695,7 +695,7 @@ pub fn heard(text: &str) -> Said {
 }
 
 /// Letters some keyboards and recognisers send in two parts, put together.
-pub(super) fn composed(text: &str) -> String {
+pub(crate) fn composed(text: &str) -> String {
     const ACCENTS: &[(char, &str, &str)] = &[
         ('\u{301}', "aeioucnszAEIOUCNSZ", "áéíóúćńśźÁÉÍÓÚĆŃŚŹ"),
         ('\u{303}', "nN", "ñÑ"),
@@ -1250,7 +1250,7 @@ fn told(part: String) -> Vec<String> {
             let after: String = chars[at + says.chars().count() + 2..].iter().collect();
             let after = after.trim();
             let first = plain(after.split(' ').next().unwrap_or_default());
-            if !after.is_empty() && !words("w.vague").contains(&first) {
+            if !after.is_empty() && !words("w.any").contains(&first) {
                 return vec![before, phrase(tongue, "write", after)];
             }
         }

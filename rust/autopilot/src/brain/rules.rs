@@ -1188,10 +1188,12 @@ impl Cx<'_> {
     fn folder(&mut self, called: &str, part: &str) -> Out {
         let called = unquote(called);
         let screen = self.screen;
+        let asked = lang::plain(part);
         let button = shown(screen).find(|e| {
+            let label = find::label(&e.name);
             e.enabled
                 && matches!(e.role, Role::Button | Role::Item)
-                && find::label(&e.name) == "new folder"
+                && (label == "new folder" || label == asked)
         });
         let mut out = match button {
             Some(e) => self.press(e, Vec::new(), false),

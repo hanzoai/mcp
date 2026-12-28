@@ -24,6 +24,7 @@ mod goal;
 #[cfg(test)]
 mod instant;
 mod lang;
+pub(crate) use lang::composed;
 #[cfg(test)]
 mod menus;
 mod model;
@@ -325,6 +326,11 @@ impl Brain {
         // A switch that hides is the other sense of the thing named.
         if lang::read(part).is_some_and(|r| matches!(r.kind, "on" | "off")) {
             candidates.retain(|e| !find::label(&e.name).starts_with("hide "));
+        }
+        // Opening what exists never makes a new one.
+        if lang::read(part).is_some_and(|r| r.kind == "open") && !low.split(' ').any(|w| w == "new")
+        {
+            candidates.retain(|e| !find::label(&e.name).starts_with("new "));
         }
         let missing = lang::say(tongue, "m.missing", &[("x", part)]);
         if candidates.is_empty() {

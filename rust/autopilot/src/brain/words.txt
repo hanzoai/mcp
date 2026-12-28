@@ -60,7 +60,7 @@ righthalf = super+right | - | super+right
 [en]
 w.says = that says | saying | that reads
 w.make = create | make | start | new | add
-w.vague = something | anything
+w.any = something | anything
 w.consent = accept all | reject all | decline all | allow all
 w.holder = folder | directory
 w.position = next | previous | last | new
@@ -336,6 +336,9 @@ m.role_button = button
 m.role_other = control
 
 [zh]
+t.newfolder = 新建文件夹 | 创建文件夹 | 新建资料夹 | 新建一个叫{t}的文件夹 | 新建文件夹叫{t}
+w.consent = 全部接受 | 全部拒绝
+w.position = 下一个 | 上一个 | 最后一个 | 新
 w.holder = 文件夹 | 資料夾
 w.send = 发送
 w.keywords = 关键词
@@ -607,9 +610,12 @@ m.role_button = 按钮
 m.role_other = 控件
 
 [fr]
+t.newfolder = nouveau dossier | crée un dossier | crée un nouveau dossier | crée un dossier nommé {t} | crée un nouveau dossier appelé {t}
+w.consent = tout accepter | tout refuser
+w.position = suivant | précédent | dernier | nouveau | nouvelle
 w.says = qui dit
 w.make = crée | créez | fais | nouvelle | ajoute
-w.vague = quelque
+w.any = quelque
 w.holder = dossier
 w.send = envoie | envoyer
 w.keywords = mots clés
@@ -881,6 +887,9 @@ m.role_button = bouton
 m.role_other = élément
 
 [ko]
+t.newfolder = 새 폴더 | 새 폴더 만들어 | 새 폴더 만들어 줘
+w.consent = 모두 수락 | 모두 거부
+w.position = 다음 | 이전 | 마지막 | 새
 w.holder = 폴더
 w.send = 보내
 w.keywords = 키워드
@@ -1154,9 +1163,12 @@ m.role_button = 버튼
 m.role_other = 항목
 
 [pl]
+t.newfolder = nowy folder | utwórz folder | utwórz nowy folder | utwórz folder o nazwie {t}
+w.consent = zaakceptuj wszystko | odrzuć wszystko
+w.position = następny | poprzedni | ostatni | nowy | nowa
 w.says = o treści | z treścią
 w.make = utwórz | zrób | nowa | dodaj
-w.vague = coś
+w.any = coś
 w.holder = folder | katalog
 w.send = wyślij
 w.keywords = słowa kluczowe
@@ -1197,7 +1209,7 @@ t.write = wpisz {t} | napisz {t}
 t.set = ustaw {f} na {v} | zmień {f} na {v}
 t.on = włącz {x} | aktywuj {x} | zaznacz pole {x}
 t.off = wyłącz {x} | dezaktywuj {x} | odznacz {x}
-t.up = przewiń w górę | przewiń do góry
+t.up = przewiń w górę | przewiń do góry | przewiń na górę
 t.down = przewiń w dół | przewiń na dół | niżej | przewiń trochę w dół
 t.show = pokaż {x} | pokaż mi {x}
 t.caret = ustaw kursor w {x}
@@ -1428,9 +1440,12 @@ m.role_button = przycisk
 m.role_other = element
 
 [es]
+t.newfolder = nueva carpeta | crea una carpeta | crea una carpeta nueva | crea una carpeta llamada {t} | crea una carpeta nueva llamada {t}
+w.consent = aceptar todo | rechazar todo
+w.position = siguiente | anterior | último | nuevo | nueva
 w.says = que diga | que dice
 w.make = crea | haz | nueva | añade
-w.vague = algo
+w.any = algo
 w.holder = carpeta
 w.send = envía | enviar
 w.keywords = palabras clave | palabra clave

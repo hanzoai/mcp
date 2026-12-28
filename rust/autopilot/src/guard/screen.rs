@@ -168,6 +168,8 @@ pub fn terminal(window: &Window) -> bool {
     ]
     .iter()
     .any(|a| app.contains(a))
+        // Names too short or common to find inside another.
+        || ["warp", "hyper", "tabby", "rio"].contains(&app.as_str())
 }
 
 /// A window that shows pages from elsewhere.

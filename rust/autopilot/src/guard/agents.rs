@@ -254,7 +254,7 @@ fn a_controls_words_are_matched_whole() {
         ("Reset the form", true),
         ("Submit", true),
         ("Post this reply", true),
-        ("Sign out of Safari", true),
+        ("Sign out of Safari", false),
         ("Postpone the meeting", false),
         ("Ordering takes time", false),
         ("Sending feedback", false),

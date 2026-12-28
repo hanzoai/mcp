@@ -269,6 +269,21 @@ impl Cx<'_> {
     /// The application, or the web, that what is asked for lives in.
     pub(super) fn implied(&mut self, part: &str) -> Option<Out> {
         let low = plain(part);
+        // "make me a note" where a "New Note" control is up presses it.
+        let new = starts(&low, "w.make")
+            .then(|| {
+                shown(self.screen).find(|e| {
+                    e.enabled
+                        && matches!(e.role, Role::Button | Role::Item | Role::Link)
+                        && find::label(&e.name)
+                            .strip_prefix("new ")
+                            .is_some_and(|thing| low.ends_with(&format!(" {thing}")))
+                })
+            })
+            .flatten();
+        if let Some(e) = new {
+            return Some(self.press(e, Vec::new(), false));
+        }
         // "this email" is the one in front.
         if !starts(&low, "w.fetch")
             || any(&low, "w.the_word")

@@ -424,6 +424,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                         reached = Some(e);
                         screen::press(e, &about)
                     }
+                    // Nor is a point known that the person's request names
+                    // as sending, paying or deleting.
+                    None if lexicon::commits(&context.asked) => Risk::Final,
                     None => aimed,
                 }
             }

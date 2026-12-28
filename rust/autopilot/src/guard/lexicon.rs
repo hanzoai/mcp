@@ -3,6 +3,8 @@
 //! lower case, without Latin accents, words parted by single spaces.
 
 /// Words that commit wherever they stand in a name.
+use crate::brain::composed;
+
 const WORDS: &[&str] = &[
     // English: sends
     "send", "publish", "post", "tweet", "share", "invite", "submit", "reply", "upload", "deploy",
@@ -177,7 +179,7 @@ const LASTING: &[&str] = &[
 /// space between words, with one at each end.
 fn fold(text: &str) -> String {
     let mut out = String::from(" ");
-    for c in text.chars().flat_map(char::to_lowercase) {
+    for c in composed(text).chars().flat_map(char::to_lowercase) {
         let c = match c {
             // A mark written after its letter.
             '\u{300}'..='\u{36f}' => continue,

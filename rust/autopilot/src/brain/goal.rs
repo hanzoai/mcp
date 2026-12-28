@@ -713,11 +713,7 @@ impl Goal {
                     across: 0,
                 }]
             };
-            // Down, and once that moves nothing, back up.
-            let mut acts = scroll(-5);
-            if self.tried(&acts) {
-                acts = scroll(5);
-            }
+            let acts = scroll(-5);
             if self.memo.scrolls < SCROLLS && !self.tried(&acts) {
                 self.memo.scrolls += 1;
                 let plan = self.look_plan(screen, acts, "scroll");
