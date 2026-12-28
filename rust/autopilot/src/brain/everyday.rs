@@ -86,7 +86,7 @@ fn a_window_described_another_way_is_not_closed_blindly() {
         ),
         (
             "close Notes and close this window",
-            &here("open notes; then quit / @closewindow"),
+            &here("open notes; then @quit / @closewindow"),
         ),
         ("close Safari and open a new window", "@quit / @newwindow"),
         (

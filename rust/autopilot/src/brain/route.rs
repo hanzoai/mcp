@@ -286,8 +286,8 @@ fn a_menu_asked_to_be_shown_is_opened() {
 #[test]
 fn quit_and_close_name_what_they_end() {
     page().check(&[
-        ("quit calculator", &here("open calculator; then quit")),
-        ("exit mail", &here("open mail; then quit")),
+        ("quit calculator", &here("open calculator; then @quit")),
+        ("exit mail", &here("open mail; then @quit")),
         ("close safari", "@quit"),
     ]);
 }
