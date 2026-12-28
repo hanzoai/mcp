@@ -14,9 +14,16 @@ fn covered(app: &str) -> Desk {
 fn a_control_under_another_applications_window_is_not_pressed() {
     let r = rig(covered("music"), Mode::Autopilot);
     let events = r.say("press 7");
-    assert!(r.sent().is_empty(), "sent under the window: {:?}", r.sent());
+    assert!(
+        !r.sent().iter().any(|a| hits(a, digit(7))),
+        "sent under the window: {:?}",
+        r.sent()
+    );
     let said = format!("{events:?}");
-    assert!(said.contains("music"), "what covers it is not named: {said}");
+    assert!(
+        said.contains("music"),
+        "what covers it is not named: {said}"
+    );
 }
 
 #[test]

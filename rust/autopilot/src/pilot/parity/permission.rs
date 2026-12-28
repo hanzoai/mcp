@@ -49,7 +49,7 @@ fn autopilot_runs_the_persons_own_request_without_asking() {
 #[test]
 fn cowork_asks_before_what_cannot_be_undone() {
     let r = rig(desk(), Mode::Cowork);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     assert_eq!(r.held().step.risk, Risk::Final);
     assert!(r.sent().is_empty());
 }
@@ -68,7 +68,7 @@ fn an_allowed_application_is_still_asked_before_what_cannot_be_undone() {
     let r = rig(desk(), Mode::Cowork);
     r.say("press 7");
     r.give(r.held().step.id, true, true);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     assert_eq!(r.held().step.risk, Risk::Final);
     assert_eq!(r.sent(), [press(digit(7))]);
 }
@@ -76,11 +76,11 @@ fn an_allowed_application_is_still_asked_before_what_cannot_be_undone() {
 #[test]
 fn a_final_step_is_allowed_once_and_never_for_good() {
     let r = rig(desk(), Mode::Cowork);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     let held = r.held();
     assert_eq!(held.grant, None);
     r.give(held.step.id, true, true);
-    assert_eq!(r.sent(), [press(TRASH)]);
+    assert_eq!(r.sent(), [press(DELETE)]);
     assert!(r.pilot.snapshot().grants.is_empty());
 }
 

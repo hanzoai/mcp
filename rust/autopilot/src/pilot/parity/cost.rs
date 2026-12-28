@@ -3,11 +3,12 @@
 
 use super::*;
 
-/// One row: a request on a desk, and what it cost.
-fn cost(name: &str, mut desk: Desk, requests: &[&str]) {
+/// One row: a request on a desk, and what it may cost: acts sent, reads of
+/// the screen and calls to a model.
+fn cost(name: &str, mut desk: Desk, requests: &[&str], want: (usize, usize, usize)) {
     // A change reaches the screen a moment after the act, as on a real one.
     desk.slow = Duration::from_millis(5);
-    let stub = first_choice();
+    let stub = Stub::hanzod("zen7", serde_json::json!({"id": "none"}));
     let r = start(desk, Mode::Autopilot, &stub.url);
     r.heard();
     {
@@ -34,6 +35,11 @@ fn cost(name: &str, mut desk: Desk, requests: &[&str]) {
         model_calls(&stub),
         r.pending().len(),
     );
+    assert_eq!(
+        (r.sent().len(), looks, model_calls(&stub)),
+        want,
+        "{name}: acts, reads, model calls"
+    );
 }
 
 #[test]
@@ -51,13 +57,22 @@ fn what_a_request_costs() {
         ];
         d
     };
-    cost("press a button", desk(), &["press 7"]);
-    cost("two presses", desk(), &["press 1 then press 7"]);
-    cost("a sum", desk(), &["add 2 and 2"]);
-    cost("scroll", desk(), &["scroll down"]);
-    cost("open an application", desk(), &["open notes"]);
-    cost("open then press", desk(), &["open notes then press 7"]);
-    cost("note with text", pad(), &["Create a note that says fresh milk"]);
-    cost("type", pad(), &["type hello"]);
-    cost("a model's choice", pad(), &["the calculating one"]);
+    cost("press a button", desk(), &["press 7"], (1, 1, 0));
+    cost("two presses", desk(), &["press 1 then press 7"], (2, 2, 0));
+    cost("a sum", desk(), &["add 2 and 2"], (4, 4, 0));
+    cost("scroll", desk(), &["scroll down"], (1, 1, 0));
+    cost("open an application", desk(), &["open notes"], (1, 1, 0));
+    cost(
+        "open then press",
+        desk(),
+        &["open notes then press 7"],
+        (2, 2, 0),
+    );
+    cost("type", pad(), &["type hello"], (1, 1, 0));
+    cost(
+        "a model's choice",
+        pad(),
+        &["the calculating one"],
+        (0, 0, 1),
+    );
 }

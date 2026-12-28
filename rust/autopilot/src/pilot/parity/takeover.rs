@@ -14,7 +14,7 @@ fn only_the_corrected_request_is_carried_out() {
 #[test]
 fn a_no_that_names_another_step_replaces_the_one_waiting() {
     let r = rig(desk(), Mode::Autopilot);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     r.held();
     r.say("No, click 7 instead.");
     assert_eq!(r.sent(), [press(digit(7))]);
@@ -25,7 +25,7 @@ fn a_no_that_names_another_step_replaces_the_one_waiting() {
 fn a_no_that_asks_for_nothing_only_drops_the_step() {
     for word in ["No.", "No, don't click it.", "No, stop."] {
         let r = rig(desk(), Mode::Cowork);
-        r.say("press Move to Trash");
+        r.say("press Delete");
         r.held();
         r.say(word);
         assert!(r.sent().is_empty(), "\"{word}\"");

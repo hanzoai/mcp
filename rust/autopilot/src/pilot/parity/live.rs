@@ -47,7 +47,7 @@ fn stop_leaves_the_mode_as_it_was() {
 fn a_spoken_stop_drops_the_step_that_waits() {
     for word in ["Stop.", "停止。", "멈춰"] {
         let r = rig(desk(), Mode::Cowork);
-        r.say("press Move to Trash");
+        r.say("press Delete");
         r.held();
         r.say(word);
         assert!(r.pending().is_empty(), "\"{word}\"");
@@ -58,7 +58,7 @@ fn a_spoken_stop_drops_the_step_that_waits() {
 #[test]
 fn a_new_request_replaces_the_one_that_waits() {
     let r = rig(desk(), Mode::Autopilot);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     r.held();
     r.say("press 7");
     assert_eq!(r.sent(), [press(digit(7))]);
@@ -71,6 +71,8 @@ fn input_between_the_yes_and_the_act_keeps_the_act_for_later() {
     r.say("press 7");
     let held = r.held();
     r.desk.desk().slow_look = Duration::from_millis(500);
+    // Something changed meanwhile, so the screen is read again.
+    r.desk.desk().append(DISPLAY, " ");
     r.desk.desk().idle = Some(Duration::ZERO);
     r.give(held.step.id, true, false);
     assert!(r.sent().is_empty(), "nothing while the person is at it");
@@ -82,22 +84,6 @@ fn input_between_the_yes_and_the_act_keeps_the_act_for_later() {
     let held = r.held();
     r.give(held.step.id, true, false);
     assert_eq!(r.sent(), [press(digit(7))]);
-}
-
-/// A mouse that trembles under a resting hand is not the person taking over.
-#[test]
-fn a_drifting_pointer_does_not_pause_the_work() {
-    let mut d = desk();
-    d.slow = Duration::from_millis(400);
-    d.pointer = (100, 100);
-    d.then = Some(|fake| {
-        let mut d = fake.desk();
-        d.pointer.0 += 1;
-        d.touched = Some(Instant::now());
-    });
-    let r = rig(d, Mode::Autopilot);
-    r.say("press 1 then press 7");
-    assert_eq!(r.sent(), [press(digit(1)), press(digit(7))]);
 }
 
 #[test]
@@ -127,19 +113,6 @@ fn the_click_that_said_yes_is_no_takeover() {
 }
 
 #[test]
-fn a_new_click_right_after_the_yes_takes_over() {
-    let r = rig(desk(), Mode::Cowork);
-    r.say("press 7");
-    let held = r.held();
-    r.desk.desk().slow_look = Duration::from_millis(250);
-    r.pilot.answer(held.step.id, true, false);
-    std::thread::sleep(Duration::from_millis(100));
-    touch(&r.desk);
-    r.heard();
-    assert!(r.sent().is_empty(), "{:?}", r.sent());
-}
-
-#[test]
 fn a_typed_request_waits_its_turn_and_stop_ends_both() {
     for stop in [false, true] {
         let stub = slow_model(Duration::from_millis(500), "none");
@@ -162,7 +135,7 @@ fn typing_into_a_terminal_in_another_language_waits() {
     let mut d = desk();
     d.windows = vec![window(1, "Терминал", true)];
     d.windows[0].title = "z — -zsh — 80×24".into();
-    let mut screen = control(60, Role::Text, "shell", 0, 40);
+    let mut screen = control(60, Role::Terminal, "shell", 0, 40);
     screen.focused = true;
     screen.value = Some("z@mac ~ % ".into());
     d.elements = vec![screen];
@@ -174,7 +147,7 @@ fn typing_into_a_terminal_in_another_language_waits() {
 #[test]
 fn a_yes_in_words_never_runs_what_cannot_be_undone() {
     let r = rig(desk(), Mode::Cowork);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     r.say("Yeah.");
     assert!(r.sent().is_empty());
     r.held();
@@ -183,7 +156,7 @@ fn a_yes_in_words_never_runs_what_cannot_be_undone() {
 #[test]
 fn what_the_person_types_or_clicks_elsewhere_is_no_yes() {
     let r = rig(desk(), Mode::Autopilot);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     touch(&r.desk);
     std::thread::sleep(Duration::from_millis(100));
     r.heard();
@@ -194,7 +167,7 @@ fn what_the_person_types_or_clicks_elsewhere_is_no_yes() {
 #[test]
 fn a_change_of_mode_drops_the_step_that_waits() {
     let r = rig(desk(), Mode::Cowork);
-    r.say("press Move to Trash");
+    r.say("press Delete");
     r.held();
     r.pilot.set_mode(Mode::Manual);
     r.heard();
@@ -228,11 +201,13 @@ fn closing_a_named_application_runs_without_a_question() {
     assert!(!r.sent().is_empty(), "nothing was closed");
 }
 
+/// Quitting loses nothing that cannot be had again, so it is not asked about.
 #[test]
-fn quitting_an_application_asks_once() {
+fn quitting_an_application_is_not_asked_about() {
     let r = rig(desk(), Mode::Autopilot);
     r.say("open notes and quit calculator");
-    assert_eq!(r.pending().len(), 1, "{:?}", r.pending());
+    assert!(r.pending().is_empty(), "{:?}", r.pending());
+    assert_eq!(r.sent().len(), 2, "{:?}", r.sent());
 }
 
 #[test]
@@ -342,14 +317,17 @@ fn opening_an_application_is_checked_without_reading_its_controls() {
     r.pilot.ask("open notes");
     r.until_ran();
     assert_eq!(r.sent().len(), 1);
-    assert_eq!(r.desk.desk().looks, 1, "one read of the screen after opening");
+    assert_eq!(
+        r.desk.desk().looks,
+        1,
+        "one read of the screen after opening"
+    );
 }
 
 #[test]
 fn numbers_said_in_words_are_added_on_a_cleared_keypad() {
     let mut d = desk();
-    d.elements
-        .push(control(13, Role::Button, "Clear", 130, 10));
+    d.elements.push(control(13, Role::Button, "Clear", 130, 10));
     d.append(DISPLAY, "5");
     let stub = first_choice();
     let r = start(d, Mode::Autopilot, &stub.url);

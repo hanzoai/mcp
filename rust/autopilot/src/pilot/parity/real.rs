@@ -13,7 +13,10 @@ fn reload_this_page_is_one_key_and_no_model() {
 
 #[test]
 fn a_question_about_the_page_is_answered() {
-    let stub = Stub::hanzod("zen7", serde_json::json!({"answer": "It is a page about pizza."}));
+    let stub = Stub::hanzod(
+        "zen7",
+        serde_json::json!({"answer": "It is a page about pizza."}),
+    );
     let r = start(desk(), Mode::Autopilot, &stub.url);
     let said = replies(&r.say("what is this page about?"));
     assert!(r.sent().is_empty());
@@ -24,7 +27,10 @@ fn a_question_about_the_page_is_answered() {
 fn an_empty_request_is_no_request() {
     let r = rig(desk(), Mode::Autopilot);
     let events = r.say("   ");
-    assert!(events.iter().all(|e| matches!(e, Event::Mode { .. })), "{events:?}");
+    assert!(
+        events.iter().all(|e| matches!(e, Event::Mode { .. })),
+        "{events:?}"
+    );
     assert!(r.sent().is_empty());
 }
 

@@ -20,6 +20,7 @@ mod tests;
 pub use goal::{Goal, Next, STEPS};
 #[cfg(test)]
 use lang::split;
+pub use lang::{commands, heard, Said};
 pub use model::{Config, Model, Models, Token, CLOUD, CLOUD_NOTICE, LOCAL};
 pub use terminal::reply;
 
@@ -137,6 +138,16 @@ impl Brain {
             apps: Mutex::default(),
             seen: Mutex::default(),
         })
+    }
+
+    /// Whether `text` chooses among the controls just asked about.
+    pub fn picks(&self, text: &str, screen: &Screen) -> bool {
+        held(&self.past).chosen(text, screen).is_some()
+    }
+
+    /// Nothing is being asked any more.
+    pub fn forget_choice(&self) {
+        held(&self.past).offer(Vec::new());
     }
 
     /// Turns the cloud on or off.

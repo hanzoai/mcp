@@ -6,11 +6,11 @@ mod cost;
 mod cover;
 mod field;
 mod live;
-mod plan;
-mod real;
 mod permission;
+mod plan;
 mod pointer;
 mod question;
+mod real;
 mod takeover;
 
 use super::*;
@@ -101,6 +101,7 @@ const PLUS: u64 = 11;
 const EQUALS: u64 = 12;
 const DISPLAY: u64 = 20;
 const TRASH: u64 = 30;
+const DELETE: u64 = 31;
 
 /// Where the button with number `id` is drawn.
 fn at(id: u64) -> (i32, i32) {
@@ -119,6 +120,13 @@ fn desk() -> Desk {
         .collect();
     elements.push(control(DISPLAY, Role::Text, "display", 200, 10));
     elements.push(control(TRASH, Role::Button, "Move to Trash", 300, 10));
+    elements.push(control(
+        DELETE,
+        Role::Button,
+        "Delete",
+        at(DELETE).0,
+        at(DELETE).1,
+    ));
     Desk {
         windows: vec![window(1, "calculator", true)],
         elements,
@@ -220,10 +228,11 @@ impl Native for Fake {
             .find(|w| w.focused)
             .cloned()
             .ok_or_else(|| anyhow!("no window"))?;
-        Ok(Tree {
-            window,
-            elements: desk.elements.clone(),
-        })
+        let mut elements = desk.elements.clone();
+        for e in &mut elements {
+            (e.window, e.pid) = (window.id, window.pid);
+        }
+        Ok(Tree { window, elements })
     }
 
     fn terminals(&mut self) -> Result<Vec<Element>> {
@@ -322,8 +331,7 @@ impl Native for Fake {
         if let Some(touched) = desk.touched {
             return Ok(touched.elapsed());
         }
-        desk.idle
-            .ok_or_else(|| anyhow!("no idle time here"))
+        desk.idle.ok_or_else(|| anyhow!("no idle time here"))
     }
 }
 

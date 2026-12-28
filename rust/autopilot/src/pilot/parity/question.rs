@@ -85,10 +85,7 @@ fn a_choice_that_deletes_still_waits_for_a_yes() {
 /// Waits until the model has been given a choice to make.
 fn deciding(stub: &Stub) {
     let end = std::time::Instant::now() + HUNG;
-    while !lock(&stub.seen)
-        .iter()
-        .any(|r| r.line.starts_with("POST"))
-    {
+    while !lock(&stub.seen).iter().any(|r| r.line.starts_with("POST")) {
         assert!(std::time::Instant::now() < end, "no model was asked");
         std::thread::sleep(Duration::from_millis(5));
     }

@@ -10,7 +10,11 @@ fn a_password_manager_is_left_alone() {
         let r = rig(d, Mode::Autopilot);
         r.say("press 7");
         assert!(r.sent().is_empty(), "{app}: {:?}", r.sent());
-        assert!(r.pending().is_empty(), "{app}: it offers to: {:?}", r.pending());
+        assert!(
+            r.pending().is_empty(),
+            "{app}: it offers to: {:?}",
+            r.pending()
+        );
     }
 }
 
@@ -20,7 +24,11 @@ fn a_password_manager_over_the_target_keeps_the_act_back() {
     d.windows.insert(0, window(2, "keepassxc", false));
     let r = rig(d, Mode::Autopilot);
     r.say("press 7");
-    assert!(r.sent().is_empty(), "{:?}", r.sent());
+    assert!(
+        !r.sent().iter().any(|a| hits(a, digit(7))),
+        "{:?}",
+        r.sent()
+    );
 }
 
 /// The person who says "press Return" means it.

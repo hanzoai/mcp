@@ -6,19 +6,56 @@ use crate::{Element, Risk, Window};
 /// be taken back.
 const FINAL: &[&str] = &[
     // sends
-    "send", "publish", "post", "tweet", "share", "invite", "submit", "reply", "upload", "deploy",
-    "push", "release",
+    "send",
+    "publish",
+    "post",
+    "tweet",
+    "share",
+    "invite",
+    "submit",
+    "reply",
+    "upload",
+    "deploy",
+    "push",
+    "release",
     // pays
-    "pay", "buy", "purchase", "checkout", "order", "subscribe", "transfer", "withdraw", "deposit",
+    "pay",
+    "buy",
+    "purchase",
+    "checkout",
+    "order",
+    "subscribe",
+    "transfer",
+    "withdraw",
+    "deposit",
     // deletes
-    "delete", "remove", "erase", "trash", "destroy", "drop", "discard", "empty", "wipe",
-    "overwrite", "format", "reset", "uninstall", "revoke", "merge",
+    "delete",
+    "remove",
+    "erase",
+    "destroy",
+    "drop",
+    "discard",
+    "empty",
+    "wipe",
+    "overwrite",
+    "format",
+    "reset",
+    "uninstall",
+    "revoke",
+    "merge",
     // gives a permission
-    "allow", "grant", "authorize", "authorise", "approve", "trust",
+    "allow",
+    "grant",
+    "authorize",
+    "authorise",
+    "approve",
+    "trust",
 ];
 
 /// Words that agree to whatever a dialog says.
-const AGREE: &[&str] = &["ok", "okay", "yes", "confirm", "continue", "proceed", "accept", "replace"];
+const AGREE: &[&str] = &[
+    "ok", "okay", "yes", "confirm", "continue", "proceed", "accept", "replace",
+];
 
 pub(crate) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -50,8 +87,19 @@ pub fn sends(window: &Window) -> bool {
     let app = window.app.to_lowercase();
     web(window)
         || [
-            "slack", "discord", "telegram", "signal", "whatsapp", "messages", "mail",
-            "thunderbird", "outlook", "teams", "evolution", "geary", "element",
+            "slack",
+            "discord",
+            "telegram",
+            "signal",
+            "whatsapp",
+            "messages",
+            "mail",
+            "thunderbird",
+            "outlook",
+            "teams",
+            "evolution",
+            "geary",
+            "element",
         ]
         .iter()
         .any(|a| app.contains(a))
@@ -118,8 +166,20 @@ pub fn terminal(window: &Window) -> bool {
 pub fn web(window: &Window) -> bool {
     let app = window.app.to_lowercase();
     [
-        "chrome", "chromium", "firefox", "safari", "brave", "msedge", "microsoft edge", "opera",
-        "vivaldi", "librewolf", "epiphany", "webkit", "arc", "zen",
+        "chrome",
+        "chromium",
+        "firefox",
+        "safari",
+        "brave",
+        "msedge",
+        "microsoft edge",
+        "opera",
+        "vivaldi",
+        "librewolf",
+        "epiphany",
+        "webkit",
+        "arc",
+        "zen",
     ]
     .iter()
     .any(|b| {
@@ -135,7 +195,8 @@ pub fn web(window: &Window) -> bool {
 /// opened: a bare word would be run as a program.
 pub fn open(target: &str, apps: &[String]) -> Result<Risk, &'static str> {
     let lower = target.to_ascii_lowercase();
-    let clean = target.is_ascii() && !target.chars().any(|c| c.is_control()) && target == target.trim();
+    let clean =
+        target.is_ascii() && !target.chars().any(|c| c.is_control()) && target == target.trim();
     if let Some(rest) = lower
         .strip_prefix("https://")
         .or_else(|| lower.strip_prefix("http://"))

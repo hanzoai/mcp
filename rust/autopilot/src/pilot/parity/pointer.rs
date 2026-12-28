@@ -20,22 +20,19 @@ fn click_this_clicks_the_control_under_the_mouse() {
 
 #[test]
 fn a_risky_control_under_the_mouse_waits_for_a_yes() {
-    let r = rig(over(TRASH), Mode::Autopilot);
+    let r = rig(over(DELETE), Mode::Autopilot);
     r.say("click here");
     assert!(r.sent().is_empty());
     let held = r.held();
-    assert!(hits(&held.step.acts[0], TRASH), "{held:?}");
+    assert!(hits(&held.step.acts[0], DELETE), "{held:?}");
 }
 
 #[test]
 fn a_question_about_what_is_under_the_mouse_is_answered_and_clicks_nothing() {
-    let r = rig(over(TRASH), Mode::Autopilot);
+    let r = rig(over(DELETE), Mode::Autopilot);
     let said = replies(&r.say("What does this do?"));
     assert!(r.sent().is_empty());
-    assert!(
-        said.iter().any(|t| t.contains("Move to Trash")),
-        "{said:?}"
-    );
+    assert!(said.iter().any(|t| t.contains("Delete")), "{said:?}");
 }
 
 #[test]
