@@ -6,7 +6,7 @@ mod door;
 mod watch;
 
 pub use door::ask;
-pub use watch::{follow, watch, Computer, Watched};
+pub use watch::{follow, watch, Computer, ALIVE};
 
 /// Who a request is from, as the far computer is told: it holds an agent to
 /// what an agent may do.

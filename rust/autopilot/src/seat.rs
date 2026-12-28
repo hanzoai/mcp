@@ -39,12 +39,11 @@ const RECORDS: u64 = 50;
 const MOST: u64 = 500;
 /// Callers that may listen for events at once.
 const LISTENERS: usize = 16;
-/// A listener with no news is told it is still heard this often.
-const ALIVE: Duration = Duration::from_secs(5);
 /// Where this computer's daemon says what it runs.
 const DAEMON: &str = "127.0.0.1:3690";
 
 pub use hanzo_fleet::encode;
+use hanzo_fleet::ALIVE;
 
 /// The action and its arguments, from a payload of exactly that shape.
 fn decode(mut b: &[u8]) -> Option<(String, Value)> {

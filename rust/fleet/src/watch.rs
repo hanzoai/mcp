@@ -32,9 +32,6 @@ pub struct Computer {
     pub goals: Vec<Value>,
 }
 
-/// What changed about one computer.
-pub type Watched = Computer;
-
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -93,7 +90,7 @@ fn take(computer: &mut Computer, asked: &mut VecDeque<&str>, f: &Frame) -> bool 
 async fn listen<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     computer: &mut Computer,
-    to: &UnboundedSender<Watched>,
+    to: &UnboundedSender<Computer>,
     silent: Duration,
 ) -> Result<bool> {
     for action in ASKED {
@@ -124,7 +121,7 @@ async fn listen<S: AsyncRead + AsyncWrite + Unpin>(
 pub async fn follow<S, F>(
     name: String,
     mut open: impl FnMut() -> F,
-    to: UnboundedSender<Watched>,
+    to: UnboundedSender<Computer>,
     silent: Duration,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -158,7 +155,7 @@ pub async fn follow<S, F>(
 }
 
 /// Follows every linked computer of the organisation but `here`.
-pub async fn watch(here: &str, to: UnboundedSender<Watched>) -> Result<()> {
+pub async fn watch(here: &str, to: UnboundedSender<Computer>) -> Result<()> {
     let list = devices(&token().await?).await?;
     let names: Vec<String> = list["devices"]
         .as_array()
