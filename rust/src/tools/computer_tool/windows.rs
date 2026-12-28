@@ -1,26 +1,23 @@
-/// Windows native control using winapi
-///
-/// Uses ctypes/winapi for direct Win32 API access
+//! Windows. Windows, input, capture and text go through `hanzo-computer`; what
+//! is left here is what that crate's contract has no word for: the pointer
+//! position, the display size, holding a key down, dragging with another button,
+//! and managing a window by title.
 
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::thread;
 use std::time::Duration;
-use winapi::shared::minwindef::{BOOL, LPARAM, TRUE, UINT};
-use winapi::shared::windef::{HWND, POINT, RECT, HDC};
+use winapi::shared::minwindef::{BOOL, TRUE};
+use winapi::shared::windef::{POINT, RECT};
 use winapi::um::winuser::{
-    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW,
-    GetWindowTextLengthW, SetCursorPos, SetForegroundWindow, EnumWindows, IsWindowVisible,
-    keybd_event, mouse_event, FindWindowW, ShowWindow, MoveWindow, PostMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE, WM_CLOSE,
-    KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_WHEEL, WHEEL_DELTA,
-    GetDC, ReleaseDC,
+    FindWindowW, GetCursorPos, GetSystemMetrics, GetWindowRect, MoveWindow, PostMessageW, SendInput,
+    SetCursorPos, SetProcessDPIAware, ShowWindow, INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYEVENTF_KEYUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, SM_CXSCREEN,
+    SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, WM_CLOSE,
 };
-use winapi::um::wingdi::GetPixel;
 
-use super::{NativeControl, PlatformInfo, WindowInfo};
+use super::native::{Control, Extra};
+use super::PlatformInfo;
 
 // Virtual key codes
 fn get_vk_code(key: &str) -> Option<u8> {
@@ -57,15 +54,40 @@ fn get_vk_code(key: &str) -> Option<u8> {
     Some(code)
 }
 
-pub struct WindowsControl;
+fn send(mut input: INPUT) -> Result<()> {
+    // SAFETY: one initialised INPUT and its size.
+    if unsafe { SendInput(1, &mut input, std::mem::size_of::<INPUT>() as i32) } != 1 {
+        return Err(anyhow!("Windows refused the input (locked screen, UAC prompt or elevated window)"));
+    }
+    Ok(())
+}
 
-impl WindowsControl {
-    pub fn new() -> Self {
+fn button(flags: u32) -> Result<()> {
+    // SAFETY: INPUT is plain data, and the mouse arm matches its type.
+    let input = unsafe {
+        let mut input: INPUT = std::mem::zeroed();
+        input.type_ = INPUT_MOUSE;
+        input.u.mi_mut().dwFlags = flags;
+        input
+    };
+    send(input)
+}
+
+pub struct Win32;
+
+pub type WindowsControl = Control<Win32>;
+
+impl Default for Win32 {
+    fn default() -> Self {
+        // So that pointer and window coordinates are physical pixels, as the
+        // crate's are.
+        // SAFETY: no arguments.
+        unsafe { SetProcessDPIAware() };
         Self
     }
 }
 
-impl NativeControl for WindowsControl {
+impl Extra for Win32 {
     fn platform_info(&self) -> PlatformInfo {
         let mut backends = HashMap::new();
         backends.insert("quartz".to_string(), false);
@@ -81,306 +103,49 @@ impl NativeControl for WindowsControl {
     }
 
     fn mouse_position(&self) -> Result<(i32, i32)> {
-        unsafe {
-            let mut pt = POINT { x: 0, y: 0 };
-            if GetCursorPos(&mut pt) != 0 {
-                Ok((pt.x, pt.y))
-            } else {
-                Err(anyhow!("Failed to get cursor position"))
-            }
+        let mut pt = POINT { x: 0, y: 0 };
+        // SAFETY: `pt` is a valid slot.
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return Err(anyhow!("Failed to get cursor position"));
         }
+        Ok((pt.x, pt.y))
     }
 
     fn screen_size(&self) -> Result<(i32, i32)> {
-        unsafe {
-            let w = GetSystemMetrics(SM_CXSCREEN);
-            let h = GetSystemMetrics(SM_CYSCREEN);
-            Ok((w, h))
-        }
+        // SAFETY: GetSystemMetrics only reads.
+        unsafe { Ok((GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))) }
     }
 
-    fn click(&self, x: i32, y: i32, button: &str) -> Result<()> {
-        unsafe {
-            SetCursorPos(x, y);
-
-            let (down, up) = match button {
-                "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-                "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-                _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-            };
-
-            mouse_event(down, 0, 0, 0, 0);
-            mouse_event(up, 0, 0, 0, 0);
-        }
-        Ok(())
-    }
-
-    fn double_click(&self, x: i32, y: i32) -> Result<()> {
-        self.click(x, y, "left")?;
-        thread::sleep(Duration::from_millis(10));
-        self.click(x, y, "left")?;
-        Ok(())
-    }
-
-    fn move_to(&self, x: i32, y: i32) -> Result<()> {
-        unsafe {
-            SetCursorPos(x, y);
-        }
-        Ok(())
-    }
-
-    fn drag(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, button: &str) -> Result<()> {
-        unsafe {
-            SetCursorPos(start_x, start_y);
-
-            let (down, up) = match button {
-                "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-                "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-                _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-            };
-
-            mouse_event(down, 0, 0, 0, 0);
-
-            // Drag in steps
-            let steps = ((end_x - start_x).abs().max((end_y - start_y).abs()) / 10).max(1);
-            for i in 1..=steps {
-                let cx = start_x + (end_x - start_x) * i / steps;
-                let cy = start_y + (end_y - start_y) * i / steps;
-                SetCursorPos(cx, cy);
-                thread::sleep(Duration::from_millis(1));
-            }
-
-            mouse_event(up, 0, 0, 0, 0);
-        }
-        Ok(())
-    }
-
-    fn scroll(&self, amount: i32, x: Option<i32>, y: Option<i32>) -> Result<()> {
-        if let (Some(x), Some(y)) = (x, y) {
-            self.move_to(x, y)?;
-        }
-
-        unsafe {
-            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (amount * WHEEL_DELTA as i32) as u32, 0);
-        }
-        Ok(())
-    }
-
-    fn key_down(&self, key: &str) -> Result<()> {
-        if let Some(vk) = get_vk_code(key) {
-            unsafe {
-                keybd_event(vk, 0, 0, 0);
-            }
-            Ok(())
-        } else {
-            Err(anyhow!("Unknown key: {}", key))
-        }
-    }
-
-    fn key_up(&self, key: &str) -> Result<()> {
-        if let Some(vk) = get_vk_code(key) {
-            unsafe {
-                keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
-            }
-            Ok(())
-        } else {
-            Err(anyhow!("Unknown key: {}", key))
-        }
-    }
-
-    fn press(&self, key: &str) -> Result<()> {
-        self.key_down(key)?;
-        self.key_up(key)?;
-        Ok(())
-    }
-
-    fn hotkey(&self, keys: &[String]) -> Result<()> {
-        for key in keys {
-            self.key_down(key)?;
-        }
-        for key in keys.iter().rev() {
-            self.key_up(key)?;
-        }
-        Ok(())
-    }
-
-    fn type_char(&self, c: char) -> Result<()> {
-        let s = c.to_string();
-        if get_vk_code(&s).is_some() {
-            self.press(&s)?;
-        }
-        Ok(())
-    }
-
-    fn type_text(&self, text: &str, interval: f64) -> Result<()> {
-        for c in text.chars() {
-            self.type_char(c)?;
-            if interval > 0.0 {
-                thread::sleep(Duration::from_secs_f64(interval));
-            }
-        }
-        Ok(())
-    }
-
-    fn screenshot(&self, region: Option<&[i32]>) -> Result<Vec<u8>> {
-        // Use PowerShell for screenshot on Windows
-        let tmp_path = format!("{}\\hanzo_screenshot_{}.png",
-            std::env::temp_dir().display(),
-            std::process::id()
-        );
-
-        let script = if let Some(r) = region {
-            if r.len() == 4 {
-                format!(
-                    r#"
-                    Add-Type -AssemblyName System.Windows.Forms
-                    $bounds = New-Object Drawing.Rectangle({}, {}, {}, {})
-                    $bitmap = New-Object Drawing.Bitmap($bounds.Width, $bounds.Height)
-                    $graphics = [Drawing.Graphics]::FromImage($bitmap)
-                    $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
-                    $bitmap.Save("{}")
-                    "#,
-                    r[0], r[1], r[2], r[3], tmp_path
-                )
-            } else {
-                return Err(anyhow!("Invalid region"));
-            }
-        } else {
-            format!(
-                r#"
-                Add-Type -AssemblyName System.Windows.Forms
-                $screen = [System.Windows.Forms.Screen]::PrimaryScreen
-                $bounds = $screen.Bounds
-                $bitmap = New-Object Drawing.Bitmap($bounds.Width, $bounds.Height)
-                $graphics = [Drawing.Graphics]::FromImage($bitmap)
-                $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
-                $bitmap.Save("{}")
-                "#,
-                tmp_path
-            )
+    fn key(&self, key: &str, down: bool) -> Result<()> {
+        let vk = get_vk_code(key).ok_or_else(|| anyhow!("Unknown key: {}", key))?;
+        // SAFETY: INPUT is plain data, and the keyboard arm matches its type.
+        let input = unsafe {
+            let mut input: INPUT = std::mem::zeroed();
+            input.type_ = INPUT_KEYBOARD;
+            let ki = input.u.ki_mut();
+            ki.wVk = vk.into();
+            ki.dwFlags = if down { 0 } else { KEYEVENTF_KEYUP };
+            input
         };
-
-        std::process::Command::new("powershell")
-            .arg("-Command")
-            .arg(&script)
-            .output()?;
-
-        let data = std::fs::read(&tmp_path)?;
-        let _ = std::fs::remove_file(&tmp_path);
-
-        Ok(data)
+        send(input)
     }
 
-    fn get_active_window(&self) -> Result<WindowInfo> {
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return Err(anyhow!("No active window"));
-            }
-
-            let len = GetWindowTextLengthW(hwnd);
-            let mut buf = vec![0u16; (len + 1) as usize];
-            GetWindowTextW(hwnd, buf.as_mut_ptr(), len + 1);
-
-            let title = String::from_utf16_lossy(&buf[..len as usize]);
-
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            GetWindowRect(hwnd, &mut rect);
-
-            Ok(WindowInfo {
-                app: None,
-                title,
-                x: rect.left,
-                y: rect.top,
-                width: rect.right - rect.left,
-                height: rect.bottom - rect.top,
-            })
+    fn drag(&self, start: (i32, i32), end: (i32, i32), name: &str) -> Result<()> {
+        let (down, up) = match name {
+            "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+            other => return Err(anyhow!("unknown mouse button: {other}")),
+        };
+        // SAFETY: any coordinates are accepted.
+        unsafe { SetCursorPos(start.0, start.1) };
+        button(down)?;
+        let steps = ((end.0 - start.0).abs().max((end.1 - start.1).abs()) / 10).clamp(1, 100);
+        for i in 1..=steps {
+            // SAFETY: any coordinates are accepted.
+            unsafe { SetCursorPos(start.0 + (end.0 - start.0) * i / steps, start.1 + (end.1 - start.1) * i / steps) };
+            thread::sleep(Duration::from_millis(1));
         }
-    }
-
-    fn list_windows(&self) -> Result<Vec<WindowInfo>> {
-        let mut windows: Vec<WindowInfo> = Vec::new();
-
-        unsafe extern "system" fn enum_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let windows = &mut *(lparam as *mut Vec<WindowInfo>);
-
-            if IsWindowVisible(hwnd) != 0 {
-                let len = GetWindowTextLengthW(hwnd);
-                if len > 0 {
-                    let mut buf = vec![0u16; (len + 1) as usize];
-                    GetWindowTextW(hwnd, buf.as_mut_ptr(), len + 1);
-                    let title = String::from_utf16_lossy(&buf[..len as usize]);
-
-                    let mut rect = RECT {
-                        left: 0,
-                        top: 0,
-                        right: 0,
-                        bottom: 0,
-                    };
-                    GetWindowRect(hwnd, &mut rect);
-
-                    windows.push(WindowInfo {
-                        app: None,
-                        title,
-                        x: rect.left,
-                        y: rect.top,
-                        width: rect.right - rect.left,
-                        height: rect.bottom - rect.top,
-                    });
-                }
-            }
-
-            TRUE
-        }
-
-        unsafe {
-            EnumWindows(Some(enum_callback), &mut windows as *mut _ as LPARAM);
-        }
-
-        Ok(windows)
-    }
-
-    fn focus_window(&self, title: &str) -> Result<bool> {
-        // Convert title to wide string
-        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
-            if !hwnd.is_null() {
-                SetForegroundWindow(hwnd);
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
-    }
-
-    fn get_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8)> {
-        unsafe {
-            let hdc: HDC = GetDC(std::ptr::null_mut());
-            if hdc.is_null() {
-                return Err(anyhow!("Failed to get device context"));
-            }
-
-            let color = GetPixel(hdc, x, y);
-            ReleaseDC(std::ptr::null_mut(), hdc);
-
-            if color == 0xFFFFFFFF {
-                return Err(anyhow!("Failed to get pixel color"));
-            }
-
-            // COLORREF is 0x00BBGGRR
-            let r = (color & 0xFF) as u8;
-            let g = ((color >> 8) & 0xFF) as u8;
-            let b = ((color >> 16) & 0xFF) as u8;
-
-            Ok((r, g, b))
-        }
+        button(up)
     }
 
     fn minimize_window(&self, title: &str) -> Result<bool> {
@@ -467,16 +232,5 @@ impl NativeControl for WindowsControl {
         }
 
         Ok(false)
-    }
-
-    fn open_app(&self, app: &str) -> Result<bool> {
-        let target = app.trim();
-        if target.is_empty() {
-            return Err(anyhow!("app name required"));
-        }
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
-            .status()?;
-        Ok(status.success())
     }
 }

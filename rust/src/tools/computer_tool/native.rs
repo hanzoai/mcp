@@ -1,0 +1,269 @@
+//! The computer tool over `hanzo-computer`. A platform adds, as [`Extra`], what
+//! the crate's contract has no word for.
+
+use anyhow::{anyhow, Context, Result};
+use hanzo_computer::{Act, Button, Native, Rect, Window};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use super::{NativeControl, PlatformInfo, WindowInfo};
+
+pub trait Extra: Default + Send + Sync {
+    fn platform_info(&self) -> PlatformInfo;
+    fn mouse_position(&self) -> Result<(i32, i32)>;
+    fn screen_size(&self) -> Result<(i32, i32)>;
+    /// Hold or release one key.
+    fn key(&self, key: &str, down: bool) -> Result<()>;
+    /// Drag with the right or middle button.
+    fn drag(&self, start: (i32, i32), end: (i32, i32), button: &str) -> Result<()>;
+    fn minimize_window(&self, title: &str) -> Result<bool>;
+    fn maximize_window(&self, title: &str) -> Result<bool>;
+    fn resize_window(&self, title: &str, width: i32, height: i32) -> Result<bool>;
+    fn move_window(&self, title: &str, x: i32, y: i32) -> Result<bool>;
+    fn close_window(&self, title: &str) -> Result<bool>;
+}
+
+#[derive(Default)]
+pub struct Control<P> {
+    platform: P,
+    /// Connected on first use, and again after a failure such as a permission
+    /// that has since been granted.
+    native: Mutex<Option<Box<dyn Native>>>,
+}
+
+fn button(name: &str) -> Button {
+    match name {
+        "right" => Button::Right,
+        "middle" => Button::Middle,
+        _ => Button::Left,
+    }
+}
+
+fn info(w: Window) -> WindowInfo {
+    WindowInfo {
+        app: Some(w.app),
+        title: w.title,
+        x: w.rect.x,
+        y: w.rect.y,
+        width: w.rect.w,
+        height: w.rect.h,
+    }
+}
+
+/// The window an app name or part of a title means.
+fn named<'a>(windows: &'a [Window], wanted: &str) -> Option<&'a Window> {
+    let wanted = wanted.to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    windows
+        .iter()
+        .find(|w| w.app.to_lowercase() == wanted)
+        .or_else(|| {
+            windows
+                .iter()
+                .find(|w| w.title.to_lowercase().contains(&wanted))
+        })
+        .or_else(|| {
+            windows
+                .iter()
+                .find(|w| w.app.to_lowercase().contains(&wanted))
+        })
+}
+
+impl<P: Extra> Control<P> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut dyn Native) -> Result<T>) -> Result<T> {
+        let mut slot = self
+            .native
+            .lock()
+            .map_err(|_| anyhow!("desktop control stopped after a panic"))?;
+        let native = match slot.take() {
+            Some(native) => native,
+            None => hanzo_computer::native()?,
+        };
+        f(slot.insert(native).as_mut())
+    }
+
+    fn act(&self, act: Act) -> Result<()> {
+        self.with(|n| n.act(&act))
+    }
+
+    fn png(&self, rect: Option<Rect>) -> Result<Vec<u8>> {
+        let shot = self.with(|n| n.shot(rect))?;
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, shot.w, shot.h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().context("png")?;
+        writer.write_image_data(&shot.rgba).context("png")?;
+        writer.finish().context("png")?;
+        Ok(out)
+    }
+}
+
+impl<P: Extra> NativeControl for Control<P> {
+    fn platform_info(&self) -> PlatformInfo {
+        self.platform.platform_info()
+    }
+
+    fn mouse_position(&self) -> Result<(i32, i32)> {
+        self.platform.mouse_position()
+    }
+
+    fn screen_size(&self) -> Result<(i32, i32)> {
+        self.platform.screen_size()
+    }
+
+    fn click(&self, x: i32, y: i32, name: &str) -> Result<()> {
+        self.act(Act::Click {
+            x,
+            y,
+            button: button(name),
+            count: 1,
+        })
+    }
+
+    fn double_click(&self, x: i32, y: i32) -> Result<()> {
+        self.act(Act::Click {
+            x,
+            y,
+            button: Button::Left,
+            count: 2,
+        })
+    }
+
+    fn move_to(&self, x: i32, y: i32) -> Result<()> {
+        self.act(Act::Move { x, y })
+    }
+
+    fn drag(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, name: &str) -> Result<()> {
+        let (from, to) = ((start_x, start_y), (end_x, end_y));
+        match button(name) {
+            Button::Left => self.act(Act::Drag { from, to }),
+            _ => self.platform.drag(from, to, name),
+        }
+    }
+
+    fn scroll(&self, amount: i32, x: Option<i32>, y: Option<i32>) -> Result<()> {
+        let (x, y) = match (x, y) {
+            (Some(x), Some(y)) => (x, y),
+            _ => self.platform.mouse_position()?,
+        };
+        self.act(Act::Scroll {
+            x,
+            y,
+            lines: amount,
+        })
+    }
+
+    fn key_down(&self, key: &str) -> Result<()> {
+        self.platform.key(key, true)
+    }
+
+    fn key_up(&self, key: &str) -> Result<()> {
+        self.platform.key(key, false)
+    }
+
+    fn press(&self, key: &str) -> Result<()> {
+        self.act(Act::Keys {
+            chord: vec![key.to_string()],
+        })
+    }
+
+    fn hotkey(&self, keys: &[String]) -> Result<()> {
+        self.act(Act::Keys {
+            chord: keys.to_vec(),
+        })
+    }
+
+    fn type_char(&self, c: char) -> Result<()> {
+        self.act(Act::Type {
+            text: c.to_string(),
+        })
+    }
+
+    fn type_text(&self, text: &str, interval: f64) -> Result<()> {
+        if interval <= 0.0 {
+            return self.act(Act::Type {
+                text: text.to_string(),
+            });
+        }
+        let pause = Duration::try_from_secs_f64(interval).context("interval")?;
+        for c in text.replace("\r\n", "\n").chars() {
+            self.type_char(c)?;
+            thread::sleep(pause);
+        }
+        Ok(())
+    }
+
+    fn screenshot(&self, region: Option<&[i32]>) -> Result<Vec<u8>> {
+        let rect = match region {
+            Some(&[x, y, w, h]) => Some(Rect { x, y, w, h }),
+            Some(_) => return Err(anyhow!("region is [x, y, width, height]")),
+            None => None,
+        };
+        self.png(rect)
+    }
+
+    fn get_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8)> {
+        let shot = self.with(|n| n.shot(Some(Rect { x, y, w: 1, h: 1 })))?;
+        match shot.rgba.as_slice() {
+            [r, g, b, ..] => Ok((*r, *g, *b)),
+            _ => Err(anyhow!("no pixel at ({x}, {y})")),
+        }
+    }
+
+    fn get_active_window(&self) -> Result<WindowInfo> {
+        self.with(|n| n.windows())?
+            .into_iter()
+            .find(|w| w.focused)
+            .map(info)
+            .ok_or_else(|| anyhow!("no window has the keyboard"))
+    }
+
+    fn list_windows(&self) -> Result<Vec<WindowInfo>> {
+        Ok(self.with(|n| n.windows())?.into_iter().map(info).collect())
+    }
+
+    fn focus_window(&self, title: &str) -> Result<bool> {
+        self.with(|n| {
+            let windows = n.windows()?;
+            match named(&windows, title) {
+                Some(w) => n.act(&Act::Focus { window: w.id }).map(|()| true),
+                None => Ok(false),
+            }
+        })
+    }
+
+    fn minimize_window(&self, title: &str) -> Result<bool> {
+        self.platform.minimize_window(title)
+    }
+
+    fn maximize_window(&self, title: &str) -> Result<bool> {
+        self.platform.maximize_window(title)
+    }
+
+    fn resize_window(&self, title: &str, width: i32, height: i32) -> Result<bool> {
+        self.platform.resize_window(title, width, height)
+    }
+
+    fn move_window(&self, title: &str, x: i32, y: i32) -> Result<bool> {
+        self.platform.move_window(title, x, y)
+    }
+
+    fn close_window(&self, title: &str) -> Result<bool> {
+        self.platform.close_window(title)
+    }
+
+    fn open_app(&self, app: &str) -> Result<bool> {
+        self.act(Act::Open {
+            target: app.to_string(),
+        })
+        .map(|()| true)
+    }
+}

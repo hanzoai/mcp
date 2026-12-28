@@ -20,6 +20,9 @@ use std::time::Duration;
 pub mod health;
 pub mod mac_apps;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod native;
+
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 
@@ -596,7 +599,7 @@ impl ComputerTool {
 
             UiAction::Screenshot | UiAction::ScreenshotRegion => {
                 let region: Option<Vec<i32>> = args.region.clone();
-                // Screenshot uses subprocess - must use spawn_blocking
+                // Capture blocks until the frame arrives
                 let data = tokio::task::spawn_blocking(move || {
                     ctrl.screenshot(region.as_deref())
                 }).await??;
@@ -634,7 +637,7 @@ impl ComputerTool {
             }
 
             UiAction::GetActiveWindow => {
-                // Uses osascript/xdotool - must use spawn_blocking
+                // Asks other applications - must use spawn_blocking
                 let info = tokio::task::spawn_blocking(move || {
                     ctrl.get_active_window()
                 }).await??;
@@ -642,7 +645,7 @@ impl ComputerTool {
             }
 
             UiAction::ListWindows => {
-                // Uses osascript/xdotool - must use spawn_blocking
+                // Asks other applications - must use spawn_blocking
                 let windows = tokio::task::spawn_blocking(move || {
                     ctrl.list_windows()
                 }).await??;

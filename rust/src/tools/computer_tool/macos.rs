@@ -1,32 +1,15 @@
-/// macOS native control using Quartz/CoreGraphics
-///
-/// Performance: 10-50x faster than cross-platform alternatives
-/// - Click: <5ms
-/// - Keypress: <2ms
-/// - Screenshot: <50ms
+//! macOS. Windows, input, capture and text go through `hanzo-computer`; what is
+//! left here is what that crate's contract has no word for: the pointer
+//! position, the display size, holding a key down, dragging with another button,
+//! and managing a window by title.
 
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
-use std::time::Duration;
 
-use super::{NativeControl, PlatformInfo, WindowInfo};
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn unique_tmp_png(prefix: &str) -> String {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!(
-        "{}/hanzo_{}_{}_{}.png",
-        std::env::temp_dir().display(),
-        prefix,
-        std::process::id(),
-        seq
-    )
-}
+use super::native::{Control, Extra};
+use super::PlatformInfo;
 
 /// Execute AppleScript safely by streaming script source on stdin (`osascript -`)
 /// and passing all untrusted inputs as positional `argv` parameters (`on run argv`).
@@ -54,38 +37,22 @@ pub fn macos_permissions() -> (bool, bool) {
     }
 }
 
-/// Returns true if `target` looks like a reverse-DNS bundle identifier (e.g. `com.apple.Safari`).
-fn looks_like_bundle_id(target: &str) -> bool {
-    let t = target.trim();
-    t.split('.').count() >= 3
-        && !t.contains('/')
-        && !t.contains(char::is_whitespace)
-        && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+/// Check macOS Accessibility and Screen Recording permissions natively via Quartz / AX.
+pub fn macos_permissions() -> (bool, bool) {
+    // SAFETY: both only read this process's permission state.
+    unsafe { (cg::AXIsProcessTrusted(), cg::CGPreflightScreenCaptureAccess()) }
 }
 
-// CoreGraphics types and functions
+/// `hanzo-computer`'s mark on events it posts, so that `idle` does not take
+/// these for the person's.
+const TAG: i64 = 0x48_41_4e_5a_4f;
+/// `kCGEventSourceUserData`.
+const USER_DATA: u32 = 42;
+
 mod cg {
     use std::ffi::c_void;
 
-    pub const kCGEventLeftMouseDown: u32 = 1;
-    pub const kCGEventLeftMouseUp: u32 = 2;
-    pub const kCGEventRightMouseDown: u32 = 3;
-    pub const kCGEventRightMouseUp: u32 = 4;
-    pub const kCGEventMouseMoved: u32 = 5;
-    pub const kCGEventLeftMouseDragged: u32 = 6;
-    pub const kCGEventRightMouseDragged: u32 = 7;
-    pub const kCGEventOtherMouseDown: u32 = 25;
-    pub const kCGEventOtherMouseUp: u32 = 26;
-    pub const kCGEventOtherMouseDragged: u32 = 27;
-
-    pub const kCGMouseButtonLeft: u32 = 0;
-    pub const kCGMouseButtonRight: u32 = 1;
-    pub const kCGMouseButtonCenter: u32 = 2;
-
-    pub const kCGHIDEventTap: u32 = 0;
-    pub const kCGScrollEventUnitLine: u32 = 1;
-
-    // Use opaque type for CGEventRef
+    pub const HID_EVENT_TAP: u32 = 0;
     pub type CGEventRef = *mut c_void;
 
     #[repr(C)]
@@ -99,29 +66,15 @@ mod cg {
     extern "C" {
         pub fn CGEventCreate(source: *const c_void) -> CGEventRef;
         pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
-
         pub fn CGEventCreateMouseEvent(
             source: *const c_void,
             mouseType: u32,
             mouseCursorPosition: CGPoint,
             mouseButton: u32,
         ) -> CGEventRef;
-
-        pub fn CGEventCreateKeyboardEvent(
-            source: *const c_void,
-            virtualKey: u16,
-            keyDown: bool,
-        ) -> CGEventRef;
-
-        pub fn CGEventCreateScrollWheelEvent(
-            source: *const c_void,
-            units: u32,
-            wheelCount: u32,
-            wheel1: i32,
-        ) -> CGEventRef;
-
+        pub fn CGEventCreateKeyboardEvent(source: *const c_void, virtualKey: u16, keyDown: bool) -> CGEventRef;
+        pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
         pub fn CGEventPost(tap: u32, event: CGEventRef);
-
         pub fn CGDisplayPixelsWide(display: u32) -> usize;
         pub fn CGDisplayPixelsHigh(display: u32) -> usize;
         pub fn CGMainDisplayID() -> u32;
@@ -133,14 +86,33 @@ mod cg {
         pub fn AXIsProcessTrusted() -> bool;
     }
 
-    // CFRelease is in CoreFoundation, not CoreGraphics
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
         pub fn CFRelease(cf: *mut c_void);
     }
 }
 
-// macOS key codes
+/// Tag, post and release an event this process created.
+fn post(event: cg::CGEventRef) -> Result<()> {
+    if event.is_null() {
+        return Err(anyhow!("CoreGraphics could not create the event"));
+    }
+    // SAFETY: a non-null event we own one reference to, released here once.
+    unsafe {
+        cg::CGEventSetIntegerValueField(event, USER_DATA, TAG);
+        cg::CGEventPost(cg::HID_EVENT_TAP, event);
+        cg::CFRelease(event);
+    }
+    Ok(())
+}
+
+fn mouse(kind: u32, x: i32, y: i32, button: u32) -> Result<()> {
+    let point = cg::CGPoint { x: x.into(), y: y.into() };
+    // SAFETY: a null source and by-value arguments.
+    post(unsafe { cg::CGEventCreateMouseEvent(std::ptr::null(), kind, point, button) })
+}
+
+/// Key codes for holding and releasing one key.
 fn get_key_code(key: &str) -> Option<u16> {
     let code = match key.to_lowercase().as_str() {
         "a" => 0x00, "s" => 0x01, "d" => 0x02, "f" => 0x03, "h" => 0x04, "g" => 0x05,
@@ -177,46 +149,12 @@ fn get_key_code(key: &str) -> Option<u16> {
     Some(code)
 }
 
-const SHIFT_CHARS: &str = "~!@#$%^&*()_+{}|:\"<>?ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+#[derive(Default)]
+pub struct MacOS;
 
-pub struct MacOSControl;
+pub type MacOSControl = Control<MacOS>;
 
-impl MacOSControl {
-    pub fn new() -> Self {
-        Self
-    }
-
-    fn send_mouse_event(&self, event_type: u32, x: i32, y: i32, button: u32) {
-        unsafe {
-            let point = cg::CGPoint {
-                x: x as f64,
-                y: y as f64,
-            };
-            let event = cg::CGEventCreateMouseEvent(
-                std::ptr::null(),
-                event_type,
-                point,
-                button,
-            );
-            if !event.is_null() {
-                cg::CGEventPost(cg::kCGHIDEventTap, event);
-                cg::CFRelease(event as *mut std::ffi::c_void);
-            }
-        }
-    }
-
-    fn send_key_event(&self, key_code: u16, down: bool) {
-        unsafe {
-            let event = cg::CGEventCreateKeyboardEvent(std::ptr::null(), key_code, down);
-            if !event.is_null() {
-                cg::CGEventPost(cg::kCGHIDEventTap, event);
-                cg::CFRelease(event as *mut std::ffi::c_void);
-            }
-        }
-    }
-}
-
-impl NativeControl for MacOSControl {
+impl Extra for MacOS {
     fn platform_info(&self) -> PlatformInfo {
         let (ax_trusted, screen_recording) = macos_permissions();
         let mut backends = HashMap::new();
@@ -234,52 +172,51 @@ impl NativeControl for MacOSControl {
         }
     }
 
-    fn get_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8)> {
-        let tmp_path = unique_tmp_png("pixel");
-        let capture = Command::new("screencapture")
-            .arg("-x")
-            .arg("-t")
-            .arg("png")
-            .arg("-R")
-            .arg(format!("{x},{y},1,1"))
-            .arg(&tmp_path)
-            .output()?;
-        if !capture.status.success() {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(anyhow!("screencapture failed for pixel ({x}, {y})"));
+    fn mouse_position(&self) -> Result<(i32, i32)> {
+        // SAFETY: the event is checked for null and released once.
+        unsafe {
+            let event = cg::CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return Err(anyhow!("CGEventCreate returned null while reading mouse position"));
+            }
+            let point = cg::CGEventGetLocation(event);
+            cg::CFRelease(event);
+            Ok((point.x.round() as i32, point.y.round() as i32))
         }
+    }
 
-        let script = r#"
-on run argv
-    use framework "AppKit"
-    set filePath to item 1 of argv
-    set img to current application's NSImage's alloc()'s initWithContentsOfFile:filePath
-    if img is missing value then return "0,0,0"
-    set bitmapRep to current application's NSBitmapImageRep's imageRepWithData:(img's TIFFRepresentation())
-    if bitmapRep is missing value then return "0,0,0"
-    set pixelColor to bitmapRep's colorAtX:0 y:0
-    if pixelColor is missing value then return "0,0,0"
-    set rgbColor to pixelColor's colorUsingColorSpace:(current application's NSColorSpace's sRGBColorSpace())
-    if rgbColor is missing value then set rgbColor to pixelColor
-    set r to (rgbColor's redComponent()) * 255 as integer
-    set g to (rgbColor's greenComponent()) * 255 as integer
-    set b to (rgbColor's blueComponent()) * 255 as integer
-    return (r as text) & "," & (g as text) & "," & (b as text)
-end run
-"#;
-        let output = run_osascript(script, &[&tmp_path]);
-        let _ = std::fs::remove_file(&tmp_path);
-        let output = output?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let parts: Vec<&str> = stdout.trim().split(',').collect();
-        if parts.len() == 3 {
-            let r: u8 = parts[0].parse().unwrap_or(0);
-            let g: u8 = parts[1].parse().unwrap_or(0);
-            let b: u8 = parts[2].parse().unwrap_or(0);
-            return Ok((r, g, b));
+    fn screen_size(&self) -> Result<(i32, i32)> {
+        // SAFETY: queries with no pointers.
+        unsafe {
+            let display = cg::CGMainDisplayID();
+            Ok((cg::CGDisplayPixelsWide(display) as i32, cg::CGDisplayPixelsHigh(display) as i32))
         }
+    }
 
-        Ok((0, 0, 0))
+    fn key(&self, key: &str, down: bool) -> Result<()> {
+        let code = get_key_code(key).ok_or_else(|| anyhow!("Unknown key: {}", key))?;
+        // SAFETY: a null source and by-value arguments.
+        post(unsafe { cg::CGEventCreateKeyboardEvent(std::ptr::null(), code, down) })
+    }
+
+    fn drag(&self, start: (i32, i32), end: (i32, i32), button: &str) -> Result<()> {
+        // Down, dragged and up event types, and the button number.
+        let (down, dragged, up, number) = match button {
+            "right" => (3, 7, 4, 1),
+            "middle" => (25, 27, 26, 2),
+            other => return Err(anyhow!("unknown mouse button: {other}")),
+        };
+        mouse(down, start.0, start.1, number)?;
+        let steps = ((end.0 - start.0).abs().max((end.1 - start.1).abs()) / 10).clamp(1, 100);
+        let moved = (1..=steps).try_for_each(|i| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let x = start.0 + (end.0 - start.0) * i / steps;
+            let y = start.1 + (end.1 - start.1) * i / steps;
+            mouse(dragged, x, y, number)
+        });
+        // The button comes up whatever happened on the way.
+        mouse(up, end.0, end.1, number)?;
+        moved
     }
 
     fn minimize_window(&self, title: &str) -> Result<bool> {
@@ -407,392 +344,11 @@ end run
         let output = run_osascript(script, &[title])?;
         Ok(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true")
     }
-
-    fn mouse_position(&self) -> Result<(i32, i32)> {
-        // Native CoreGraphics cursor query (<0.1ms, no subprocess).
-        unsafe {
-            let ev = cg::CGEventCreate(std::ptr::null());
-            if !ev.is_null() {
-                let pt = cg::CGEventGetLocation(ev);
-                cg::CFRelease(ev);
-                return Ok((pt.x.round() as i32, pt.y.round() as i32));
-            }
-        }
-        Err(anyhow!("CGEventCreate returned null while reading mouse position"))
-    }
-
-    fn screen_size(&self) -> Result<(i32, i32)> {
-        unsafe {
-            let display = cg::CGMainDisplayID();
-            let w = cg::CGDisplayPixelsWide(display) as i32;
-            let h = cg::CGDisplayPixelsHigh(display) as i32;
-            Ok((w, h))
-        }
-    }
-
-    fn click(&self, x: i32, y: i32, button: &str) -> Result<()> {
-        let (down_type, up_type, btn) = match button {
-            "right" => (
-                cg::kCGEventRightMouseDown,
-                cg::kCGEventRightMouseUp,
-                cg::kCGMouseButtonRight,
-            ),
-            "middle" => (
-                cg::kCGEventOtherMouseDown,
-                cg::kCGEventOtherMouseUp,
-                cg::kCGMouseButtonCenter,
-            ),
-            _ => (
-                cg::kCGEventLeftMouseDown,
-                cg::kCGEventLeftMouseUp,
-                cg::kCGMouseButtonLeft,
-            ),
-        };
-
-        self.send_mouse_event(down_type, x, y, btn);
-        self.send_mouse_event(up_type, x, y, btn);
-        Ok(())
-    }
-
-    fn double_click(&self, x: i32, y: i32) -> Result<()> {
-        self.click(x, y, "left")?;
-        thread::sleep(Duration::from_millis(10));
-        self.click(x, y, "left")?;
-        Ok(())
-    }
-
-    fn move_to(&self, x: i32, y: i32) -> Result<()> {
-        self.send_mouse_event(cg::kCGEventMouseMoved, x, y, 0);
-        Ok(())
-    }
-
-    fn drag(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, button: &str) -> Result<()> {
-        let (down_type, drag_type, up_type, btn) = match button {
-            "right" => (
-                cg::kCGEventRightMouseDown,
-                cg::kCGEventRightMouseDragged,
-                cg::kCGEventRightMouseUp,
-                cg::kCGMouseButtonRight,
-            ),
-            "middle" => (
-                cg::kCGEventOtherMouseDown,
-                cg::kCGEventOtherMouseDragged,
-                cg::kCGEventOtherMouseUp,
-                cg::kCGMouseButtonCenter,
-            ),
-            _ => (
-                cg::kCGEventLeftMouseDown,
-                cg::kCGEventLeftMouseDragged,
-                cg::kCGEventLeftMouseUp,
-                cg::kCGMouseButtonLeft,
-            ),
-        };
-
-        // Always guarantee mouse-up on exit so the pointer button never sticks down.
-        struct ReleaseGuard<'a> {
-            ctrl: &'a MacOSControl,
-            up_type: u32,
-            btn: u32,
-            x: i32,
-            y: i32,
-        }
-        impl Drop for ReleaseGuard<'_> {
-            fn drop(&mut self) {
-                self.ctrl.send_mouse_event(self.up_type, self.x, self.y, self.btn);
-            }
-        }
-
-        // Mouse down
-        self.send_mouse_event(down_type, start_x, start_y, btn);
-        let mut guard = ReleaseGuard {
-            ctrl: self,
-            up_type,
-            btn,
-            x: start_x,
-            y: start_y,
-        };
-
-        // Drag in steps
-        let steps = ((end_x - start_x).abs().max((end_y - start_y).abs()) / 10).clamp(1, 100);
-        for i in 1..=steps {
-            let cx = start_x + (end_x - start_x) * i / steps;
-            let cy = start_y + (end_y - start_y) * i / steps;
-            guard.x = cx;
-            guard.y = cy;
-            self.send_mouse_event(drag_type, cx, cy, btn);
-            thread::sleep(Duration::from_millis(2));
-        }
-
-        guard.x = end_x;
-        guard.y = end_y;
-        drop(guard);
-        Ok(())
-    }
-
-    fn scroll(&self, amount: i32, x: Option<i32>, y: Option<i32>) -> Result<()> {
-        if let (Some(x), Some(y)) = (x, y) {
-            self.move_to(x, y)?;
-        }
-
-        unsafe {
-            let event = cg::CGEventCreateScrollWheelEvent(
-                std::ptr::null(),
-                cg::kCGScrollEventUnitLine,
-                1,
-                amount,
-            );
-            if !event.is_null() {
-                cg::CGEventPost(cg::kCGHIDEventTap, event);
-                cg::CFRelease(event as *mut std::ffi::c_void);
-            }
-        }
-        Ok(())
-    }
-
-    fn key_down(&self, key: &str) -> Result<()> {
-        if let Some(code) = get_key_code(key) {
-            self.send_key_event(code, true);
-            Ok(())
-        } else {
-            Err(anyhow!("Unknown key: {}", key))
-        }
-    }
-
-    fn key_up(&self, key: &str) -> Result<()> {
-        if let Some(code) = get_key_code(key) {
-            self.send_key_event(code, false);
-            Ok(())
-        } else {
-            Err(anyhow!("Unknown key: {}", key))
-        }
-    }
-
-    fn press(&self, key: &str) -> Result<()> {
-        self.key_down(key)?;
-        self.key_up(key)?;
-        Ok(())
-    }
-
-    fn hotkey(&self, keys: &[String]) -> Result<()> {
-        // Press all keys down
-        for key in keys {
-            self.key_down(key)?;
-        }
-        // Release in reverse order
-        for key in keys.iter().rev() {
-            self.key_up(key)?;
-        }
-        Ok(())
-    }
-
-    fn type_char(&self, c: char) -> Result<()> {
-        let s = c.to_string();
-        let key = s.as_str();
-
-        if SHIFT_CHARS.contains(c) {
-            self.key_down("shift")?;
-            let lower = c.to_lowercase().to_string();
-            if get_key_code(&lower).is_some() {
-                self.press(&lower)?;
-            }
-            self.key_up("shift")?;
-        } else if get_key_code(key).is_some() {
-            self.press(key)?;
-        }
-
-        Ok(())
-    }
-
-    fn type_text(&self, text: &str, interval: f64) -> Result<()> {
-        for c in text.chars() {
-            self.type_char(c)?;
-            if interval > 0.0 {
-                thread::sleep(Duration::from_secs_f64(interval));
-            }
-        }
-        Ok(())
-    }
-
-    fn screenshot(&self, region: Option<&[i32]>) -> Result<Vec<u8>> {
-        let tmp_path = unique_tmp_png("screenshot");
-
-        let mut cmd = Command::new("screencapture");
-        cmd.arg("-x").arg("-t").arg("png");
-
-        if let Some(r) = region {
-            if r.len() == 4 {
-                cmd.arg("-R").arg(format!("{},{},{},{}", r[0], r[1], r[2], r[3]));
-            }
-        }
-
-        cmd.arg(&tmp_path);
-        let out = cmd.output()?;
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&tmp_path);
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(anyhow!("screencapture failed (check Screen Recording permission): {err}"));
-        }
-
-        let data = std::fs::read(&tmp_path)?;
-        let _ = std::fs::remove_file(&tmp_path);
-
-        Ok(data)
-    }
-
-    fn get_active_window(&self) -> Result<WindowInfo> {
-        let script = r#"
-            tell application "System Events"
-                set frontApp to first application process whose frontmost is true
-                set appName to name of frontApp
-                try
-                    set frontWindow to front window of frontApp
-                    set winName to name of frontWindow
-                    set winPos to position of frontWindow
-                    set winSize to size of frontWindow
-                    return appName & "|" & winName & "|" & (item 1 of winPos) & "|" & (item 2 of winPos) & "|" & (item 1 of winSize) & "|" & (item 2 of winSize)
-                on error
-                    return appName & "|" & "" & "|0|0|0|0"
-                end try
-            end tell
-        "#;
-
-        let output = Command::new("osascript")
-            .arg("-e")
-            .arg(script)
-            .output()?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let parts: Vec<&str> = stdout.trim().split('|').collect();
-
-        if parts.len() >= 6 {
-            Ok(WindowInfo {
-                app: Some(parts[0].to_string()),
-                title: parts[1].to_string(),
-                x: parts[2].parse().unwrap_or(0),
-                y: parts[3].parse().unwrap_or(0),
-                width: parts[4].parse().unwrap_or(0),
-                height: parts[5].parse().unwrap_or(0),
-            })
-        } else {
-            Err(anyhow!("Could not get active window"))
-        }
-    }
-
-    fn list_windows(&self) -> Result<Vec<WindowInfo>> {
-        let script = r#"
-            set windowList to ""
-            set delim to ASCII character 31
-            tell application "System Events"
-                set allProcesses to application processes whose visible is true
-                repeat with proc in allProcesses
-                    set procName to name of proc
-                    try
-                        set procWindows to windows of proc
-                        repeat with win in procWindows
-                            set winName to name of win
-                            set winPos to position of win
-                            set winSize to size of win
-                            set windowList to windowList & procName & delim & winName & delim & (item 1 of winPos) & delim & (item 2 of winPos) & delim & (item 1 of winSize) & delim & (item 2 of winSize) & "\n"
-                        end repeat
-                    end try
-                end repeat
-            end tell
-            return windowList
-        "#;
-
-        let output = Command::new("osascript")
-            .arg("-e")
-            .arg(script)
-            .output()?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut windows = Vec::new();
-
-        for line in stdout.lines() {
-            if line.contains('\x1f') {
-                let parts: Vec<&str> = line.split('\x1f').collect();
-                if parts.len() >= 6 {
-                    windows.push(WindowInfo {
-                        app: Some(parts[0].to_string()),
-                        title: parts[1].to_string(),
-                        x: parts[2].parse().unwrap_or(0),
-                        y: parts[3].parse().unwrap_or(0),
-                        width: parts[4].parse().unwrap_or(0),
-                        height: parts[5].parse().unwrap_or(0),
-                    });
-                }
-            }
-        }
-
-        Ok(windows)
-    }
-
-    fn focus_window(&self, title: &str) -> Result<bool> {
-        let activate_script = r#"
-on run argv
-    set appName to item 1 of argv
-    try
-        tell application appName to activate
-        return "true"
-    on error
-        return "false"
-    end try
-end run
-"#;
-        if let Ok(output) = run_osascript(activate_script, &[title]) {
-            if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true" {
-                return Ok(true);
-            }
-        }
-
-        // Partial process-name match via System Events (still zero string interpolation).
-        let search_script = r#"
-on run argv
-    set needle to item 1 of argv
-    tell application "System Events"
-        set matchingApps to (application processes whose name contains needle)
-        if (count of matchingApps) > 0 then
-            set frontApp to item 1 of matchingApps
-            set frontmost of frontApp to true
-            return name of frontApp
-        end if
-    end tell
-    return ""
-end run
-"#;
-        let output = run_osascript(search_script, &[title])?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(!stdout.trim().is_empty())
-    }
-
-    fn open_app(&self, app: &str) -> Result<bool> {
-        let target = app.trim();
-        if target.is_empty() {
-            return Err(anyhow!("app name or bundle ID required"));
-        }
-        let flag = if looks_like_bundle_id(target) { "-b" } else { "-a" };
-        let output = Command::new("open").arg(flag).arg(target).output()?;
-        if output.status.success() {
-            Ok(true)
-        } else {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            Err(anyhow!("open {flag} {target:?} failed: {err}"))
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bundle_id_classifier_works() {
-        assert!(looks_like_bundle_id("com.apple.Safari"));
-        assert!(looks_like_bundle_id("com.google.Chrome"));
-        assert!(!looks_like_bundle_id("Google Chrome"));
-        assert!(!looks_like_bundle_id("/Applications/Safari.app"));
-        assert!(!looks_like_bundle_id("Safari"));
-    }
 
     #[test]
     fn run_osascript_passes_untrusted_quotes_as_argv() {
