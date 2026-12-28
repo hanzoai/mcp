@@ -533,7 +533,7 @@ fn stop_does_nothing_on_screen() {
 fn quitting_an_application_by_name_opens_it_and_quits_it() {
     let mut desk = plain();
     desk.check(&[
-        ("quit calculator", &here("open calculator; then @quit")),
+        ("quit calculator", &here("open calculator; then quit")),
         ("close window", "@closewindow"),
     ]);
     Desk::new("Safari", Vec::new())

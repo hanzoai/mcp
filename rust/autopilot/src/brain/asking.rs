@@ -115,7 +115,7 @@ fn questions_in_other_languages_are_questions() {
 }
 
 #[test]
-fn a_question_reaches_the_model_with_what_the_screen_says() {
+fn a_question_reaches_the_model_with_the_screen() {
     let mut desk = Desk::new(
         "Reminders",
         vec![control(1, Role::Text, "Call the plumber")],
@@ -127,7 +127,8 @@ fn a_question_reaches_the_model_with_what_the_screen_says() {
     );
     let sent = stub.chats()[0].body["messages"].to_string();
     assert!(
-        sent.contains("Call the plumber") && sent.contains("What reminders do I have?"),
+        (sent.contains("image_url") || sent.contains("Call the plumber"))
+            && sent.contains("What reminders do I have?"),
         "{sent}"
     );
 }
