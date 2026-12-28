@@ -9,6 +9,8 @@ mod cases;
 mod context;
 #[cfg(test)]
 mod desk;
+#[cfg(test)]
+mod everyday;
 mod find;
 mod goal;
 #[cfg(test)]
@@ -19,6 +21,8 @@ mod model;
 mod named;
 #[cfg(test)]
 mod route;
+#[cfg(test)]
+mod spoken;
 mod rules;
 #[cfg(test)]
 pub(crate) mod stub;
