@@ -8,6 +8,8 @@ mod cases;
 #[cfg(test)]
 mod context;
 #[cfg(test)]
+mod corrections;
+#[cfg(test)]
 mod desk;
 #[cfg(test)]
 mod everyday;
@@ -20,13 +22,17 @@ mod model;
 #[cfg(test)]
 mod named;
 #[cfg(test)]
+mod phrasing;
+#[cfg(test)]
 mod route;
+mod rules;
 #[cfg(test)]
 mod spoken;
-mod rules;
 #[cfg(test)]
 pub(crate) mod stub;
 mod sum;
+#[cfg(test)]
+mod switches;
 mod terminal;
 #[cfg(test)]
 mod tests;

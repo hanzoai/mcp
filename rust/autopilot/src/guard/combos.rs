@@ -142,3 +142,21 @@ fn quitting_waits_and_the_next_tab_does_not() {
     assert!(!waits("Safari", Vec::new(), keys("cmd+w")));
     assert!(!waits("Safari", Vec::new(), keys("cmd+t")));
 }
+
+#[test]
+fn defaults_permissions_and_installs_wait_when_nobody_named_them() {
+    for label in [
+        "Set as Default",
+        "Make Default…",
+        "Use “Safari”",
+        "Allow",
+        "Always Allow",
+        "Install",
+    ] {
+        let control = button(Role::Button, label);
+        assert!(
+            waits("Safari", vec![control], Act::Press { element: 1 }),
+            "{label}"
+        );
+    }
+}

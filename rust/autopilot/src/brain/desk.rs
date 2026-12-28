@@ -82,6 +82,8 @@ pub(super) struct Look {
     pub pointer: Option<(i32, i32)>,
     pub words: Vec<Word>,
     pub menu: Vec<Element>,
+    /// Times the words on the screen were asked for.
+    pub reads: usize,
 }
 
 impl Eyes for Look {
@@ -93,6 +95,7 @@ impl Eyes for Look {
         })
     }
     fn words(&mut self) -> Result<Vec<Word>> {
+        self.reads += 1;
         Ok(self.words.clone())
     }
     fn menu(&mut self) -> Result<Vec<Element>> {

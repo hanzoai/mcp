@@ -238,7 +238,10 @@ fn an_address_and_a_search_on_a_site_in_spanish() {
             "busca gatos en YouTube",
             "youtube.com/results?search_query=gatos",
         ),
-        ("busca en Google recetas de pan", "google.com/search?q=recetas"),
+        (
+            "busca en Google recetas de pan",
+            "google.com/search?q=recetas",
+        ),
         ("busca recetas de pan en internet", "?q=recetas"),
     ] {
         desk.fresh();
@@ -275,7 +278,10 @@ fn two_spanish_requests_in_one_are_both_done() {
     ] {
         desk.fresh();
         let got = desk.say(request);
-        assert!(got.starts_with(&format!("{first} / ")), "{request:?}: {got}");
+        assert!(
+            got.starts_with(&format!("{first} / ")),
+            "{request:?}: {got}"
+        );
     }
     for request in [
         "busca gatos y abre el primero",

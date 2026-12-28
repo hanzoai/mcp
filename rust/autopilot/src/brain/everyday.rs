@@ -40,14 +40,7 @@ fn closing_the_front_applications_window_by_its_name() {
         "Google Chrome",
     ] {
         let mut desk = front(app);
-        for article in [
-            "",
-            "this ",
-            "that ",
-            "the ",
-            "current ",
-            "the current ",
-        ] {
+        for article in ["", "this ", "that ", "the ", "current ", "the current "] {
             let request = format!("close {article}{app} window");
             desk.fresh();
             let got = desk.say(&request);
@@ -189,10 +182,7 @@ fn scrolling_finding_and_stopping_take_polite_words() {
         ("Scroll down for me?", "scroll -5"),
         ("find invoice on this page please", "@find, type invoice"),
         ("stop please", "-"),
-        (
-            "scroll down please and go back please",
-            "scroll -5 / @back",
-        ),
+        ("scroll down please and go back please", "scroll -5 / @back"),
     ]);
 }
 
