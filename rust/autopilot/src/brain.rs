@@ -2,6 +2,8 @@
 //! rules with no model, then a model choosing from the controls on screen, then
 //! a picture of the window to a vision model.
 
+#[cfg(test)]
+mod addresses;
 mod apps;
 #[cfg(test)]
 mod cases;
@@ -25,6 +27,10 @@ mod model;
 mod named;
 #[cfg(test)]
 mod phrasing;
+#[cfg(test)]
+mod planning;
+#[cfg(test)]
+mod ranking;
 #[cfg(test)]
 mod route;
 mod rules;

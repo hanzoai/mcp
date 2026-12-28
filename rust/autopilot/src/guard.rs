@@ -8,6 +8,8 @@ mod combos;
 #[cfg(test)]
 mod controls;
 mod git;
+#[cfg(test)]
+mod places;
 mod prompt;
 mod screen;
 mod shell;
