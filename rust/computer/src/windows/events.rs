@@ -13,7 +13,6 @@ use ::windows::Win32::UI::Accessibility::{
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
 use windows_core::{implement, Ref};
 
 #[implement(
@@ -190,8 +189,7 @@ impl Listener {
 pub struct Events {
     asked: Asked,
     /// Closing it ends the listener.
-    orders: Option<mpsc::Sender<Order>>,
-    thread: Option<JoinHandle<()>>,
+    orders: mpsc::Sender<Order>,
 }
 
 impl Events {
@@ -199,7 +197,9 @@ impl Events {
         let asked: Asked = Arc::default();
         let (orders, received) = mpsc::channel();
         let (automation, shared) = (Passed(automation), asked.clone());
-        let thread = std::thread::Builder::new()
+        // Never joined: it may be waiting on an application that hangs. It ends
+        // when the sender is dropped, and removes its handlers then.
+        std::thread::Builder::new()
             .name("listen".into())
             .spawn(move || {
                 let automation = automation;
@@ -211,18 +211,12 @@ impl Events {
                 }
                 .run(received);
             })?;
-        Ok(Self {
-            asked,
-            orders: Some(orders),
-            thread: Some(thread),
-        })
+        Ok(Self { asked, orders })
     }
 
     fn order(&self, order: Order) {
         // The listener only ends when this sender is dropped.
-        if let Some(orders) = &self.orders {
-            let _ = orders.send(order);
-        }
+        let _ = self.orders.send(order);
     }
 
     pub fn listens(&self, window: u64) -> bool {
@@ -246,16 +240,6 @@ impl Events {
         let gone = lock(&self.asked).keep(|window| open.contains(&window));
         for window in gone {
             self.order(Order::Stop(window));
-        }
-    }
-}
-
-impl Drop for Events {
-    fn drop(&mut self) {
-        self.orders = None;
-        if let Some(thread) = self.thread.take() {
-            // A panic in it has nothing left to clean up.
-            let _ = thread.join();
         }
     }
 }

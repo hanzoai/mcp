@@ -1,7 +1,9 @@
-//! How long each desktop operation takes, as JSON. The read-only part runs on
-//! every system, against the window in front:
+//! How long each desktop operation takes, one JSON object to a line, each written
+//! as soon as it is measured and with the load it was measured under. The
+//! read-only part runs on every system, against a window of the named
+//! application, or the window in front:
 //!
-//!   cargo run --release --example latency -- [runs]
+//!   cargo run --release --example latency -- [runs] [application]
 //!
 //! On Linux, `input` also times input to the moment a window of ours RECEIVES the
 //! event, not to the return of the call, and the `xdotool` and `scrot` processes
@@ -50,34 +52,62 @@ fn first_look(runs: usize, window: u64) -> Result<Value> {
     Ok(summary("look, first", ms))
 }
 
+/// The load now, where the system says.
+fn load() -> String {
+    if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/loadavg").unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        said("/usr/sbin/sysctl", &["-n", "vm.loadavg"])
+    } else {
+        String::new()
+    }
+    .trim()
+    .to_string()
+}
+
+/// One measurement, written at once.
+fn say(mut row: Value) {
+    row["load"] = load().into();
+    println!("{row}");
+}
+
 /// An operation this system or window may refuse: a refusal is said, not timed.
-fn optional(out: &mut Vec<Value>, result: Result<Value>) {
+fn optional(result: Result<Value>) {
     match result {
-        Ok(value) => out.push(value),
+        Ok(value) => say(value),
         Err(error) => eprintln!("not measured: {error:#}"),
     }
 }
 
-/// Everything that only reads, on the window in front.
-fn reads(desk: &mut dyn Native, runs: usize) -> Result<(usize, usize, Vec<Value>)> {
+/// Everything that only reads.
+fn reads(desk: &mut dyn Native, runs: usize, app: Option<&str>) -> Result<()> {
     let few = (runs / 5).clamp(5, 40);
     let looks = runs.min(40);
     let windows = desk.windows()?;
+    let named = |w: &&hanzo_computer::Window| app.is_none_or(|app| w.app == app);
     let front = windows
         .iter()
+        .filter(named)
         .find(|w| w.focused)
-        .or_else(|| windows.first())
-        .context("there is no window to measure")?
+        .or_else(|| windows.iter().find(named))
+        .with_context(|| {
+            format!(
+                "there is no window of {} to measure",
+                app.unwrap_or("any application")
+            )
+        })?
         .clone();
-    eprintln!("front window: {} ({:?})", front.app, front.title);
-    let mut out = Vec::new();
-    out.push(time("windows", runs, || desk.windows().map(drop))?);
-    out.push(first_look(looks, front.id)?);
+    say(json!({
+        "app": front.app, "in_front": front.focused, "host": said("hostname", &[]),
+        "screens": format!("{:?}", desk.screens()?),
+    }));
+    say(time("windows", runs, || desk.windows().map(drop))?);
+    say(first_look(looks, front.id)?);
     let elements = desk.look(Some(front.id))?.elements;
-    out.push(time("look, unchanged", looks, || {
+    say(time("look, unchanged", looks, || {
         desk.look(Some(front.id)).map(drop)
     })?);
-    out.push(time("terminals, known", runs, || {
+    say(time("terminals, known", runs, || {
         desk.terminals().map(drop)
     })?);
     let shells = desk.terminals()?;
@@ -88,14 +118,11 @@ fn reads(desk: &mut dyn Native, runs: usize) -> Result<(usize, usize, Vec<Value>
     });
     if let Some(element) = written {
         let id = element.id;
-        optional(
-            &mut out,
-            time("text of one element, 4000 characters", looks, || {
-                desk.text(id, 4000).map(drop)
-            }),
-        );
+        optional(time("text of one element, 4000 characters", looks, || {
+            desk.text(id, 4000).map(drop)
+        }));
     }
-    out.push(time("capture, whole screen", few, || {
+    say(time("capture, whole screen", few, || {
         desk.shot(None).map(drop)
     })?);
     let part = Rect {
@@ -104,20 +131,15 @@ fn reads(desk: &mut dyn Native, runs: usize) -> Result<(usize, usize, Vec<Value>
         w: 400,
         h: 300,
     };
-    out.push(time("capture, 400x300", looks, || {
+    say(time("capture, 400x300", looks, || {
         desk.shot(Some(part)).map(drop)
     })?);
-    optional(
-        &mut out,
-        time("read the window's words", few, || {
-            desk.read(Some(front.rect)).map(drop)
-        }),
-    );
-    optional(
-        &mut out,
-        time("menu", few, || desk.menu(Some(front.id)).map(drop)),
-    );
-    Ok((shells.len(), elements.len(), out))
+    optional(time("read the window's words", few, || {
+        desk.read(Some(front.rect)).map(drop)
+    }));
+    optional(time("menu", few, || desk.menu(Some(front.id)).map(drop)));
+    say(json!({ "terminals": shells.len(), "controls": elements.len() }));
+    Ok(())
 }
 
 /// What a command prints, empty when it cannot be run.
@@ -136,35 +158,17 @@ fn main() -> Result<()> {
         .and_then(|n| n.parse().ok())
         .unwrap_or(200usize)
         .max(1);
+    let app = std::env::args().nth(2).filter(|a| a != "input");
     let mut desk = native()?;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let (terminals, controls, mut results) = reads(desk.as_mut(), runs)?;
+    reads(desk.as_mut(), runs, app.as_deref())?;
+    // Input moves the pointer and takes the keyboard, so it is asked for by
+    // name.
     #[cfg(target_os = "linux")]
     if std::env::args().any(|a| a == "input") {
-        // Input moves the pointer and takes the keyboard, so it is asked for by
-        // name.
-        results.extend(input::measure(desk.as_mut(), runs)?);
+        input::measure(desk.as_mut(), runs)?
+            .into_iter()
+            .for_each(say);
     }
-    let (load, display) = if cfg!(target_os = "linux") {
-        (
-            std::fs::read_to_string("/proc/loadavg").unwrap_or_default(),
-            std::env::var("DISPLAY").unwrap_or_default(),
-        )
-    } else {
-        let load = if cfg!(target_os = "macos") {
-            said("sysctl", &["-n", "vm.loadavg"])
-        } else {
-            String::new()
-        };
-        (load, format!("{:?}", desk.screens()?))
-    };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({
-            "host": said("hostname", &[]), "display": display, "load": load.trim(),
-            "terminals": terminals, "controls": controls, "results": results,
-        }))?
-    );
     Ok(())
 }
 

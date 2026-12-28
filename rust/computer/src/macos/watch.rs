@@ -131,6 +131,8 @@ struct Observers {
     live: HashMap<u32, CFRetained<AXObserver>>,
     /// Boxed so their addresses hold; kept for as long as any observer.
     contexts: HashMap<u32, Box<Context>>,
+    /// The watch is gone: nothing more is asked or listened to.
+    closed: bool,
 }
 
 // SAFETY: the observers are only created, attached to the run loop and released,
@@ -150,7 +152,6 @@ pub struct Watch {
     observers: Arc<Mutex<Observers>>,
     /// Applications to subscribe to. Closing it ends the subscriber.
     ask: Option<mpsc::Sender<u32>>,
-    subscriber: Option<JoinHandle<()>>,
 }
 
 /// Ask one application for its notifications. `None` when it would not take a
@@ -188,6 +189,9 @@ fn subscribe(
     for pid in ask {
         let context = {
             let mut held = lock(&observers);
+            if held.closed {
+                return;
+            }
             let changes = changes.clone();
             let context = held
                 .contexts
@@ -201,7 +205,7 @@ fn subscribe(
         let made = observer(pid, context);
         let mut held = lock(&observers);
         held.asked.answered(pid, made.is_some());
-        let Some(made) = made.filter(|_| held.asked.heard(pid)) else {
+        let Some(made) = made.filter(|_| held.asked.heard(pid) && !held.closed) else {
             continue;
         };
         // SAFETY: a live observer and an immutable constant.
@@ -288,7 +292,9 @@ impl Watch {
         let (ask, asked) = mpsc::channel();
         let shared = observers.clone();
         let (changes, on) = (tap.changes.clone(), Loop(run.0.clone()));
-        let subscriber = std::thread::Builder::new()
+        // Never joined: it may be waiting on an application that hangs, and it
+        // holds everything it uses.
+        std::thread::Builder::new()
             .name("subscribe".into())
             .spawn(move || subscribe(asked, shared, changes, on))?;
         Ok(Self {
@@ -297,7 +303,6 @@ impl Watch {
             thread: Some(thread),
             observers,
             ask: Some(ask),
-            subscriber: Some(subscriber),
         })
     }
 
@@ -374,12 +379,8 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        // The subscriber finishes what it is asking before the loop goes.
         self.ask = None;
-        if let Some(subscriber) = self.subscriber.take() {
-            // A panic in it has nothing left to clean up.
-            let _ = subscriber.join();
-        }
+        lock(&self.observers).closed = true;
         let Some(thread) = self.thread.take() else {
             return;
         };

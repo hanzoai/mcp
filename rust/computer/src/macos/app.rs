@@ -12,9 +12,10 @@ use objc2_core_foundation::{
 use objc2_core_graphics::{
     kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
     kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, CGRectMakeWithDictionaryRepresentation,
-    CGWindowListCopyWindowInfo, CGWindowListOption,
+    CGWindowListCopyWindowInfo, CGWindowListCreate, CGWindowListOption,
 };
 use objc2_foundation::{NSString, NSURL};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// One ordinary window as the window server lists it, front to back.
@@ -114,7 +115,28 @@ pub fn listed() -> Vec<Listed> {
             onscreen,
         });
     }
+    // The full list comes in no particular order; the one on screen is front to
+    // back.
+    let order = front_to_back();
+    out.sort_by_key(|w| order.get(&w.number).copied().unwrap_or(usize::MAX));
     out
+}
+
+/// Each window on screen, with its place counted from the front.
+fn front_to_back() -> HashMap<u32, usize> {
+    let options =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCreate(options, 0) else {
+        return HashMap::new();
+    };
+    (0..list.count())
+        .map(|i| {
+            // SAFETY: an index below the count. This array holds window numbers
+            // in place of pointers.
+            let number = unsafe { list.value_at_index(i) } as usize as u32;
+            (number, i as usize)
+        })
+        .collect()
 }
 
 /// The bundle identifier of a process, empty when it has none. LaunchServices

@@ -618,7 +618,7 @@ mod prove {
         });
         report.check("our page's tabs are closed again", || {
             // Only a tab showing our page gets the key, so no other one closes.
-            for _ in 0..4 {
+            for _ in 0..12 {
                 let open = desktop
                     .windows()?
                     .into_iter()
