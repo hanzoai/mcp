@@ -599,3 +599,73 @@ fn a_list_at_its_end_does_not_move() {
     assert_eq!(end, "nothing moved: already at the end");
     pilot.stop();
 }
+
+/// How many of thirty runs of a request that changes nothing were called done.
+fn falsely(pilot: &Pilot, events: &Receiver<Event>, request: &str) -> usize {
+    (0..30)
+        .filter(|_| {
+            while events.try_recv().is_ok() {}
+            pilot.ask(request);
+            loop {
+                match events
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("an end")
+                {
+                    Event::Ran { ok, .. } => break ok,
+                    Event::Reply { .. } => break false,
+                    _ => {}
+                }
+            }
+        })
+        .count()
+}
+
+/// What changes nothing is not done, beside a bar that never stops moving or a
+/// blinking caret.
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn nothing_is_done_beside_what_moves() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let _busy = Editor(
+        std::process::Command::new("zenity")
+            .args(["--progress", "--pulsate", "--title=Busy", "--text=Working"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("zenity"),
+    );
+    let mut eye = native().expect("the desktop");
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: native()?,
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    focus(eye.as_mut(), "zenity", "Busy").unwrap();
+    let typed = falsely(&pilot, &events, "type zzz");
+    println!("typing that does nothing, called done: {typed} of 30");
+    focus(eye.as_mut(), "calculator", "").unwrap();
+    eye.act(&Act::Keys {
+        chord: vec!["escape".into()],
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let pressed = falsely(&pilot, &events, "press =");
+    println!("= on an empty calculator beside its caret, called done: {pressed} of 30");
+    assert_eq!((typed, pressed), (0, 0));
+    pilot.stop();
+}

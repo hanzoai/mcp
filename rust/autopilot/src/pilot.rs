@@ -355,6 +355,7 @@ impl Drop for Pilot {
 
 fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
     let mut next = Instant::now();
+    let mut acted = false;
     loop {
         match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return core.quit(),
@@ -369,19 +370,30 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 at,
                 epoch,
                 turn,
-            }) => core.ask(by, &text, at, epoch, turn),
+            }) => {
+                core.ask(by, &text, at, epoch, turn);
+                acted = true;
+            }
             Ok(Command::Answer {
                 step,
                 allow,
                 always,
                 at,
                 epoch,
-            }) => core.answer(step, allow, always, at, epoch),
+            }) => {
+                core.answer(step, allow, always, at, epoch);
+                acted = true;
+            }
             Ok(Command::Cloud(on)) => core.cloud(on),
             Ok(Command::Forget(grant)) => core.forget(&grant),
             Ok(Command::Mode(mode)) => core.moded(mode),
             Ok(Command::Stopped) => core.stopped(),
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        // A look at the terminals that fell due while a request ran waits its
+        // turn again: nothing is read behind a confirmation.
+        if std::mem::take(&mut acted) {
+            next = Instant::now() + core.pace.tick;
         }
         if Instant::now() >= next {
             core.tick();
