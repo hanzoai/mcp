@@ -2,7 +2,7 @@
 //! does not answer itself.
 
 use sonora::{
-    config::{EchoCanceller, HighPassFilter},
+    config::{EchoCanceller, EchoCanceller3Config, HighPassFilter, NoiseSuppression},
     AudioProcessing, Config, StreamConfig,
 };
 
@@ -25,11 +25,24 @@ impl Default for Echo {
         let config = Config {
             echo_canceller: Some(EchoCanceller::default()),
             high_pass_filter: Some(HighPassFilter::default()),
+            // What the canceller leaves of a reply is quiet and formless;
+            // without this it still reads as a person.
+            noise_suppression: Some(NoiseSuppression::default()),
             ..Config::default()
         };
         let stream = StreamConfig::new(crate::RATE, 1);
+        // A speaker beside the microphone is loud in it and its room rings on:
+        // the canceller is told so, and not to spare what it takes for a voice
+        // near by.
+        let mut room = EchoCanceller3Config::default();
+        room.ep_strength.default_gain = 4.0;
+        room.ep_strength.default_len = 0.9;
+        room.ep_strength.nearend_len = 0.9;
+        room.suppressor.nearend_tuning.mask_lf = room.suppressor.normal_tuning.mask_lf.clone();
+        room.suppressor.nearend_tuning.mask_hf = room.suppressor.normal_tuning.mask_hf.clone();
         let apm = AudioProcessing::builder()
             .config(config)
+            .echo_canceller3_config(room)
             .capture_config(stream)
             .render_config(stream)
             .build();

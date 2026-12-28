@@ -8,6 +8,7 @@ pub mod mel;
 pub mod mic;
 pub mod say;
 pub mod session;
+pub mod sound;
 pub mod speaker;
 pub mod turn;
 pub mod vad;
@@ -40,6 +41,23 @@ impl Language {
         Language::Es,
     ];
 
+    /// Whether voice hears it well enough to be offered. Mandarin and Korean are
+    /// not: too many words wrong, and seconds late.
+    pub fn available(self) -> bool {
+        !matches!(self, Language::Zh | Language::Ko)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::En => "English",
+            Language::Zh => "Chinese",
+            Language::Fr => "French",
+            Language::Ko => "Korean",
+            Language::Pl => "Polish",
+            Language::Es => "Spanish",
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Language::En => "en",
@@ -52,7 +70,6 @@ impl Language {
     }
 }
 
-/// The ONNX file at `path`, run on the processor.
 /// One thread for the models that run while voice waits. Spread over every core
 /// they spend more waking threads than computing.
 pub(crate) fn one() -> Option<rten::RunOptions> {
@@ -61,6 +78,7 @@ pub(crate) fn one() -> Option<rten::RunOptions> {
     Some(rten::RunOptions::default().with_thread_pool(Some(pool.clone())))
 }
 
+/// The ONNX file at `path`, run on the processor.
 pub(crate) fn load(path: &std::path::Path) -> anyhow::Result<rten::Model> {
     rten::ModelOptions::with_all_ops()
         .load_file(path)

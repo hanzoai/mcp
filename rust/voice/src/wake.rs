@@ -41,12 +41,18 @@ struct Follow {
     tokens: Vec<usize>,
     /// `reached[i]`: the best path that has said the first `i + 1` tokens.
     reached: Vec<Option<Trail>>,
+    /// The likeliest the whole phrase has been since the last reset.
+    best: f32,
 }
 
 impl Follow {
     fn new(tokens: Vec<usize>) -> Self {
         let reached = vec![None; tokens.len()];
-        Follow { tokens, reached }
+        Follow {
+            tokens,
+            reached,
+            best: 0.0,
+        }
     }
 
     /// The last two tokens a path of `said` tokens ends with.
@@ -102,6 +108,9 @@ impl Follow {
             }
         }
         self.reached = next;
+        if let Some(path) = self.reached[n - 1] {
+            self.best = self.best.max((path.score / n as f32).exp());
+        }
         let done = self.reached[n - 1].is_some_and(|p| p.score >= sure.ln() * n as f32);
         if done {
             self.reached.fill(None);
@@ -184,7 +193,10 @@ impl Wake {
                 })
             })
             .collect::<Result<_>>()?;
-        self.follows.iter_mut().for_each(|f| f.reached.fill(None));
+        for follow in &mut self.follows {
+            follow.reached.fill(None);
+            follow.best = 0.0;
+        }
         self.sound = vec![0.0; EDGE];
         Ok(())
     }
@@ -208,9 +220,19 @@ impl Wake {
         Ok(woke)
     }
 
+    /// How sure the model was of the phrase, at most, since the last reset.
+    pub fn best(&self) -> f32 {
+        self.follows.iter().map(|f| f.best).fold(0.0, f32::max)
+    }
+
+    /// What is still held after the speech is over.
+    pub fn drain(&mut self) -> Result<bool> {
+        self.hear(&[0.0; EDGE + CHUNK * 160])
+    }
+
     /// The speech is over: hears what is still held, then forgets it.
     pub fn finish(&mut self) -> Result<bool> {
-        let woke = self.hear(&[0.0; EDGE + CHUNK * 160])?;
+        let woke = self.drain()?;
         self.reset()?;
         Ok(woke)
     }

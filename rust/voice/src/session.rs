@@ -31,10 +31,6 @@ use crate::{
 /// How long after the wake phrase, or a request, another may follow without it.
 const AWAKE: Duration = Duration::from_secs(8);
 
-/// While a reply plays, sound the canceller lowered by more than this (dB) is
-/// the reply itself.
-const ECHO: f32 = 6.0;
-
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// Where the model folders are.
@@ -95,6 +91,9 @@ pub enum State {
 #[derive(Debug)]
 pub struct Job {
     pub turn: u64,
+    /// The same for every job of one stretch of speech: a later one takes an
+    /// earlier one's place.
+    pub speech: u64,
     pub sound: Vec<f32>,
 }
 
@@ -108,6 +107,7 @@ pub enum Effect {
 
 struct Current {
     turn: u64,
+    speech: u64,
     began: Instant,
     /// Heard at a pause and not yet thrown away.
     early: bool,
@@ -122,10 +122,10 @@ struct Current {
 }
 
 impl Current {
-    /// Words nobody addressed to voice, or that may be its own reply heard
-    /// back: only stop, yes and no are taken from them.
+    /// Words nobody addressed to voice: only stop, yes and no are taken from
+    /// them.
     fn overheard(&self, waiting: bool) -> bool {
-        !self.direct && !self.woke && (self.over || waiting)
+        !self.direct && !self.woke && waiting
     }
 }
 
@@ -138,6 +138,7 @@ struct Pending {
     woke: bool,
     overheard: bool,
     over: bool,
+    direct: bool,
 }
 
 pub struct Core {
@@ -147,8 +148,8 @@ pub struct Core {
     turns: Turns,
     echo: Echo,
     frame: Vec<f32>,
-    /// The same blocks before the echo was taken out.
-    raw: Vec<f32>,
+    /// The words of the last two replies, to know them if they are heard back.
+    replies: Vec<Vec<String>>,
     /// The last blocks, to give the wake model the start of the phrase.
     lead: Vec<f32>,
     held: bool,
@@ -159,6 +160,27 @@ pub struct Core {
     turn: u64,
     current: Option<Current>,
     pending: Vec<Pending>,
+}
+
+fn words(text: &str) -> Vec<String> {
+    plain(text)
+        .split(' ')
+        .map(String::from)
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// What the recognizer is told to favour while voice waits for its phrase, so
+/// it does not write "hands up" for our name.
+pub const PHRASE: [&str; 2] = ["Hey Hanzo", "Hanzo"];
+
+/// Whether the recognizer wrote our name at the start: "Hanzo", "Hanso",
+/// "Han zo", or without the h, as a French or Spanish speaker says it.
+pub fn named(text: &str) -> bool {
+    let start: String = words(text).into_iter().take(4).collect();
+    ["anzo", "anso", "onzo", "andzo", "汉"]
+        .iter()
+        .any(|name| start.contains(name))
 }
 
 /// The request without the wake phrase in front of it.
@@ -183,7 +205,7 @@ impl Core {
             turns: Turns::default(),
             echo: Echo::default(),
             frame: Vec::new(),
-            raw: Vec::new(),
+            replies: Vec::new(),
             lead: Vec::new(),
             held: false,
             speaking: false,
@@ -219,6 +241,37 @@ impl Core {
         self.question = None;
     }
 
+    /// The words about to be spoken.
+    pub fn reply(&mut self, text: &str) {
+        if self.replies.len() == 2 {
+            self.replies.remove(0);
+        }
+        self.replies.push(words(text));
+    }
+
+    /// Whether most of what was heard is what voice itself just said.
+    fn own(&self, text: &str) -> bool {
+        let heard = words(text);
+        let known = heard
+            .iter()
+            .filter(|w| {
+                self.replies.iter().flatten().any(|r| {
+                    let (short, long) = if w.len() < r.len() {
+                        (w.as_str(), r)
+                    } else {
+                        (r.as_str(), *w)
+                    };
+                    short == long || (short.len() >= 4 && long.starts_with(short))
+                })
+            })
+            .count();
+        match heard.len() {
+            0 => false,
+            1 | 2 => known * 2 >= heard.len(),
+            n => known * 3 >= n * 2,
+        }
+    }
+
     /// Sound just played, so it can be taken out of what is heard.
     pub fn played(&mut self, sound: &[f32]) {
         self.echo.played(sound);
@@ -247,30 +300,18 @@ impl Core {
 
     /// Microphone sound at 16 kHz.
     pub fn sound(&mut self, sound: &[f32], now: Instant) -> Result<Vec<Effect>> {
-        self.raw.extend_from_slice(sound);
         let clean = self.echo.heard(sound);
         self.frame.extend(clean);
         let mut effects = Vec::new();
         while self.frame.len() >= FRAME {
             let frame: Vec<f32> = self.frame.drain(..FRAME).collect();
-            let raw: Vec<f32> = self.raw.drain(..FRAME).collect();
-            // While voice talks, what the canceller mostly removed is its
-            // own reply, however much it sounds like speech.
-            let own = self.speaking && level(&frame) < level(&raw) - ECHO;
-            self.block(&frame, own, now, &mut effects)?;
+            self.block(&frame, now, &mut effects)?;
         }
         Ok(effects)
     }
 
-    fn block(
-        &mut self,
-        frame: &[f32],
-        own: bool,
-        now: Instant,
-        effects: &mut Vec<Effect>,
-    ) -> Result<()> {
-        let likely = self.vad.speech(frame)?;
-        let speech = if own { 0.0 } else { likely };
+    fn block(&mut self, frame: &[f32], now: Instant, effects: &mut Vec<Effect>) -> Result<()> {
+        let speech = self.vad.speech(frame)?;
         self.lead.extend_from_slice(frame);
         let excess = self.lead.len().saturating_sub(13 * FRAME);
         self.lead.drain(..excess);
@@ -287,11 +328,12 @@ impl Core {
                     self.held || awake || self.speaking || self.busy || self.question.is_some();
                 self.current = Some(Current {
                     turn: self.turn,
+                    speech: self.turn,
                     began: now.checked_sub(Duration::from_millis(96)).unwrap_or(now),
                     early: false,
                     wanted,
                     woke: false,
-                    direct: self.held || (awake && !self.speaking),
+                    direct: self.held || awake,
                     over: self.speaking && !self.held,
                 });
                 effects.push(Effect::Tell(Event::Started));
@@ -319,9 +361,15 @@ impl Core {
                                 turn,
                                 overheard: current.overheard(self.wake.is_some()),
                                 over: current.over,
+                                direct: current.direct,
                                 ..Pending::default()
                             });
-                            effects.push(Effect::Transcribe(Job { turn, sound }));
+                            let speech = current.speech;
+                            effects.push(Effect::Transcribe(Job {
+                                turn,
+                                speech,
+                                sound,
+                            }));
                         }
                     }
                     Some(Turn::Resumed) => {
@@ -372,13 +420,19 @@ impl Core {
                 turn,
                 ..Pending::default()
             });
-            effects.push(Effect::Transcribe(Job { turn, sound }));
+            let speech = current.speech;
+            effects.push(Effect::Transcribe(Job {
+                turn,
+                speech,
+                sound,
+            }));
         }
         if let Some(pending) = self.pending.iter_mut().find(|p| p.turn == turn) {
             pending.ended = true;
             pending.began = Some(current.began);
             pending.woke = current.woke;
             pending.over = current.over;
+            pending.direct = current.direct;
             pending.overheard = current.overheard(self.wake.is_some());
         }
         self.settle(turn, now, effects);
@@ -393,8 +447,11 @@ impl Core {
         };
         pending.text = Some(text.clone());
         if !pending.ended {
+            let overheard = pending.overheard || (pending.woke && !pending.direct && !named(&text));
+            let over = pending.over;
+            let own = over && self.own(&text);
             // A "stop" does not wait for the end of the turn.
-            let stop = if pending.overheard {
+            let stop = if overheard || own {
                 stops(self.language, &text)
             } else {
                 read(self.language, &text) == Some(Word::Stop)
@@ -405,7 +462,7 @@ impl Core {
                     current.wanted = false;
                 }
                 self.stop(&mut effects);
-            } else if !text.is_empty() && !pending.overheard {
+            } else if !text.is_empty() && !overheard && !own {
                 effects.push(Effect::Tell(Event::Early(text)));
             }
             return effects;
@@ -431,7 +488,12 @@ impl Core {
         };
         let pending = self.pending.remove(at);
         let mut text = pending.text.unwrap_or_default();
-        if pending.woke {
+        // The keyword model also answers to names that only sound alike; the
+        // recognizer has to have written ours too.
+        let woke = pending.woke && (pending.direct || named(&text));
+        let overheard = pending.overheard || (pending.woke && !woke);
+        let own = pending.over && self.own(&text);
+        if woke {
             text = unphrased(&text);
             if plain(&text).is_empty() {
                 self.awake = Some(now + AWAKE);
@@ -442,7 +504,8 @@ impl Core {
             return;
         }
         let whole = read(self.language, &text);
-        let stop = whole == Some(Word::Stop) || (pending.overheard && stops(self.language, &text));
+        // "the page is about, stop": the stop counts, the rest is not a request.
+        let stop = whole == Some(Word::Stop) || ((overheard || own) && stops(self.language, &text));
         if stop {
             return self.stop(effects);
         }
@@ -451,11 +514,11 @@ impl Core {
         let first = self.question.and(leading(self.language, &text));
         let word = match (whole, first) {
             // A yes heard over a reply may be the reply's own.
-            (Some(Word::Yes), _) if pending.over && pending.overheard => None,
+            (Some(Word::Yes), _) if pending.over => None,
             (Some(word), _) => Some(word),
             (None, Some(Word::No)) => Some(Word::No),
             (None, Some(_)) => return,
-            (None, None) if pending.overheard => None,
+            (None, None) if overheard || own => None,
             (None, None) => {
                 // The next request may follow without the phrase.
                 if self.wake.is_some() {
@@ -476,6 +539,7 @@ enum Command {
     Hold(bool),
     Busy(bool),
     Names(Vec<String>),
+    Fed(Vec<f32>),
     Say(String),
     Ask {
         step: u64,
@@ -522,6 +586,9 @@ impl Voice {
     /// heard so far, `Event::Said` the request: give it to `Pilot::ask`, as
     /// typed words are.
     pub fn start(settings: Settings) -> Result<(Voice, Receiver<Event>)> {
+        if !settings.language.available() {
+            anyhow::bail!("voice is not available in {} yet", settings.language.name());
+        }
         let ear = Ear::new(&settings.models, settings.language)?;
         let mouth = Mouth::new(&settings.models, settings.language)?;
         let vad = Vad::new(&settings.models.join("vad/silero_vad.onnx"))?;
@@ -563,6 +630,12 @@ impl Voice {
     /// The person's own words, app names and names on the screen.
     pub fn names(&self, names: Vec<String>) {
         self.send(Command::Names(names));
+    }
+
+    /// Sound from another computer's microphone, 16 kHz mono. From the first of
+    /// it on, this computer's microphone is left closed: the person is there.
+    pub fn feed(&self, sound: Vec<f32>) {
+        self.send(Command::Fed(sound));
     }
 
     pub fn say(&self, text: impl Into<String>) {
@@ -616,6 +689,34 @@ struct Open {
     last: Instant,
 }
 
+type Jobs = Mutex<Receiver<(Job, Vec<String>)>>;
+
+/// Makes words of jobs until voice is off. A job another has taken the place of
+/// while it waited is left out.
+fn hearing(ear: &Ear, queue: &Jobs, back: &Sender<Message>) {
+    let mut waiting: Vec<(Job, Vec<String>)> = Vec::new();
+    loop {
+        {
+            let Ok(queue) = queue.lock() else {
+                return;
+            };
+            if waiting.is_empty() {
+                let Ok(job) = queue.recv() else {
+                    return;
+                };
+                waiting.push(job);
+            }
+            waiting.extend(queue.try_iter());
+        }
+        let (job, names) = waiting.remove(0);
+        if waiting.iter().any(|(later, _)| later.speech == job.speech) {
+            continue;
+        }
+        let words = ear.hear(&job.sound, &names);
+        let _ = back.send(Message::Words(job.turn, words));
+    }
+}
+
 struct Running {
     settings: Settings,
     core: Core,
@@ -629,6 +730,8 @@ struct Running {
     captures: u64,
     refusal: Option<Refusal>,
     retry: Option<Instant>,
+    /// The sound comes from another computer.
+    fed: bool,
     deaf: Deaf,
     speaker: Option<Speaker>,
     /// Advanced when a reply is cut, so what is still being made is dropped.
@@ -652,12 +755,14 @@ impl Running {
         use std::sync::atomic::{AtomicU64, Ordering};
         let (jobs, queue) = channel::<(Job, Vec<String>)>();
         let back = to.clone();
-        thread::spawn(move || {
-            for (job, names) in queue {
-                let words = ear.hear(&job.sound, &names);
-                let _ = back.send(Message::Words(job.turn, words));
-            }
-        });
+        let ear = Arc::new(ear);
+        let queue = Arc::new(Mutex::new(queue));
+        // Two, so the decode at the last pause does not wait behind one begun
+        // at an earlier pause.
+        for _ in 0..2 {
+            let (ear, queue, back) = (ear.clone(), queue.clone(), back.clone());
+            thread::spawn(move || hearing(&ear, &queue, &back));
+        }
         let reply = std::sync::Arc::new(AtomicU64::new(0));
         let (replies, queue) = channel::<(u64, String)>();
         let back = to.clone();
@@ -688,6 +793,7 @@ impl Running {
             captures: 0,
             refusal: None,
             retry: None,
+            fed: false,
             deaf: Deaf::default(),
             speaker: None,
             reply,
@@ -705,12 +811,31 @@ impl Running {
     fn show(&self) {
         let speaking = self.making > 0 || self.speaker.as_ref().is_some_and(Speaker::playing);
         let mut state = lock(&self.state);
-        *state = match (&self.refusal, speaking, &self.open) {
+        let listening = self.open.is_some() || self.fed;
+        *state = match (&self.refusal, speaking, listening) {
             (Some(refusal), ..) => State::Refused(refusal.clone()),
             (None, true, _) => State::Speaking,
-            (None, false, Some(_)) => State::Listening,
-            (None, false, None) => State::Idle,
+            (None, false, true) => State::Listening,
+            (None, false, false) => State::Idle,
         };
+    }
+
+    /// Takes the next of the microphone's sound, at 16 kHz.
+    fn hear(&mut self, sound: &[f32], now: Instant) {
+        if self.deaf.hears(sound, 3 * RATE as usize) {
+            self.refusal = Some(Refusal::Silent);
+            self.tell(Event::Refused(Refusal::Silent));
+        } else if self.refusal.is_some() && level(sound) > -100.0 {
+            self.refusal = None;
+            self.tell(Event::Back);
+        }
+        self.metered += sound.len();
+        if self.metered >= RATE as usize / 10 {
+            self.metered = 0;
+            self.tell(Event::Level(level(sound)));
+        }
+        let effects = self.core.sound(sound, now);
+        self.apply(effects);
     }
 
     fn listening(&self) -> bool {
@@ -718,7 +843,7 @@ impl Running {
     }
 
     fn open(&mut self) {
-        if self.open.is_some() || !self.listening() {
+        if self.open.is_some() || self.fed || !self.listening() {
             return;
         }
         self.captures += 1;
@@ -797,6 +922,7 @@ impl Running {
         }
         self.making += 1;
         self.core.speaking(true);
+        self.core.reply(&text);
         let _ = self.replies.send((self.reply.load(Ordering::SeqCst), text));
     }
 
@@ -813,7 +939,11 @@ impl Running {
                         }
                         Effect::Quiet => self.quiet(),
                         Effect::Transcribe(job) => {
-                            let _ = self.jobs.send((job, self.names.clone()));
+                            let mut names = self.names.clone();
+                            if self.settings.wake {
+                                names.extend(PHRASE.map(String::from));
+                            }
+                            let _ = self.jobs.send((job, names));
                         }
                     }
                 }
@@ -851,6 +981,14 @@ impl Running {
                     }
                     Command::Busy(busy) => self.core.busy(busy),
                     Command::Names(names) => self.names = names,
+                    Command::Fed(sound) => {
+                        if !std::mem::replace(&mut self.fed, true) {
+                            self.close();
+                            self.retry = None;
+                            self.refusal = None;
+                        }
+                        self.hear(&sound, now);
+                    }
                     Command::Say(text) => self.say(text),
                     Command::Ask { step, aloud, words } => {
                         self.core.unasked();
@@ -877,20 +1015,7 @@ impl Running {
                         Signal::Sound(sound) => {
                             open.last = now;
                             let sound = open.resampler.push(&sound);
-                            if self.deaf.hears(&sound, 3 * RATE as usize) {
-                                self.refusal = Some(Refusal::Silent);
-                                self.tell(Event::Refused(Refusal::Silent));
-                            } else if self.refusal.is_some() && level(&sound) > -100.0 {
-                                self.refusal = None;
-                                self.tell(Event::Back);
-                            }
-                            self.metered += sound.len();
-                            if self.metered >= RATE as usize / 10 {
-                                self.metered = 0;
-                                self.tell(Event::Level(level(&sound)));
-                            }
-                            let effects = self.core.sound(&sound, now);
-                            self.apply(effects);
+                            self.hear(&sound, now);
                         }
                     }
                 }

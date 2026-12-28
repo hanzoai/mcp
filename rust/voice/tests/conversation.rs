@@ -12,6 +12,7 @@ fn taken(cases: &[(&str, &str)]) -> Vec<String> {
     let mut wrong = Vec::new();
     for (reply, heard) in cases {
         room.core.speaking(true);
+        room.core.reply(reply);
         let events = room.say(heard);
         if !requests(&events).is_empty() {
             wrong.push(format!("over \"{reply}\": \"{heard}\""));
@@ -54,12 +55,13 @@ fn a_reply_decoded_late_is_still_known() {
     let effects = room.utter(sentence());
     room.core.speaking(false);
     room.core.speaking(true);
+    room.core.reply("You have three letters from the bank.");
     let events = room.write(effects, "three letters from the bank");
     assert!(requests(&events).is_empty(), "{events:?}");
 }
 
 #[test]
-fn over_a_reply_speech_cuts_it_and_only_the_short_words_are_taken() {
+fn over_a_reply_a_request_counts() {
     let mut room = Room::new();
     for heard in [
         "Open Notes",
@@ -76,9 +78,8 @@ fn over_a_reply_speech_cuts_it_and_only_the_short_words_are_taken() {
             effects.iter().any(|e| matches!(e, Effect::Quiet)),
             "the reply is not cut for {heard}"
         );
-        // Its words are not taken: over speakers they may be the reply's own.
         let events = room.write(effects, heard);
-        assert!(requests(&events).is_empty(), "{events:?}");
+        assert_eq!(requests(&events), [heard]);
     }
     room.core.speaking(true);
     assert!(room.say("Stop.").contains(&Event::Stop));
@@ -88,28 +89,19 @@ fn over_a_reply_speech_cuts_it_and_only_the_short_words_are_taken() {
 fn a_stop_at_the_end_of_an_echo_still_stops() {
     let mut room = Room::new();
     let mut wrong = Vec::new();
-    for heard in [
-        "the page is about stop",
-        "Done. Open browser. Stop.",
-        "the letters are stop",
+    for (reply, heard) in [
+        ("The page is about the river.", "the page is about stop"),
+        ("Done, opened the browser.", "Done. Open browser. Stop."),
+        ("The letters are from the bank.", "the letters are stop"),
     ] {
         room.core.speaking(true);
+        room.core.reply(reply);
         let events = room.say(heard);
         if !events.contains(&Event::Stop) {
             wrong.push(heard);
         }
     }
     assert!(wrong.is_empty(), "no stop for {wrong:?}");
-}
-
-#[test]
-fn over_speakers_only_the_short_words_are_taken() {
-    let wrong = taken(&[
-        ("You have three letters.", "Open Notes"),
-        ("You have three letters.", "系统。"),
-        ("You have three letters.", "Click the second one please"),
-    ]);
-    assert!(wrong.is_empty(), "became requests: {wrong:#?}");
 }
 
 #[test]

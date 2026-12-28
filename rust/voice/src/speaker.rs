@@ -16,7 +16,7 @@ use crate::{
 };
 
 struct Line {
-    queue: VecDeque<f32>,
+    queue: VecDeque<[f32; 2]>,
     playing: bool,
 }
 
@@ -68,7 +68,22 @@ impl Speaker {
     pub fn play(&self, sound: &[f32], rate: u32) {
         let sound = resample(sound, rate, self.rate);
         let mut line = lock(&self.line);
-        line.queue.extend(sound);
+        line.queue.extend(sound.into_iter().map(|v| [v, v]));
+        line.playing = true;
+    }
+
+    /// The rate `queue` takes.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Plays two channels at this speaker's rate. No more than `most` frames
+    /// wait: the oldest go.
+    pub fn queue(&self, frames: &[[f32; 2]], most: usize) {
+        let mut line = lock(&self.line);
+        line.queue.extend(frames);
+        let late = line.queue.len().saturating_sub(most);
+        line.queue.drain(..late);
         line.playing = true;
     }
 
@@ -109,10 +124,17 @@ where
             {
                 let mut line = lock(&line);
                 for frame in data.chunks_mut(channels) {
-                    let next = line.queue.pop_front();
-                    let value = next.unwrap_or(0.0);
-                    played.push(value);
-                    frame.fill(S::from_sample_(value));
+                    let [left, right] = line.queue.pop_front().unwrap_or_default();
+                    played.push((left + right) / 2.0);
+                    match frame {
+                        [one] => *one = S::from_sample_((left + right) / 2.0),
+                        [a, b, rest @ ..] => {
+                            *a = S::from_sample_(left);
+                            *b = S::from_sample_(right);
+                            rest.fill(S::from_sample_(0.0));
+                        }
+                        [] => {}
+                    }
                 }
                 if line.playing && line.queue.is_empty() {
                     line.playing = false;

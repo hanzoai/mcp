@@ -2,9 +2,10 @@
 //!
 //! measure <models> <dir> make          writes the test speech under <dir>
 //! measure <models> <dir> hear <lang> <tune|held>   words wrong and timing
-//! measure <models> <dir> wake          recall and false wakes
+//! measure <models> <dir> wake          recall and false wakes by threshold
 //! measure <models> <dir> idle          processor time while waiting
-//! measure <models> <dir> echo          does it hear itself, is "stop" heard
+//! measure <models> <dir> barge         what is said over a reply
+//! measure <models> <dir> ends [held]   every end rule over the English clips
 
 use std::{
     fs,
@@ -17,7 +18,7 @@ use hanzo_voice::{
     hear::Ear,
     mel::resample,
     say::{sentences, Manner, Mouth},
-    session::{Core, Effect, Event},
+    session::{named, Core, Effect, Event, PHRASE},
     turn::{Turn, Turns, FRAME},
     vad::Vad,
     wake::Wake,
@@ -454,6 +455,8 @@ fn play(core: &mut Core, clip: &[f32], end: usize, transcribe: &mut Transcribe) 
     };
     // Jobs under way: (audio sample when done, turn, words).
     let mut queue: Vec<(usize, u64, String)> = Vec::new();
+    // When each of the two hearing threads is next free.
+    let mut free = [0usize; 2];
     let mut blocks = clip.chunks(FRAME);
     let mut clock = 0;
     loop {
@@ -482,7 +485,9 @@ fn play(core: &mut Core, clip: &[f32], end: usize, transcribe: &mut Transcribe) 
             match effect {
                 Effect::Transcribe(job) => {
                     let (text, ms) = transcribe(&job.sound)?;
-                    queue.push((clock + (ms * 16.0) as usize, job.turn, text));
+                    let next = usize::from(free[1] < free[0]);
+                    free[next] = free[next].max(clock) + (ms * 16.0) as usize;
+                    queue.push((free[next], job.turn, text));
                 }
                 Effect::Tell(Event::Said(text)) => {
                     heard.say(text, (clock as f64 - end as f64) / 16.0);
@@ -583,48 +588,98 @@ fn hear(models: &Path, dir: &Path, language: Language, held: bool) -> Result<()>
     Ok(())
 }
 
+/// What one clip does to the wake path, as `Core` walks it: how sure the
+/// keyword model got in any stretch of speech, and whether the recognizer wrote
+/// our name in that stretch.
+struct Listener {
+    wake: Wake,
+    vad: Vad,
+    ear: Ear,
+    show: bool,
+}
+
+impl Listener {
+    fn clip(&mut self, clip: &[f32]) -> Result<Vec<(f32, bool)>> {
+        let mut turns = Turns::default();
+        let mut lead: Vec<f32> = Vec::new();
+        let mut found = Vec::new();
+        self.vad.reset();
+        self.wake.reset()?;
+        let mut silence = vec![0.0; RATE];
+        let mut sound = clip.to_vec();
+        sound.append(&mut silence);
+        for block in sound.as_chunks::<FRAME>().0 {
+            lead.extend_from_slice(block);
+            lead.drain(..lead.len().saturating_sub(13 * FRAME));
+            match turns.push(block, self.vad.speech(block)?) {
+                Some(Turn::Started) => {
+                    self.wake.reset()?;
+                    self.wake.hear(&lead)?;
+                }
+                Some(Turn::Ended(said)) => {
+                    self.wake.drain()?;
+                    let best = self.wake.best();
+                    // Only what could wake is read, as in the product.
+                    let text = self.ear.hear(&said, &PHRASE.map(String::from))?;
+                    let ours = best >= SURES[0] && named(&text);
+                    if self.show && !ours {
+                        eprintln!("missed {best:.2} {} ms {text:?}", said.len() / 16);
+                    }
+                    found.push((best, ours));
+                }
+                _ if turns.speaking() => {
+                    self.wake.hear(block)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The thresholds tried, lowest first.
+const SURES: [f32; 7] = [0.02, 0.05, 0.10, 0.15, 0.20, 0.30, 0.40];
+
+/// Recall and false wakes at each threshold, by the keyword model alone and
+/// with the recognizer asked too.
 fn wake(models: &Path, dir: &Path) -> Result<()> {
     let babble = wav(&dir.join("babble.wav"))?;
-    let mut wake = Wake::new(&models.join("kws"))?;
-    let mut vad = Vad::new(&models.join("vad/silero_vad.onnx"))?;
-    let mut run = |clip: &[f32]| -> Result<usize> {
-        vad.reset();
-        wake.reset()?;
-        let mut woke = 0;
-        for block in clip.as_chunks::<FRAME>().0 {
-            vad.speech(block)?;
-            woke += usize::from(wake.hear(block)?);
-        }
-        woke += usize::from(wake.finish()?);
-        Ok(woke)
+    let english = Mouth::new(models, Language::En)?;
+    let mut listener = Listener {
+        wake: Wake::new(&models.join("kws"))?,
+        vad: Vad::new(&models.join("vad/silero_vad.onnx"))?,
+        ear: Ear::new(models, Language::En)?,
+        show: false,
     };
-    for (name, noise) in NOISES {
-        for held in [false, true] {
-            let mut found = 0;
-            for voice in voices(held) {
-                for i in 0..4 {
-                    let speech = wav(&dir.join(format!("wake-{voice}-{i}.wav")))?;
-                    found += usize::from(run(&mixed(&speech, &babble, voice * 31 + i, noise))? > 0);
-                }
+    // [tune, held] of [with a request, the phrase alone].
+    let mut asked: [[Vec<Vec<(f32, bool)>>; 2]; 2] = Default::default();
+    for (_, noise) in NOISES {
+        for voice in 0..10 {
+            let set = usize::from(voice >= 5);
+            listener.show = set == 0;
+            for i in 0..4 {
+                let speech = wav(&dir.join(format!("wake-{voice}-{i}.wav")))?;
+                let clip = mixed(&speech, &babble, voice * 31 + i, noise);
+                asked[set][0].push(listener.clip(&clip)?);
             }
-            println!(
-                "wake {name} {}: {found}/20 woke",
-                if held { "held" } else { "tune" }
-            );
+            for (i, speed) in SPEEDS.into_iter().enumerate() {
+                let speech = speak(&english, "Hey Hanzo.", voice, speed)?;
+                let clip = mixed(&speech, &babble, voice * 57 + i, noise);
+                asked[set][1].push(listener.clip(&clip)?);
+            }
         }
     }
-    let (mut falses, mut seconds) = (0, 0.0);
+    listener.show = false;
+    let mut other = Vec::new();
+    let mut seconds = 0.0;
     for (_, noise) in NOISES {
         for voice in 0..10 {
             for (i, said) in CHATTER.iter().enumerate() {
                 let speech = wav(&dir.join(format!("other-{voice}-{i}.wav")))?;
                 let clip = mixed(&speech, &babble, voice * 101 + i, noise);
                 seconds += clip.len() as f64 / RATE as f64;
-                let woke = run(&clip)?;
-                if woke > 0 {
-                    println!("  false wake: voice {voice}, {:?}", said);
-                }
-                falses += woke;
+                let found = listener.clip(&clip)?;
+                other.push((found, *said));
             }
         }
     }
@@ -632,24 +687,306 @@ fn wake(models: &Path, dir: &Path) -> Result<()> {
     for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
         for set in ["tune", "held"] {
             for i in 0..10 {
-                let clip = mixed(
-                    &wav(&dir.join(format!("{}-{set}-{i}.wav", language.code())))?,
-                    &babble,
-                    i,
-                    Noise::None,
-                );
+                let file = format!("{}-{set}-{i}.wav", language.code());
+                let clip = mixed(&wav(&dir.join(file))?, &babble, i, Noise::None);
                 seconds += clip.len() as f64 / RATE as f64;
-                falses += run(&clip)?;
+                other.push((listener.clip(&clip)?, language.code()));
             }
         }
     }
-    println!(
-        "false wakes: {falses} in {:.2} h = {:.2} per hour; {}",
-        seconds / 3600.0,
-        falses as f64 * 3600.0 / seconds,
-        memory()
-    );
+    for sure in SURES {
+        for checked in [false, true] {
+            let woke = |found: &&Vec<(f32, bool)>| {
+                found
+                    .iter()
+                    .any(|&(best, ours)| best >= sure && (ours || !checked))
+            };
+            let count = |set: &[Vec<(f32, bool)>]| {
+                format!("{}/{}", set.iter().filter(woke).count(), set.len())
+            };
+            let falses: Vec<&str> = other
+                .iter()
+                .filter(|(found, _)| woke(&found))
+                .map(|(_, said)| *said)
+                .collect();
+            println!(
+                "sure {sure:.2} {}: tune request {} alone {}; held request {} alone {}; false {} in {:.2} h = {:.2}/h",
+                if checked { "checked" } else { "keyword" },
+                count(&asked[0][0]),
+                count(&asked[0][1]),
+                count(&asked[1][0]),
+                count(&asked[1][1]),
+                falses.len(),
+                seconds / 3600.0,
+                falses.len() as f64 * 3600.0 / seconds,
+            );
+            if sure == 0.20 {
+                let mut said = falses.clone();
+                said.dedup();
+                println!("  woke on: {said:?}");
+            }
+        }
+    }
     Ok(())
+}
+
+/// One block as an end rule sees it.
+struct Block {
+    speech: f32,
+    power: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Rule {
+    /// Blocks the loudness is taken over.
+    span: usize,
+    /// How far under the speaker, in dB, counts as not them.
+    drop: f32,
+    /// Loud blocks in a row that mean they went on.
+    again: usize,
+}
+
+/// The block at which `rule` ends the request.
+fn end_of(blocks: &[Block], rule: Rule) -> Option<usize> {
+    let decibels = |power: f32| 10.0 * power.max(1e-12).log10();
+    let (mut run, mut on, mut quiet, mut again) = (0, false, 0, 0);
+    let mut said: Vec<f32> = Vec::new();
+    for (n, block) in blocks.iter().enumerate() {
+        if !on {
+            run = if block.speech >= 0.5 { run + 1 } else { 0 };
+            on = run >= 3;
+            continue;
+        }
+        let near = &blocks[n + 1 - rule.span.min(n + 1)..=n];
+        let smooth = decibels(near.iter().map(|b| b.power).sum::<f32>() / near.len() as f32);
+        if block.speech >= 0.5 {
+            said.push(decibels(block.power));
+        }
+        let mut loudest = said.clone();
+        loudest.sort_by(|a, b| b.total_cmp(a));
+        loudest.truncate(said.len().div_ceil(3));
+        let person = loudest.iter().sum::<f32>() / loudest.len().max(1) as f32;
+        if block.speech < 0.35 || (!loudest.is_empty() && smooth < person - rule.drop) {
+            quiet += 1;
+            again = 0;
+        } else {
+            again += 1;
+            if again >= rule.again {
+                quiet = 0;
+            }
+        }
+        if quiet >= 10 {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Every end rule over one set of English clips.
+fn ends(models: &Path, dir: &Path, held: bool) -> Result<()> {
+    let babble = wav(&dir.join("babble.wav"))?;
+    let mut vad = Vad::new(&models.join("vad/silero_vad.onnx"))?;
+    let set = if held { "held" } else { "tune" };
+    let mut clips = Vec::new();
+    for (_, noise) in NOISES {
+        for i in 0..10 {
+            let speech = wav(&dir.join(format!("en-{set}-{i}.wav")))?;
+            let mut clip = mixed(&speech, &babble, i * 7919, noise);
+            let end = RATE / 2 + speech.len();
+            // The room goes on for two more seconds.
+            let tail = mixed(&vec![0.0; 2 * RATE], &babble, i * 7919 + clip.len(), noise);
+            clip.extend_from_slice(&tail[RATE / 2..]);
+            vad.reset();
+            let blocks = clip
+                .as_chunks::<FRAME>()
+                .0
+                .iter()
+                .map(|b| {
+                    Ok(Block {
+                        speech: vad.speech(b)?,
+                        power: b.iter().map(|v| v * v).sum::<f32>() / FRAME as f32,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            clips.push((blocks, end));
+        }
+    }
+    for span in [1, 4, 8] {
+        for drop in [200.0, 6.0, 8.0, 10.0, 12.0, 15.0] {
+            for again in [1, 2, 3] {
+                let rule = Rule { span, drop, again };
+                let mut line = format!("{span} {drop} {again}:");
+                for ((name, _), set) in NOISES.iter().zip(clips.chunks(10)) {
+                    let (mut after, mut early, mut never) = (Vec::new(), 0, 0);
+                    for (blocks, end) in set {
+                        match end_of(blocks, rule).map(|n| (n + 1) * FRAME) {
+                            Some(at) if at < *end => early += 1,
+                            Some(at) => after.push((at - end) as f64 / 16.0),
+                            None => never += 1,
+                        }
+                    }
+                    line += &format!(" | {name}: cut {early} never {never} {}", rank(after));
+                }
+                println!("{line}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What is said while a reply plays, and what comes of it. The reply comes back
+/// through the room quieter, late and with one reflection; playing stops when
+/// voice says so, as the speaker's does.
+fn barge(models: &Path, dir: &Path) -> Result<()> {
+    let english = Mouth::new(models, Language::En)?;
+    let ear = Ear::new(models, Language::En)?;
+    let replies = [
+        "I opened the calendar. You have three meetings next week, and the first one is on Monday morning with the design team.",
+        "You have three letters from the bank, the school and the club.",
+        "Your reminders are to call Anna and to pay the invoices.",
+        "There are two messages and five pictures in the folder.",
+        "Done, opened the browser.",
+        "Done, pressed Command T.",
+        "Done, scrolled down.",
+    ];
+    let spoken: Vec<Vec<f32>> = replies
+        .iter()
+        .map(|reply| {
+            let mut sound = Vec::new();
+            for sentence in sentences(reply) {
+                sound.extend(speak(&english, &sentence, 1, 1.0)?);
+            }
+            Ok(sound)
+        })
+        .collect::<Result<_>>()?;
+    for gain in [0.1f32, 0.3, 0.6] {
+        // Echo alone.
+        let mut acted = 0;
+        for (reply, sound) in replies.iter().zip(&spoken) {
+            let out = over(models, &ear, reply, sound, gain, None)?;
+            acted += usize::from(!out.said.is_empty() || out.stop || out.cut);
+        }
+        println!(
+            "echo {gain} alone: heard itself in {acted} of {} replies",
+            replies.len()
+        );
+        let (mut right, mut stops, mut early) = (0, 0, 0);
+        let (mut wrong, mut total) = (0, 0);
+        for (i, line) in script(Language::En, true).iter().enumerate() {
+            let request = wav(&dir.join(format!("en-held-{i}.wav")))?;
+            let from = 2 * RATE;
+            let out = over(
+                models,
+                &ear,
+                replies[0],
+                &spoken[0],
+                gain,
+                Some((from, &request)),
+            )?;
+            let errors = distance(&units(Language::En, line), &units(Language::En, &out.said));
+            right += usize::from(errors == 0);
+            early += usize::from(out.early);
+            wrong += errors;
+            total += units(Language::En, line).len();
+            let stop = wav(&dir.join(format!("stop-{i}.wav")))?;
+            stops += usize::from(
+                over(
+                    models,
+                    &ear,
+                    replies[0],
+                    &spoken[0],
+                    gain,
+                    Some((from, &stop)),
+                )?
+                .stop,
+            );
+        }
+        println!(
+            "echo {gain} spoken over: request exact {right}/10, words wrong {:.3} ({wrong}/{total}), cut before the person spoke {early}; stop heard {stops}/10",
+            wrong as f64 / total as f64
+        );
+    }
+    Ok(())
+}
+
+struct Over {
+    said: String,
+    stop: bool,
+    cut: bool,
+    early: bool,
+}
+
+fn over(
+    models: &Path,
+    ear: &Ear,
+    reply: &str,
+    sound: &[f32],
+    gain: f32,
+    person: Option<(usize, &[f32])>,
+) -> Result<Over> {
+    let mut core = core(models, Language::En)?;
+    core.busy(false);
+    core.speaking(true);
+    core.reply(reply);
+    let mut out = Over {
+        said: String::new(),
+        stop: false,
+        cut: false,
+        early: false,
+    };
+    let length = person.map_or(sound.len(), |(from, said)| {
+        (from + said.len()).max(sound.len())
+    }) + RATE;
+    // Where the speaker fell silent.
+    let mut silent = sound.len();
+    let now = Instant::now();
+    for start in (0..length).step_by(FRAME) {
+        let at = |i: usize| {
+            if i < silent {
+                sound.get(i).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            }
+        };
+        let echoed = |i: usize, delay: usize| i.checked_sub(delay).map_or(0.0, at);
+        let far: Vec<f32> = (start..start + FRAME).map(at).collect();
+        let mic: Vec<f32> = (start..start + FRAME)
+            .map(|i| {
+                let own = person.map_or(0.0, |(from, said)| {
+                    i.checked_sub(from)
+                        .and_then(|j| said.get(j))
+                        .copied()
+                        .unwrap_or(0.0)
+                        * 0.5
+                });
+                gain * echoed(i, 640) + gain * 0.4 * echoed(i, 2080) + own
+            })
+            .collect();
+        core.played(&far);
+        let clock = now + Duration::from_millis(start as u64 / 16);
+        let mut effects = core.sound(&mic, clock)?;
+        while !effects.is_empty() {
+            let mut more = Vec::new();
+            for effect in effects {
+                match effect {
+                    Effect::Quiet => {
+                        out.cut = true;
+                        out.early |= person.is_some_and(|(from, _)| start < from);
+                        silent = silent.min(start);
+                        core.speaking(false);
+                    }
+                    Effect::Transcribe(job) => {
+                        more.extend(core.transcribed(job.turn, ear.hear(&job.sound, &[])?, clock));
+                    }
+                    Effect::Tell(Event::Said(text)) => out.said = text,
+                    Effect::Tell(Event::Stop) => out.stop = true,
+                    Effect::Tell(_) => {}
+                }
+            }
+            effects = more;
+        }
+    }
+    Ok(out)
 }
 
 /// Runs the waiting path at the pace a microphone delivers, and reads how much
@@ -683,85 +1020,6 @@ fn idle(models: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn echo(models: &Path, dir: &Path) -> Result<()> {
-    let reply = wav(&dir.join("reply.wav"))?;
-    let ear = Ear::new(models, Language::En)?;
-    // What the room gives back: quieter, late, with one reflection.
-    let echoed = |i: usize, gain: f32| -> f32 {
-        let at = |delay: usize| {
-            i.checked_sub(delay)
-                .and_then(|j| reply.get(j))
-                .copied()
-                .unwrap_or(0.0)
-        };
-        gain * at(640) + gain * 0.4 * at(2080)
-    };
-    for gain in [0.1f32, 0.3, 0.6] {
-        for cancel in [true, false] {
-            let (mut alone, mut stops) = (0, 0);
-            for voice in 0..10 {
-                let stop = wav(&dir.join(format!("stop-{voice}.wav")))?;
-                // The person speaks over the reply, three seconds in.
-                let from = 3 * RATE;
-                let mut core = core(models, Language::En)?;
-                core.speaking(true);
-                let now = Instant::now();
-                let mut effects = Vec::new();
-                for start in (0..reply.len() + RATE).step_by(FRAME) {
-                    let range = start..start + FRAME;
-                    let mic: Vec<f32> = range
-                        .clone()
-                        .map(|i| {
-                            echoed(i, gain)
-                                + i.checked_sub(from)
-                                    .and_then(|j| stop.get(j))
-                                    .copied()
-                                    .unwrap_or(0.0)
-                                    * 0.5
-                        })
-                        .collect();
-                    let far: Vec<f32> = range
-                        .map(|i| reply.get(i).copied().unwrap_or(0.0))
-                        .collect();
-                    if cancel {
-                        core.played(&far);
-                    }
-                    let out = core.sound(&mic, now + Duration::from_millis(start as u64 / 16))?;
-                    for effect in out {
-                        if matches!(effect, Effect::Quiet) && start < from {
-                            alone += 1;
-                        }
-                        effects.push(effect);
-                    }
-                    let jobs: Vec<_> = effects
-                        .drain(..)
-                        .filter_map(|e| match e {
-                            Effect::Transcribe(job) => Some(job),
-                            Effect::Tell(Event::Stop) => {
-                                stops += 1;
-                                None
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    for job in jobs {
-                        let text = ear.hear(&job.sound, &[])?;
-                        let told = core.transcribed(job.turn, text, now);
-                        stops += told
-                            .iter()
-                            .filter(|e| matches!(e, Effect::Tell(Event::Stop)))
-                            .count();
-                    }
-                }
-            }
-            println!(
-                "echo at {gain}, cancelling {cancel}: cut itself off {alone} times in 10 replies, \"stop\" heard {stops}/10"
-            );
-        }
-    }
-    Ok(())
-}
-
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [models, dir, what, rest @ ..] = &args[..] else {
@@ -783,115 +1041,12 @@ fn main() -> Result<()> {
             )
         }
         "wake" => wake(&models, &dir),
-        "ends" => ends(&models, &dir),
-        "cancel" => cancel(&dir, &models),
+        "ends" => ends(&models, &dir, rest.first().is_some_and(|s| s == "held")),
         "mics" => mics(),
         "idle" => idle(&models, &dir),
-        "echo" => echo(&models, &dir),
+        "barge" => barge(&models, &dir),
         other => anyhow::bail!("there is no `{other}`"),
     }
-}
-
-/// How loudness gating changes when the end is noticed, on the set that may be
-/// looked at.
-fn ends(models: &Path, dir: &Path) -> Result<()> {
-    let babble = wav(&dir.join("babble.wav"))?;
-    let mut vad = Vad::new(&models.join("vad/silero_vad.onnx"))?;
-    for drop in [200.0, 12.0, 15.0, 18.0, 22.0] {
-        for (name, noise) in NOISES {
-            let (mut after, mut never, mut early) = (Vec::new(), 0, 0);
-            for i in 0..10 {
-                let speech = wav(&dir.join(format!("en-tune-{i}.wav")))?;
-                let clip = mixed(&speech, &babble, i * 7919, noise);
-                let end = RATE / 2 + speech.len();
-                let mut turns = Turns::new(drop);
-                vad.reset();
-                let mut found = None;
-                for (n, block) in clip.as_chunks::<FRAME>().0.iter().enumerate() {
-                    if let Some(Turn::Ended(_)) = turns.push(block, vad.speech(block)?) {
-                        found = Some((n + 1) * FRAME);
-                        break;
-                    }
-                }
-                match found {
-                    Some(at) if at < end => early += 1,
-                    Some(at) => after.push((at - end) as f64 / 16.0),
-                    None => never += 1,
-                }
-            }
-            println!(
-                "drop {drop} {name}: cut short {early}, never {never}, ms {}",
-                rank(after)
-            );
-        }
-    }
-    Ok(())
-}
-
-/// What is left of a played reply after cancelling, under a few settings.
-fn cancel(dir: &Path, models: &Path) -> Result<()> {
-    use sonora::{
-        config::{EchoCanceller, HighPassFilter, NoiseSuppression},
-        AudioProcessing, Config, StreamConfig,
-    };
-    let reply = wav(&dir.join("reply.wav"))?;
-    let mut vad = Vad::new(&models.join("vad/silero_vad.onnx"))?;
-    let echoed = |i: usize| -> f32 {
-        let at = |delay: usize| {
-            i.checked_sub(delay)
-                .and_then(|j| reply.get(j))
-                .copied()
-                .unwrap_or(0.0)
-        };
-        0.3 * at(640) + 0.12 * at(2080)
-    };
-    for (name, noise, delay) in [
-        ("cancel", false, None),
-        ("cancel+noise", true, None),
-        ("delay 40", false, Some(40)),
-    ] {
-        let stream = StreamConfig::new(RATE as u32, 1);
-        let mut apm = AudioProcessing::builder()
-            .config(Config {
-                echo_canceller: Some(EchoCanceller::default()),
-                high_pass_filter: Some(HighPassFilter::default()),
-                noise_suppression: noise.then(NoiseSuppression::default),
-                ..Config::default()
-            })
-            .capture_config(stream)
-            .render_config(stream)
-            .build();
-        vad.reset();
-        let (mut clean, mut mic) = (Vec::new(), Vec::new());
-        let mut out = [0.0f32; 160];
-        let mut ignored = [0.0f32; 160];
-        for start in (0..reply.len()).step_by(160) {
-            let far: Vec<f32> = (start..start + 160)
-                .map(|i| reply.get(i).copied().unwrap_or(0.0))
-                .collect();
-            let near: Vec<f32> = (start..start + 160).map(echoed).collect();
-            apm.process_render_f32(&[&far], &mut [&mut ignored])?;
-            if let Some(ms) = delay {
-                apm.set_stream_delay_ms(ms)?;
-            }
-            apm.process_capture_f32(&[&near], &mut [&mut out])?;
-            mic.extend_from_slice(&near);
-            clean.extend_from_slice(&out);
-        }
-        print!("{name}: dB removed / speech likelihood per half second:");
-        for (c, m) in clean.chunks(RATE / 2).zip(mic.chunks(RATE / 2)) {
-            let mut most = 0.0f32;
-            for block in c.as_chunks::<FRAME>().0 {
-                most = most.max(vad.speech(block)?);
-            }
-            print!(
-                " {:.0}/{most:.1}",
-                10.0 * (power(m) / power(c).max(1e-12)).log10()
-            );
-        }
-        println!();
-    }
-    Ok(())
 }
 
 /// Lists the microphones and checks a missing one is refused. Opens nothing.

@@ -1,24 +1,25 @@
 //! When a person starts speaking, pauses, goes on and finishes. It is told how
 //! likely each block is speech and looks only at how loud it is.
 
-use crate::mic::level;
+use std::collections::VecDeque;
 
 /// Samples in one block: 32 ms.
 pub const FRAME: usize = 512;
 
 const START: f32 = 0.5;
 const STOP: f32 = 0.35;
-/// A block this far in dB under the loudest of the turn is someone else, or the
-/// room: the turn can end while others still talk.
-pub const DROP: f32 = 18.0;
-/// How fast the loudest block is forgotten, in dB a block.
-const FADE: f32 = 0.1;
+/// A block this far in dB under the speaker is someone else, or the room: the
+/// turn can end while others still talk.
+const DROP: f32 = 10.0;
+/// Blocks the loudness is taken over, so a gap between words is not an end.
+const SPAN: usize = 8;
 /// Speech blocks in a row before it counts, so a click does not.
 const ONSET: usize = 3;
 /// Blocks kept from before the start, so the first sound is not cut off.
 const LEAD: usize = 10;
-/// Quiet blocks before the words so far are read: 192 ms.
-const PAUSE: usize = 6;
+/// Quiet blocks before the words so far are read: 64 ms. The read then runs
+/// through the silence that ends the request, and its words are ready with it.
+const PAUSE: usize = 2;
 /// Quiet blocks that finish a request: 320 ms.
 const END: usize = 10;
 /// The longest one request may run: 30 s.
@@ -35,38 +36,21 @@ pub enum Turn {
     Ended(Vec<f32>),
 }
 
+#[derive(Default)]
 pub struct Turns {
     sound: Vec<f32>,
     speaking: bool,
     run: usize,
     quiet: usize,
     paused: bool,
-    /// The loudest recent block of the turn, in dB.
-    peak: f32,
-    drop: f32,
+    /// The power of the last `SPAN` blocks.
+    near: VecDeque<f32>,
+    /// How loud each speech block of the turn was, in dB, loudest first.
+    said: Vec<f32>,
     held: bool,
 }
 
-impl Default for Turns {
-    fn default() -> Self {
-        Turns::new(DROP)
-    }
-}
-
 impl Turns {
-    pub fn new(drop: f32) -> Self {
-        Turns {
-            sound: Vec::new(),
-            speaking: false,
-            run: 0,
-            quiet: 0,
-            paused: false,
-            peak: -120.0,
-            drop,
-            held: false,
-        }
-    }
-
     pub fn speaking(&self) -> bool {
         self.speaking
     }
@@ -75,7 +59,7 @@ impl Turns {
     pub fn clear(&mut self) {
         *self = Turns {
             held: self.held,
-            ..Turns::new(self.drop)
+            ..Turns::default()
         };
     }
 
@@ -96,8 +80,10 @@ impl Turns {
     /// Takes one block of `FRAME` samples and how likely it is speech.
     pub fn push(&mut self, frame: &[f32], speech: f32) -> Option<Turn> {
         self.sound.extend_from_slice(frame);
-        let loud = level(frame);
-        self.peak = (self.peak - FADE).max(if speech >= START { loud } else { -120.0 });
+        if self.near.len() == SPAN {
+            self.near.pop_front();
+        }
+        self.near.push_back(power(frame));
         if !self.speaking {
             self.run = if speech >= START { self.run + 1 } else { 0 };
             let keep = (LEAD + ONSET) * FRAME;
@@ -112,7 +98,12 @@ impl Turns {
             self.paused = false;
             return Some(Turn::Started);
         }
-        if speech >= STOP && loud >= self.peak - self.drop {
+        if speech >= START {
+            let loud = decibels(power(frame));
+            let at = self.said.partition_point(|&other| other > loud);
+            self.said.insert(at, loud);
+        }
+        if speech >= STOP && !self.under() {
             self.quiet = 0;
             if std::mem::take(&mut self.paused) {
                 return Some(Turn::Resumed);
@@ -131,6 +122,31 @@ impl Turns {
         }
         None
     }
+}
+
+impl Turns {
+    /// Whether what is heard now is far quieter than the speaker, taken as the
+    /// loudest third of their speech.
+    fn under(&self) -> bool {
+        let loudest = &self.said[..self.said.len().div_ceil(3)];
+        if loudest.is_empty() {
+            return false;
+        }
+        let person = loudest.iter().sum::<f32>() / loudest.len() as f32;
+        let near = self.near.iter().sum::<f32>() / self.near.len().max(1) as f32;
+        // The mean is slow to rise when they go on after a gap; a block near
+        // their own loudness is them at once.
+        let last = self.near.back().copied().unwrap_or(0.0);
+        decibels(near) < person - DROP && decibels(last) < person - DROP / 2.0
+    }
+}
+
+fn power(frame: &[f32]) -> f32 {
+    frame.iter().map(|v| v * v).sum::<f32>() / frame.len().max(1) as f32
+}
+
+fn decibels(power: f32) -> f32 {
+    10.0 * power.max(1e-12).log10()
 }
 
 #[cfg(test)]
