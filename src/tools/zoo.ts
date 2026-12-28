@@ -147,19 +147,18 @@ function optionalNonNegNumber(v: unknown, field: string): number | undefined {
   return n;
 }
 
-function optionalFencingToken(v: unknown): number | string | undefined {
+function optionalFencingToken(v: unknown): number | undefined {
   if (v === undefined || v === null) return undefined;
-  if (typeof v === 'number') {
-    if (!Number.isFinite(v) || !Number.isInteger(v) || v < 0) {
-      throw new Error('fencing_token must be a non-negative integer or non-empty string');
-    }
-    return v;
-  }
-  if (typeof v === 'string') {
-    const s = v.trim();
-    return s ? s : undefined;
-  }
-  throw new Error('fencing_token must be a non-negative integer or non-empty string');
+  const value = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v.trim()) : v;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0)
+    throw new Error('fencing_token must be a positive safe integer');
+  return value;
+}
+
+function auditDigest(value: unknown, field: string): string {
+  const digest = nonEmptyString(value)?.toLowerCase().replace(/^sha256:/, '');
+  if (!digest || !/^[0-9a-f]{64}$/.test(digest)) throw new Error(`${field} requires a SHA-256 digest`);
+  return digest;
 }
 
 function validateSegment(raw: unknown, field: string): string {
@@ -415,6 +414,12 @@ export const zooTool: Tool = {
     try {
       org = resolveOrg(args?.org);
       includePrivate = optionalBool(args?.include_private, 'include_private');
+      if (args.track != null && typeof args.track !== 'string') throw new Error('track must be a string');
+      if (action === 'generation' && nonEmptyString(args.track)) {
+        if (includePrivate === false || !nonEmptyString(args.family ?? args.species))
+          throw new Error('Reading a generation track requires a family and private access');
+        includePrivate = true;
+      }
     } catch (e: any) {
       return errEnvelope(action, 'INVALID_ARGS', e.message);
     }
@@ -491,6 +496,7 @@ export const zooTool: Tool = {
               `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}${qs({
                 org,
                 include_private: includePrivate,
+                track: nonEmptyString(args.track),
               })}`,
               { token: auth.token, org },
             );
@@ -529,6 +535,10 @@ export const zooTool: Tool = {
           }
           const fencingToken = optionalFencingToken(args.fencing_token);
           if (fencingToken !== undefined) payload.fencing_token = fencingToken;
+          if (nonEmptyString(args.track)) {
+            if (!fencingToken) throw new Error('Updating a generation track requires fencing_token');
+            payload.track = args.track.trim();
+          }
           if (args.blockers !== undefined) {
             if (!Array.isArray(args.blockers) || !args.blockers.every((x: unknown) => typeof x === 'string')) {
               throw new Error('blockers must be an array of strings');
@@ -536,7 +546,7 @@ export const zooTool: Tool = {
             payload.blockers = args.blockers;
           }
           const updateKeyCount = Object.keys(payload).filter(
-            (k) => k !== 'org' && k !== 'fencing_token' && k !== 'holder',
+            (k) => k !== 'org' && k !== 'fencing_token' && k !== 'holder' && k !== 'track',
           ).length;
           if (updateKeyCount === 0) {
             throw new Error('update_generation requires at least one updatable field');
@@ -619,6 +629,7 @@ export const zooTool: Tool = {
           const fencingToken = optionalFencingToken(args.fencing_token);
           if (fencingToken !== undefined) payload.fencing_token = fencingToken;
           const force = optionalBool(args.force, 'force');
+          if (!force && !fencingToken) throw new Error('release requires fencing_token');
           if (force !== undefined) payload.force = force;
           return await callZoo(
             action,
@@ -648,16 +659,16 @@ export const zooTool: Tool = {
         case 'audit': {
           const fam = validateSegment(args.family ?? args.species, 'family');
           const gen = validateSegment(args.generation ?? args.gen, 'generation');
-          const artifactKey = nonEmptyString(args.artifact_key);
-          if (!artifactKey) throw new Error('artifact_key required');
-          const weightSha256 = nonEmptyString(args.weight_sha256);
-          if (!weightSha256) throw new Error('weight_sha256 required');
+          const revision = nonEmptyString(args.hf_revision);
+          if (!revision || !/^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(revision))
+            throw new Error('hf_revision must identify the exact audited revision');
+          if (!nonEmptyString(args.format) || !nonEmptyString(args.hf_repo))
+            throw new Error('audit requires format and hf_repo');
           const payload: Record<string, unknown> = {
-            artifact_key: artifactKey,
-            weight_sha256: weightSha256,
+            weight_sha256: auditDigest(args.weight_sha256, 'weight_sha256'),
           };
           if (org !== undefined) payload.org = org;
-          copyNonEmptyStrings(args, payload, ['format', 'hf_repo', 'hf_revision', 'gate_program', 'track']);
+          copyNonEmptyStrings(args, payload, ['artifact_key', 'format', 'hf_repo', 'hf_revision', 'gate_program', 'track']);
           const hfMatch = optionalBool(args.hf_sha256_match, 'hf_sha256_match');
           if (hfMatch !== undefined) payload.hf_sha256_match = hfMatch;
           for (const field of ['gates_passed', 'gates_total'] as const) {
@@ -669,8 +680,8 @@ export const zooTool: Tool = {
             if (val !== undefined) payload[field] = val;
           }
           if (args.checks !== undefined && args.checks !== null) {
-            if (typeof args.checks !== 'object') {
-              throw new Error('checks must be an array or object');
+            if (typeof args.checks !== 'object' || Array.isArray(args.checks)) {
+              throw new Error('checks must be an object keyed by audit dimension');
             }
             payload.checks = args.checks;
           }
@@ -687,15 +698,14 @@ export const zooTool: Tool = {
           const gen = validateSegment(args.generation ?? args.gen, 'generation');
           const artifactKey = nonEmptyString(args.artifact_key);
           if (!artifactKey) throw new Error('artifact_key required');
-          const weightSha256 = nonEmptyString(args.weight_sha256);
-          if (!weightSha256) throw new Error('weight_sha256 required');
+          if (typeof args.confirmed !== 'boolean') throw new Error('confirm requires an explicit confirmed boolean');
           const payload: Record<string, unknown> = {
             artifact_key: artifactKey,
-            weight_sha256: weightSha256,
+            weight_sha256: auditDigest(args.weight_sha256, 'weight_sha256'),
+            evidence_digest: auditDigest(args.evidence_digest, 'evidence_digest'),
+            confirmed: args.confirmed,
           };
           if (org !== undefined) payload.org = org;
-          const confirmed = optionalBool(args.confirmed, 'confirmed');
-          if (confirmed !== undefined) payload.confirmed = confirmed;
           copyNonEmptyStrings(args, payload, ['note']);
           return await callZoo(
             action,

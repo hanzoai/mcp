@@ -145,7 +145,7 @@ fn zoo_is_registered_in_canonical_22_tool_surface() {
     assert_eq!(ZOO_ACTIONS.len(), 56);
     assert_eq!(actions.iter().collect::<std::collections::HashSet<_>>().len(), actions.len());
     let fields = &def["inputSchema"]["properties"];
-    for name in ["holder", "fencing_token", "weight_sha256", "gate_program", "checks", "run_id", "job_id", "history", "cursor", "gate_version"] {
+    for name in ["holder", "fencing_token", "weight_sha256", "gate_program", "checks", "run_id", "job_id", "history", "cursor", "gate_version", "evidence_digest"] {
         assert!(fields.get(name).is_some(), "missing {name}");
     }
     for name in ["certified", "bf16_gates_passed", "quant_gates_passed", "sha256_verified"] {
@@ -235,6 +235,7 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
             "org": "hanzo",
             "holder": "agent-dgx-1",
             "fencing_token": 7,
+            "track": "weight_only",
             "stage": "gating",
             "next_milestone": "Review qualification evidence",
             "visibility": "private",
@@ -247,6 +248,7 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
     assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7");
     assert_eq!(r.content["data"]["received"]["holder"], "agent-dgx-1");
     assert_eq!(r.content["data"]["received"]["fencing_token"], 7);
+    assert_eq!(r.content["data"]["received"]["track"], "weight_only");
     assert_eq!(r.content["data"]["received"]["visibility"], "private");
     assert!(r.content["data"]["received"].get("certified").is_none());
 
@@ -389,11 +391,11 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
             "family": "zen",
             "generation": "zen7",
             "org": "hanzo",
-            "artifact_key": "zen7-35b-a3b-nvfp4",
+            "artifact_key": "nvfp4:zenlm/zen7-35b-a3b-nvfp4",
             "format": "nvfp4",
             "hf_repo": "zenlm/zen7-35b-a3b-nvfp4",
-            "hf_revision": "abc123def",
-            "weight_sha256": "deadbeef0123456789abcdef",
+            "hf_revision": "b".repeat(40),
+            "weight_sha256": "a".repeat(64),
             "hf_sha256_match": true,
             "gate_program": "hanzo-gate",
             "gates_passed": 12,
@@ -402,7 +404,7 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
             "ttft_ms": 42.3,
             "peak_vram_gib": 19.25,
             "track": "weight_only",
-            "checks": [{ "name": "identity", "passed": true }]
+            "checks": { "identity": { "status": "pending" }}
         }))
         .await
         .unwrap();
@@ -413,11 +415,11 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
         r.content["data"]["received"],
         json!({
             "org": "hanzo",
-            "artifact_key": "zen7-35b-a3b-nvfp4",
+            "artifact_key": "nvfp4:zenlm/zen7-35b-a3b-nvfp4",
             "format": "nvfp4",
             "hf_repo": "zenlm/zen7-35b-a3b-nvfp4",
-            "hf_revision": "abc123def",
-            "weight_sha256": "deadbeef0123456789abcdef",
+            "hf_revision": "b".repeat(40),
+            "weight_sha256": "a".repeat(64),
             "hf_sha256_match": true,
             "gate_program": "hanzo-gate",
             "gates_passed": 12,
@@ -426,7 +428,7 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
             "ttft_ms": 42.3,
             "peak_vram_gib": 19.25,
             "track": "weight_only",
-            "checks": [{ "name": "identity", "passed": true }]
+            "checks": { "identity": { "status": "pending" }}
         })
     );
 
@@ -437,10 +439,11 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
             "family": "zen",
             "generation": "zen7",
             "org": "hanzo",
-            "artifact_key": "zen7-35b-a3b-nvfp4",
-            "weight_sha256": "deadbeef0123456789abcdef",
+            "artifact_key": "nvfp4:zenlm/zen7-35b-a3b-nvfp4",
+            "weight_sha256": "a".repeat(64),
+            "evidence_digest": "c".repeat(64),
             "confirmed": true,
-            "note": "Verified paired BF16 + NVFP4 12/12 hanzo-gate"
+            "note": "Reviewed evidence digest"
         }))
         .await
         .unwrap();
@@ -451,10 +454,11 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
         r.content["data"]["received"],
         json!({
             "org": "hanzo",
-            "artifact_key": "zen7-35b-a3b-nvfp4",
-            "weight_sha256": "deadbeef0123456789abcdef",
+            "artifact_key": "nvfp4:zenlm/zen7-35b-a3b-nvfp4",
+            "weight_sha256": "a".repeat(64),
+            "evidence_digest": "c".repeat(64),
             "confirmed": true,
-            "note": "Verified paired BF16 + NVFP4 12/12 hanzo-gate"
+            "note": "Reviewed evidence digest"
         })
     );
 

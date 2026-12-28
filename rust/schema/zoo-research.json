@@ -22,7 +22,7 @@
   },
   "track": {
     "type": "string",
-    "description": "Evaluation or training track for benchmark queries, generation leases or artifact audits."
+    "description": "Benchmark track or private generation branch. Specify the same track on generation, claim, update_generation, renew, release and audit."
   },
   "domain": {
     "type": "string",
@@ -137,23 +137,25 @@
       "integer",
       "string"
     ],
-    "description": "Monotonic lease fencing token (required for renew; optional for release, update_generation)"
+    "description": "Current lease fencing token. Positive integer no larger than 9007199254740991. Required for renew and a tracked update_generation or release."
   },
   "confirmed": {
     "type": "boolean",
-    "description": "Confirmation filter (release_index) or confirmation state (confirm)"
+    "description": "Read filter for release_index. Explicit true for approval or false for revocation is required on confirm."
   },
   "artifact_key": {
     "type": "string",
-    "description": "Release artifact identifier, e.g. bf16-master, nvfp4, ptq1_0 (required for audit, confirm)"
+    "description": "Registered artifact key returned by the private generation or release_index. Required for confirm."
   },
   "hf_revision": {
     "type": "string",
-    "description": "Hugging Face revision commit SHA or ref (audit)"
+    "description": "Exact audited repository revision (40 or 64 hex digits).",
+    "pattern": "^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$"
   },
   "weight_sha256": {
     "type": "string",
-    "description": "Verified SHA-256 digest of model weights (required for audit, confirm)"
+    "description": "Verified SHA-256 digest of model weights (required for audit, confirm)",
+    "pattern": "^(sha256:)?[0-9a-fA-F]{64}$"
   },
   "hf_sha256_match": {
     "type": "boolean",
@@ -180,11 +182,12 @@
     "description": "Measured peak GPU VRAM footprint in GiB (audit)"
   },
   "checks": {
-    "type": [
-      "array",
-      "object"
-    ],
-    "items": {},
-    "description": "Individual audit/gate check records or map (audit)"
+    "type": "object",
+    "description": "Audit dimensions keyed by name, each containing its reported status and optional measured_sha256 and receipt_url (Science digest). Verification belongs to Zoo."
+  },
+  "evidence_digest": {
+    "type": "string",
+    "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+    "description": "Digest of reviewed evidence from a private ready or confirmed audit. Required for both confirmation and revocation."
   }
 }

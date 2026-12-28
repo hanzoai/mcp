@@ -499,10 +499,34 @@ impl MCPTool for ZooTool {
             )));
         }
 
-        let include_private = match opt_bool(&params, "include_private") {
+        let mut include_private = match opt_bool(&params, "include_private") {
             Ok(v) => v,
             Err(e) => return Ok(failed(envelope_err("zoo", action, "INVALID_ARGS", e))),
         };
+        if params
+            .get("track")
+            .is_some_and(|v| !v.is_null() && !v.is_string())
+        {
+            return Ok(failed(envelope_err(
+                "zoo",
+                action,
+                "INVALID_ARGS",
+                "track must be a string",
+            )));
+        }
+        if action == "generation" && str_param(&params, &["track"]).is_some() {
+            if include_private == Some(false)
+                || str_param(&params, &["family", "species"]).is_none()
+            {
+                return Ok(failed(envelope_err(
+                    "zoo",
+                    action,
+                    "INVALID_ARGS",
+                    "Reading a generation track requires a family and private access",
+                )));
+            }
+            include_private = Some(true);
+        }
 
         let is_write = matches!(
             action,
@@ -589,6 +613,9 @@ impl MCPTool for ZooTool {
                     validate_segment(fam_raw, "family").and_then(|fam| {
                         validate_segment(gen_raw, "generation").map(|gen| {
                             push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                            if let Some(track) = str_param(&params, &["track"]) {
+                                query.push(("track", track.to_owned()));
+                            }
                             (
                                 Method::GET,
                                 format!("/v1/zoo/families/{fam}/generations/{gen}"),

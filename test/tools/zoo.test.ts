@@ -121,7 +121,7 @@ describe('zoo canonical registration & schema', () => {
     expect(ZOO_GATE_STATUSES).toEqual(['pass', 'fail', 'running', 'pending', 'blocked', 'reported']);
     expect(ZOO_ACTIONS).toHaveLength(56);
     expect(new Set(ZOO_ACTIONS).size).toBe(ZOO_ACTIONS.length);
-    for (const field of ['phase', 'run_id', 'job_id', 'models', 'gate_version', 'artifact_revision', 'parent_checkpoint_sha256', 'holder', 'fencing_token', 'track', 'gate_program', 'weight_sha256', 'checks']) {
+    for (const field of ['phase', 'run_id', 'job_id', 'models', 'gate_version', 'artifact_revision', 'parent_checkpoint_sha256', 'holder', 'fencing_token', 'track', 'gate_program', 'weight_sha256', 'checks', 'evidence_digest']) {
       expect(zooTool.inputSchema.properties).toHaveProperty(field);
     }
     for (const field of ['certified', 'bf16_gates_passed', 'quant_gates_passed', 'sha256_verified']) {
@@ -178,6 +178,7 @@ describe('zoo actions over local HTTP mock server', () => {
         org: 'hanzo',
         holder: 'agent-dgx-1',
         fencing_token: 7,
+        track: 'weight_only',
         stage: 'gating',
         next_milestone: 'Review qualification evidence',
         visibility: 'private',
@@ -191,6 +192,7 @@ describe('zoo actions over local HTTP mock server', () => {
       org: 'hanzo',
       holder: 'agent-dgx-1',
       fencing_token: 7,
+      track: 'weight_only',
       stage: 'gating',
       next_milestone: 'Review qualification evidence',
       visibility: 'private',
@@ -326,11 +328,11 @@ describe('zoo actions over local HTTP mock server', () => {
         family: 'zen',
         generation: 'zen7',
         org: 'hanzo',
-        artifact_key: 'zen7-35b-a3b-nvfp4',
+        artifact_key: 'nvfp4:zenlm/zen7-35b-a3b-nvfp4',
         format: 'nvfp4',
         hf_repo: 'zenlm/zen7-35b-a3b-nvfp4',
-        hf_revision: 'abc123def',
-        weight_sha256: 'deadbeef0123456789abcdef',
+        hf_revision: 'b'.repeat(40),
+        weight_sha256: 'a'.repeat(64),
         hf_sha256_match: true,
         gate_program: 'hanzo-gate',
         gates_passed: 12,
@@ -339,7 +341,7 @@ describe('zoo actions over local HTTP mock server', () => {
         ttft_ms: 42.3,
         peak_vram_gib: 19.25,
         track: 'weight_only',
-        checks: [{ name: 'identity', passed: true }],
+        checks: { identity: { status: 'pending' } },
       }),
     );
     expect(env.ok).toBe(true);
@@ -347,11 +349,11 @@ describe('zoo actions over local HTTP mock server', () => {
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/families/zen/generations/zen7/audits');
     expect(recorded.at(-1)?.body).toEqual({
       org: 'hanzo',
-      artifact_key: 'zen7-35b-a3b-nvfp4',
+      artifact_key: 'nvfp4:zenlm/zen7-35b-a3b-nvfp4',
       format: 'nvfp4',
       hf_repo: 'zenlm/zen7-35b-a3b-nvfp4',
-      hf_revision: 'abc123def',
-      weight_sha256: 'deadbeef0123456789abcdef',
+      hf_revision: 'b'.repeat(40),
+      weight_sha256: 'a'.repeat(64),
       hf_sha256_match: true,
       gate_program: 'hanzo-gate',
       gates_passed: 12,
@@ -360,7 +362,7 @@ describe('zoo actions over local HTTP mock server', () => {
       ttft_ms: 42.3,
       peak_vram_gib: 19.25,
       track: 'weight_only',
-      checks: [{ name: 'identity', passed: true }],
+      checks: { identity: { status: 'pending' } },
     });
 
     // 6g. confirm (POST)
@@ -370,10 +372,11 @@ describe('zoo actions over local HTTP mock server', () => {
         family: 'zen',
         generation: 'zen7',
         org: 'hanzo',
-        artifact_key: 'zen7-35b-a3b-nvfp4',
-        weight_sha256: 'deadbeef0123456789abcdef',
+        artifact_key: 'nvfp4:zenlm/zen7-35b-a3b-nvfp4',
+        weight_sha256: 'a'.repeat(64),
+        evidence_digest: 'c'.repeat(64),
         confirmed: true,
-        note: 'Verified paired BF16 + NVFP4 12/12 hanzo-gate',
+        note: 'Reviewed evidence digest',
       }),
     );
     expect(env.ok).toBe(true);
@@ -381,10 +384,11 @@ describe('zoo actions over local HTTP mock server', () => {
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/families/zen/generations/zen7/confirm');
     expect(recorded.at(-1)?.body).toEqual({
       org: 'hanzo',
-      artifact_key: 'zen7-35b-a3b-nvfp4',
-      weight_sha256: 'deadbeef0123456789abcdef',
+      artifact_key: 'nvfp4:zenlm/zen7-35b-a3b-nvfp4',
+      weight_sha256: 'a'.repeat(64),
+      evidence_digest: 'c'.repeat(64),
       confirmed: true,
-      note: 'Verified paired BF16 + NVFP4 12/12 hanzo-gate',
+      note: 'Reviewed evidence digest',
     });
 
     // 7. updates
@@ -549,6 +553,11 @@ describe('zoo actions over local HTTP mock server', () => {
       { action: 'update_generation', family: 'zen', generation: 'zen7' },
       { action: 'update_generation', family: 'zen', generation: 'zen7', holder: 'a1', fencing_token: 2 },
       { action: 'update_generation', family: 'zen', generation: 'zen7', stage: 'gating', certified: true },
+      { action: 'update_generation', family: 'zen', generation: 'zen7', stage: 'training', track: 'weight_only' },
+      { action: 'update_generation', family: 'zen', generation: 'zen7', track: 'weight_only', fencing_token: 2 },
+      { action: 'generation', family: 'zen', generation: 'zen7', track: 'weight_only', include_private: false },
+      { action: 'confirm', family: 'zen', generation: 'zen7', artifact_key: 'format:repository', weight_sha256: 'a'.repeat(64), confirmed: false },
+      { action: 'confirm', family: 'zen', generation: 'zen7', artifact_key: 'format:repository', weight_sha256: 'a'.repeat(64), evidence_digest: 'b'.repeat(64) },
       { action: 'update_generation', family: 'zen', generation: 'zen7', stage: 'gating', bf16_gates_passed: 12 },
       { action: 'post_update', family: 'zen', generation: 'zen7', kind: 'note' },
       { action: 'claim', family: 'zen', generation: 'zen7', ttl_seconds: -10 },
