@@ -171,10 +171,7 @@ pub async fn watch(here: &str, to: UnboundedSender<Watched>) -> Result<()> {
     let mut circuits = tokio::task::JoinSet::new();
     for name in names {
         let to = to.clone();
-        let link = std::sync::Arc::new(tokio::sync::Mutex::new(Link {
-            caller: Caller::Agent,
-            ..Link::default()
-        }));
+        let link = std::sync::Arc::new(tokio::sync::Mutex::new(Link::new(Caller::Agent)));
         let far = name.clone();
         let open = move || {
             let (link, far) = (link.clone(), far.clone());

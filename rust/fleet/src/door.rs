@@ -51,12 +51,7 @@ pub async fn ask(caller: Caller, machine: &str, action: &str, args: &Value) -> R
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .entry((machine.to_string(), caller))
-        .or_insert_with(|| {
-            Arc::new(tokio::sync::Mutex::new(Link {
-                caller,
-                ..Link::default()
-            }))
-        })
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(Link::new(caller))))
         .clone();
     let mut link = link.lock().await;
     link.ensure(machine).await?;
@@ -64,6 +59,14 @@ pub async fn ask(caller: Caller, machine: &str, action: &str, args: &Value) -> R
 }
 
 impl Link {
+    /// A circuit not yet opened, dialling as `caller`.
+    pub(crate) fn new(caller: Caller) -> Self {
+        Link {
+            caller,
+            ..Link::default()
+        }
+    }
+
     /// Leaves an open stream in place, or opens one.
     pub(crate) async fn ensure(&mut self, machine: &str) -> Result<()> {
         // Between requests the far side says nothing: readable means it has gone.
