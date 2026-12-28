@@ -8,6 +8,7 @@ use super::shells::Shells;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
@@ -234,15 +235,78 @@ impl Watch {
     }
 }
 
-/// The X side: a connection of its own that lives on its own thread.
+/// The X side: a connection of its own that lives on its own thread. If that
+/// connection is lost while the server is there, another takes its place.
 pub(super) struct Ears {
     pub watch: Arc<Watch>,
-    /// A window of that connection; a message to it ends the thread.
-    door: u32,
+    /// A window of the thread's connection; a message to it ends the thread.
+    door: Arc<AtomicU32>,
 }
 
 impl Ears {
     pub fn open() -> Result<Self> {
+        let now = Instant::now();
+        let watch = Arc::new(Watch {
+            state: Mutex::new(State {
+                seq: 0,
+                seen: 0,
+                screen: 0,
+                apps: HashMap::new(),
+                person: now,
+                sent: VecDeque::new(),
+                dead: None,
+                deaf: false,
+            }),
+            bell: Condvar::new(),
+            shells: Arc::new(Shells::default()),
+        });
+        let mut line = Line::open()?;
+        watch.lock().person = now.checked_sub(line.quiet).unwrap_or(now);
+        let door = Arc::new(AtomicU32::new(line.door));
+        let (heard, at) = (watch.clone(), door.clone());
+        std::thread::Builder::new().name("watch".into()).spawn(move || {
+            let why = loop {
+                let Some(lost) = line.listen(&heard) else { return };
+                // Once, not again and again: a server that is gone stays gone.
+                match Line::open() {
+                    Ok(next) => line = next,
+                    Err(e) => break format!("{lost}, and no new connection: {e}"),
+                }
+                at.store(line.door, Ordering::Release);
+                heard.shells.moved();
+                heard.windows_changed();
+            };
+            heard.lock().dead = Some(why);
+            heard.bell.notify_all();
+        })?;
+        Ok(Self { watch, door })
+    }
+
+    /// Ends the thread, over any connection to the same server.
+    pub fn close(&self, x: &RustConnection) {
+        let door = self.door.load(Ordering::Acquire);
+        let bye = ClientMessageEvent::new(32, door, AtomEnum::WM_NAME, [0u32; 5]);
+        let _ = x.send_event(false, door, EventMask::NO_EVENT, bye);
+        let _ = x.flush();
+    }
+}
+
+/// One connection that hears the person and the windows.
+struct Line {
+    x: RustConnection,
+    root: u32,
+    door: u32,
+    /// The XTEST devices, whose input some program made.
+    xtest: HashSet<u16>,
+    list: u32,
+    active: u32,
+    titles: [u32; 2],
+    /// Time since the last input, as the server has it.
+    quiet: Duration,
+}
+
+impl Line {
+    fn open() -> Result<Self> {
         let (x, screen) = x11rb::connect(None)?;
         let root = x.setup().roots[screen].root;
         x.xinput_xi_query_version(2, 2)?.reply().context("the X server has no XInput 2")?;
@@ -272,93 +336,68 @@ impl Ears {
             .ok()
             .and_then(|c| c.reply().ok())
             .map_or(0, |r| u64::from(r.ms_since_user_input));
-        let now = Instant::now();
-        let watch = Arc::new(Watch {
-            state: Mutex::new(State {
-                seq: 0,
-                seen: 0,
-                screen: 0,
-                apps: HashMap::new(),
-                person: now.checked_sub(Duration::from_millis(quiet)).unwrap_or(now),
-                sent: VecDeque::new(),
-                dead: None,
-                deaf: false,
-            }),
-            bell: Condvar::new(),
-            shells: Arc::new(Shells::default()),
-        });
         // A window's title is a property of that window, so each one is asked.
         follow(&x, root, list)?;
         x.flush()?;
-        let heard = watch.clone();
-        std::thread::Builder::new().name("watch".into()).spawn(move || {
-            let why = loop {
-                let event = match x.wait_for_event() {
-                    Ok(event) => event,
-                    Err(e) => break e.to_string(),
-                };
-                match event {
-                    Event::XinputRawKeyPress(e) => heard.input(
-                        xtest.contains(&e.sourceid),
-                        Sent { kind: xproto::KEY_PRESS_EVENT, detail: e.detail as u8, at: (0, 0) },
-                    ),
-                    Event::XinputRawButtonPress(e) => heard.input(
-                        xtest.contains(&e.sourceid),
-                        Sent { kind: xproto::BUTTON_PRESS_EVENT, detail: e.detail as u8, at: (0, 0) },
-                    ),
-                    Event::XinputRawMotion(e) => {
-                        let mut values = e.axisvalues_raw.iter().map(|v| v.integral);
-                        let mut axis = |n: u32| {
-                            let set = e.valuator_mask.first().is_some_and(|m| m & (1 << n) != 0);
-                            set.then(|| values.next()).flatten().unwrap_or(-1)
-                        };
-                        let at = (axis(0), axis(1));
-                        heard.input(
-                            xtest.contains(&e.sourceid),
-                            Sent { kind: xproto::MOTION_NOTIFY_EVENT, detail: 0, at },
-                        );
-                    }
-                    Event::ClientMessage(e) if e.window == door => return,
-                    Event::PropertyNotify(e) if e.window == root && (e.atom == list || e.atom == active) => {
-                        if let Err(e) = follow(&x, root, list) {
-                            break e.to_string();
-                        }
-                        heard.windows_changed();
-                    }
-                    Event::PropertyNotify(e) if e.window != root && titles.contains(&e.atom) => heard.windows_changed(),
-                    Event::MapNotify(e) => {
-                        // Without a window manager there is no client list to follow.
-                        let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
-                        if x.change_window_attributes(e.window, &mask)
-                            .and_then(|_| x.flush().map_err(Into::into))
-                            .is_err()
-                        {
-                            break "the X connection is gone".into();
-                        }
-                        heard.windows_changed();
-                    }
-                    Event::CreateNotify(_)
-                    | Event::UnmapNotify(_)
-                    | Event::DestroyNotify(_)
-                    | Event::ConfigureNotify(_) => {
-                        heard.shells.moved();
-                        heard.windows_changed();
-                    }
-                    _ => {}
-                }
-            };
-            let mut s = heard.lock();
-            s.dead = Some(why);
-            heard.bell.notify_all();
-        })?;
-        Ok(Self { watch, door })
+        let quiet = Duration::from_millis(quiet);
+        Ok(Self { x, root, door, xtest, list, active, titles, quiet })
     }
 
-    /// Ends the thread, over any connection to the same server.
-    pub fn close(&self, x: &RustConnection) {
-        let bye = ClientMessageEvent::new(32, self.door, AtomEnum::WM_NAME, [0u32; 5]);
-        let _ = x.send_event(false, self.door, EventMask::NO_EVENT, bye);
-        let _ = x.flush();
+    /// Passes on what is heard. `None` when told to end, else why the
+    /// connection was lost.
+    fn listen(&self, heard: &Watch) -> Option<String> {
+        let Self { x, root, door, xtest, list, active, titles, .. } = self;
+        let (root, door, list, active) = (*root, *door, *list, *active);
+        loop {
+            let event = match x.wait_for_event() {
+                Ok(event) => event,
+                Err(e) => return Some(e.to_string()),
+            };
+            match event {
+                Event::XinputRawKeyPress(e) => heard.input(
+                    xtest.contains(&e.sourceid),
+                    Sent { kind: xproto::KEY_PRESS_EVENT, detail: e.detail as u8, at: (0, 0) },
+                ),
+                Event::XinputRawButtonPress(e) => heard.input(
+                    xtest.contains(&e.sourceid),
+                    Sent { kind: xproto::BUTTON_PRESS_EVENT, detail: e.detail as u8, at: (0, 0) },
+                ),
+                Event::XinputRawMotion(e) => {
+                    let mut values = e.axisvalues_raw.iter().map(|v| v.integral);
+                    let mut axis = |n: u32| {
+                        let set = e.valuator_mask.first().is_some_and(|m| m & (1 << n) != 0);
+                        set.then(|| values.next()).flatten().unwrap_or(-1)
+                    };
+                    let at = (axis(0), axis(1));
+                    heard.input(xtest.contains(&e.sourceid), Sent { kind: xproto::MOTION_NOTIFY_EVENT, detail: 0, at });
+                }
+                Event::ClientMessage(e) if e.window == door => return None,
+                Event::PropertyNotify(e) if e.window == root && (e.atom == list || e.atom == active) => {
+                    if let Err(e) = follow(x, root, list) {
+                        return Some(e.to_string());
+                    }
+                    heard.windows_changed();
+                }
+                Event::PropertyNotify(e) if e.window != root && titles.contains(&e.atom) => heard.windows_changed(),
+                Event::MapNotify(e) => {
+                    // Without a window manager there is no client list to follow.
+                    let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+                    if x.change_window_attributes(e.window, &mask).and_then(|_| x.flush().map_err(Into::into)).is_err()
+                    {
+                        return Some("the X connection is gone".into());
+                    }
+                    heard.windows_changed();
+                }
+                Event::CreateNotify(_)
+                | Event::UnmapNotify(_)
+                | Event::DestroyNotify(_)
+                | Event::ConfigureNotify(_) => {
+                    heard.shells.moved();
+                    heard.windows_changed();
+                }
+                _ => {}
+            }
+        }
     }
 }
 

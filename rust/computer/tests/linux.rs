@@ -685,6 +685,39 @@ fn our_input_is_not_the_persons_and_anyone_elses_is() -> Result<()> {
 
 #[test]
 #[ignore = "needs a private desktop"]
+fn a_lost_watcher_is_replaced() -> Result<()> {
+    private();
+    let (x, n) = x11rb::connect(None)?;
+    let root = x.setup().roots[n].root;
+    // The invisible window by which a watcher is known.
+    let doors = || -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        for w in x.query_tree(root)?.reply()?.children {
+            let (at, about) = (x.get_geometry(w)?.reply(), x.get_window_attributes(w)?.reply());
+            if let (Ok(g), Ok(a)) = (at, about) {
+                if a.class == WindowClass::INPUT_ONLY && (g.x, g.y, g.width, g.height) == (-1, -1, 1, 1) {
+                    out.push(w);
+                }
+            }
+        }
+        Ok(out)
+    };
+    let before = doors()?;
+    let mut desk = desk();
+    let door = *doors()?.iter().find(|w| !before.contains(w)).context("no watcher window")?;
+    // Ends the watcher's connection and no other; the server stays up.
+    x.kill_client(door)?.check()?;
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(desk.idle()? > Duration::from_millis(800));
+    desk.act(&Act::Move { x: 300, y: 300 })?;
+    run("xdotool", &["mousemove", "700", "700"]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(desk.idle()? < Duration::from_millis(500), "the new watcher hears nothing: {:?}", desk.idle()?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a private desktop"]
 fn idle_is_an_error_once_nothing_is_listening() -> Result<()> {
     private();
     let before = std::env::var("DISPLAY")?;
