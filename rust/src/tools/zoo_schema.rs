@@ -36,7 +36,7 @@ pub const ZOO_ACTIONS: &[&str] = &[
 ];
 
 /// Canonical tool description for `zoo`.
-pub const ZOO_DESCRIPTION: &str = "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation (PUT), post_update (POST), claim (POST), renew (POST), release (POST), release_index (GET), audit (POST), confirm (POST), updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url.";
+pub const ZOO_DESCRIPTION: &str = "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation (PUT), post_update (POST), claim (POST), renew (POST), release (POST), release_index (GET), audit (POST), confirm (POST), updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url (dashboard + native ZAP /v1/zap & /v1/ws realtime event bus).";
 
 /// Full MCP tool schema for `zoo`.
 pub fn zoo_schema() -> Value {
@@ -73,7 +73,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "org": {
                     "type": "string",
-                    "description": "Optional organization slug (forwarded as X-Org-Id header and query/body scope)"
+                    "description": "Optional organization slug (forwarded as X-Org-Id header, query/body scope, and ZAP realtime subject prefix t-<org>-zoo.{public,private})"
                 },
                 "include_private": {
                     "type": "boolean",

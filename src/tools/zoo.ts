@@ -27,7 +27,7 @@
  *   federated         GET  /v1/zoo/federated
  *   chain             GET  /v1/zoo/chain
  *   health            GET  /v1/zoo/health
- *   dashboard_url     local { dashboard_url, stream_url }
+ *   dashboard_url     local { dashboard_url, realtime: { protocol: "zap", endpoint, ws_endpoint, subjects: { public, private } } }
  */
 
 import { Tool, ToolResult } from '../types/index.js';
@@ -63,6 +63,13 @@ const ZOO_WRITE_ACTIONS = new Set<string>([
   'confirm',
 ]);
 const ORG_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const DEFAULT_ZOO_ORG = 'hanzo';
+
+function httpToWsBase(base: string): string {
+  if (/^https:\/\//i.test(base)) return `wss://${base.slice('https://'.length)}`;
+  if (/^http:\/\//i.test(base)) return `ws://${base.slice('http://'.length)}`;
+  return base;
+}
 
 function okEnvelope(action: string, data: unknown): ToolResult {
   return {
@@ -275,10 +282,25 @@ export const zooTool: Tool = {
     }
 
     if (action === 'dashboard_url') {
+      let realtimeOrg: string;
+      try {
+        realtimeOrg = resolveOrg(args?.org) ?? resolveOrg(process.env.HANZO_ORG) ?? DEFAULT_ZOO_ORG;
+      } catch (e: any) {
+        return errEnvelope(action, 'INVALID_ARGS', e.message);
+      }
       const apiBase = resolveHanzoApiBase();
+      const wsBase = httpToWsBase(apiBase);
       return okEnvelope(action, {
         dashboard_url: `${apiBase}/v1/zoo/dashboard`,
-        stream_url: `${apiBase}/v1/zoo/stream`,
+        realtime: {
+          protocol: 'zap',
+          endpoint: `${apiBase}/v1/zap`,
+          ws_endpoint: `${wsBase}/v1/ws`,
+          subjects: {
+            public: `t-${realtimeOrg}-zoo.public`,
+            private: `t-${realtimeOrg}-zoo.private`,
+          },
+        },
       });
     }
 

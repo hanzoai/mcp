@@ -549,12 +549,67 @@ async fn zoo_executes_all_23_actions_against_mock_server() {
     let r = tool.execute(json!({ "action": "health" })).await.unwrap();
     assert_eq!(r.content["data"]["target"], "/v1/zoo/health");
 
-    // 17. dashboard_url (no HTTP request)
+    // 17. dashboard_url (no HTTP request; canonical native ZAP /v1/zap + /v1/ws realtime discovery)
     let count_before = seen.lock().unwrap().len();
     let r = tool.execute(json!({ "action": "dashboard_url" })).await.unwrap();
+    let ws_base = base.replacen("http://", "ws://", 1);
     assert_eq!(r.content["ok"], true);
-    assert_eq!(r.content["data"]["dashboard_url"], format!("{base}/v1/zoo/dashboard"));
-    assert_eq!(r.content["data"]["stream_url"], format!("{base}/v1/zoo/stream"));
+    assert_eq!(
+        r.content["data"],
+        json!({
+            "dashboard_url": format!("{base}/v1/zoo/dashboard"),
+            "realtime": {
+                "protocol": "zap",
+                "endpoint": format!("{base}/v1/zap"),
+                "ws_endpoint": format!("{ws_base}/v1/ws"),
+                "subjects": {
+                    "public": "t-hanzo-zoo.public",
+                    "private": "t-hanzo-zoo.private",
+                }
+            }
+        })
+    );
+    assert!(r.content["data"].get("stream_url").is_none());
+    assert!(!r.content.to_string().contains("/v1/zoo/stream"));
+    assert!(!tool.description().contains("/v1/zoo/stream"));
+    assert!(!ZooTool::schema().to_string().contains("/v1/zoo/stream"));
+
+    // Explicit HTTPS base + org produces wss:// and tenant-scoped ZAP subjects
+    let https_tool = ZooTool::with_endpoint("https://api.hanzo.ai/v1", None, Some("zoo-ops".into()));
+    let r_https = https_tool
+        .execute(json!({ "action": "dashboard_url", "org": "zen-lab" }))
+        .await
+        .unwrap();
+    assert_eq!(r_https.content["ok"], true);
+    assert_eq!(
+        r_https.content["data"],
+        json!({
+            "dashboard_url": "https://api.hanzo.ai/v1/zoo/dashboard",
+            "realtime": {
+                "protocol": "zap",
+                "endpoint": "https://api.hanzo.ai/v1/zap",
+                "ws_endpoint": "wss://api.hanzo.ai/v1/ws",
+                "subjects": {
+                    "public": "t-zen-lab-zoo.public",
+                    "private": "t-zen-lab-zoo.private",
+                }
+            }
+        })
+    );
+
+    // Default org fallback when explicit org is omitted
+    let r_default_org = https_tool
+        .execute(json!({ "action": "dashboard_url" }))
+        .await
+        .unwrap();
+    assert_eq!(r_default_org.content["ok"], true);
+    assert_eq!(
+        r_default_org.content["data"]["realtime"]["subjects"],
+        json!({
+            "public": "t-zoo-ops-zoo.public",
+            "private": "t-zoo-ops-zoo.private",
+        })
+    );
     assert_eq!(seen.lock().unwrap().len(), count_before);
 
     // Every HTTP call carried Bearer auth; first call carried X-Org-Id: hanzo
@@ -622,6 +677,7 @@ async fn zoo_enforces_auth_validation_and_error_envelopes() {
         json!({ "action": "generation", "family": "zen", "generation": "a/b" }),
         json!({ "action": "model" }),
         json!({ "action": "overview", "org": "bad org!" }),
+        json!({ "action": "dashboard_url", "org": "bad org!" }),
         json!({ "action": "release_index", "confirmed": "maybe" }),
     ] {
         let r = unauth.execute(bad).await.unwrap();
@@ -700,6 +756,10 @@ async fn zoo_dispatches_via_tool_registry_and_env_vars() {
         .execute("zoo", json!({ "action": "overview" }))
         .await
         .unwrap();
+    let dash = registry
+        .execute("zoo", json!({ "action": "dashboard_url" }))
+        .await
+        .unwrap();
 
     for (k, v) in saved {
         match v {
@@ -710,6 +770,14 @@ async fn zoo_dispatches_via_tool_registry_and_env_vars() {
 
     assert_eq!(res.content["ok"], true, "{}", res.content);
     assert_eq!(res.content["data"]["species_count"], 10);
+    assert_eq!(dash.content["ok"], true, "{}", dash.content);
+    assert_eq!(
+        dash.content["data"]["realtime"]["subjects"],
+        json!({
+            "public": "t-hanzo-lab-zoo.public",
+            "private": "t-hanzo-lab-zoo.private",
+        })
+    );
     let reqs = seen.lock().unwrap();
     assert_eq!(reqs.len(), 1);
     assert_eq!(

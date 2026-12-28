@@ -483,14 +483,52 @@ describe('zoo actions over local HTTP mock server', () => {
     expect(env.ok).toBe(true);
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/health');
 
-    // 17. dashboard_url (no HTTP request)
+    // 17. dashboard_url (no HTTP request; canonical native ZAP /v1/zap + /v1/ws realtime discovery)
     const countBefore = recorded.length;
     process.env.HANZO_API_URL = `${baseUrl}/v1`;
     env = parseEnvelope(await zooTool.handler({ action: 'dashboard_url' }));
     expect(env.ok).toBe(true);
     expect(env.data).toEqual({
       dashboard_url: `${baseUrl}/v1/zoo/dashboard`,
-      stream_url: `${baseUrl}/v1/zoo/stream`,
+      realtime: {
+        protocol: 'zap',
+        endpoint: `${baseUrl}/v1/zap`,
+        ws_endpoint: `${baseUrl.replace(/^http:/, 'ws:')}/v1/ws`,
+        subjects: {
+          public: 't-hanzo-zoo.public',
+          private: 't-hanzo-zoo.private',
+        },
+      },
+    });
+    expect(env.data.stream_url).toBeUndefined();
+    expect(JSON.stringify(env)).not.toContain('/v1/zoo/stream');
+    expect(zooTool.description).not.toContain('/v1/zoo/stream');
+    expect(JSON.stringify(zooTool.inputSchema)).not.toContain('/v1/zoo/stream');
+
+    // Explicit HTTPS base + org slug produces wss:// and tenant-scoped ZAP subjects
+    process.env.HANZO_API_URL = 'https://api.hanzo.ai/v1';
+    env = parseEnvelope(await zooTool.handler({ action: 'dashboard_url', org: 'zen-lab' }));
+    expect(env.ok).toBe(true);
+    expect(env.data).toEqual({
+      dashboard_url: 'https://api.hanzo.ai/v1/zoo/dashboard',
+      realtime: {
+        protocol: 'zap',
+        endpoint: 'https://api.hanzo.ai/v1/zap',
+        ws_endpoint: 'wss://api.hanzo.ai/v1/ws',
+        subjects: {
+          public: 't-zen-lab-zoo.public',
+          private: 't-zen-lab-zoo.private',
+        },
+      },
+    });
+
+    // HANZO_ORG fallback when explicit org is omitted
+    process.env.HANZO_ORG = 'zoo-ops';
+    env = parseEnvelope(await zooTool.handler({ action: 'dashboard_url' }));
+    expect(env.ok).toBe(true);
+    expect(env.data.realtime.subjects).toEqual({
+      public: 't-zoo-ops-zoo.public',
+      private: 't-zoo-ops-zoo.private',
     });
     expect(recorded).toHaveLength(countBefore);
   });
@@ -567,6 +605,7 @@ describe('zoo actions over local HTTP mock server', () => {
       { action: 'confirm', family: 'zen', generation: 'zen7', artifact_key: 'bf16' },
       { action: 'confirm', family: 'zen', generation: 'zen7', weight_sha256: 'abc' },
       { action: 'overview', org: 'bad org!' },
+      { action: 'dashboard_url', org: 'bad org!' },
       { action: 'runs', limit: -5 },
     ];
     for (const c of badCases) {

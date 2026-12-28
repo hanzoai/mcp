@@ -26,7 +26,7 @@
 //!   federated         GET  /v1/zoo/federated
 //!   chain             GET  /v1/zoo/chain
 //!   health            GET  /v1/zoo/health
-//!   dashboard_url     local { dashboard_url, stream_url }
+//!   dashboard_url     local { dashboard_url, realtime: { protocol: "zap", endpoint, ws_endpoint, subjects: { public, private } } }
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -39,6 +39,24 @@ use crate::hanzo_api::{self, HanzoApi, NO_KEY};
 use crate::{MCPTool, ToolResult};
 
 pub use super::zoo_schema::{ZOO_ACTIONS, ZOO_SPECIES};
+
+const DEFAULT_ZOO_ORG: &str = "hanzo";
+
+fn http_to_ws_base(base: &str) -> String {
+    if base
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        format!("wss://{}", &base[8..])
+    } else if base
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        format!("ws://{}", &base[7..])
+    } else {
+        base.to_string()
+    }
+}
 
 fn encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -549,6 +567,23 @@ impl ZooTool {
         }
     }
 
+    fn resolve_realtime_org(&self, params: &Value) -> std::result::Result<String, String> {
+        if let Some(raw) = params.get("org").and_then(Value::as_str) {
+            if !raw.trim().is_empty() {
+                return validate_org(raw);
+            }
+        }
+        let fallback = if let Some(cfg) = &self.override_cfg {
+            cfg.default_org.clone()
+        } else {
+            std::env::var("HANZO_ORG").ok()
+        };
+        if let Some(raw) = fallback.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            return validate_org(&raw);
+        }
+        Ok(DEFAULT_ZOO_ORG.to_string())
+    }
+
     fn resolve_context(
         &self,
         params: &Value,
@@ -727,14 +762,29 @@ impl MCPTool for ZooTool {
         };
 
         if action == "dashboard_url" {
+            let org = match self.resolve_realtime_org(&params) {
+                Ok(o) => o,
+                Err(e) => {
+                    return Ok(ToolResult::ok(envelope_err("zoo", action, "INVALID_ARGS", e)));
+                }
+            };
             let api_base = self.resolve_base_url();
             let base = api_base.trim_end_matches('/');
+            let ws_base = http_to_ws_base(base);
             return Ok(ToolResult::ok(envelope_ok(
                 "zoo",
                 action,
                 json!({
                     "dashboard_url": format!("{base}/v1/zoo/dashboard"),
-                    "stream_url": format!("{base}/v1/zoo/stream"),
+                    "realtime": {
+                        "protocol": "zap",
+                        "endpoint": format!("{base}/v1/zap"),
+                        "ws_endpoint": format!("{ws_base}/v1/ws"),
+                        "subjects": {
+                            "public": format!("t-{org}-zoo.public"),
+                            "private": format!("t-{org}-zoo.private"),
+                        }
+                    }
                 }),
             )));
         }
