@@ -93,6 +93,10 @@ pub(super) fn name(said: &str, tongue: usize) -> Name {
         }
     }
     strip(&mut bare);
+    // A colour says which it looks like, not what it is called.
+    if let Some(rest) = lang::all("w.colour").find_map(|w| after(&bare, w)) {
+        bare = rest.to_string();
+    }
     Name {
         said,
         full,
@@ -183,6 +187,14 @@ impl<'a> Want<'a> {
         }
         if !self.meant.is_empty() && lang::meanings(label).iter().any(|m| self.meant.contains(m)) {
             return Some(2);
+        }
+        // A long label often opens with the name: "Design Review. Starts ...".
+        if !bare.is_empty()
+            && label
+                .strip_prefix(bare)
+                .is_some_and(|rest| rest.starts_with(". "))
+        {
+            return Some(3);
         }
         let holds = |w: &&str| parts(label).any(|h| h == *w);
         // A long label that merely contains the words is about something else.
