@@ -426,6 +426,7 @@ impl Drop for Pilot {
 
 fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
     let mut next = Instant::now();
+    let mut acted = false;
     loop {
         // With a goal to carry on, only what is already waiting is read;
         // otherwise it sleeps until the next look or the next wake.
@@ -449,7 +450,10 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 at,
                 epoch,
                 turn,
-            }) => core.ask(goal, by, &text, at, epoch, turn),
+            }) => {
+                core.ask(goal, by, &text, at, epoch, turn);
+                acted = true;
+            }
             Ok(Command::Reply {
                 goal,
                 by,
@@ -464,12 +468,20 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 always,
                 at,
                 epoch,
-            }) => core.answer(step, allow, always, at, epoch),
+            }) => {
+                core.answer(step, allow, always, at, epoch);
+                acted = true;
+            }
             Ok(Command::Cloud(on)) => core.cloud(on),
             Ok(Command::Forget(grant)) => core.forget(&grant),
             Ok(Command::Mode(mode)) => core.moded(mode),
             Ok(Command::Stopped) => core.stopped(),
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        // A look at the terminals that fell due while a request ran waits its
+        // turn again: nothing is read behind a confirmation.
+        if std::mem::take(&mut acted) {
+            next = Instant::now() + core.pace.tick;
         }
         if Instant::now() >= next {
             core.tick();

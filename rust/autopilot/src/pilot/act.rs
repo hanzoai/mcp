@@ -19,6 +19,9 @@ const AGAIN: Duration = Duration::from_millis(40);
 /// How long a scroll has to show before the page counts as at its end.
 const END: Duration = Duration::from_millis(250);
 
+/// What is said of a scroll that showed nothing new.
+pub(super) const STILL: &str = "nothing moved: already at the end";
+
 /// The widest change a blinking caret makes, in pixels.
 const CARET: usize = 6;
 
@@ -315,7 +318,8 @@ impl Core {
         let start = Instant::now();
         let mut last: Option<Shot> = None;
         loop {
-            if let Some(read) = read {
+            // The picture is looked at first: it needs no walk.
+            if let Some(read) = read.filter(|_| last.is_some()) {
                 if self.picture(job)? != read {
                     return Ok(true);
                 }
@@ -333,15 +337,22 @@ impl Core {
         }
     }
 
-    /// Whether what is typed can be read back from the control holding the
-    /// keyboard. Where it cannot, the window's picture shows it.
-    fn readable(&mut self) -> bool {
-        let native = &mut self.parts.native;
-        native
+    /// Whether no control is named as holding the keyboard.
+    fn blind(&mut self) -> bool {
+        self.parts
+            .native
             .look(None)
-            .ok()
-            .and_then(|t| t.elements.into_iter().find(|e| e.focused && !e.secret))
-            .is_some_and(|e| native.text(e.id, DEEP).is_ok())
+            .is_ok_and(|t| !t.elements.iter().any(|e| e.focused))
+    }
+
+    /// Whether another window lies over the middle of `rect`, where its picture
+    /// would be that window's.
+    fn hidden(&mut self, rect: Option<Rect>, ours: Option<u64>) -> Result<bool> {
+        let (Some(rect), Some(ours)) = (rect, ours) else {
+            return Ok(false);
+        };
+        let (x, y) = rect.center();
+        Ok(self.covering(x, y, ours)?.is_some())
     }
 
     /// The window in front.
@@ -511,7 +522,9 @@ impl Core {
             }
             let scrolls = matches!(act, Act::Scroll { .. });
             let window = context.window.as_ref().map(|w| w.rect);
-            let unread = terminal.is_none() && matches!(act, Act::Type { .. }) && !self.readable();
+            // Where no control is named as holding the keyboard, nothing reads
+            // typing back and the window's picture has to show it.
+            let unread = terminal.is_none() && matches!(act, Act::Type { .. }) && self.blind();
             let picture = if scrolls || unread {
                 Some(self.parts.native.shot(window)?)
             } else {
@@ -601,7 +614,7 @@ impl Core {
                         } else {
                             // The wait for it to move was wait enough.
                             self.stirred = None;
-                            "already at the end"
+                            STILL
                         };
                 }
                 Act::Type { .. } if unread => {
@@ -609,14 +622,26 @@ impl Core {
                     let Some(picture) = picture else {
                         continue;
                     };
+                    let ours = context.window.as_ref().map(|w| w.id);
                     if !self.shown(job, window, &picture, limit, written, Some(&before))?
-                        && !self.already(&act)?
+                        || self.hidden(window, ours)?
                     {
                         if !self.live(job.epoch) {
                             return Ok(Sent::Stopped);
                         }
                         bail!("nothing changed, so it is not counted as done");
                     }
+                    self.stirred = None;
+                }
+                // In a run of presses of controls already on screen, the first
+                // shows the application is listening and the last is checked;
+                // those between do not wait to be told what they changed.
+                Act::Press { .. }
+                    if job.done > 1
+                        && matches!(job.step.acts.get(job.done), Some(Act::Press { element })
+                        if job.seen.elements.iter().any(|e| e.id == *element && e.showing)) =>
+                {
+                    typed_as = None;
                     self.stirred = None;
                 }
                 // In front already, so there is nothing to wait for.

@@ -105,11 +105,23 @@ fn private(path: &Path) -> Result<()> {
         .with_context(|| format!("open {}", path.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        shut(dir, 0o700)?;
+        shut(path, 0o600)?;
     }
     Ok(())
+}
+
+/// Takes everyone but the owner off `path`. One that is already so is left as
+/// it is: the system refuses to change some folders that are.
+#[cfg(unix)]
+fn shut(path: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let now = std::fs::metadata(path).with_context(|| format!("read {}", path.display()))?;
+    if now.permissions().mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .with_context(|| format!("make {} private", path.display()))
 }
 
 /// Every string in a value, redacted again.

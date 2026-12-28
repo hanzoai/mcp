@@ -183,6 +183,65 @@ async fn elsewhere(name: &str, args: ComputerToolArgs) -> Result<String> {
     Ok(machine::ask(name, &action, &sent).await?.to_string())
 }
 
+/// Actions that only look. `status`, `history` and `goals` are the seat's, on
+/// another computer.
+pub const READS: &[&str] = &[
+    "info",
+    "health",
+    "get_screens",
+    "screen_size",
+    "position",
+    "get_pixel",
+    "list_windows",
+    "get_active_window",
+    "screenshot",
+    "screenshot_region",
+    "look",
+    "status",
+    "history",
+    "goals",
+];
+
+/// Actions that move, type, change a setting or set the seat to work.
+pub const ACTS: &[&str] = &[
+    "click",
+    "double_click",
+    "right_click",
+    "middle_click",
+    "move",
+    "move_relative",
+    "drag",
+    "drag_relative",
+    "scroll",
+    "type",
+    "write",
+    "press",
+    "key_down",
+    "key_up",
+    "hotkey",
+    "focus_window",
+    "minimize_window",
+    "maximize_window",
+    "resize_window",
+    "move_window",
+    "close_window",
+    "open_app",
+    "act",
+    "batch",
+    "sleep",
+    "set_pause",
+    "set_failsafe",
+    "mac_calendar",
+    "mac_reminders",
+    "mac_notes",
+    "mac_mail_draft",
+    "mac_contacts",
+    "mac_shortcuts",
+    "ask",
+    "stop",
+    "answer",
+];
+
 /// Arguments for UI tool
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ComputerToolArgs {
@@ -192,6 +251,11 @@ pub struct ComputerToolArgs {
     pub machine: Option<String>,
     /// `watch`: the last view held, so it answers when there is news.
     pub have: Option<u64>,
+    /// `answer`: the held step, and whether it may run.
+    pub step: Option<u64>,
+    pub allow: Option<bool>,
+    /// `goals`, `stop`, `answer`: one goal by its number.
+    pub goal: Option<u64>,
     // Coordinates
     pub x: Option<i32>,
     pub y: Option<i32>,
@@ -1053,10 +1117,14 @@ BATCH & INFO:
                 "properties": {
                     "action": {
                         "type": "string",
+                        "enum": READS.iter().chain(ACTS).chain(&["gimp"]).collect::<Vec<_>>(),
                         "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, stop, answer, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
                         "default": "info"
                     },
-                    "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, history"},
+                    "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history"},
+                    "step": {"type": "integer", "description": "answer: the held step"},
+                    "allow": {"type": "boolean", "description": "answer: whether the step may run; only a person allows"},
+                    "goal": {"type": "integer", "description": "goals, stop, answer: one goal"},
                     "have": {"type": "integer", "description": "look on another computer: the last view you hold, to wait for news"},
                     "x": {"type": "integer", "description": "X coordinate (or drag start X when end_x is set)"},
                     "y": {"type": "integer", "description": "Y coordinate (or drag start Y when end_y is set)"},
@@ -1123,6 +1191,17 @@ BATCH & INFO:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_listed_action_is_one_the_tool_or_the_seat_does() {
+        let seat = ["status", "history", "goals", "ask", "stop", "answer"];
+        for action in super::READS.iter().chain(super::ACTS) {
+            assert!(
+                seat.contains(action) || action.parse::<super::UiAction>().is_ok(),
+                "{action}"
+            );
+        }
+    }
+
     use super::*;
 
     #[tokio::test]

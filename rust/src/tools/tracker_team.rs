@@ -2,10 +2,18 @@
 //! short-lived workspace credential and speaks the transactor's ZAP v2
 //! envelope. Never send the IAM bearer to the socket or print its URL.
 use super::HanzoApi;
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
 use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
 const PROJECT: &str = "tracker:class:Project";
@@ -128,8 +136,128 @@ fn rows(result: Value) -> Result<Vec<Value>> {
     }
 }
 
+/// Unified plain TCP / rustls TLS stream so the Team transactor is reached over both `wss://` (cloud)
+/// and `ws://` (local dev / unit tests) with zero OpenSSL dependency.
+enum WsStream {
+    Plain(TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for WsStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            WsStream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            WsStream::Tls(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for WsStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            WsStream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            WsStream::Tls(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            WsStream::Plain(s) => Pin::new(s).poll_flush(cx),
+            WsStream::Tls(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            WsStream::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            WsStream::Tls(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+fn tls_connector() -> TlsConnector {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
+        rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(
+            ta.subject,
+            ta.spki,
+            ta.name_constraints,
+        )
+    }));
+    let cfg = rustls::ClientConfig::builder()
+        .with_safe_defaults()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(cfg))
+}
+
+async fn dial_ws(
+    url_str: &str,
+    token: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<WsStream>> {
+    let parsed = reqwest::Url::parse(url_str).with_context(|| format!("invalid URL {url_str:?}"))?;
+    let tls = match parsed.scheme() {
+        "wss" => true,
+        "ws" => false,
+        other => return Err(anyhow!("unsupported WebSocket scheme {other:?}; use wss:// or ws://")),
+    };
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("missing host in {url_str:?}"))?
+        .to_string();
+    let port = parsed.port_or_known_default().unwrap_or(if tls { 443 } else { 80 });
+
+    let tcp = tokio::time::timeout(
+        Duration::from_secs(15),
+        TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    .context("TCP connect timed out")?
+    .with_context(|| format!("TCP connect to {host}:{port} failed"))?;
+
+    let stream = if tls {
+        let server_name = rustls::ServerName::try_from(host.as_str())
+            .map_err(|_| anyhow!("invalid TLS server name {host:?}"))?;
+        let tls_stream = tokio::time::timeout(
+            Duration::from_secs(15),
+            tls_connector().connect(server_name, tcp),
+        )
+        .await
+        .context("TLS handshake timed out")?
+        .context("TLS handshake failed")?;
+        WsStream::Tls(Box::new(tls_stream))
+    } else {
+        WsStream::Plain(tcp)
+    };
+
+    let mut req = url_str
+        .into_client_request()
+        .context("failed to build WebSocket handshake request")?;
+    req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}")).context("invalid bearer token header")?,
+    );
+
+    let (ws, _resp) = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio_tungstenite::client_async(req, stream),
+    )
+    .await
+    .context("WebSocket upgrade timed out")?
+    .context("WebSocket upgrade failed (check IAM token / network)")?;
+    Ok(ws)
+}
+
 struct Plane {
-    ws: WebSocketStream<crate::bridge::WsStream>,
+    ws: WebSocketStream<WsStream>,
     id: u32,
 }
 
@@ -152,7 +280,7 @@ impl Plane {
                 && !matches!(token, "." | ".."),
             "Invalid Team workspace credential"
         );
-        let ws = crate::bridge::dial_ws(&format!("{endpoint}/{token}"), token)
+        let ws = dial_ws(&format!("{endpoint}/{token}"), token)
             .await
             .map_err(|_| anyhow!("Team transactor connection failed"))?;
         let mut conn = Self { ws, id: 0 };

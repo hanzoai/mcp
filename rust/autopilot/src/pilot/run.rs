@@ -1,6 +1,7 @@
 //! What the pilot's thread does: plan, check, act, verify.
 
 use super::act::DEEP;
+use super::act::STILL;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
 use crate::ask::{Answer, Ask, Question, Reply};
@@ -886,9 +887,16 @@ impl Core {
         };
         match end {
             End::Done(detail) => {
-                self.done(goal, detail);
-                self.emit(ran(true, detail.into()));
-                true
+                // A scroll that was all there was to do, and showed nothing
+                // new, did not do it. On the way to something else it has.
+                let ok = !(detail == STILL && self.spent(goal));
+                if ok {
+                    self.done(goal, detail);
+                } else {
+                    self.missed(goal, detail);
+                }
+                self.emit(ran(ok, detail.into()));
+                ok
             }
             End::Failed(detail) => {
                 self.failed.insert(tried);

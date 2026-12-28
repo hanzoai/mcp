@@ -250,9 +250,14 @@ impl Core {
             run.looks = 0;
         });
         // Nothing is read once the last act asked for has been sent.
-        if self.goals.get(&id).is_some_and(|r| r.goal.spent()) {
+        if self.spent(id) {
             self.end(id, Status::Done, detail);
         }
+    }
+
+    /// Whether the act just taken was all the goal had to do.
+    pub(super) fn spent(&self, id: u64) -> bool {
+        self.goals.get(&id).is_some_and(|r| r.goal.spent())
     }
 
     /// A step did not work. A quick request ends there; in long work, twice for

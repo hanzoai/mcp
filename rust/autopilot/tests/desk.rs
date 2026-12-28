@@ -149,7 +149,10 @@ fn finish(pilot: &Pilot, events: &Receiver<Event>, calls: &Calls, request: &str)
             at.saturating_duration_since(start)
         );
     }
-    assert!(ok, "{request}: {detail}");
+    assert!(
+        ok || detail.starts_with("nothing moved"),
+        "{request}: {detail}"
+    );
     detail
 }
 
@@ -240,7 +243,7 @@ fn everyday_requests_finish() {
     assert_eq!(down, "the page moved");
     chord(eye.as_mut(), &["ctrl", "end"]);
     let end = finish(&pilot, &events, &calls, "scroll down");
-    assert_eq!(end, "already at the end");
+    assert_eq!(end, "nothing moved: already at the end");
     pilot.stop();
 }
 
@@ -360,4 +363,392 @@ fn a_watcher_sees_and_drives() {
     println!("frames {} of 30, largest {bytes} bytes", framed.len());
     spread("input sent to the frame that shows it", framed);
     drop(seat);
+}
+
+/// The middle and the nineteenth of twenty, in milliseconds.
+fn of(mut times: Vec<f64>) -> String {
+    times.sort_by(f64::total_cmp);
+    format!(
+        "median {:.0} p95 {:.0}",
+        times[times.len() / 2],
+        times[times.len() * 95 / 100]
+    )
+}
+
+/// Thirty presses of one button: when the act was sent, when the window showed
+/// it, when the step was reported and when the request stopped reading, and
+/// where the time between sending and reporting went.
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn a_press_is_timed() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut eye = native().expect("the desktop");
+    let calls = Calls::default();
+    let theirs = calls.clone();
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: Box::new(Timed(native()?, theirs)),
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    focus(eye.as_mut(), "calculator", "").unwrap();
+    let window = eye
+        .windows()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.focused)
+        .expect("the calculator in front");
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let mut columns: [Vec<f64>; 8] = Default::default();
+    for _ in 0..30 {
+        eye.act(&Act::Keys {
+            chord: vec!["escape".into()],
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        while events.try_recv().is_ok() {}
+        let before = eye.shot(Some(window.rect)).unwrap();
+        calls.lock().unwrap().clear();
+        let (start, confirmed, shown) = std::thread::scope(|scope| {
+            let eye = &mut eye;
+            let start = Instant::now();
+            let watcher = scope.spawn(move || loop {
+                let now = eye.shot(Some(window.rect)).unwrap();
+                if now.rgba != before.rgba {
+                    return Instant::now();
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "nothing shown");
+                std::thread::sleep(Duration::from_millis(1));
+            });
+            pilot.ask("press 7");
+            loop {
+                match events.recv_timeout(Duration::from_secs(30)).expect("Ran") {
+                    Event::Ran { ok, detail, .. } => {
+                        assert!(ok, "{detail}");
+                        break;
+                    }
+                    Event::Reply { text } => panic!("{text}"),
+                    _ => {}
+                }
+            }
+            let confirmed = Instant::now();
+            (start, confirmed, watcher.join().unwrap())
+        });
+        std::thread::sleep(Duration::from_millis(900));
+        let calls = calls.lock().unwrap();
+        let (_, at, took) = calls
+            .iter()
+            .find(|(name, ..)| *name == "act")
+            .expect("an act");
+        let sent = *at + *took;
+        let finished = calls
+            .iter()
+            .filter(|(name, ..)| matches!(*name, "look" | "screen"))
+            .map(|(_, at, took)| *at + *took)
+            .fold(confirmed, Instant::max);
+        let between = |names: &[&str]| -> f64 {
+            calls
+                .iter()
+                .filter(|(name, at, _)| *at >= sent && *at < confirmed && names.contains(name))
+                .map(|(.., took)| ms(*took))
+                .sum()
+        };
+        let looks = calls
+            .iter()
+            .filter(|(name, at, _)| *name == "look" && *at >= sent && *at < confirmed)
+            .count();
+        if columns[0].is_empty() {
+            println!(
+                "one press: sent {:.1?}, shown {:.1?}",
+                sent - start,
+                shown.duration_since(start)
+            );
+            for (name, at, took) in calls.iter() {
+                println!(
+                    "  {:>9.1?} {name:<9} {took:.1?}",
+                    at.saturating_duration_since(start)
+                );
+            }
+            let tree = eye.look(None).unwrap();
+            let shown: Vec<_> = tree
+                .elements
+                .iter()
+                .filter(|e| {
+                    e.value.is_some() || e.focused || format!("{:?}", e.role).contains("Text")
+                })
+                .collect();
+            println!("  {shown:?}");
+        }
+        let row = [
+            ms(sent - start),
+            ms(shown.saturating_duration_since(start)),
+            ms(confirmed - start),
+            ms(finished - start),
+            ms(shown.saturating_duration_since(sent)),
+            between(&["wait"]),
+            between(&["look", "windows", "text", "screen"]),
+            looks as f64,
+        ];
+        for (column, value) in columns.iter_mut().zip(row) {
+            column.push(value);
+        }
+    }
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!("press 7, n 30, ms, load {}", load.trim());
+    let names = [
+        "request to sent",
+        "request to window changed",
+        "request to confirmed",
+        "request to finished",
+        "  sent to window changed (the app)",
+        "  sent to confirmed: waiting",
+        "  sent to confirmed: reading",
+        "  sent to confirmed: walks",
+    ];
+    for (name, column) in names.into_iter().zip(columns) {
+        println!("{name:<34} {}", of(column));
+    }
+    pilot.stop();
+}
+
+/// A list shown by a dialog, taken to its end, does not move.
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn a_list_at_its_end_does_not_move() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let rows: Vec<String> = (1..=300).map(|n| n.to_string()).collect();
+    let _list = Editor(
+        std::process::Command::new("zenity")
+            .args([
+                "--list",
+                "--title=Rows",
+                "--column=Row",
+                "--width=400",
+                "--height=500",
+            ])
+            .args(&rows)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("zenity"),
+    );
+    let mut eye = native().expect("the desktop");
+    let calls = Calls::default();
+    let theirs = calls.clone();
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: Box::new(Timed(native()?, theirs)),
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    focus(eye.as_mut(), "zenity", "Rows").unwrap();
+    let down = finish(&pilot, &events, &calls, "scroll down");
+    assert_eq!(down, "the page moved");
+    for _ in 0..40 {
+        eye.act(&Act::Keys {
+            chord: vec!["pagedown".into()],
+        })
+        .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    let keep = |eye: &mut dyn Native, name: &str| {
+        let Some(to) = std::env::var_os("HOME") else {
+            return;
+        };
+        let window = eye.windows().unwrap().into_iter().find(|w| w.focused);
+        let shot = eye.shot(window.map(|w| w.rect)).unwrap();
+        std::fs::write(
+            std::path::Path::new(&to).join(name),
+            seat::jpeg(&shot).unwrap(),
+        )
+        .unwrap();
+    };
+    keep(eye.as_mut(), "end-before.jpg");
+    let end = finish(&pilot, &events, &calls, "scroll down");
+    keep(eye.as_mut(), "end-after.jpg");
+    assert_eq!(end, "nothing moved: already at the end");
+    pilot.stop();
+}
+
+/// How many of thirty runs of a request that changes nothing were called done.
+fn falsely(pilot: &Pilot, events: &Receiver<Event>, request: &str) -> usize {
+    (0..30)
+        .filter(|_| {
+            while events.try_recv().is_ok() {}
+            pilot.ask(request);
+            loop {
+                match events
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("an end")
+                {
+                    Event::Ran { ok, .. } => break ok,
+                    Event::Reply { .. } => break false,
+                    _ => {}
+                }
+            }
+        })
+        .count()
+}
+
+/// What changes nothing is not done, beside a bar that never stops moving or a
+/// blinking caret.
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn nothing_is_done_beside_what_moves() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let _busy = Editor(
+        std::process::Command::new("zenity")
+            .args(["--progress", "--pulsate", "--title=Busy", "--text=Working"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("zenity"),
+    );
+    let mut eye = native().expect("the desktop");
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: native()?,
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    focus(eye.as_mut(), "zenity", "Busy").unwrap();
+    let typed = falsely(&pilot, &events, "type zzz");
+    println!("typing that does nothing, called done: {typed} of 30");
+    focus(eye.as_mut(), "calculator", "").unwrap();
+    eye.act(&Act::Keys {
+        chord: vec!["escape".into()],
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let pressed = falsely(&pilot, &events, "press =");
+    println!("= on an empty calculator beside its caret, called done: {pressed} of 30");
+    assert_eq!((typed, pressed), (0, 0));
+    pilot.stop();
+}
+
+/// Ten runs of a request with several acts, from asking to its last report.
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn a_sum_is_timed() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut eye = native().expect("the desktop");
+    let calls = Calls::default();
+    let theirs = calls.clone();
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: Box::new(Timed(native()?, theirs)),
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    let mut times = Vec::new();
+    for run in 0..10 {
+        focus(eye.as_mut(), "calculator", "").unwrap();
+        eye.act(&Act::Keys {
+            chord: vec!["escape".into()],
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        while events.try_recv().is_ok() {}
+        calls.lock().unwrap().clear();
+        let start = Instant::now();
+        pilot.ask("open calculator and add 2 and 2");
+        let mut last = None;
+        let mut said = Vec::new();
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(3)) {
+            match event {
+                Event::Ran { ok, detail, .. } => {
+                    last = Some(start.elapsed());
+                    said.push(format!("{ok} {detail} at {:.0?}", start.elapsed()));
+                }
+                Event::Reply { text } => said.push(text),
+                _ => {}
+            }
+        }
+        let tree = eye.look(None).unwrap();
+        let shows = tree
+            .elements
+            .iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.value.clone());
+        if run == 0 {
+            println!("said: {said:?}");
+            for (name, at, took) in calls.lock().unwrap().iter() {
+                if matches!(*name, "act" | "look") {
+                    println!(
+                        "  {:>9.1?} {name:<5} {took:.1?}",
+                        at.saturating_duration_since(start)
+                    );
+                }
+            }
+        }
+        assert_eq!(shows.as_deref(), Some("4"), "{said:?}");
+        times.push(last.expect("a step ran").as_secs_f64() * 1000.0);
+    }
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!(
+        "open calculator and add 2 and 2, n {}, request to last report ms: {}, load {}",
+        times.len(),
+        of(times),
+        load.trim()
+    );
+    pilot.stop();
 }

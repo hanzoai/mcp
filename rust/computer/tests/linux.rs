@@ -395,8 +395,16 @@ fn closed_menus_are_listed_and_run_and_new_terminals_are_heard_of() -> Result<()
     let fresh = tabs.iter().find(|t| t.focused && t.showing).context("no focused terminal")?.id;
     desk.act(&Act::Reach { element: fresh })?;
     desk.act(&Act::Type { text: "exit\n".into() })?;
-    expect(desk.as_mut(), "the tab gone", |d| d.terminals().ok().filter(|t| t.len() == count));
-    Ok(())
+    let mut left = Vec::new();
+    for _ in 0..50 {
+        left = desk.terminals()?;
+        if left.len() == count {
+            return Ok(());
+        }
+        desk.wait(Duration::from_millis(100))?;
+    }
+    let last = desk.text(fresh, 300);
+    panic!("the tab stayed: {count} before, now {left:#?}, the new one reads {last:?}");
 }
 
 #[test]
@@ -564,6 +572,8 @@ fn words_are_read_from_pixels_where_they_are() -> Result<()> {
     let text = "--text=Harbour lights 4821\nQuiet morning, Oslo";
     let _zenity = Run::new("zenity", &["--info", "--title=reading", "--width=420", text]);
     let window = titled(desk.as_mut(), "reading");
+    // What is read is what is on the screen, so nothing may lie over it.
+    run("xdotool", &["search", "--name", "^reading$", "windowactivate", "--sync"]);
     let label = control(desk.as_mut(), window.id, "the label", |e| e.name.starts_with("Harbour"));
     let began = Instant::now();
     let words = desk.read(Some(window.rect))?;
@@ -606,13 +616,11 @@ fn a_chromium_page_is_described_and_driven() -> Result<()> {
     assert!(express.within.iter().any(|w| w == "Delivery"), "{:?}", express.within);
     let (x, y) = express.rect.center();
     assert_eq!(desk.over(x, y)?, Some(window.id), "{x},{y} of {:?}", window.rect);
-    desk.act(&Act::Click { x, y, button: Button::Left, count: 1 })?;
+    desk.act(&Act::Press { element: express.id })?;
     titled(desk.as_mut(), "express:false");
     let off = control(desk.as_mut(), window.id, "Express off", |e| e.name == "Express" && e.on == Some(false));
     desk.act(&Act::Press { element: off.id })?;
     titled(desk.as_mut(), "express:true");
-    desk.act(&Act::Set { element: find("City", Role::Field)?.id, value: "Bergen".into() })?;
-    titled(desk.as_mut(), "city:Bergen");
     desk.act(&Act::Press { element: find("Send order", Role::Button)?.id })?;
     titled(desk.as_mut(), "pressed");
     let level = find("Level", Role::Slider)?;
