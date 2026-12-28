@@ -62,7 +62,8 @@ pub(super) fn is_generation(id: &str) -> bool {
 // A registry document or HTML page can also be returned with HTTP 200.
 pub(crate) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
     if action == "fleet"
-        && (row.get("scientist_source").is_some_and(|s| s != "omitted")
+        && (row.get("scientist_scope").is_some()
+            || row.get("scientist_source").is_some_and(|s| s != "omitted")
             || row
                 .get("scientists")
                 .is_some_and(|s| !s.as_array().is_some_and(Vec::is_empty)))
@@ -73,6 +74,13 @@ pub(crate) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
 }
 
 fn valid_response(action: &str, row: &Value, private: bool) -> bool {
+    if !private
+        && ["scientist_scope", "scientists", "scientist_source"]
+            .iter()
+            .any(|k| row.get(*k).is_some())
+    {
+        return false;
+    }
     if row.as_object().is_none_or(|obj| obj.is_empty())
         || (row.get("operations").is_some() && row.get("stage").is_some())
     {
@@ -92,17 +100,23 @@ fn valid_response(action: &str, row: &Value, private: bool) -> bool {
             private
                 && row["visibility"] == "private_included"
                 && row["sources"]["queue"] == "ready"
-                && row["observed_at"].as_str().is_some_and(|s| !s.is_empty())
+                && current_fleet_time(&row["observed_at"])
                 && row["summary"].is_object()
                 && row["alerts"].is_array()
                 && row["org"].as_str().is_some_and(|s| !s.is_empty())
-                && row["generated_at"].as_str().is_some_and(|s| !s.is_empty())
+                && current_fleet_time(&row["generated_at"])
                 && row["agents"]
                     .as_array()
                     .is_some_and(|a| a.iter().all(super::reports::valid_agent))
                 && row["total"].as_u64().is_some_and(|n| {
                     row["data"].as_array().is_some_and(|rows| {
-                        rows.len() as u64 <= n && rows.iter().all(valid_fleet_entry)
+                        rows.len() as u64 <= n
+                            && rows.iter().all(|entry| {
+                                valid_fleet_entry(entry)
+                                    && (entry["status"] != "running"
+                                        || entry["kind"] != "job"
+                                        || row["sources"]["claims"] == "ready")
+                            })
                     })
                 })
         }
@@ -227,8 +241,14 @@ pub(super) fn fleet_result(
         Some("unsupported") | None => return Err("Science declarations unsupported"),
         _ => return Err("Unknown Science declaration source"),
     }
+    if row
+        .get("scientist_scope")
+        .is_some_and(|value| !matches!(value.as_str(), Some("project" | "own_reports")))
+    {
+        return Err("Invalid Science declaration scope");
+    }
     let now = Utc::now();
-    if observed(&row["generated_at"]).is_none_or(|t| t > now || now - t >= TimeDelta::hours(1)) {
+    if observed(&row["generated_at"]).is_none_or(|t| t > now || now - t >= TimeDelta::seconds(90)) {
         return Err("Missing or stale Science snapshot");
     }
     let mut seen = HashSet::new();
@@ -289,11 +309,20 @@ pub(super) fn fleet_result(
     if managed {
         return Ok(row);
     }
-    Ok(json!({
+    let mut result = json!({
         "visibility":row["visibility"], "org":row["org"], "project":row["project"],
         "generated_at":row["generated_at"], "scientist_source":row["scientist_source"],
         "scientists":row["scientists"]
-    }))
+    });
+    if let Some(scope) = row.get("scientist_scope") {
+        result["scientist_scope"] = scope.clone();
+    }
+    Ok(result)
+}
+
+fn current_fleet_time(v: &Value) -> bool {
+    let now = Utc::now();
+    observed(v).is_some_and(|t| t <= now && now - t <= TimeDelta::seconds(90))
 }
 
 fn valid_fleet_entry(row: &Value) -> bool {
@@ -302,7 +331,13 @@ fn valid_fleet_entry(row: &Value) -> bool {
         return false;
     }
     match row["kind"].as_str() {
-        Some("worker") => row["worker"]["id"] == row["id"] && row.get("job").is_none(),
+        Some("worker") => {
+            row["worker"]["id"] == row["id"]
+                && row.get("job").is_none()
+                && row["worker"]
+                    .get("busy_known")
+                    .is_none_or(|k| k.is_boolean() && row["worker"]["busy"].is_boolean())
+        }
         Some("job") => {
             let j = &row["job"];
             if row.get("worker").is_some()
@@ -315,7 +350,23 @@ fn valid_fleet_entry(row: &Value) -> bool {
             if row["status"] != "running" {
                 return true;
             }
-            j["state"] == "running"
+            let (Some(start), Some(beat), Some(seen), Some(end)) = (
+                observed(&j["started"]),
+                observed(&j["heartbeat"]),
+                observed(&j["worker_observed_at"]),
+                observed(&j["lease_expiry"]),
+            ) else {
+                return false;
+            };
+            let now = Utc::now();
+            // The device registry records whole seconds, unlike the task queue.
+            start <= beat
+                && beat <= now
+                && now < end
+                && seen.timestamp() >= start.timestamp()
+                && seen <= now
+                && now - seen <= TimeDelta::seconds(90)
+                && j["state"] == "running"
                 && j["claim"] == "signed_device"
                 && j["heartbeat_state"] == "fresh"
                 && j["attempt"].as_u64().is_some_and(|n| n > 0)
@@ -656,6 +707,18 @@ mod tests {
         let read = |r: Value| fleet_result(r, &q, Some("lab"));
         let out = read(snapshot.clone()).unwrap();
         assert_eq!(out["scientists"], snapshot["scientists"]);
+        assert!(out.get("scientist_scope").is_none());
+        for scope in ["own_reports", "project"] {
+            let mut response = snapshot.clone();
+            response["scientist_scope"] = json!(scope);
+            assert_eq!(read(response).unwrap()["scientist_scope"], scope);
+        }
+        let mut invalid = snapshot.clone();
+        invalid["scientist_scope"] = json!("org");
+        assert!(read(invalid).is_err());
+        let mut old = snapshot.clone();
+        old["generated_at"] = json!(at(-91));
+        assert!(read(old).is_err());
         assert!(out.get("agents").is_none());
         for v in [true, false] {
             let mut response = snapshot.clone();
@@ -745,6 +808,33 @@ mod tests {
             &json!({"source":"compute","kind":"job","status":"running","id":"job",
             "job":{"namespace":"runs","job_id":"job","run_id":"run","state":"running","target":"lane","heartbeat_state":"fresh"}})
         ));
+    }
+
+    #[test]
+    fn signed_queue_claim_requires_a_current_observation_in_this_attempt() {
+        let now = Utc::now();
+        let at =
+            |n| (now + TimeDelta::seconds(n)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let seen = (now - TimeDelta::seconds(8)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut item = json!({"kind":"job","source":"compute","id":"key","status":"running",
+            "job":{"namespace":"gpu","job_id":"job","run_id":"run","attempt":2,"state":"running",
+            "heartbeat_state":"fresh","claimed_worker":"machine","claim":"signed_device",
+            "started":at(-8),"heartbeat":at(-3),"worker_observed_at":seen,"lease_expiry":at(60)}});
+        assert!(valid_fleet_entry(&item));
+        for (field, t) in [
+            ("started", -2),
+            ("worker_observed_at", -10),
+            ("worker_observed_at", 5),
+            ("lease_expiry", -1),
+            ("heartbeat", 5),
+        ] {
+            let mut changed = item.clone();
+            changed["job"][field] = json!(at(t));
+            assert!(!valid_fleet_entry(&changed));
+        }
+        item["job"]["started"] = json!(at(-200));
+        item["job"]["worker_observed_at"] = json!(at(-91));
+        assert!(!valid_fleet_entry(&item));
     }
 
     #[test]

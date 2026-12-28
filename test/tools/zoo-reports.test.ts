@@ -178,6 +178,11 @@ test('only a current, scoped declaration can identify a Science controller', () 
   expect(read({ scientists: [] }).scientists).toEqual([]);
   expect(read({ agents: [{}] })).not.toHaveProperty('agents');
   expect(read({}).scientists).toEqual([scientist]);
+  for (const scientist_scope of ['own_reports', 'project']) {
+    expect(read({ scientist_scope }).scientist_scope).toBe(scientist_scope);
+  }
+  expect(() => read({ scientist_scope: 'org' })).toThrow();
+  expect(() => read({ generated_at: at(-91) })).toThrow();
   for (const autonomous of [true, false]) {
     const scientists = [{ ...scientist, autonomous }];
     expect(read({ scientists }).scientists).toEqual(scientists);
@@ -194,6 +199,25 @@ test('only a current, scoped declaration can identify a Science controller', () 
   expect(fleetResult(both, true, true, 'lab')).toEqual(both);
   expect(() => fleetResult(both, false, true, 'lab')).toThrow();
   expect(() => fleetResult(both, true, false, 'lab')).toThrow();
+});
+
+test('a managed job needs a current signed claim within the attempt and lease', () => {
+  const now = Date.now();
+  const at = (n: number) => new Date(now + n * 1000).toISOString();
+  const job = { job_id: 'job', namespace: 'gpu', run_id: 'run', attempt: 2, state: 'running',
+    claim: 'signed_device', heartbeat_state: 'fresh', claimed_worker: 'machine',
+    started: at(-8), heartbeat: at(-3), worker_observed_at: at(-8).slice(0, 19) + 'Z', lease_expiry: at(60) };
+  const valid = (delta: object, p: object = {}) => validZooResult('fleet', { visibility: 'private_included',
+    org: 'lab', generated_at: at(0), observed_at: at(-1), sources: { queue: 'ready', claims: 'ready' },
+    agents: [], alerts: [], summary: {}, total: 1, data: [{ kind: 'job', source: 'compute', id: 'key', status: 'running',
+      job: { ...job, ...delta } }], ...p }, true);
+  expect(valid({})).toBe(true);
+  for (const d of [{ started: at(-2) }, { worker_observed_at: at(-10) }, { worker_observed_at: at(9) },
+    { lease_expiry: at(-1) }, { heartbeat: at(5) }, { started: at(-200), worker_observed_at: at(-91) },
+    { started: at(-8).slice(0, 19) + '.000000002Z', heartbeat: at(-8).slice(0, 19) + '.000000001Z' }])
+    expect(valid(d)).toBe(false);
+  expect(valid({}, { observed_at: at(-91) })).toBe(false);
+  expect(valid({}, { sources: { queue: 'ready', claims: 'unavailable' } })).toBe(false);
 });
 
 test('live uses only private Zoo evidence and rejects unsupported scopes', () => {

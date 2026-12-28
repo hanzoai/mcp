@@ -117,9 +117,11 @@ export function fleetResult(input: unknown, managed: boolean, scientists: boolea
     case 'unsupported': case undefined: throw new Error('Science declarations unsupported');
     default: throw new Error('Unknown Science declaration source');
   }
+  if (row.scientist_scope !== undefined && row.scientist_scope !== 'own_reports' && row.scientist_scope !== 'project')
+    throw new Error('Invalid Science declaration scope');
   const now = Date.now();
   const generated = observed(row.generated_at);
-  if (!(generated <= now && now - generated < 3600000) || !Array.isArray(row.scientists))
+  if (!(generated <= now && now - generated < 90000) || !Array.isArray(row.scientists))
     throw new Error('Missing or stale Science snapshot');
   const seen = new Set<string>();
   const allowed = new Set(['project', 'agent_id', 'host', 'source', 'autonomous', 'status', 'harness',
@@ -142,25 +144,39 @@ export function fleetResult(input: unknown, managed: boolean, scientists: boolea
   }
   if (managed) return row;
   const { visibility, org: organization, project, generated_at, scientist_source } = row;
-  return { visibility, org: organization, project, generated_at, scientist_source, scientists: row.scientists };
+  return { visibility, org: organization, project, generated_at, scientist_source,
+    ...(row.scientist_scope === undefined ? {} : { scientist_scope: row.scientist_scope }), scientists: row.scientists };
+}
+
+function currentFleetTime(v: unknown): boolean {
+  const age = Date.now() - observed(v);
+  return age >= 0 && age <= 90000;
 }
 
 function validFleetEntry(row: any): boolean {
   const present = (value: unknown) => typeof value === 'string' && value.length > 0;
   if (!present(row?.id) || row.source !== 'compute' || !present(row.status)) return false;
-  if (row.kind === 'worker') return row.worker?.id === row.id && !('job' in row);
+  if (row.kind === 'worker') return row.worker?.id === row.id && !('job' in row) &&
+    (row.worker.busy_known === undefined || (typeof row.worker.busy_known === 'boolean' && typeof row.worker.busy === 'boolean'));
   const j = row.job;
   if (row.kind !== 'job' || 'worker' in row || !present(j?.job_id) || !present(j.namespace) || !present(j.run_id)) return false;
   if (row.status !== 'running') return true;
-  return j.state === 'running' && j.claim === 'signed_device' && j.heartbeat_state === 'fresh' &&
+  const start = observed(j.started), beat = observed(j.heartbeat), seen = observed(j.worker_observed_at);
+  const now = Date.now();
+  // Keep sub-millisecond event ordering when both instants fall in one JS millisecond.
+  const nanos = (t: string) => (t.slice(19, -1).slice(1) + '000000000').slice(0, 9);
+  return start <= beat && (start !== beat || nanos(j.started) <= nanos(j.heartbeat)) &&
+    beat <= now && now < observed(j.lease_expiry) &&
+    seen >= Math.floor(start / 1000) * 1000 && seen <= now && now - seen <= 90000 &&
+    j.state === 'running' && j.claim === 'signed_device' && j.heartbeat_state === 'fresh' &&
     Number.isSafeInteger(j.attempt) && j.attempt > 0 && present(j.claimed_worker) && present(j.worker_observed_at) &&
     present(j.heartbeat) && present(j.lease_expiry) && !('closed' in j);
 }
 
 export function validZooResult(action: string, response: unknown, privateRead = false): boolean {
   const row = response as Args;
-  if (action === 'fleet' && row &&
-      ((row.scientist_source !== undefined && row.scientist_source !== 'omitted') ||
+  if (action === 'fleet' && row && typeof row === 'object' &&
+      ('scientist_scope' in row || (row.scientist_source !== undefined && row.scientist_source !== 'omitted') ||
       (row.scientists !== undefined && (!Array.isArray(row.scientists) || row.scientists.length !== 0)))) return false;
   return validResponse(action, response, privateRead);
 }
@@ -168,15 +184,17 @@ export function validZooResult(action: string, response: unknown, privateRead = 
 function validResponse(action: string, response: unknown, privateRead: boolean): boolean {
   if (!response || Array.isArray(response) || typeof response !== 'object') return false;
   const row = response as Args;
+  if (!privateRead && ('scientist_scope' in row || 'scientists' in row || 'scientist_source' in row)) return false;
   if (!Object.keys(row).length || ('operations' in row && 'stage' in row)) return false;
   if ('visibility' in row && row.visibility !== (privateRead ? 'private_included' : 'public')) return false;
   if (action === 'fleet') return privateRead && row.visibility === 'private_included' &&
-    (row.sources as Args | undefined)?.queue === 'ready' && typeof row.observed_at === 'string' && row.observed_at.length > 0 &&
+    (row.sources as Args | undefined)?.queue === 'ready' && currentFleetTime(row.observed_at) &&
     Boolean(row.summary && typeof row.summary === 'object' && !Array.isArray(row.summary)) &&
-    typeof row.org === 'string' && row.org.length > 0 && typeof row.generated_at === 'string' && row.generated_at.length > 0 &&
+    typeof row.org === 'string' && row.org.length > 0 && currentFleetTime(row.generated_at) &&
     Array.isArray(row.alerts) && Array.isArray(row.agents) && row.agents.every(validAgent) &&
     Array.isArray(row.data) && Number.isSafeInteger(row.total) && row.data.length <= Number(row.total) &&
-    row.data.every(validFleetEntry);
+    row.data.every(entry => validFleetEntry(entry) &&
+      (entry.status !== 'running' || entry.kind !== 'job' || (row.sources as Args).claims === 'ready'));
   if (action === 'gates' && 'generation' in row) return Array.isArray(row.models);
   if (action === 'update_model' || action === 'update_gate') return privateRead &&
     row.visibility === 'private_included' && typeof (row.model as Args | undefined)?.id === 'string';
