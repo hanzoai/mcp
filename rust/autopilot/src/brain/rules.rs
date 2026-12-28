@@ -494,6 +494,23 @@ impl Cx<'_> {
             stated.clone()
         };
         pool.retain(|e| asked || !about(e));
+        // A switch without a name of its own is named by the text on its line.
+        if stated.is_empty() {
+            let line = pool.iter().find(|e| e.role == Role::Text).and_then(|text| {
+                let middle = text.rect.center().1;
+                screen.elements.iter().find(|e| {
+                    matches!(e.role, Role::Check | Role::Radio)
+                        && e.enabled
+                        && e.showing
+                        && e.name.trim().is_empty()
+                        && e.rect.y <= middle
+                        && middle < e.rect.y + e.rect.h
+                })
+            });
+            if let Some(e) = line {
+                pool = vec![e];
+            }
+        }
         if pool.is_empty() {
             if let Some((first, rest)) = self.pair_of(said) {
                 let kind = if on { "on" } else { "off" };
