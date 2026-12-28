@@ -5,7 +5,13 @@
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from '@jest/globals';
 import * as http from 'node:http';
-import { zooTool, ZOO_ACTIONS, ZOO_SPECIES } from '../../src/tools/zoo.js';
+import {
+  zooTool,
+  ZOO_ACTIONS,
+  ZOO_DESCENDANT_RELATIONS,
+  ZOO_GATE_STATUSES,
+  ZOO_SPECIES,
+} from '../../src/tools/zoo.js';
 import { allUnifiedTools, CANONICAL_TOOL_NAMES } from '../../src/tools/unified/index.js';
 import { getSystemPrompt } from '../../src/prompts/system.js';
 
@@ -103,16 +109,26 @@ afterEach(() => {
 });
 
 describe('zoo canonical registration & schema', () => {
-  test('registers zoo in canonical 22-tool HIP-0300 surface with all 23 actions and 10 species', () => {
+  test('registers zoo in canonical 22-tool HIP-0300 surface with all 56 actions and 10 species', () => {
     expect(CANONICAL_TOOL_NAMES).toHaveLength(22);
     expect(CANONICAL_TOOL_NAMES).toContain('zoo');
     expect(allUnifiedTools).toHaveLength(22);
-    expect(allUnifiedTools.some((t) => t.name === 'zoo')).toBe(true);
+    expect(allUnifiedTools.filter((t) => t.name === 'zoo')).toHaveLength(1);
     expect(ZOO_SPECIES).toEqual([
       'zen', 'kai', 'enso', 'sekai', 'jin', 'satori', 'zoo', 'search', 'guard', 'agents',
     ]);
-    expect(ZOO_ACTIONS).toHaveLength(23);
+    expect(ZOO_DESCENDANT_RELATIONS).toEqual(['finetune', 'adapter', 'merge', 'quantized']);
+    expect(ZOO_GATE_STATUSES).toEqual(['pass', 'fail', 'running', 'pending', 'blocked', 'reported']);
+    expect(ZOO_ACTIONS).toHaveLength(56);
+    expect(new Set(ZOO_ACTIONS).size).toBe(ZOO_ACTIONS.length);
+    for (const field of ['phase', 'run_id', 'job_id', 'models', 'gate_version', 'artifact_revision', 'parent_checkpoint_sha256', 'holder', 'fencing_token', 'track', 'gate_program', 'weight_sha256', 'checks']) {
+      expect(zooTool.inputSchema.properties).toHaveProperty(field);
+    }
+    for (const field of ['certified', 'bf16_gates_passed', 'quant_gates_passed', 'sha256_verified']) {
+      expect(zooTool.inputSchema.properties).not.toHaveProperty(field);
+    }
     expect(zooTool.inputSchema.properties.action.enum).toEqual([...ZOO_ACTIONS]);
+    expect(zooTool.inputSchema.properties.relation.enum).toEqual([...ZOO_DESCENDANT_RELATIONS]);
     expect(zooTool.inputSchema.required).toEqual(['action']);
   });
 
@@ -126,7 +142,7 @@ describe('zoo canonical registration & schema', () => {
 });
 
 describe('zoo actions over local HTTP mock server', () => {
-  test('executes all read, write, and local actions with exact paths, query params, bodies, and headers', async () => {
+  test('executes catalog, generation lease and audit actions using canonical paths and headers', async () => {
     // 1. overview
     let env = parseEnvelope(await zooTool.handler({ action: 'overview', org: 'hanzo', include_private: true }));
     expect(env.ok).toBe(true);
@@ -163,18 +179,9 @@ describe('zoo actions over local HTTP mock server', () => {
         holder: 'agent-dgx-1',
         fencing_token: 7,
         stage: 'gating',
-        summary: 'BF16 master cleared 12/12 hanzo-gate',
-        owner: 'zen-team',
-        visibility: 'public',
-        bf16_gates_passed: 12,
-        quant_gates_passed: 12,
-        gate_total: 12,
-        gate_program: 'hanzo-gate',
-        sha256_verified: true,
+        next_milestone: 'Review qualification evidence',
+        visibility: 'private',
         blockers: [],
-        formats: ['bf16', 'nvfp4', 'mlx-4bit', 'ptq1_0'],
-        links: { hf: 'https://huggingface.co/zenlm/zen7-35b-a3b' },
-        notes: 'Ready for release',
       }),
     );
     expect(env.ok).toBe(true);
@@ -185,18 +192,9 @@ describe('zoo actions over local HTTP mock server', () => {
       holder: 'agent-dgx-1',
       fencing_token: 7,
       stage: 'gating',
-      summary: 'BF16 master cleared 12/12 hanzo-gate',
-      owner: 'zen-team',
-      visibility: 'public',
-      bf16_gates_passed: 12,
-      quant_gates_passed: 12,
-      gate_total: 12,
-      gate_program: 'hanzo-gate',
-      sha256_verified: true,
+      next_milestone: 'Review qualification evidence',
+      visibility: 'private',
       blockers: [],
-      formats: ['bf16', 'nvfp4', 'mlx-4bit', 'ptq1_0'],
-      links: { hf: 'https://huggingface.co/zenlm/zen7-35b-a3b' },
-      notes: 'Ready for release',
     });
 
     // 6. post_update (POST)
@@ -207,12 +205,8 @@ describe('zoo actions over local HTTP mock server', () => {
         generation: 'zen7',
         org: 'hanzo',
         kind: 'gate',
-        title: '12/12 hanzo-gate PASS',
-        body: 'Independent BF16 and PTQ1_0 gates passed.',
-        metrics: { propaganda_eval: 1.0, identity: 1.0 },
-        commit_sha: 'abcdef1234567890',
-        receipt_url: 'https://api.hanzo.ai/v1/research/artifacts/abc',
-        visibility: 'internal',
+        title: 'Qualification review',
+        visibility: 'private',
       }),
     );
     expect(env.ok).toBe(true);
@@ -221,12 +215,8 @@ describe('zoo actions over local HTTP mock server', () => {
     expect(recorded.at(-1)?.body).toEqual({
       org: 'hanzo',
       kind: 'gate',
-      title: '12/12 hanzo-gate PASS',
-      body: 'Independent BF16 and PTQ1_0 gates passed.',
-      metrics: { propaganda_eval: 1.0, identity: 1.0 },
-      commit_sha: 'abcdef1234567890',
-      receipt_url: 'https://api.hanzo.ai/v1/research/artifacts/abc',
-      visibility: 'internal',
+      title: 'Qualification review',
+      visibility: 'private',
     });
 
     // 6b. claim (POST)
@@ -442,7 +432,7 @@ describe('zoo actions over local HTTP mock server', () => {
     );
     expect(env.ok).toBe(true);
     expect(recorded.at(-1)?.url).toBe(
-      '/v1/zoo/runs?study=zen7-qual&system=dgx&benchmark=hanzo-gate&limit=20&cursor=c_2&org=hanzo&include_private=true',
+      '/v1/zoo/runs?study=zen7-qual&model=dgx&benchmark=hanzo-gate&limit=20&cursor=c_2&org=hanzo&include_private=true',
     );
 
     // 11. datasets
@@ -509,6 +499,10 @@ describe('zoo actions over local HTTP mock server', () => {
     const countBefore = recorded.length;
     const unauthDeniedCases: Array<Record<string, unknown>> = [
       { action: 'post_update', family: 'zen', generation: 'zen7', title: 'Blocked' },
+      { action: 'fleet' },
+      { action: 'revisions' },
+      { action: 'update_model', id: 'zen7-35b-a3b' },
+      { action: 'update_gate', id: 'zen7-35b-a3b' },
       { action: 'claim', family: 'zen', generation: 'zen7', holder: 'a1' },
       { action: 'renew', family: 'zen', generation: 'zen7', fencing_token: 1 },
       { action: 'release', family: 'zen', generation: 'zen7', fencing_token: 1 },
@@ -554,6 +548,8 @@ describe('zoo actions over local HTTP mock server', () => {
       { action: 'model' },
       { action: 'update_generation', family: 'zen', generation: 'zen7' },
       { action: 'update_generation', family: 'zen', generation: 'zen7', holder: 'a1', fencing_token: 2 },
+      { action: 'update_generation', family: 'zen', generation: 'zen7', stage: 'gating', certified: true },
+      { action: 'update_generation', family: 'zen', generation: 'zen7', stage: 'gating', bf16_gates_passed: 12 },
       { action: 'post_update', family: 'zen', generation: 'zen7', kind: 'note' },
       { action: 'claim', family: 'zen', generation: 'zen7', ttl_seconds: -10 },
       { action: 'renew', family: 'zen', generation: 'zen7' },

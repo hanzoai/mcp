@@ -1,0 +1,190 @@
+{
+  "history": {
+    "type": "boolean",
+    "description": "Include historical jobs in the IAM-scoped fleet view. Check history_truncated before reporting coverage."
+  },
+  "since": {
+    "type": "string",
+    "description": "RFC3339 lower bound on fleet activity."
+  },
+  "model": {
+    "type": "string",
+    "description": "Exact model ID for research, release evidence, or a private revision."
+  },
+  "models": {
+    "type": "array",
+    "items": {
+      "type": "string"
+    },
+    "minItems": 2,
+    "uniqueItems": true,
+    "description": "Distinct model IDs in a comparison. Zoo compares within matching cohorts."
+  },
+  "track": {
+    "type": "string",
+    "description": "Evaluation or training track for benchmark queries, generation leases or artifact audits."
+  },
+  "domain": {
+    "type": "string",
+    "description": "Benchmark domain, as recorded in Science."
+  },
+  "metric": {
+    "type": "string",
+    "description": "Metric as recorded in Science."
+  },
+  "axis": {
+    "type": "string",
+    "enum": [
+      "latency",
+      "memory",
+      "cost",
+      "active_parameters"
+    ],
+    "description": "Resource axis for a Pareto comparison."
+  },
+  "phase": {
+    "type": "string",
+    "enum": [
+      "design",
+      "training",
+      "evaluation",
+      "review",
+      "archived"
+    ],
+    "description": "Phase of a private model revision. Does not grant release approval."
+  },
+  "page": {
+    "type": "integer",
+    "minimum": 1,
+    "description": "Page of private revisions, starting at 1."
+  },
+  "parent": {
+    "type": "string",
+    "pattern": "^[0-9a-f]{64}$",
+    "description": "Digest of a parent revision in the same IAM project."
+  },
+  "base_repository": {
+    "type": "string",
+    "description": "Listed public base to fork into a private project."
+  },
+  "base_revision": {
+    "type": "string",
+    "description": "Exact repository revision from the public inventory."
+  },
+  "run_id": {
+    "type": "string",
+    "description": "Science run to attach to a revision in the same project."
+  },
+  "job_id": {
+    "type": "string",
+    "description": "Existing Science or compute job referenced by a lease or private revision. Never submits work."
+  },
+  "artifact_revision": {
+    "type": "string",
+    "pattern": "^[a-f0-9A-F]{40}([a-f0-9A-F]{24})?$",
+    "description": "Immutable revision evaluated for this artifact."
+  },
+  "gate_version": {
+    "type": "string",
+    "description": "Version supplied by the Zoo gate specification."
+  },
+  "config_sha256": {
+    "type": "string",
+    "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+    "description": "Digest of the evaluated configuration."
+  },
+  "tokenizer_sha256": {
+    "type": "string",
+    "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+    "description": "Digest of the evaluated tokenizer."
+  },
+  "runtime_sha256": {
+    "type": "string",
+    "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+    "description": "Digest of the evaluated runtime."
+  },
+  "parent_checkpoint_sha256": {
+    "type": "string",
+    "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+    "description": "Digest of the evaluated parent checkpoint."
+  },
+  "gate_program": {
+    "type": "string",
+    "description": "Gate verification program identifier (audit)."
+  },
+  "holder": {
+    "type": "string",
+    "description": "Generation lease holder identifier (claim, renew, release, update_generation)"
+  },
+  "work": {
+    "type": "string",
+    "description": "Work item or task description for the lease (claim, renew)"
+  },
+  "node": {
+    "type": "string",
+    "description": "Compute node name, e.g. dgx, halo, spark (claim)"
+  },
+  "ttl_seconds": {
+    "type": "integer",
+    "description": "Lease duration in seconds (claim, renew)"
+  },
+  "force": {
+    "type": "boolean",
+    "description": "Force lease takeover or release (claim, release)"
+  },
+  "fencing_token": {
+    "type": [
+      "integer",
+      "string"
+    ],
+    "description": "Monotonic lease fencing token (required for renew; optional for release, update_generation)"
+  },
+  "confirmed": {
+    "type": "boolean",
+    "description": "Confirmation filter (release_index) or confirmation state (confirm)"
+  },
+  "artifact_key": {
+    "type": "string",
+    "description": "Release artifact identifier, e.g. bf16-master, nvfp4, ptq1_0 (required for audit, confirm)"
+  },
+  "hf_revision": {
+    "type": "string",
+    "description": "Hugging Face revision commit SHA or ref (audit)"
+  },
+  "weight_sha256": {
+    "type": "string",
+    "description": "Verified SHA-256 digest of model weights (required for audit, confirm)"
+  },
+  "hf_sha256_match": {
+    "type": "boolean",
+    "description": "Whether weight_sha256 matches the Hugging Face revision (audit)"
+  },
+  "gates_passed": {
+    "type": "integer",
+    "description": "Number of release gates passed for this artifact (audit)"
+  },
+  "gates_total": {
+    "type": "integer",
+    "description": "Total release gates evaluated for this artifact (audit)"
+  },
+  "decode_tok_s": {
+    "type": "number",
+    "description": "Measured decode throughput in tokens/sec (audit)"
+  },
+  "ttft_ms": {
+    "type": "number",
+    "description": "Measured time-to-first-token in milliseconds (audit)"
+  },
+  "peak_vram_gib": {
+    "type": "number",
+    "description": "Measured peak GPU VRAM footprint in GiB (audit)"
+  },
+  "checks": {
+    "type": [
+      "array",
+      "object"
+    ],
+    "items": {},
+    "description": "Individual audit/gate check records or map (audit)"
+  }
+}

@@ -1,5 +1,4 @@
-//! Shared schema, species list, and action catalog for the canonical `zoo` MCP tool.
-//! Mirrors `src/tools/zoo-schema.ts` 1-to-1.
+//! Schema and canonical constants for the Hanzo Model Zoo MCP tool (`zoo`, HIP-0300).
 
 use serde_json::{json, Value};
 
@@ -8,11 +7,19 @@ pub const ZOO_SPECIES: &[&str] = &[
     "zen", "kai", "enso", "sekai", "jin", "satori", "zoo", "search", "guard", "agents",
 ];
 
-/// All 23 actions supported by the `zoo` tool.
+/// Valid descendant lineage relation filters for `specimen_descendants`.
+pub const ZOO_DESCENDANT_RELATIONS: &[&str] = &["finetune", "adapter", "merge", "quantized"];
+
+/// Valid one-gate statuses for `update_gate` (`G1`..`G12`).
+pub const ZOO_GATE_STATUSES: &[&str] =
+    &["pass", "fail", "running", "pending", "blocked", "reported"];
+
+/// Actions supported by the single canonical `zoo` tool.
 pub const ZOO_ACTIONS: &[&str] = &[
     "overview",
     "families",
     "family",
+    "generations",
     "generation",
     "update_generation",
     "post_update",
@@ -25,6 +32,11 @@ pub const ZOO_ACTIONS: &[&str] = &[
     "updates",
     "models",
     "model",
+    "update_model",
+    "update_gate",
+    "specimen",
+    "specimen_ancestors",
+    "specimen_descendants",
     "runs",
     "datasets",
     "commons",
@@ -33,14 +45,40 @@ pub const ZOO_ACTIONS: &[&str] = &[
     "chain",
     "health",
     "dashboard_url",
+    "status",
+    "portfolio",
+    "compare",
+    "lineage",
+    "artifacts",
+    "hypotheses",
+    "experiments",
+    "evaluations",
+    "benchmarks",
+    "leaderboard",
+    "pareto",
+    "gates",
+    "receipts",
+    "optimizations",
+    "releases",
+    "verify",
+    "papers",
+    "claims",
+    "replications",
+    "contributions",
+    "challenges",
+    "rewards",
+    "fleet",
+    "network",
+    "verifications",
+    "revisions",
+    "add_revision",
 ];
 
-/// Canonical tool description for `zoo`.
-pub const ZOO_DESCRIPTION: &str = "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation (PUT), post_update (POST), claim (POST), renew (POST), release (POST), release_index (GET), audit (POST), confirm (POST), updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url.";
+pub const ZOO_DESCRIPTION: &str = "Hanzo Zoo research workspace (/v1/zoo). Inspect model lineage, compare benchmarks, link private Science runs, track fleet and generation leases, and review release evidence. Publication and certification stay with Zoo.";
 
-/// Full MCP tool schema for `zoo`.
+/// Full MCP tool schema for the canonical `zoo` tool.
 pub fn zoo_schema() -> Value {
-    json!({
+    let mut schema = json!({
         "name": "zoo",
         "description": ZOO_DESCRIPTION,
         "inputSchema": {
@@ -49,7 +87,7 @@ pub fn zoo_schema() -> Value {
                 "action": {
                     "type": "string",
                     "enum": ZOO_ACTIONS,
-                    "description": "Zoo action: overview | families | family | generation | update_generation | post_update | claim | renew | release | release_index | audit | confirm | updates | models | model | runs | datasets | commons | memory_banks | federated | chain | health | dashboard_url"
+                    "description": "Zoo action. Use status for gate definitions, gates or verify for read-only release evidence, and add_revision for private Science links."
                 },
                 "species": {
                     "type": "string",
@@ -69,7 +107,12 @@ pub fn zoo_schema() -> Value {
                 },
                 "id": {
                     "type": "string",
-                    "description": "Resource identifier (required for model; optional for commons and memory_banks)"
+                    "description": "Resource identifier (required for model, update_model, update_gate, specimen, specimen_ancestors, specimen_descendants; optional for commons and memory_banks)"
+                },
+                "relation": {
+                    "type": "string",
+                    "enum": ZOO_DESCENDANT_RELATIONS,
+                    "description": "Optional descendant lineage relation filter (specimen_descendants): finetune | adapter | merge | quantized"
                 },
                 "org": {
                     "type": "string",
@@ -77,7 +120,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "include_private": {
                     "type": "boolean",
-                    "description": "Include private/internal species, generations, models, runs, updates, or release index rows (requires auth)"
+                    "description": "Include private/internal species, generations, models, specimens, runs, or updates (requires auth)"
                 },
                 "q": {
                     "type": "string",
@@ -85,7 +128,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "status": {
                     "type": "string",
-                    "description": "Status filter (models, release_index)"
+                    "description": "Status filter (models, fleet, release_index) or target status (update_model)"
                 },
                 "kind": {
                     "type": "string",
@@ -105,11 +148,11 @@ pub fn zoo_schema() -> Value {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of records to return (updates, runs)"
+                    "description": "Page size for updates, runs or research views (fleet accepts 1–200)"
                 },
                 "cursor": {
                     "type": "string",
-                    "description": "Pagination cursor (runs)"
+                    "description": "Pagination cursor returned by the same operation and scope"
                 },
                 "stage": {
                     "type": "string",
@@ -117,53 +160,83 @@ pub fn zoo_schema() -> Value {
                 },
                 "summary": {
                     "type": "string",
-                    "description": "Generation summary text (update_generation)"
+                    "description": "Summary for update_generation, update_model or add_revision"
                 },
                 "owner": {
                     "type": "string",
-                    "description": "Generation owner handle/team (update_generation)"
+                    "description": "Owner handle/team (update_generation, update_model)"
                 },
-                "visibility": {
+                "eta": {
                     "type": "string",
-                    "description": "Visibility scope: public | private | internal (update_generation, post_update)"
+                    "description": "Target release ETA (update_model)"
                 },
-                "bf16_gates_passed": {
-                    "type": "integer",
-                    "description": "Number of BF16 master gates passed (update_generation)"
-                },
-                "quant_gates_passed": {
-                    "type": "integer",
-                    "description": "Number of quantized/QAT gates passed (update_generation)"
-                },
-                "gate_total": {
-                    "type": "integer",
-                    "description": "Total gate checks in the release program (update_generation)"
-                },
-                "gate_program": {
+                "active_job_id": {
                     "type": "string",
-                    "description": "Gate verification program identifier, e.g. hanzo-gate (update_generation, audit)"
+                    "description": "Active GPU job ID (update_model; pass empty string to clear)"
                 },
-                "sha256_verified": {
-                    "type": "boolean",
-                    "description": "Whether release artifact SHA-256 checksums are verified (update_generation)"
+                "hardware_class": {
+                    "type": "string",
+                    "description": "Hardware class label (update_model, update_gate)"
                 },
+                "visibility":{"type":"string","enum":["private"],"description":"Writes stay private pending independent review."},
+                "workstream":{"type":"string","description":"Active workstream for update_generation"},
+                "docs_markdown":{"type":"string","description":"Private documentation for update_generation"},
+                "next_milestone":{"type":"string","description":"Next milestone for update_generation"},
                 "blockers": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Active release blockers (update_generation)"
-                },
-                "formats": {
-                    "type": ["array", "object"],
-                    "items": {},
-                    "description": "Serving formats list or format map (update_generation)"
-                },
-                "links": {
-                    "type": "object",
-                    "description": "Key-value reference links such as repo, hf, paper, dashboard (update_generation)"
+                    "description": "Active release blockers (update_generation, update_model; pass empty array to clear)"
                 },
                 "notes": {
                     "type": "string",
-                    "description": "Additional engineering notes (update_generation)"
+                    "description": "Private engineering notes for update_model"
+                },
+                "format": {
+                    "type": "string",
+                    "description": "Weight format (update_gate, audit, add_revision)"
+                },
+                "label": {
+                    "type": "string",
+                    "description": "Human-readable format label (update_gate)"
+                },
+                "role": {
+                    "type": "string",
+                    "description": "Format role: master | quantized | specialist (update_gate)"
+                },
+                "gate_binary": {
+                    "type": "string",
+                    "description": "Verification binary name, e.g. one-gate (update_gate)"
+                },
+                "checkpoint_sha256": {
+                    "type": "string",
+                    "description": "Checkpoint SHA-256 digest (update_gate, add_revision)"
+                },
+                "hf_repo": {
+                    "type": "string",
+                    "description": "Hugging Face repository slug (update_gate, audit)"
+                },
+                "gates": {
+                    "type": "array",
+                    "description": "One-gate G1..G12 receipts per format (update_gate; certification is derived server-side and cannot be asserted directly)",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "gate": { "type": "string", "description": "Gate ID G1..G12" },
+                            "status": {
+                                "type": "string",
+                                "enum": ZOO_GATE_STATUSES,
+                                "description": "Gate status: pass | fail | running | pending | blocked | reported"
+                            },
+                            "score": { "type": "number", "description": "Optional numeric gate score" },
+                            "receipt_ref": { "type": "string", "description": "Verification receipt reference or digest" },
+                            "detail": { "type": "string", "description": "Optional gate detail message" }
+                        },
+                        "required": ["gate", "status"]
+                    }
+                },
+                "note": {
+                    "type": "string",
+                    "description": "Gate summary (update_gate) or sign-off note (confirm)"
                 },
                 "title": {
                     "type": "string",
@@ -184,98 +257,17 @@ pub fn zoo_schema() -> Value {
                 "receipt_url": {
                     "type": "string",
                     "description": "Verification receipt or Science artifact URL (post_update)"
-                },
-                "holder": {
-                    "type": "string",
-                    "description": "Generation lease holder identifier (claim, renew, release, update_generation)"
-                },
-                "work": {
-                    "type": "string",
-                    "description": "Work item or task description for the lease (claim, renew)"
-                },
-                "node": {
-                    "type": "string",
-                    "description": "Compute node name, e.g. dgx, halo, spark (claim)"
-                },
-                "job_id": {
-                    "type": "string",
-                    "description": "Science/Fleet job ID associated with the lease (claim, renew)"
-                },
-                "ttl_seconds": {
-                    "type": "integer",
-                    "description": "Lease duration in seconds (claim, renew)"
-                },
-                "track": {
-                    "type": "string",
-                    "description": "Evaluation or training track, e.g. weight_only, adaptive_zen8 (claim, renew, release, audit)"
-                },
-                "force": {
-                    "type": "boolean",
-                    "description": "Force lease takeover or release (claim, release)"
-                },
-                "fencing_token": {
-                    "type": ["integer", "string"],
-                    "description": "Monotonic lease fencing token (required for renew; optional for release, update_generation)"
-                },
-                "confirmed": {
-                    "type": "boolean",
-                    "description": "Confirmation filter (release_index) or confirmation state (confirm)"
-                },
-                "artifact_key": {
-                    "type": "string",
-                    "description": "Release artifact identifier, e.g. bf16-master, nvfp4, ptq1_0 (required for audit, confirm)"
-                },
-                "format": {
-                    "type": "string",
-                    "description": "Serving weight format, e.g. bf16, nvfp4, mlx-4bit, ptq1_0 (audit)"
-                },
-                "hf_repo": {
-                    "type": "string",
-                    "description": "Hugging Face repository slug, e.g. zenlm/zen7-35b-a3b (audit)"
-                },
-                "hf_revision": {
-                    "type": "string",
-                    "description": "Hugging Face revision commit SHA or ref (audit)"
-                },
-                "weight_sha256": {
-                    "type": "string",
-                    "description": "Verified SHA-256 digest of model weights (required for audit, confirm)"
-                },
-                "hf_sha256_match": {
-                    "type": "boolean",
-                    "description": "Whether weight_sha256 matches the Hugging Face revision (audit)"
-                },
-                "gates_passed": {
-                    "type": "integer",
-                    "description": "Number of release gates passed for this artifact (audit)"
-                },
-                "gates_total": {
-                    "type": "integer",
-                    "description": "Total release gates evaluated for this artifact (audit)"
-                },
-                "decode_tok_s": {
-                    "type": "number",
-                    "description": "Measured decode throughput in tokens/sec (audit)"
-                },
-                "ttft_ms": {
-                    "type": "number",
-                    "description": "Measured time-to-first-token in milliseconds (audit)"
-                },
-                "peak_vram_gib": {
-                    "type": "number",
-                    "description": "Measured peak GPU VRAM footprint in GiB (audit)"
-                },
-                "checks": {
-                    "type": ["array", "object"],
-                    "items": {},
-                    "description": "Individual audit/gate check records or map (audit)"
-                },
-                "note": {
-                    "type": "string",
-                    "description": "Confirmation sign-off note (confirm)"
                 }
             },
             "required": ["action"]
         }
-    })
+    });
+    let fields: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("../../schema/zoo-research.json"))
+            .expect("Zoo research schema is an object");
+    schema["inputSchema"]["properties"]
+        .as_object_mut()
+        .expect("Zoo properties")
+        .extend(fields);
+    schema
 }

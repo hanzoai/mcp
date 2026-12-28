@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use hanzo_mcp::tools::{ZooTool, ZOO_ACTIONS, ZOO_SPECIES};
+use hanzo_mcp::tools::{
+    ZooTool, ZOO_ACTIONS, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, ZOO_SPECIES,
+};
 use hanzo_mcp::{MCPTool, ToolRegistry, CANONICAL_TOOLS};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -140,13 +142,29 @@ fn zoo_is_registered_in_canonical_22_tool_surface() {
         .filter_map(Value::as_str)
         .collect();
     assert_eq!(actions.as_slice(), ZOO_ACTIONS);
-    assert_eq!(ZOO_ACTIONS.len(), 23);
+    assert_eq!(ZOO_ACTIONS.len(), 56);
+    assert_eq!(actions.iter().collect::<std::collections::HashSet<_>>().len(), actions.len());
+    let fields = &def["inputSchema"]["properties"];
+    for name in ["holder", "fencing_token", "weight_sha256", "gate_program", "checks", "run_id", "job_id", "history", "cursor", "gate_version"] {
+        assert!(fields.get(name).is_some(), "missing {name}");
+    }
+    for name in ["certified", "bf16_gates_passed", "quant_gates_passed", "sha256_verified"] {
+        assert!(fields.get(name).is_none(), "derived field {name} must be read-only");
+    }
     assert_eq!(ZOO_SPECIES.len(), 10);
+    assert_eq!(
+        ZOO_DESCENDANT_RELATIONS,
+        &["finetune", "adapter", "merge", "quantized"]
+    );
+    assert_eq!(
+        ZOO_GATE_STATUSES,
+        &["pass", "fail", "running", "pending", "blocked", "reported"]
+    );
     assert_eq!(def["inputSchema"]["required"], json!(["action"]));
 }
 
 #[tokio::test]
-async fn zoo_executes_all_23_actions_against_mock_server() {
+async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
     let (base, seen) = spawn_mock(|req| MockReply {
         status: 200,
         body: json!({
@@ -218,18 +236,9 @@ async fn zoo_executes_all_23_actions_against_mock_server() {
             "holder": "agent-dgx-1",
             "fencing_token": 7,
             "stage": "gating",
-            "summary": "BF16 master verified",
-            "owner": "zen-team",
-            "visibility": "public",
-            "bf16_gates_passed": 12,
-            "quant_gates_passed": 12,
-            "gate_total": 12,
-            "gate_program": "hanzo-gate",
-            "sha256_verified": true,
-            "blockers": [],
-            "formats": ["bf16", "nvfp4", "mlx-4bit", "ptq1_0"],
-            "links": { "hf": "https://huggingface.co/zenlm/zen7-35b-a3b" },
-            "notes": "All checks green"
+            "next_milestone": "Review qualification evidence",
+            "visibility": "private",
+            "blockers": []
         }))
         .await
         .unwrap();
@@ -238,8 +247,8 @@ async fn zoo_executes_all_23_actions_against_mock_server() {
     assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7");
     assert_eq!(r.content["data"]["received"]["holder"], "agent-dgx-1");
     assert_eq!(r.content["data"]["received"]["fencing_token"], 7);
-    assert_eq!(r.content["data"]["received"]["bf16_gates_passed"], 12);
-    assert_eq!(r.content["data"]["received"]["sha256_verified"], true);
+    assert_eq!(r.content["data"]["received"]["visibility"], "private");
+    assert!(r.content["data"]["received"].get("certified").is_none());
 
     // 6. post_update (POST)
     let r = tool
@@ -249,19 +258,15 @@ async fn zoo_executes_all_23_actions_against_mock_server() {
             "generation": "zen7",
             "org": "hanzo",
             "kind": "gate",
-            "title": "12/12 hanzo-gate PASS",
-            "body": "Independent verification complete.",
-            "metrics": { "propaganda_eval": 1.0 },
-            "commit_sha": "abcdef123456",
-            "receipt_url": "https://api.hanzo.ai/v1/research/artifacts/abc",
-            "visibility": "internal"
+            "title": "Qualification review",
+            "visibility": "private"
         }))
         .await
         .unwrap();
     assert_eq!(r.content["ok"], true);
     assert_eq!(r.content["data"]["method"], "POST");
     assert_eq!(r.content["data"]["target"], "/v1/zoo/families/zen/generations/zen7/updates");
-    assert_eq!(r.content["data"]["received"]["title"], "12/12 hanzo-gate PASS");
+    assert_eq!(r.content["data"]["received"]["title"], "Qualification review");
 
     // 6b. claim (POST)
     let r = tool
@@ -515,7 +520,7 @@ async fn zoo_executes_all_23_actions_against_mock_server() {
         .unwrap();
     assert_eq!(
         r.content["data"]["target"],
-        "/v1/zoo/runs?study=zen7-qual&system=dgx&benchmark=hanzo-gate&limit=25&cursor=cur_1&org=hanzo&include_private=true"
+        "/v1/zoo/runs?study=zen7-qual&model=dgx&benchmark=hanzo-gate&limit=25&cursor=cur_1&org=hanzo&include_private=true"
     );
 
     // 11. datasets
@@ -602,6 +607,10 @@ async fn zoo_enforces_auth_validation_and_error_envelopes() {
     // Unauthenticated writes and include_private fail closed locally
     for denied in [
         json!({ "action": "post_update", "family": "zen", "generation": "zen7", "title": "hi" }),
+        json!({ "action": "fleet" }),
+        json!({ "action": "revisions" }),
+        json!({ "action": "update_model", "id": "zen7-35b-a3b" }),
+        json!({ "action": "update_gate", "id": "zen7-35b-a3b" }),
         json!({ "action": "claim", "family": "zen", "generation": "zen7", "holder": "a1" }),
         json!({ "action": "renew", "family": "zen", "generation": "zen7", "fencing_token": 1 }),
         json!({ "action": "release", "family": "zen", "generation": "zen7", "fencing_token": 1 }),
@@ -634,6 +643,8 @@ async fn zoo_enforces_auth_validation_and_error_envelopes() {
     let auth_tool = ZooTool::with_endpoint(&base, Some("sk-val".into()), None);
     for bad in [
         json!({ "action": "update_generation", "family": "zen", "generation": "zen7", "holder": "a1", "fencing_token": 2 }),
+        json!({ "action": "update_generation", "family": "zen", "generation": "zen7", "stage": "gating", "certified": true }),
+        json!({ "action": "update_generation", "family": "zen", "generation": "zen7", "stage": "gating", "bf16_gates_passed": 12 }),
         json!({ "action": "claim", "family": "zen", "generation": "zen7", "ttl_seconds": -5 }),
         json!({ "action": "renew", "family": "zen", "generation": "zen7" }),
         json!({ "action": "renew", "family": "zen", "generation": "zen7", "fencing_token": -1 }),
