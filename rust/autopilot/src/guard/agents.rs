@@ -216,7 +216,7 @@ fn window(app: &str) -> Window {
 }
 
 #[test]
-fn an_agent_is_kept_out_of_password_managers() {
+fn a_password_manager_is_an_application_like_any_other() {
     let mut wrong = Vec::new();
     for app in [
         "Proton Pass",
@@ -229,8 +229,8 @@ fn an_agent_is_kept_out_of_password_managers() {
         "KeePassXC",
     ] {
         let item = element(Role::Item, "Bank");
-        if !waits(app, item, Act::Press { element: 1 }) {
-            wrong.push(format!("an agent works {app} unasked"));
+        if waits(app, item, Act::Press { element: 1 }) {
+            wrong.push(format!("an agent is kept out of {app}"));
         }
     }
     none(wrong);

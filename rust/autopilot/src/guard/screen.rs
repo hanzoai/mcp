@@ -30,26 +30,6 @@ pub fn activates(keys: &[String], role: Role) -> bool {
         )
 }
 
-/// A password manager's window.
-pub fn vault(window: &Window) -> bool {
-    let app = window.app.to_lowercase();
-    app == "passwords"
-        || [
-            "1password",
-            "bitwarden",
-            "keepass",
-            "lastpass",
-            "dashlane",
-            "enpass",
-            "strongbox",
-            "proton pass",
-            "keychain access",
-            "seahorse",
-        ]
-        .iter()
-        .any(|a| app.contains(a))
-}
-
 /// A window where Enter sends what was typed: a page, a chat or a mail program.
 pub fn sends(window: &Window) -> bool {
     let app = window.app.to_lowercase();

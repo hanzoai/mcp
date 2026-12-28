@@ -1,6 +1,7 @@
 //! When more than one thing fits, it asks, and the answer finishes the job.
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const NAMES: [&str; 3] = [
     "Acme Steel Travel Mug",
@@ -91,15 +92,37 @@ fn deciding(stub: &Stub) {
     }
 }
 
+/// A model that keeps its choice of `id` until released.
+fn held_model(id: &'static str) -> (Stub, Arc<AtomicBool>) {
+    use crate::brain::stub;
+    let release = Arc::new(AtomicBool::new(false));
+    let released = release.clone();
+    let stub = Stub::on("127.0.0.1", move |r| {
+        if r.line.contains("/engine/status") {
+            stub::ok(serde_json::json!({"active_models": [{"id": "zen7", "loaded": true}]}))
+        } else if r.line.contains("/models") {
+            stub::ok(serde_json::json!({"data": [{"id": "zen7", "loaded": true}]}))
+        } else {
+            while !released.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stub::chat(serde_json::json!({"id": id}))
+        }
+    });
+    (stub, release)
+}
+
 #[test]
 fn a_request_stopped_while_it_is_decided_leaves_nothing_behind() {
     for request in ["the calculating one", "press 7 then the calculating one"] {
-        let stub = slow_model(Duration::from_millis(600), "c1");
+        // The model answers only once the stop is in, however busy the machine.
+        let (stub, release) = held_model("c1");
         let r = start(desk(), Mode::Autopilot, &stub.url);
         r.pilot.ask(request);
         deciding(&stub);
         let sent = r.sent();
         r.pilot.stop();
+        release.store(true, Ordering::SeqCst);
         r.heard();
         assert_eq!(r.sent(), sent, "\"{request}\"");
         assert!(r.pending().is_empty(), "\"{request}\"");

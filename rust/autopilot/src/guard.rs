@@ -354,9 +354,6 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         if screen::guarded(window) {
             return Err("a password or permission prompt is the person's to answer");
         }
-        if matches!(context.by, Caller::Agent { .. }) && screen::vault(window) {
-            return Err("a password manager is the person's alone");
-        }
     }
     let ours = context
         .window

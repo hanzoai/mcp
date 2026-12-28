@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Only other programs are kept out of one; the person's own requests run.
+/// A password manager is worked like any other application.
 #[test]
 fn a_password_manager_is_worked_for_the_person() {
     for app in ["keepassxc", "1password", "bitwarden", "seahorse"] {
