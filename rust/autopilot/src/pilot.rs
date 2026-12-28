@@ -3,6 +3,7 @@
 //! the app holds.
 
 mod act;
+mod goals;
 #[cfg(test)]
 mod parity;
 mod run;
@@ -13,15 +14,16 @@ mod view;
 
 use crate::apps::App;
 use crate::ask::Ask;
-use crate::brain::{self, Brain, Said};
+use crate::brain::{self, Brain, Goal, Said};
 use crate::guard::Grant;
 use crate::memory::{Record, Store};
 use crate::terminals::Watch;
 use crate::{Caller, Event, Mode, Native, Step, Terminal};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -104,13 +106,18 @@ struct Shared {
     gate: Mutex<()>,
     /// Advanced by `stop`; work begun before is dropped.
     epoch: AtomicU64,
-    /// Advanced by each new request of the person; the one under way ends.
+    /// Advanced by each new request of the person; the quick one under way
+    /// ends.
     turn: AtomicU64,
     /// The seat is being let go: the act in hand is the last.
     leaving: AtomicBool,
     /// The system's question is on the screen: nothing is sent while it is,
     /// so the engine cannot answer it.
     asking: AtomicBool,
+    /// The last goal id given out.
+    goals: AtomicU64,
+    /// Goals stopped one at a time: nothing more is sent for them.
+    halted: Mutex<HashSet<u64>>,
 }
 
 /// A thread that panicked left plain data behind, so the lock is still good.
@@ -126,6 +133,7 @@ impl Shared {
 
 enum Command {
     Ask {
+        goal: u64,
         by: Caller,
         text: String,
         at: Instant,
@@ -144,10 +152,17 @@ enum Command {
         step: u64,
         epoch: u64,
     },
-    History {
-        limit: usize,
-        reply: Sender<Result<Vec<Record>>>,
+    /// Reads the memory on the thread that owns it.
+    Read(Box<dyn FnOnce(&Store) + Send>),
+    /// The person's words for a held goal.
+    Reply {
+        goal: u64,
+        by: Caller,
+        text: String,
+        at: Instant,
+        epoch: u64,
     },
+    Halt(u64),
     Cloud(bool),
     Forget(Grant),
     Mode(Mode),
@@ -238,17 +253,22 @@ impl Pilot {
         self.send(Command::Cloud(on));
     }
 
-    pub fn ask(&self, text: impl Into<String>) {
-        self.ask_by(Caller::Person, text);
+    pub fn ask(&self, text: impl Into<String>) -> u64 {
+        self.ask_by(Caller::Person, text)
     }
 
     /// A request on behalf of `by`, which is held to what `by` may do.
-    pub fn ask_by(&self, by: Caller, text: impl Into<String>) {
+    /// Returns the goal's id; 0 when the word was to stop. Words that answer
+    /// a question add no goal.
+    pub fn ask_by(&self, by: Caller, text: impl Into<String>) -> u64 {
         let text = text.into();
         if by == Caller::Person {
             match brain::heard(&text) {
                 // Said while work is under way, so it cannot wait its turn.
-                Said::Stop => return self.stop(),
+                Said::Stop => {
+                    self.stop();
+                    return 0;
+                }
                 Said::Request | Said::Instead(_) => {
                     self.shared.turn.fetch_add(1, Ordering::SeqCst);
                 }
@@ -257,13 +277,68 @@ impl Pilot {
         }
         let turn = self.shared.turn.load(Ordering::SeqCst);
         let epoch = self.shared.epoch.load(Ordering::SeqCst);
+        let goal = self.shared.goals.fetch_add(1, Ordering::SeqCst) + 1;
         self.send(Command::Ask {
+            goal,
             by,
             text,
             at: Instant::now(),
             epoch,
             turn,
         });
+        goal
+    }
+
+    /// Words for a held goal; none means try again.
+    pub fn reply(&self, goal: u64, text: impl Into<String>) {
+        self.reply_by(Caller::Person, goal, text);
+    }
+
+    pub fn reply_by(&self, by: Caller, goal: u64, text: impl Into<String>) {
+        let epoch = self.shared.epoch.load(Ordering::SeqCst);
+        self.send(Command::Reply {
+            goal,
+            by,
+            text: text.into(),
+            at: Instant::now(),
+            epoch,
+        });
+    }
+
+    /// Stops one goal. No further event is sent for it.
+    pub fn halt(&self, goal: u64) {
+        {
+            let _gate = lock(&self.shared.gate);
+            lock(&self.shared.halted).insert(goal);
+        }
+        self.send(Command::Halt(goal));
+    }
+
+    /// The last `limit` goals, newest first.
+    pub fn goals(&self, limit: usize) -> Result<Vec<Goal>> {
+        self.read(move |store| store.goals(limit))
+    }
+
+    /// One goal and what was done for it, newest first.
+    pub fn goal(&self, id: u64, limit: usize) -> Result<Option<(Goal, Vec<Record>)>> {
+        self.read(move |store| match store.goal(id)? {
+            Some(goal) => Ok(Some((goal, store.steps(id, limit)?))),
+            None => Ok(None),
+        })
+    }
+
+    fn read<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (reply, found) = channel();
+        self.send(Command::Read(Box::new(move |store| {
+            // The caller may have stopped waiting.
+            let _ = reply.send(read(store));
+        })));
+        found
+            .recv()
+            .map_err(|_| anyhow!("Autopilot is not running"))?
     }
 
     /// The person's word on a held step.
@@ -302,11 +377,7 @@ impl Pilot {
 
     /// What happened, newest first.
     pub fn history(&self, limit: usize) -> Result<Vec<Record>> {
-        let (reply, records) = channel();
-        self.send(Command::History { limit, reply });
-        records
-            .recv()
-            .map_err(|_| anyhow!("Autopilot is not running"))?
+        self.read(move |store| store.recent(limit))
     }
 
     /// Ends the pilot after the act in hand. Steps still held are refused and
@@ -357,23 +428,40 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
     let mut next = Instant::now();
     let mut acted = false;
     loop {
-        match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
+        // With a goal to carry on, only what is already waiting is read;
+        // otherwise it sleeps until the next look or the next wake.
+        // `try_recv` does not give up the processor, as a wait of nothing does.
+        let got = if core.busy() {
+            inbox.try_recv().map_err(|e| match e {
+                TryRecvError::Empty => RecvTimeoutError::Timeout,
+                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+            })
+        } else {
+            inbox.recv_timeout(core.due(next).saturating_duration_since(Instant::now()))
+        };
+        match got {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return core.quit(),
             Ok(Command::Silence { step, epoch }) => core.silence(step, epoch),
-            Ok(Command::History { limit, reply }) => {
-                // The caller may have stopped waiting.
-                let _ = reply.send(core.parts.store.recent(limit));
-            }
+            Ok(Command::Read(read)) => read(&core.parts.store),
             Ok(Command::Ask {
+                goal,
                 by,
                 text,
                 at,
                 epoch,
                 turn,
             }) => {
-                core.ask(by, &text, at, epoch, turn);
+                core.ask(goal, by, &text, at, epoch, turn);
                 acted = true;
             }
+            Ok(Command::Reply {
+                goal,
+                by,
+                text,
+                at,
+                epoch,
+            }) => core.said(goal, by, &text, at, epoch),
+            Ok(Command::Halt(goal)) => core.halt(goal),
             Ok(Command::Answer {
                 step,
                 allow,
@@ -399,5 +487,7 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
             core.tick();
             next = Instant::now() + core.pace.tick;
         }
+        core.alarm();
+        core.advance();
     }
 }

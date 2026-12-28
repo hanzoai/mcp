@@ -5,6 +5,7 @@ mod key;
 #[cfg(test)]
 mod tests;
 
+use crate::brain::Goal;
 use crate::terminals::{clean, typed};
 use crate::{Act, Event, State, Terminal};
 use anyhow::{Context, Result};
@@ -196,7 +197,9 @@ impl Store {
                id INTEGER PRIMARY KEY, program TEXT NOT NULL, cwd TEXT NOT NULL, question TEXT NOT NULL,
                answer TEXT NOT NULL, times INTEGER NOT NULL, last INTEGER NOT NULL,
                UNIQUE(program, cwd, question));
-             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS goals(
+               id INTEGER PRIMARY KEY, over INTEGER NOT NULL, updated INTEGER NOT NULL, body TEXT NOT NULL);",
         )?;
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
@@ -217,6 +220,10 @@ impl Store {
             .execute("DELETE FROM events WHERE at < ?1", params![oldest as i64])?;
         self.db
             .execute("DELETE FROM habits WHERE last < ?1", params![oldest as i64])?;
+        self.db.execute(
+            "DELETE FROM goals WHERE over = 1 AND updated < ?1",
+            params![oldest as i64],
+        )?;
         Ok(())
     }
 
@@ -288,6 +295,8 @@ impl Store {
             | Event::Paused { .. }
             | Event::Reply { .. }
             | Event::Answering { .. } => self.insert(at, event, None, None, None, None, None)?,
+            // The record itself is saved by `keep`.
+            Event::Goal { .. } => return Ok(()),
         }
         self.prune(at)
     }
@@ -527,6 +536,63 @@ impl Store {
         Ok(())
     }
 
+    /// Saves a goal as it stands, secrets removed.
+    pub fn keep(&mut self, goal: &Goal) -> Result<()> {
+        let mut body = serde_json::to_value(goal)?;
+        scrub(&mut body);
+        self.db
+            .prepare_cached(
+                "INSERT OR REPLACE INTO goals(id, over, updated, body) VALUES(?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![
+                goal.id as i64,
+                goal.state.over(),
+                goal.updated as i64,
+                body.to_string()
+            ])?;
+        Ok(())
+    }
+
+    fn read_goals(&self, filter: &str, values: &[i64]) -> Result<Vec<Goal>> {
+        let sql = format!("SELECT body FROM goals {filter}");
+        let mut query = self.db.prepare(&sql)?;
+        let rows = query.query_map(rusqlite::params_from_iter(values), |r| {
+            r.get::<_, String>(0)
+        })?;
+        rows.map(|body| serde_json::from_str(&body?).context("a saved goal"))
+            .collect()
+    }
+
+    pub fn goal(&self, id: u64) -> Result<Option<Goal>> {
+        Ok(self.read_goals("WHERE id = ?1", &[id as i64])?.pop())
+    }
+
+    /// The last `n` goals, newest first.
+    pub fn goals(&self, n: usize) -> Result<Vec<Goal>> {
+        self.read_goals("ORDER BY id DESC LIMIT ?1", &[n as i64])
+    }
+
+    /// Goals not yet done, failed or stopped, oldest first.
+    pub fn unfinished(&self) -> Result<Vec<Goal>> {
+        self.read_goals("WHERE over = 0 ORDER BY id", &[])
+    }
+
+    /// The highest goal id given out.
+    pub fn last_goal(&self) -> Result<u64> {
+        let id: i64 = self
+            .db
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM goals", [], |r| r.get(0))?;
+        Ok(id as u64)
+    }
+
+    /// The last `n` records of one goal, newest first.
+    pub fn steps(&self, goal: u64, n: usize) -> Result<Vec<Record>> {
+        self.records(
+            "WHERE json_extract(body, '$.goal') = ?1 ORDER BY id DESC LIMIT ?2",
+            &[goal as i64, n as i64],
+        )
+    }
+
     /// What was set under `key`.
     pub fn get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
@@ -551,7 +617,7 @@ impl Store {
     /// Delete everything that happened and was learned, off the disk too.
     pub fn clear(&mut self) -> Result<()> {
         self.db.execute_batch(
-            "DELETE FROM events; DELETE FROM habits; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
+            "DELETE FROM events; DELETE FROM habits; DELETE FROM goals; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
         )?;
         self.last.clear();
         Ok(())

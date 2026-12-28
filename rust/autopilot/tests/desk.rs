@@ -114,7 +114,7 @@ fn finish(pilot: &Pilot, events: &Receiver<Event>, calls: &Calls, request: &str)
             .unwrap_or_else(|_| panic!("{request}: nothing more was said"));
         match event {
             Event::Ran { ok, detail, .. } => break (ok, detail),
-            Event::Reply { text } => break (false, text),
+            Event::Reply { text, .. } => break (false, text),
             Event::Proposed { verdict, .. } => {
                 assert_eq!(format!("{verdict:?}"), "Run", "{request}");
             }
