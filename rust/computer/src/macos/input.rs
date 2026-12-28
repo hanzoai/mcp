@@ -221,17 +221,58 @@ impl Input {
         Ok(())
     }
 
-    fn codes(chord: &[String]) -> Result<Vec<u16>> {
+    /// The character each key of the main block types in the current layout.
+    fn layout(&self) -> Vec<(u16, u16)> {
+        (0..=50)
+            .filter_map(|code| {
+                let event = CGEvent::new_keyboard_event(Some(&self.source), code, true)?;
+                CGEvent::set_flags(Some(&event), CGEventFlags(0));
+                let (mut length, mut units) = (0, [0u16; 4]);
+                // SAFETY: a live event, and a buffer of the length given.
+                unsafe {
+                    CGEvent::keyboard_get_unicode_string(
+                        Some(&event),
+                        units.len() as _,
+                        &mut length,
+                        units.as_mut_ptr(),
+                    )
+                };
+                (length == 1).then_some((units[0], code))
+            })
+            .collect()
+    }
+
+    /// A letter is the key that types it in the layout in use, so that a
+    /// shortcut means the same on any keyboard. Where no key does, as in a
+    /// layout of another script, it is the key in that place on a US keyboard.
+    fn codes(&self, chord: &[String]) -> Result<Vec<u16>> {
+        let layout = self.layout();
         chord
             .iter()
-            .map(|k| rules::keycode(k).ok_or_else(|| anyhow!("unknown key: {k}")))
+            .map(|key| {
+                let mut units = key.encode_utf16();
+                let typed = match (units.next(), units.next()) {
+                    (Some(unit), None) if unit > 0x20 => {
+                        let lower =
+                            u8::try_from(unit).map_or(unit, |b| b.to_ascii_lowercase().into());
+                        layout
+                            .iter()
+                            .find(|(u, _)| *u == lower)
+                            .map(|&(_, code)| code)
+                    }
+                    _ => None,
+                };
+                typed
+                    .or_else(|| rules::keycode(key))
+                    .ok_or_else(|| anyhow!("unknown key: {key}"))
+            })
             .collect()
     }
 
     /// Put keys down in order and keep them there.
     pub fn hold(&mut self, chord: &[String]) -> Result<()> {
         typing_allowed()?;
-        for code in Self::codes(chord)? {
+        for code in self.codes(chord)? {
             if !self.held.contains(&code) {
                 let flags = self.flags() | rules::flag(code);
                 self.key(code, true, flags, None)?;
@@ -243,7 +284,7 @@ impl Input {
 
     /// Lift those of these keys that are held.
     pub fn release(&mut self, chord: &[String]) -> Result<()> {
-        let codes = Self::codes(chord)?;
+        let codes = self.codes(chord)?;
         self.lift(|code| codes.contains(&code))
     }
 
@@ -261,7 +302,7 @@ impl Input {
     /// Keys go down in order and come up in reverse.
     pub fn chord(&self, chord: &[String]) -> Result<()> {
         typing_allowed()?;
-        let codes = Self::codes(chord)?;
+        let codes = self.codes(chord)?;
         let mut flags = self.flags();
         let mut down = 0;
         let pressed = codes.iter().try_for_each(|&code| {

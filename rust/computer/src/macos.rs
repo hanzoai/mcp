@@ -483,33 +483,50 @@ impl Mac {
         out
     }
 
+    /// Returns once the window server shows the window as asked.
     fn shape(&mut self, window: u64, shape: Shape) -> Result<()> {
         let ax = self.element(window)?;
+        let number = self.known(window)?.number;
+        let full = || ax.boolean("AXFullScreen") == Some(true);
+        let minimized = || ax.boolean("AXMinimized") == Some(true);
+        let restored = || window::settled(number, |shown, _| shown && !minimized() && !full());
         match shape {
-            Shape::Minimized => window::flag(&ax, "AXMinimized", true),
-            Shape::Full => window::flag(&ax, "AXFullScreen", true),
+            Shape::Minimized => {
+                window::flag(&ax, "AXMinimized", true)?;
+                window::settled(number, |shown, _| !shown)
+            }
+            Shape::Full => {
+                window::flag(&ax, "AXFullScreen", true)?;
+                window::settled(number, |shown, _| shown && full())
+            }
             Shape::Maximized => {
                 let known = self.known(window)?;
                 let (pid, before) = (known.window.pid, known.window.rect);
-                if ax.boolean("AXFullScreen") == Some(true) {
+                if full() {
                     bail!("the window is full screen: make it Normal first");
                 }
-                if ax.boolean("AXMinimized") == Some(true) {
+                if minimized() {
                     window::flag(&ax, "AXMinimized", false)?;
+                    restored()?;
                 }
                 window::maximize(&ax, pid, before)?;
                 self.placed.entry(window).or_insert(before);
-                Ok(())
+                window::caught_up(&ax, number)
             }
             Shape::Normal => {
-                if ax.boolean("AXFullScreen") == Some(true) {
-                    return window::flag(&ax, "AXFullScreen", false);
+                if full() {
+                    window::flag(&ax, "AXFullScreen", false)?;
+                    return restored();
                 }
-                if ax.boolean("AXMinimized") == Some(true) {
-                    return window::flag(&ax, "AXMinimized", false);
+                if minimized() {
+                    window::flag(&ax, "AXMinimized", false)?;
+                    return restored();
                 }
                 match self.placed.remove(&window) {
-                    Some(rect) => window::place(&ax, rect),
+                    Some(rect) => {
+                        window::place(&ax, rect)?;
+                        window::caught_up(&ax, number)
+                    }
                     None => Ok(()),
                 }
             }
@@ -600,7 +617,11 @@ impl Native for Mac {
             Act::Set { element, value } => self.set(*element, value),
             Act::Focus { window } => self.focus(*window),
             Act::Shape { window, shape } => self.shape(*window, *shape),
-            Act::Place { window, rect } => window::place(&self.element(*window)?, *rect),
+            Act::Place { window, rect } => {
+                let ax = self.element(*window)?;
+                window::place(&ax, *rect)?;
+                window::caught_up(&ax, self.known(*window)?.number)
+            }
             Act::Close { window } => window::close(&self.element(*window)?),
             Act::Reach { element } => self.reach(*element),
             Act::Open { target } => app::open(target),
