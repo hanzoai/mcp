@@ -13,6 +13,7 @@ dirs = "5"
 hanzo-computer = { path = "../computer" }
 hanzo-fleet = { path = "../fleet" }
 hanzo-shell = { path = "../shell" }
+hanzo-voice = { path = "../voice" }
 png = "0.17"
 reqwest = { version = "0.11", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
 hanzo-redact = { path = "../redact" }

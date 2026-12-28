@@ -1,0 +1,30 @@
+[package]
+name = "hanzo-voice"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://git.hanzo.ai/hanzoai/mcp"
+description = "Hears and speaks on the device: capture, turns, transcription, wake phrase, spoken replies."
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Audio in and out through ALSA/PulseAudio, WASAPI and CoreAudio (Apache-2.0).
+cpal = "0.18"
+# The WebRTC echo canceller in Rust (BSD-3-Clause).
+sonora = "0.3"
+# Runs the ONNX speech models (MIT or Apache-2.0).
+rten = { version = "0.28", features = ["random"] }
+rten-tensor = "0.28"
+rustfft = "6"
+unicode-normalization = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-av-foundation = "0.3"
+
+[dev-dependencies]
+hound = "3.5"
