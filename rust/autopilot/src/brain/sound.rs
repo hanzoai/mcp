@@ -58,7 +58,7 @@ pub(super) fn spelled(word: &str) -> Option<String> {
 /// vowel it starts with. Latin letters and Hangul come to the same classes.
 pub(super) fn of(text: &str) -> String {
     let mut out = String::new();
-    let mut push = |c: char, out: &mut String| {
+    let push = |c: char, out: &mut String| {
         if !out.ends_with(c) {
             out.push(c);
         }
