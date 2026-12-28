@@ -182,6 +182,8 @@ fn counted(body: &Value, keys: &[&str]) -> Value {
     json!({ "count": rows.len(), "data": rows })
 }
 
+/// Keep at most `limit` rows of the answer's list, and of the ledger page cloud
+/// wraps in `upstream` beside it.
 fn apply_limit(mut body: Value, limit: Option<usize>) -> Value {
     let Some(lim) = limit else {
         return body;
@@ -196,29 +198,20 @@ fn apply_limit(mut body: Value, limit: Option<usize>) -> Value {
         "data",
     ];
     match &mut body {
-        Value::Array(arr) => arr.truncate(lim),
+        Value::Array(rows) => rows.truncate(lim),
         Value::Object(obj) => {
             if let Some(up) = obj.get_mut("upstream") {
-                *up = apply_limit(std::mem::replace(up, Value::Null), Some(lim));
-            } else {
-                let mut truncated = false;
-                for k in KEYS {
-                    if let Some(Value::Array(arr)) = obj.get_mut(*k) {
-                        arr.truncate(lim);
-                        truncated = true;
-                        break;
-                    }
+                *up = apply_limit(up.take(), limit);
+            }
+            if let Some(key) = KEYS
+                .iter()
+                .find(|k| obj.get(**k).is_some_and(Value::is_array))
+            {
+                if let Some(rows) = obj.get_mut(*key).and_then(Value::as_array_mut) {
+                    rows.truncate(lim);
                 }
-                if !truncated {
-                    if let Some(Value::Object(inner)) = obj.get_mut("data") {
-                        for k in ["runs", "studies", "hypotheses", "evidence", "items"] {
-                            if let Some(Value::Array(arr)) = inner.get_mut(k) {
-                                arr.truncate(lim);
-                                break;
-                            }
-                        }
-                    }
-                }
+            } else if let Some(data) = obj.get_mut("data").filter(|d| d.is_object()) {
+                *data = apply_limit(data.take(), limit);
             }
         }
         _ => {}

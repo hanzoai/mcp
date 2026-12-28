@@ -196,9 +196,9 @@ async fn science_run_posts_one_dispatched_run() {
 async fn science_runs_status_cancel_and_machines() {
     let _g = env_guard().await;
     let waiting =
-        json!({ "run_id": "r-1", "state": "waiting", "why": "reserved by ada until 18:00" });
+        json!({ "run_id": "r-1", "state": "queued", "waiting": "reserved by ada until 18:00" });
     let (base, served) = serve_json(vec![
-        (200, json!({ "data": [waiting, { "run_id": "r-2" }] })),
+        (200, json!({ "runs": [waiting, { "run_id": "r-2" }] })),
         (200, waiting.clone()),
         (200, json!({ "run_id": "r-1", "state": "canceled" })),
         (
@@ -215,13 +215,13 @@ async fn science_runs_status_cancel_and_machines() {
         .unwrap()
         .content;
     assert_eq!(runs["meta"]["action"], "runs", "runs is the default");
-    assert_eq!(runs["data"]["data"], json!([waiting]));
+    assert_eq!(runs["data"]["runs"], json!([waiting]));
     let status = tool
         .execute(json!({ "action": "status", "id": "r-1" }))
         .await
         .unwrap()
         .content;
-    assert_eq!(status["data"]["why"], "reserved by ada until 18:00");
+    assert_eq!(status["data"]["waiting"], "reserved by ada until 18:00");
     let cancel = tool
         .execute(json!({ "action": "cancel", "id": "r-1", "reason": "superseded" }))
         .await

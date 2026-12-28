@@ -142,17 +142,17 @@ describe('science runs', () => {
   });
 
   test('runs, status, cancel and machines', async () => {
-    const waiting = { run_id: 'r-1', state: 'waiting', why: 'reserved by ada until 18:00' };
+    const waiting = { run_id: 'r-1', state: 'queued', waiting: 'reserved by ada until 18:00' };
     nextResponses = [
-      { body: { data: [waiting, { run_id: 'r-2' }] } },
+      { body: { runs: [waiting, { run_id: 'r-2' }] } },
       { body: waiting },
       { body: { run_id: 'r-1', state: 'canceled' } },
       { body: { machines: [{ name: 'dgx' }, { name: 'evo' }] } },
     ];
     const runs = await call({ kind: 'test', limit: 1 });
     expect(runs.meta.action).toBe('runs');
-    expect(runs.data.data).toEqual([waiting]);
-    expect((await call({ action: 'status', id: 'r-1' })).data.why).toBe('reserved by ada until 18:00');
+    expect(runs.data.runs).toEqual([waiting]);
+    expect((await call({ action: 'status', id: 'r-1' })).data.waiting).toBe('reserved by ada until 18:00');
     expect((await call({ action: 'cancel', id: 'r-1', reason: 'superseded' })).ok).toBe(true);
     expect((await call({ action: 'machines' })).data.count).toBe(2);
     expect(seen()).toEqual([

@@ -136,14 +136,17 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 const LIST_KEYS = ['runs', 'studies', 'hypotheses', 'machines', 'evidence', 'items', 'data'];
 
-/** The answer with its first list, wherever cloud wrapped it, cut to `limit` rows. */
+/** At most `limit` rows of the answer's list, and of the ledger page cloud wraps in `upstream` beside it. */
 function applyLimit(body: any, limit: number | undefined): any {
   if (limit === undefined) return body;
   if (Array.isArray(body)) return body.slice(0, limit);
   if (!isObject(body)) return body;
-  if ('upstream' in body) return { ...body, upstream: applyLimit(body.upstream, limit) };
-  const key = LIST_KEYS.find((k) => Array.isArray(body[k]));
-  return key ? { ...body, [key]: (body[key] as unknown[]).slice(0, limit) } : body;
+  const out: Record<string, unknown> = { ...body };
+  if ('upstream' in out) out.upstream = applyLimit(out.upstream, limit);
+  const key = LIST_KEYS.find((k) => Array.isArray(out[k]));
+  if (key) out[key] = (out[key] as unknown[]).slice(0, limit);
+  else if (isObject(out.data)) out.data = applyLimit(out.data, limit);
+  return out;
 }
 
 class RunCredentialError extends Error {
