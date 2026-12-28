@@ -32,7 +32,7 @@
 //! | Shape, Place, Close | none: refused |
 //!
 //! Each act sent counts against their limit of actions for one request; a move
-//! and a release do not.
+//! and a release do not, and a text typed is one act however it is sent.
 
 #![allow(dead_code)]
 
@@ -159,6 +159,9 @@ pub struct Machine {
     known: BTreeMap<u64, Known>,
     /// Actions left of their limit for one request.
     left: usize,
+    /// The last act was typing: the pilot sends a text a character at a time,
+    /// theirs posts it whole, and it is one action for both.
+    typing: bool,
     /// Changes of the screen already reported by `wait`.
     seen: u64,
     picture: PathBuf,
@@ -170,6 +173,7 @@ impl Machine {
             pipe,
             known: BTreeMap::new(),
             left: limit,
+            typing: false,
             seen: 0,
             picture: scratch.join("screen.png"),
         }
@@ -197,10 +201,14 @@ impl Machine {
 
     /// One act of theirs, counted against their limit.
     fn send(&mut self, mut act: Value) -> Result<()> {
-        if self.left == 0 {
-            bail!("the limit of actions for one request is reached");
+        let typing = act["kind"] == "text";
+        if !(typing && self.typing) {
+            if self.left == 0 {
+                bail!("the limit of actions for one request is reached");
+            }
+            self.left -= 1;
         }
-        self.left -= 1;
+        self.typing = typing;
         act["cmd"] = json!("act");
         ask(&self.pipe, act).map(|_| ())
     }
