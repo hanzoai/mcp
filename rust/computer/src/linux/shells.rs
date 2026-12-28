@@ -37,6 +37,8 @@ struct App {
     pid: u32,
     found: Vec<Shell>,
     walked: Option<Instant>,
+    /// When the walk that is running began.
+    started: Option<Instant>,
     busy: bool,
     stale: bool,
     added: Vec<Node>,
@@ -85,7 +87,7 @@ impl Shells {
 
     /// The terminals of these applications, as last heard of. `deaf` reads
     /// every one again, for when no events can be heard.
-    pub fn list(self: &Arc<Self>, bus: &Bus, apps: &[Node], deaf: bool) -> Vec<Shell> {
+    pub fn list(self: &Arc<Self>, bus: &Bus, apps: &[Node], deaf: bool, wait: bool) -> Vec<Shell> {
         let mut jobs = Vec::new();
         let (mut waits, mut first) = (Vec::new(), false);
         {
@@ -94,6 +96,11 @@ impl Shells {
             for root in apps {
                 let app = all.entry(root.bus.clone()).or_default();
                 if app.busy {
+                    // A first sight just begun is waited for too.
+                    if app.walked.is_none() && app.started.is_some_and(|t| t.elapsed() < FIRST) {
+                        waits.push((root.bus.clone(), app.round));
+                        first = true;
+                    }
                     continue;
                 }
                 let never = app.walked.is_none();
@@ -109,6 +116,7 @@ impl Shells {
                     continue;
                 };
                 app.busy = true;
+                app.started = Some(Instant::now());
                 app.stale = false;
                 app.round += 1;
                 if !old {
@@ -122,6 +130,9 @@ impl Shells {
             let (me, bus) = (self.clone(), bus.clone());
             let executor = bus.0.executor().clone();
             executor.spawn(async move { me.run(&bus, root, job).await }, "terminals").detach();
+        }
+        if !wait {
+            return Vec::new();
         }
         let end = Instant::now() + if first { FIRST } else { AGAIN };
         let mut all = self.lock();
@@ -158,7 +169,13 @@ impl Shells {
                     Some((n, frame))
                 }))
                 .await;
-                known.into_iter().chain(framed.into_iter().flatten()).collect::<Vec<_>>()
+                // A closed tab's widget can still answer; only its place in
+                // the window says it is gone.
+                let held = join_all(known.into_iter().map(|(n, frame)| async move {
+                    (frame_of(bus, &n).await.as_ref() == Some(&frame)).then_some((n, frame))
+                }))
+                .await;
+                held.into_iter().chain(framed).flatten().collect::<Vec<_>>()
             }
         };
         let mut seen = HashSet::new();
@@ -170,8 +187,8 @@ impl Shells {
                     bus.element(&frame, 0, pid),
                 )
                 .await;
-                let (role, mut element) = element.ok()?;
-                let (_, frame_element) = outer.ok()?;
+                let (role, _, mut element) = element.ok()?;
+                let (_, _, frame_element) = outer.ok()?;
                 if role != TERMINAL {
                     return None;
                 }

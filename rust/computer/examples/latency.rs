@@ -133,7 +133,7 @@ fn reads(desk: &mut dyn Native, runs: usize, app: Option<&str>) -> Result<()> {
     say(time("windows", runs, || desk.windows().map(drop))?);
     say(first_look(looks, front.id)?);
     let elements = desk.look(Some(front.id))?.elements;
-    say(time("look, unchanged", looks, || {
+    say(time("look, unchanged", runs, || {
         desk.look(Some(front.id)).map(drop)
     })?);
     say(time("terminals, known", runs, || {

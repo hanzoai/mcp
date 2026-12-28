@@ -43,10 +43,8 @@ impl Linux {
         if matches!(kind, PRESS | DOWN) {
             self.ears.watch.sending(Sent { kind, detail, at: (0, 0) });
         } else if kind == MOTION {
-            // The server reports where the pointer is sent, held to the screen.
-            let (w, h) = self.size;
-            let at = (i32::from(x).min(w - 1), i32::from(y).min(h - 1));
-            self.ears.watch.sending(Sent { kind, detail: 0, at });
+            // What is heard back is what was asked, not where the pointer stops.
+            self.ears.watch.sending(Sent { kind, detail: 0, at: (x.into(), y.into()) });
         }
         self.x.xtest_fake_input(kind, detail, 0, self.root, x, y, 0)?;
         Ok(())
