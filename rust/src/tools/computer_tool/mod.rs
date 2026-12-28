@@ -9,7 +9,6 @@
 /// - Click: <5ms
 /// - Keypress: <2ms
 /// - Screenshot: <50ms
-
 use anyhow::{anyhow, Result};
 use hanzo_computer::{Act, Tree};
 use serde::{Deserialize, Serialize};
@@ -18,9 +17,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hanzo_fleet::Caller;
+
 pub mod health;
 pub mod mac_apps;
-mod machine;
 
 mod goals;
 
@@ -83,6 +83,11 @@ pub enum UiAction {
     // Goals, carried by whoever has the seat
     Ask,
     Goals,
+    // Terminals and agents, one computer's or all of them.
+    Terminals,
+    Read,
+    Send,
+    Start,
     Stop,
     Answer,
     // Health & macOS native apps
@@ -148,6 +153,10 @@ impl std::str::FromStr for UiAction {
             "act" => Ok(Self::Act),
             "ask" => Ok(Self::Ask),
             "goals" => Ok(Self::Goals),
+            "terminals" => Ok(Self::Terminals),
+            "read" => Ok(Self::Read),
+            "send" => Ok(Self::Send),
+            "start" => Ok(Self::Start),
             "stop" => Ok(Self::Stop),
             "answer" => Ok(Self::Answer),
             "health" => Ok(Self::Health),
@@ -180,7 +189,8 @@ async fn elsewhere(name: &str, args: ComputerToolArgs) -> Result<String> {
     if let Some(fields) = sent.as_object_mut() {
         fields.retain(|key, value| !value.is_null() && key != "action" && key != "machine");
     }
-    Ok(machine::ask(name, &action, &sent).await?.to_string())
+    let answer = hanzo_fleet::ask(Caller::Agent, name, &action, &sent).await?;
+    Ok(answer.to_string())
 }
 
 /// Actions that only look. `status`, `history` and `goals` are the seat's, on
@@ -200,6 +210,8 @@ pub const READS: &[&str] = &[
     "status",
     "history",
     "goals",
+    "terminals",
+    "read",
 ];
 
 /// Actions that move, type, change a setting or set the seat to work.
@@ -240,6 +252,8 @@ pub const ACTS: &[&str] = &[
     "ask",
     "stop",
     "answer",
+    "send",
+    "start",
 ];
 
 /// Arguments for UI tool
@@ -251,6 +265,16 @@ pub struct ComputerToolArgs {
     pub machine: Option<String>,
     /// `watch`: the last view held, so it answers when there is news.
     pub have: Option<u64>,
+    /// One line of `terminals`, to `read`, `send`, `answer` or `stop`.
+    pub id: Option<String>,
+    /// `start`: an agent or a shell.
+    pub program: Option<String>,
+    /// `send`: whether Enter follows.
+    pub enter: Option<bool>,
+    /// `answer`: the question as you saw it.
+    pub question: Option<String>,
+    /// `read`: how many lines.
+    pub lines: Option<u64>,
     // Coordinates
     pub x: Option<i32>,
     pub y: Option<i32>,
@@ -290,6 +314,7 @@ pub struct ComputerToolArgs {
     pub query: Option<String>,
     pub calendar: Option<String>,
     pub list: Option<String>,
+    /// mac_notes: the folder's name; `start`: where.
     pub folder: Option<String>,
     pub start: Option<String>,
     pub end: Option<String>,
@@ -462,8 +487,12 @@ pub(crate) fn resolve_drag_coords(
     if let (Some(sx), Some(sy), Some(ex), Some(ey)) = (x, y, end_x, end_y) {
         return Ok(((sx, sy), (ex, ey)));
     }
-    let ex = end_x.or(x).ok_or_else(|| anyhow!("end_x or x required for drag"))?;
-    let ey = end_y.or(y).ok_or_else(|| anyhow!("end_y or y required for drag"))?;
+    let ex = end_x
+        .or(x)
+        .ok_or_else(|| anyhow!("end_x or x required for drag"))?;
+    let ey = end_y
+        .or(y)
+        .ok_or_else(|| anyhow!("end_y or y required for drag"))?;
     let sx = start_x.unwrap_or(current.0);
     let sy = start_y.unwrap_or(current.1);
     Ok(((sx, sy), (ex, ey)))
@@ -527,7 +556,8 @@ impl ComputerTool {
     }
 
     pub async fn execute(&mut self, args: ComputerToolArgs) -> Result<String> {
-        if let Some(name) = args.machine.clone() {
+        let every = args.machine.as_deref() == Some("all") && args.action == "terminals";
+        if let Some(name) = args.machine.clone().filter(|_| !every) {
             return elsewhere(&name, args).await;
         }
         let action: UiAction = if args.action.is_empty() {
@@ -540,9 +570,14 @@ impl ComputerTool {
         let ctrl = Arc::clone(&self.control);
 
         let result = match action {
-            UiAction::Ask | UiAction::Goals | UiAction::Stop | UiAction::Answer => {
-                goals::forward(&action, &args).await?
-            }
+            UiAction::Ask
+            | UiAction::Goals
+            | UiAction::Stop
+            | UiAction::Answer
+            | UiAction::Terminals
+            | UiAction::Read
+            | UiAction::Send
+            | UiAction::Start => goals::forward(&action, &args).await?,
 
             // Fast native operations - no spawn_blocking needed
             UiAction::Click => {
@@ -589,14 +624,21 @@ impl ComputerTool {
                 let (cx, cy) = tokio::task::spawn_blocking({
                     let ctrl = Arc::clone(&ctrl);
                     move || ctrl.mouse_position()
-                }).await??;
+                })
+                .await??;
                 tokio::task::spawn_blocking(move || ctrl.move_to(cx + dx, cy + dy)).await??;
                 json!({"success": true, "moved_by": [dx, dy]})
             }
 
             UiAction::Drag => {
-                let current = if (args.start_x.is_some() && args.start_y.is_some() && args.end_x.is_some() && args.end_y.is_some())
-                    || (args.x.is_some() && args.y.is_some() && args.end_x.is_some() && args.end_y.is_some())
+                let current = if (args.start_x.is_some()
+                    && args.start_y.is_some()
+                    && args.end_x.is_some()
+                    && args.end_y.is_some())
+                    || (args.x.is_some()
+                        && args.y.is_some()
+                        && args.end_x.is_some()
+                        && args.end_y.is_some())
                 {
                     (0, 0)
                 } else {
@@ -643,11 +685,11 @@ impl ComputerTool {
                 let (cx, cy) = tokio::task::spawn_blocking({
                     let ctrl = Arc::clone(&ctrl);
                     move || ctrl.mouse_position()
-                }).await??;
+                })
+                .await??;
                 let button = args.button.clone();
-                tokio::task::spawn_blocking(move || {
-                    ctrl.drag(cx, cy, cx + dx, cy + dy, &button)
-                }).await??;
+                tokio::task::spawn_blocking(move || ctrl.drag(cx, cy, cx + dx, cy + dy, &button))
+                    .await??;
                 json!({"success": true, "dragged_by": [dx, dy]})
             }
 
@@ -680,7 +722,8 @@ impl ComputerTool {
                     tokio::task::spawn_blocking({
                         let ctrl = Arc::clone(&ctrl);
                         move || ctrl.hotkey(&keys)
-                    }).await??;
+                    })
+                    .await??;
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
                 let interval = args.interval;
@@ -719,9 +762,8 @@ impl ComputerTool {
             UiAction::Screenshot | UiAction::ScreenshotRegion => {
                 let region: Option<Vec<i32>> = args.region.clone();
                 // Capture blocks until the frame arrives
-                let data = tokio::task::spawn_blocking(move || {
-                    ctrl.screenshot(region.as_deref())
-                }).await??;
+                let data = tokio::task::spawn_blocking(move || ctrl.screenshot(region.as_deref()))
+                    .await??;
 
                 // If name provided, save to file
                 if let Some(name) = args.name {
@@ -744,7 +786,7 @@ impl ComputerTool {
                         "path": path
                     })
                 } else {
-                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    use base64::{engine::general_purpose::STANDARD, Engine};
                     let b64 = STANDARD.encode(&data);
                     json!({
                         "success": true,
@@ -757,77 +799,115 @@ impl ComputerTool {
 
             UiAction::GetActiveWindow => {
                 // Asks other applications - must use spawn_blocking
-                let info = tokio::task::spawn_blocking(move || {
-                    ctrl.get_active_window()
-                }).await??;
+                let info = tokio::task::spawn_blocking(move || ctrl.get_active_window()).await??;
                 json!(info)
             }
 
             UiAction::ListWindows => {
                 // Asks other applications - must use spawn_blocking
-                let windows = tokio::task::spawn_blocking(move || {
-                    ctrl.list_windows()
-                }).await??;
+                let windows = tokio::task::spawn_blocking(move || ctrl.list_windows()).await??;
                 json!({"windows": windows, "count": windows.len()})
             }
 
             UiAction::FocusWindow => {
-                let title = args.title.or(args.app).or(args.text).ok_or_else(|| anyhow!("title required"))?;
+                let title = args
+                    .title
+                    .or(args.app)
+                    .or(args.text)
+                    .ok_or_else(|| anyhow!("title required"))?;
                 let title_clone = title.clone();
                 let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
                 match run_blocking(timeout_ms, move || ctrl.focus_window(&title_clone)).await? {
                     Some(success) => json!({"success": success, "focused": title}),
-                    None => json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("focus_window timed out after {timeout_ms}ms")}),
+                    None => {
+                        json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("focus_window timed out after {timeout_ms}ms")})
+                    }
                 }
             }
 
             UiAction::MinimizeWindow => {
-                let title = args.title.or(args.app).or(args.text).ok_or_else(|| anyhow!("title required"))?;
+                let title = args
+                    .title
+                    .or(args.app)
+                    .or(args.text)
+                    .ok_or_else(|| anyhow!("title required"))?;
                 let title_clone = title.clone();
-                let success = tokio::task::spawn_blocking(move || ctrl.minimize_window(&title_clone)).await??;
+                let success =
+                    tokio::task::spawn_blocking(move || ctrl.minimize_window(&title_clone))
+                        .await??;
                 json!({"success": success, "minimized": title})
             }
 
             UiAction::MaximizeWindow => {
-                let title = args.title.or(args.app).or(args.text).ok_or_else(|| anyhow!("title required"))?;
+                let title = args
+                    .title
+                    .or(args.app)
+                    .or(args.text)
+                    .ok_or_else(|| anyhow!("title required"))?;
                 let title_clone = title.clone();
-                let success = tokio::task::spawn_blocking(move || ctrl.maximize_window(&title_clone)).await??;
+                let success =
+                    tokio::task::spawn_blocking(move || ctrl.maximize_window(&title_clone))
+                        .await??;
                 json!({"success": success, "maximized": title})
             }
 
             UiAction::ResizeWindow => {
-                let title = args.title.or(args.app).or(args.text).ok_or_else(|| anyhow!("title required"))?;
+                let title = args
+                    .title
+                    .or(args.app)
+                    .or(args.text)
+                    .ok_or_else(|| anyhow!("title required"))?;
                 let width = args.width.ok_or_else(|| anyhow!("width required"))?;
                 let height = args.height.ok_or_else(|| anyhow!("height required"))?;
                 let title_clone = title.clone();
-                let success = tokio::task::spawn_blocking(move || ctrl.resize_window(&title_clone, width, height)).await??;
+                let success = tokio::task::spawn_blocking(move || {
+                    ctrl.resize_window(&title_clone, width, height)
+                })
+                .await??;
                 json!({"success": success, "resized": title, "width": width, "height": height})
             }
 
             UiAction::MoveWindow => {
-                let title = args.title.or(args.app).or(args.text).ok_or_else(|| anyhow!("title required"))?;
+                let title = args
+                    .title
+                    .or(args.app)
+                    .or(args.text)
+                    .ok_or_else(|| anyhow!("title required"))?;
                 let x = args.x.ok_or_else(|| anyhow!("x required"))?;
                 let y = args.y.ok_or_else(|| anyhow!("y required"))?;
                 let title_clone = title.clone();
-                let success = tokio::task::spawn_blocking(move || ctrl.move_window(&title_clone, x, y)).await??;
+                let success =
+                    tokio::task::spawn_blocking(move || ctrl.move_window(&title_clone, x, y))
+                        .await??;
                 json!({"success": success, "moved": title, "x": x, "y": y})
             }
 
             UiAction::CloseWindow => {
-                let title = args.title.or(args.app).or(args.text).ok_or_else(|| anyhow!("title required"))?;
+                let title = args
+                    .title
+                    .or(args.app)
+                    .or(args.text)
+                    .ok_or_else(|| anyhow!("title required"))?;
                 let title_clone = title.clone();
-                let success = tokio::task::spawn_blocking(move || ctrl.close_window(&title_clone)).await??;
+                let success =
+                    tokio::task::spawn_blocking(move || ctrl.close_window(&title_clone)).await??;
                 json!({"success": success, "closed": title})
             }
 
             UiAction::OpenApp => {
-                let app = args.app.or(args.title).or(args.name).or(args.text)
+                let app = args
+                    .app
+                    .or(args.title)
+                    .or(args.name)
+                    .or(args.text)
                     .ok_or_else(|| anyhow!("app (name or bundle ID) required"))?;
                 let app_clone = app.clone();
                 let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
                 match run_blocking(timeout_ms, move || ctrl.open_app(&app_clone)).await? {
                     Some(success) => json!({"success": success, "opened": app}),
-                    None => json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("open_app timed out after {timeout_ms}ms")}),
+                    None => {
+                        json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("open_app timed out after {timeout_ms}ms")})
+                    }
                 }
             }
 
@@ -842,17 +922,25 @@ impl ComputerTool {
                 let window = args.window;
                 let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
                 match run_blocking(timeout_ms, move || ctrl.look(window)).await? {
-                    Some(tree) => json!({"success": true, "window": tree.window, "elements": tree.elements}),
-                    None => json!({"success": false, "timed_out": true, "error": format!("look timed out after {timeout_ms}ms")}),
+                    Some(tree) => {
+                        json!({"success": true, "window": tree.window, "elements": tree.elements})
+                    }
+                    None => {
+                        json!({"success": false, "timed_out": true, "error": format!("look timed out after {timeout_ms}ms")})
+                    }
                 }
             }
 
             UiAction::Act => {
-                let input = args.input.ok_or_else(|| anyhow!("input required: {{\"act\": ..}}"))?;
+                let input = args
+                    .input
+                    .ok_or_else(|| anyhow!("input required: {{\"act\": ..}}"))?;
                 let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
                 match run_blocking(timeout_ms, move || ctrl.act(&input)).await? {
                     Some(()) => json!({"success": true}),
-                    None => json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("act timed out after {timeout_ms}ms")}),
+                    None => {
+                        json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("act timed out after {timeout_ms}ms")})
+                    }
                 }
             }
 
@@ -873,7 +961,9 @@ impl ComputerTool {
                 .await?
                 {
                     Some(v) => v,
-                    None => json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("health probe timed out after {timeout_ms}ms")}),
+                    None => {
+                        json!({"success": false, "outcome_unknown": true, "timed_out": true, "error": format!("health probe timed out after {timeout_ms}ms")})
+                    }
                 }
             }
 
@@ -940,24 +1030,18 @@ impl ComputerTool {
 
             UiAction::GetScreens => {
                 // screen_size is fast native call, but wrap for consistency
-                let (w, h) = tokio::task::spawn_blocking(move || {
-                    ctrl.screen_size()
-                }).await??;
+                let (w, h) = tokio::task::spawn_blocking(move || ctrl.screen_size()).await??;
                 json!([{"name": "Primary", "resolution": format!("{}x{}", w, h), "main": true}])
             }
 
             UiAction::ScreenSize => {
-                let (w, h) = tokio::task::spawn_blocking(move || {
-                    ctrl.screen_size()
-                }).await??;
+                let (w, h) = tokio::task::spawn_blocking(move || ctrl.screen_size()).await??;
                 json!({"width": w, "height": h})
             }
 
             UiAction::Position => {
                 // mouse_position uses osascript on macOS - must use spawn_blocking
-                let (x, y) = tokio::task::spawn_blocking(move || {
-                    ctrl.mouse_position()
-                }).await??;
+                let (x, y) = tokio::task::spawn_blocking(move || ctrl.mouse_position()).await??;
                 json!({"x": x, "y": y})
             }
 
@@ -986,8 +1070,8 @@ impl ComputerTool {
                 let mut results = Vec::new();
 
                 for (i, action_val) in actions.iter().enumerate() {
-                    let action_args: ComputerToolArgs = serde_json::from_value(action_val.clone())
-                        .unwrap_or_default();
+                    let action_args: ComputerToolArgs =
+                        serde_json::from_value(action_val.clone()).unwrap_or_default();
 
                     match Box::pin(self.execute(action_args)).await {
                         Ok(_) => {
@@ -1011,13 +1095,13 @@ impl ComputerTool {
             UiAction::Info => {
                 // Clone for multiple spawn_blocking calls
                 let ctrl2 = Arc::clone(&ctrl);
-                let (mx, my) = tokio::task::spawn_blocking(move || {
-                    ctrl.mouse_position()
-                }).await?.unwrap_or((0, 0));
+                let (mx, my) = tokio::task::spawn_blocking(move || ctrl.mouse_position())
+                    .await?
+                    .unwrap_or((0, 0));
                 let ctrl3 = Arc::clone(&ctrl2);
-                let (sw, sh) = tokio::task::spawn_blocking(move || {
-                    ctrl2.screen_size()
-                }).await?.unwrap_or((0, 0));
+                let (sw, sh) = tokio::task::spawn_blocking(move || ctrl2.screen_size())
+                    .await?
+                    .unwrap_or((0, 0));
                 let platform_info = ctrl3.platform_info();
 
                 json!({
@@ -1113,10 +1197,15 @@ BATCH & INFO:
                     "action": {
                         "type": "string",
                         "enum": READS.iter().chain(ACTS).chain(&["gimp"]).collect::<Vec<_>>(),
-                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, stop, answer, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
+                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
                         "default": "info"
                     },
-                    "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history"},
+                    "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history, terminals, read, send, start. \"all\" with terminals lists every computer"},
+                    "id": {"type": "string", "description": "read, send, answer, stop: one line of terminals"},
+                    "program": {"type": "string", "description": "start: an agent or a shell"},
+                    "enter": {"type": "boolean", "description": "send: whether Enter follows"},
+                    "question": {"type": "string", "description": "answer: the question as you saw it"},
+                    "lines": {"type": "integer", "description": "read: how many lines"},
                     "have": {"type": "integer", "description": "look on another computer: the last view you hold, to wait for news"},
                     "x": {"type": "integer", "description": "X coordinate (or drag start X when end_x is set)"},
                     "y": {"type": "integer", "description": "Y coordinate (or drag start Y when end_y is set)"},
@@ -1157,7 +1246,7 @@ BATCH & INFO:
                     "query": {"type": "string", "description": "Search query for mac_contacts or mac_notes"},
                     "calendar": {"type": "string", "description": "Calendar name for mac_calendar"},
                     "list": {"type": "string", "description": "List name for mac_reminders"},
-                    "folder": {"type": "string", "description": "Folder name for mac_notes"},
+                    "folder": {"type": "string", "description": "mac_notes: folder name; start: where"},
                     "start": {"type": "string", "description": "Start date/time string for mac_calendar create"},
                     "end": {"type": "string", "description": "End date/time string for mac_calendar create"},
                     "to": {"type": "string", "description": "Recipient email for mac_mail_draft"},
@@ -1251,13 +1340,20 @@ mod tests {
         let out: Value = serde_json::from_str(&tool.execute(args).await.unwrap()).unwrap();
         assert_eq!(out["success"], true);
         assert!(out["memory"]["total_mb"].is_number());
-        assert_eq!(out["leaked_browsers"]["reaped_pids"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            out["leaked_browsers"]["reaped_pids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]
     fn test_drag_coord_resolution() {
         assert_eq!(
-            resolve_drag_coords(Some(10), Some(20), None, None, Some(100), Some(200), (5, 5)).unwrap(),
+            resolve_drag_coords(Some(10), Some(20), None, None, Some(100), Some(200), (5, 5))
+                .unwrap(),
             ((10, 20), (100, 200))
         );
         assert_eq!(
@@ -1277,17 +1373,32 @@ mod tests {
             "input": {"act": "keys", "chord": ["ctrl", "c"]}
         }))
         .unwrap();
-        assert_eq!(args.input, Some(Act::Keys { chord: vec!["ctrl".into(), "c".into()] }));
+        assert_eq!(
+            args.input,
+            Some(Act::Keys {
+                chord: vec!["ctrl".into(), "c".into()]
+            })
+        );
         assert!("look".parse::<UiAction>().is_ok() && "act".parse::<UiAction>().is_ok());
     }
 
     #[test]
     fn test_new_actions_parse() {
         for name in [
-            "open_app", "minimize_window", "maximize_window", "resize_window",
-            "move_window", "close_window", "get_pixel", "health",
-            "mac_calendar", "mac_reminders", "mac_notes", "mac_mail_draft",
-            "mac_contacts", "mac_shortcuts",
+            "open_app",
+            "minimize_window",
+            "maximize_window",
+            "resize_window",
+            "move_window",
+            "close_window",
+            "get_pixel",
+            "health",
+            "mac_calendar",
+            "mac_reminders",
+            "mac_notes",
+            "mac_mail_draft",
+            "mac_contacts",
+            "mac_shortcuts",
         ] {
             assert!(name.parse::<UiAction>().is_ok(), "failed to parse {name}");
         }

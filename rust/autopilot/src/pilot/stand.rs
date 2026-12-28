@@ -23,6 +23,7 @@ impl Core {
             }
         };
         self.complaint = None;
+        self.lines(&terminals);
         self.wake(&terminals);
         // A held answer to a question that is gone answers nothing.
         self.drop_held(|job| {

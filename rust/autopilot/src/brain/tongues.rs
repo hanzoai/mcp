@@ -143,7 +143,8 @@ fn chinese_requests_to_open_and_quit_an_application() {
         ("切換到 Safari", "switch", "safari"),
         ("切换到 Safari", "switch", "safari"),
         ("退出微信", "quit", "微信"),
-        ("请关闭 ego lite", "quit", "ego lite"),
+        // "Close" turns a thing off, and quits one that is an application.
+        ("请关闭 ego lite", "off", "ego lite"),
     ] {
         let read = lang::read(said);
         let got = read.as_ref().map(|r| (r.kind, lang::plain(r.slot('x'))));
@@ -151,6 +152,10 @@ fn chinese_requests_to_open_and_quit_an_application() {
             wrong.push(format!("{said:?}: wanted {verb} {name}, got {got:?}"));
         }
     }
+    let mut desk = Desk::new("studio", Vec::new());
+    desk.install(&["ego lite"]);
+    let got = desk.say("请关闭 ego lite");
+    assert!(got.starts_with("open ego lite"), "{got}");
     assert!(lang::read("打开").is_none_or(|r| r.kind != "open"));
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

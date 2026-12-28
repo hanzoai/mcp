@@ -174,9 +174,9 @@ fn a_change_of_mode_drops_the_step_that_waits() {
     assert!(r.pending().is_empty(), "{:?}", r.pending());
 }
 
-/// A password prompt of the system is up, though not in front.
+/// A password prompt of the system behind the window worked holds nothing back.
 #[test]
-fn nothing_is_pressed_while_the_system_asks_for_a_password() {
+fn a_password_prompt_behind_the_window_stops_nothing() {
     let mut d = desk();
     let mut prompt = window(2, "SecurityAgent", false);
     prompt.rect = Rect {
@@ -188,7 +188,7 @@ fn nothing_is_pressed_while_the_system_asks_for_a_password() {
     d.windows.push(prompt);
     let r = rig(d, Mode::Autopilot);
     r.say("press 7");
-    assert!(r.sent().is_empty(), "{:?}", r.sent());
+    assert_eq!(r.sent(), [press(digit(7))]);
 }
 
 #[test]
@@ -302,7 +302,10 @@ fn the_history_holds_the_request_the_target_and_the_result() {
     let r = rig(desk(), Mode::Autopilot);
     r.say("please press 7");
     let store = Store::open(&r.home.path().join("memory/autopilot.db"), 30).expect("history");
-    let all = serde_json::to_string(&store.recent(20).expect("records")).expect("json");
+    // The request is kept with its goal, the target and result with its records.
+    let records = serde_json::to_string(&store.recent(20).expect("records")).expect("json");
+    let goals = serde_json::to_string(&store.goals(20).expect("goals")).expect("json");
+    let all = records + &goals;
     assert!(all.contains("calculator"), "no target: {all}");
     assert!(all.contains("\"ok\":true"), "no result: {all}");
     assert!(all.contains("please press 7"), "no request: {all}");

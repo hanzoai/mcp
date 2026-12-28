@@ -141,6 +141,35 @@ fn value(word: &str) -> Option<u64> {
 /// The keys of a sum, in order, ending in `=`. `joiner` is what "and" means
 /// after "add" or "multiply".
 pub(super) fn sum(text: &str, joiner: Option<&str>) -> Option<Vec<String>> {
+    keyed(text, joiner).or_else(|| {
+        // "add one hundred and five": with one number there is nothing to add,
+        // so the last "and" parts two of them.
+        let joiner = joiner?;
+        lang::all("w.join").find_map(|word| {
+            let (a, b) = text.rsplit_once(&format!(" {word} "))?;
+            // "add hundred and four" names one number, not two.
+            if bare_scale(a) {
+                return None;
+            }
+            keyed(
+                &format!("{} {joiner} {}", spelled(a), spelled(b)),
+                Some(joiner),
+            )
+        })
+    })
+}
+
+/// Whether the text ends in "hundred" or "thousand" with no count of them.
+fn bare_scale(text: &str) -> bool {
+    let folded = lang::folded(text);
+    let mut words = folded.split_whitespace().rev();
+    let scale = words
+        .next()
+        .is_some_and(|w| lang::is("w.hundred", w) || lang::is("w.thousand", w));
+    scale && !words.next().is_some_and(|w| w == "a" || value(w).is_some())
+}
+
+fn keyed(text: &str, joiner: Option<&str>) -> Option<Vec<String>> {
     let text = spelled(text.trim_end_matches(['?', '.', '=', '？', '。']));
     let spaced = spaced(&text, joiner);
     let mut keys = Vec::new();

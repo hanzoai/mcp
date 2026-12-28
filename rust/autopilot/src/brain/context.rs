@@ -280,9 +280,10 @@ fn reminders_and_meetings_imply_their_application() {
             "Put renewing the passport in my reminders for next month.",
             "open reminders",
         ),
+        // "it" is found once the calendar shows: nothing here says what it is.
         (
             "Find my meeting with Dana tomorrow and open it.",
-            "open calendar",
+            "open calendar / model",
         ),
     ]);
 }

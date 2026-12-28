@@ -188,12 +188,17 @@ fn a_list_is_loaded_further_and_closing_is_not_opening() {
         Some("Load more"),
         "{steps:?}"
     );
-    for (request, name) in [
-        ("Open the issue about the crash on launch", "Close issue"),
-        ("Look at the draft", "Discard draft"),
+    // Closing can be undone; discarding cannot.
+    for (request, name, held) in [
+        (
+            "Open the issue about the crash on launch",
+            "Close issue",
+            false,
+        ),
+        ("Look at the draft", "Discard draft", true),
     ] {
         let desk = settings(vec![control(1, Role::Button, name)]);
         let press = vec![Act::Press { element: 1 }];
-        assert!(waits(&desk, press, request), "{name} for {request:?}");
+        assert_eq!(waits(&desk, press, request), held, "{name} for {request:?}");
     }
 }

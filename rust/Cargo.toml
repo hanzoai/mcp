@@ -1,5 +1,5 @@
 [workspace]
-members = ["trigram", "actions", "shell", "computer", "redact", "autopilot"]
+members = ["trigram", "actions", "shell", "computer", "redact", "autopilot", "fleet"]
 
 [package]
 name = "hanzo-mcp"
@@ -73,6 +73,8 @@ webpki-roots = "0.25"
 # The in-process text, symbol and document search over tgrep-core; light enough for
 # Dev to link on its own, re-exported here as `hanzo_mcp::trigram`.
 hanzo-trigram = { path = "trigram", version = "0.1.0" }
+# Other computers' seats.
+hanzo-fleet = { path = "fleet", version = "0.1.0" }
 # Kai Actions, likewise its own crate; `hanzo_mcp::actions` is this.
 hanzo-actions = { path = "actions", version = "0.1.0" }
 # Desktop control through the platform APIs (the computer tool); png encodes its captures.

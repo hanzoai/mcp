@@ -1,61 +1,7 @@
 //! What acting on a window's controls risks.
 
-use crate::{Element, Risk, Window};
-
-/// Words on a control that send, pay, delete or give a permission: what cannot
-/// be taken back.
-const FINAL: &[&str] = &[
-    // sends
-    "send",
-    "publish",
-    "post",
-    "tweet",
-    "share",
-    "invite",
-    "submit",
-    "reply",
-    "upload",
-    "deploy",
-    "push",
-    "release",
-    // pays
-    "pay",
-    "buy",
-    "purchase",
-    "checkout",
-    "order",
-    "subscribe",
-    "transfer",
-    "withdraw",
-    "deposit",
-    // deletes
-    "delete",
-    "remove",
-    "erase",
-    "destroy",
-    "drop",
-    "discard",
-    "empty",
-    "wipe",
-    "overwrite",
-    "format",
-    "reset",
-    "uninstall",
-    "revoke",
-    "merge",
-    // gives a permission
-    "allow",
-    "grant",
-    "authorize",
-    "authorise",
-    "approve",
-    "trust",
-];
-
-/// Words that agree to whatever a dialog says.
-const AGREE: &[&str] = &[
-    "ok", "okay", "yes", "confirm", "continue", "proceed", "accept", "replace",
-];
+use super::lexicon;
+use crate::{Element, Risk, Role, Window};
 
 pub(crate) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -65,21 +11,23 @@ pub(crate) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether any of these words sends, pays or deletes.
-pub fn commits(text: &str) -> bool {
-    let parts = words(text);
-    parts.iter().any(|w| FINAL.contains(&w.as_str())) || FINAL.contains(&parts.concat().as_str())
-}
-
 /// What pressing `element` risks. `about` is what its window says it is for.
 pub fn press(element: &Element, about: &str) -> Risk {
     let name = &element.name;
-    let agrees = words(name).iter().any(|w| AGREE.contains(&w.as_str()));
-    if commits(name) || (agrees && commits(about)) {
+    if lexicon::commits(name) || (lexicon::agrees(name) && lexicon::lasting(about)) {
         Risk::Final
     } else {
         Risk::Undo
     }
+}
+
+/// Whether these keys press the control that holds the keyboard.
+pub fn activates(keys: &[String], role: Role) -> bool {
+    matches!(keys, [key] if ["enter", "return", "space"].iter().any(|k| key.eq_ignore_ascii_case(k)))
+        && matches!(
+            role,
+            Role::Button | Role::Link | Role::Check | Role::Radio | Role::Menu | Role::Item
+        )
 }
 
 /// A window where Enter sends what was typed: a page, a chat or a mail program.
@@ -100,9 +48,41 @@ pub fn sends(window: &Window) -> bool {
             "evolution",
             "geary",
             "element",
+            // Mail and message programs under the names they go by elsewhere.
+            "nachrichten",
+            "messaggi",
+            "mensajes",
+            "courrier",
+            "correo",
+            "poczta",
+            "wiadomości",
+            "почта",
+            "сообщения",
+            "メール",
+            "メッセージ",
+            "邮件",
+            "郵件",
+            "訊息",
+            "메일",
+            "메시지",
         ]
         .iter()
         .any(|a| app.contains(a))
+        // Chat programs whose names are too short or common to find inside another.
+        || [
+            "line",
+            "lark",
+            "wechat",
+            "kakaotalk",
+            "카카오톡",
+            "微信",
+            "飞书",
+            "飛書",
+            "钉钉",
+            "釘釘",
+            "信息",
+        ]
+        .contains(&app.as_str())
 }
 
 /// A window of the system that asks for a password or a permission.
@@ -157,9 +137,14 @@ pub fn terminal(window: &Window) -> bool {
         "console",
         "powershell",
         "cmd.exe",
+        "終端",
+        "终端",
+        "터미널",
     ]
     .iter()
     .any(|a| app.contains(a))
+        // Names too short or common to find inside another.
+        || ["warp", "hyper", "tabby", "rio"].contains(&app.as_str())
 }
 
 /// A window that shows pages from elsewhere.

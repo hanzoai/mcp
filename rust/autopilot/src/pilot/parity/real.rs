@@ -5,7 +5,10 @@ use super::*;
 #[test]
 fn reload_this_page_is_one_key_and_no_model() {
     let stub = first_choice();
-    let r = start(desk(), Mode::Autopilot, &stub.url);
+    // Only an application that shows pages has one to reload.
+    let mut d = desk();
+    d.windows = vec![window(1, "Safari", true)];
+    let r = start(d, Mode::Autopilot, &stub.url);
     r.say("Reload this page");
     assert_eq!(r.sent(), [keys(&[COMMAND, "r"])]);
     assert_eq!(model_calls(&stub), 0);

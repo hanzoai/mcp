@@ -588,6 +588,14 @@ impl Goal {
                     if now < until {
                         return Ok(Next::Await(until - now));
                     }
+                    // Asking where a thing is changes nothing: with no act to
+                    // follow it, a thing that is not there is only said so.
+                    let asks =
+                        lang::read(&part).is_some_and(|r| matches!(r.kind, "where" | "show"));
+                    if asks && self.texts(false).len() == 1 {
+                        let missing = say(tongue, "m.missing", &[("x", &want.said)]);
+                        return Ok(Next::Stuck(missing));
+                    }
                     if let Some(next) = self.seek(&want, screen, eyes, print) {
                         return Ok(next);
                     }
@@ -698,12 +706,20 @@ impl Goal {
         }
         if let Some(window) = &screen.window {
             let (x, y) = window.rect.center();
-            let acts = vec![Act::Scroll {
-                x,
-                y,
-                lines: -5,
-                across: 0,
-            }];
+            let scroll = |lines| {
+                vec![Act::Scroll {
+                    x,
+                    y,
+                    lines,
+                    across: 0,
+                }]
+            };
+            // Down; and where there is nowhere else to look, once that is
+            // done, back up.
+            let mut acts = scroll(-5);
+            if self.tried(&acts) && !usable().any(place) {
+                acts = scroll(5);
+            }
             if self.memo.scrolls < SCROLLS && !self.tried(&acts) {
                 self.memo.scrolls += 1;
                 let plan = self.look_plan(screen, acts, "scroll");
@@ -712,9 +728,7 @@ impl Goal {
         }
         let places = usable()
             .filter(|e| e.role == Role::Tab && !e.focused)
-            .chain(usable().filter(|e| {
-                e.role == Role::Menu || lang::meanings(&find::label(&e.name)).contains(&"menu")
-            }));
+            .chain(usable().filter(|e| menu(e)));
         for e in places {
             let acts = vec![Act::Press { element: e.id }];
             if self.memo.looked.contains(&e.name) || self.tried(&acts) {
@@ -736,4 +750,14 @@ impl Goal {
             source: Source::Rule,
         }
     }
+}
+
+/// A menu, or what opens one.
+fn menu(e: &crate::Element) -> bool {
+    e.role == Role::Menu || lang::meanings(&find::label(&e.name)).contains(&"menu")
+}
+
+/// Somewhere else to look: a tab or a menu.
+fn place(e: &crate::Element) -> bool {
+    e.role == Role::Tab && !e.focused || menu(e)
 }

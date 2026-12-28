@@ -12,15 +12,17 @@ mod screen;
 pub use screen::{jpeg, Desk};
 
 use crate::ask::{self, Ask};
-use crate::pilot::{Parts, Pending, Pilot};
-use crate::{Caller, Mode};
+use crate::pilot::{Parts, Pending, Pilot, Request};
+use crate::{Caller, Event, Mode, Reported};
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::io;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,25 +39,11 @@ const RECORDS: u64 = 50;
 const MOST: u64 = 500;
 /// Callers that may listen for events at once.
 const LISTENERS: usize = 16;
+/// Where this computer's daemon says what it runs.
+const DAEMON: &str = "127.0.0.1:3690";
 
-/// A request's payload: the action, then each parameter as key and value.
-/// Little-endian: u16 length and the action, u16 count, then u16 length and the
-/// key, u32 length and the value.
-pub fn encode(method: &str, params: &[(String, String)]) -> Vec<u8> {
-    let mut b = Vec::new();
-    let short = |b: &mut Vec<u8>, s: &str| {
-        b.extend_from_slice(&(s.len() as u16).to_le_bytes());
-        b.extend_from_slice(s.as_bytes());
-    };
-    short(&mut b, method);
-    b.extend_from_slice(&(params.len() as u16).to_le_bytes());
-    for (key, value) in params {
-        short(&mut b, key);
-        b.extend_from_slice(&(value.len() as u32).to_le_bytes());
-        b.extend_from_slice(value.as_bytes());
-    }
-    b
-}
+pub use hanzo_fleet::encode;
+use hanzo_fleet::ALIVE;
 
 /// The action and its arguments, from a payload of exactly that shape.
 fn decode(mut b: &[u8]) -> Option<(String, Value)> {
@@ -102,6 +90,22 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
             .ok_or_else(|| "`goal` is the number of a goal".to_string()),
     };
     match action {
+        "terminals" if args["machine"] == "all" => Ok(json!(pilot.computers())),
+        "terminals" | "read" | "send" | "start" | "stop" | "answer"
+            if text("machine").is_some_and(elsewhere) =>
+        {
+            let mut sent = args.clone();
+            if let Some(fields) = sent.as_object_mut() {
+                fields.remove("machine");
+            }
+            pilot
+                .ask_computer(&caller, text("machine").unwrap_or_default(), action, &sent)
+                .map_err(|e| format!("{e:#}"))
+        }
+        "terminals" => Ok(json!(pilot.snapshot().lines)),
+        "read" | "send" | "start" => manage(pilot, caller, action, args),
+        // By id, one line; without, Autopilot's own goals and held steps.
+        "stop" | "answer" if args.get("id").is_some() => manage(pilot, caller, action, args),
         "status" => {
             let now = pilot.snapshot();
             Ok(json!({
@@ -176,6 +180,16 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
         }
         _ => Err(format!("the seat does not do `{action}`")),
     }
+}
+
+/// Whether `machine` names another computer.
+fn elsewhere(machine: &str) -> bool {
+    !machine.eq_ignore_ascii_case(&crate::pilot::here())
+}
+
+fn manage(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Value, String> {
+    let request = Request::read(action, args).map_err(|e| format!("{e:#}"))?;
+    pilot.manage(caller, request).map_err(|e| format!("{e:#}"))
 }
 
 /// A step waiting for an answer, as `status` and `watch` list it.
@@ -410,7 +424,47 @@ pub fn hold(
     parts: impl FnOnce() -> Result<Parts> + Send + 'static,
     ask: Box<dyn Ask>,
 ) -> Result<Seat> {
-    hold_on(parts, ask, Arc::new(hanzo_computer::native))
+    let seat = hold_on(parts, ask, Arc::new(hanzo_computer::native))?;
+    let pilot = Arc::downgrade(&seat.inner.pilot);
+    std::thread::Builder::new()
+        .name("daemon".into())
+        .spawn(move || hear(DAEMON, &pilot))?;
+    Ok(seat)
+}
+
+/// The agents an event of the daemon's lists, when it lists them.
+fn agents(line: &str) -> Option<Vec<Reported>> {
+    let event: Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+    serde_json::from_value(event.get("agents")?.clone()).ok()
+}
+
+/// Passes on what the daemon says it runs, for as long as the seat is held. A
+/// daemon that is not there is dialled again, ever more seldom.
+fn hear(at: &str, pilot: &std::sync::Weak<Pilot>) {
+    let mut wait = Duration::from_secs(1);
+    while pilot.strong_count() > 0 {
+        if let Ok(mut stream) = std::net::TcpStream::connect(at) {
+            // HTTP/1.0, so the events come unchunked.
+            let ask =
+                "GET /v1/events HTTP/1.0\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n";
+            if stream.write_all(ask.as_bytes()).is_ok() {
+                for line in BufReader::new(stream).lines() {
+                    let Ok(line) = line else { break };
+                    let Some(pilot) = pilot.upgrade() else { return };
+                    if let Some(agents) = agents(&line) {
+                        wait = Duration::from_secs(1);
+                        pilot.told(agents);
+                    }
+                }
+                // What it listed is not known to run any more.
+                if let Some(pilot) = pilot.upgrade() {
+                    pilot.told(Vec::new());
+                }
+            }
+        }
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_secs(30));
+    }
 }
 
 /// `hold`, seeing and driving the desktop `desk` connects to.
@@ -564,7 +618,12 @@ impl Listeners {
             .name("events".into())
             .spawn(move || {
                 // Ends with the pilot, or at the first event after the listener left.
-                while let Ok(event) = events.recv() {
+                loop {
+                    let event = match events.recv_timeout(ALIVE) {
+                        Ok(event) => event,
+                        Err(RecvTimeoutError::Timeout) => Event::Alive,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
                     let Ok(body) = serde_json::to_vec(&event) else {
                         continue;
                     };

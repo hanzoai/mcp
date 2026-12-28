@@ -1,5 +1,7 @@
+use super::mux::{Mux, Pane};
 use super::*;
 use crate::{Act, Element, Rect, Role, Tree, Window};
+use crate::{Kind, Origin};
 use anyhow::{anyhow, Result};
 use proptest::prelude::*;
 use std::sync::{Arc, Mutex};
@@ -240,6 +242,7 @@ struct World {
     cwds: HashMap<u32, String>,
     sizes: HashMap<String, (u16, u16)>,
     me: u32,
+    panes: Vec<(Pane, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -282,6 +285,18 @@ impl Procs {
 }
 
 impl Table for Procs {
+    fn all(&mut self) -> Vec<Process> {
+        self.0.lock().unwrap().processes.clone()
+    }
+    fn panes(&mut self, _: &[Process]) -> Vec<Pane> {
+        let world = self.0.lock().unwrap();
+        world.panes.iter().map(|p| p.0.clone()).collect()
+    }
+    fn capture(&mut self, pane: &Pane, _: usize) -> Option<String> {
+        let world = self.0.lock().unwrap();
+        let found = world.panes.iter().find(|p| p.0 == *pane);
+        found.map(|p| p.1.clone())
+    }
     fn under(&mut self, _: &[u32]) -> Vec<Process> {
         self.0.lock().unwrap().processes.clone()
     }
@@ -788,4 +803,97 @@ fn a_command_cannot_draw_the_dialog_that_is_judged() {
         let commands = t.question.and_then(|q| crate::guard::question(&q).commands);
         assert_eq!(commands, None, "{text}");
     }
+}
+
+/// The process `pid` with no pty, as a daemon starts one.
+fn headless(procs: &Procs, pid: u32, ppid: u32, cwd: &str, command: &str) {
+    procs.add(pid, ppid, 0, 0, cwd, command);
+    let mut w = procs.0.lock().unwrap();
+    if let Some(p) = w.processes.iter_mut().find(|p| p.pid == pid) {
+        p.tty = None;
+    }
+}
+
+#[test]
+fn every_agent_is_listed_once_with_who_started_it() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("claude"));
+    headless(&procs, 50, 1, "/", "hanzod");
+    // A wrapper and what it runs are one agent.
+    headless(
+        &procs,
+        60,
+        50,
+        "/srv/a",
+        "node /usr/lib/codex.js app-server",
+    );
+    headless(&procs, 61, 60, "/srv/a", "codex app-server");
+    headless(&procs, 70, 50, "/srv/b", "dev exec --json");
+    // A word is not an agent: `bun dev` serves a site.
+    headless(&procs, 80, 1, "/srv/c", "bun dev");
+    let run = "/var/hanzod/research/workspaces/run_7";
+    headless(&procs, 90, 50, run, "sh -lc cargo test");
+    headless(&procs, 91, 90, run, "cargo test");
+    headless(&procs, 95, 1, "/srv/d", "cargo +nightly build");
+
+    let mut watch = Watch::over(Box::new(procs.clone()));
+    let terminals = watch
+        .scan_at(&mut Fake::new(&[("ada@box: ~/app", "")]), 1_000_000)
+        .unwrap();
+    let lines = watch.listed(&terminals, 1_000_000);
+    let shown: Vec<(&str, Kind, Option<Origin>)> = lines
+        .iter()
+        .map(|l| (l.program.as_str(), l.kind, l.origin.clone()))
+        .collect();
+    let science = Some(Origin::Science {
+        run: Some("run_7".into()),
+    });
+    assert_eq!(
+        shown,
+        vec![
+            ("claude", Kind::Window, Some(Origin::Person)),
+            ("codex", Kind::Process, Some(Origin::Agent)),
+            ("dev", Kind::Process, Some(Origin::Agent)),
+            ("sh", Kind::Process, science),
+            ("cargo build", Kind::Process, Some(Origin::Person)),
+        ]
+    );
+    assert!(lines.iter().skip(1).all(|l| !l.send));
+}
+
+#[test]
+fn an_agent_in_a_pane_is_read_there_and_an_agent_that_ends_is_gone() {
+    let procs = Procs::default();
+    headless(&procs, 40, 1, "/", "tmux");
+    procs.add(41, 40, 41, 7, "/home/ada/api", "claude");
+    let pane = Pane {
+        mux: Mux::Tmux {
+            socket: "/tmp/tmux-1/default".into(),
+            pane: "%1".into(),
+        },
+        pid: 41,
+        tty: "/dev/pts/7".into(),
+        label: "tmux work:0.0".into(),
+    };
+    procs
+        .0
+        .lock()
+        .unwrap()
+        .panes
+        .push((pane, CLAUDE_ASK.into()));
+    let mut watch = Watch::over(Box::new(procs.clone()));
+    let lines = watch.listed(&[], 1_000_000);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        (lines[0].id.as_str(), lines[0].kind, lines[0].state),
+        ("m-41-41", Kind::Tmux, State::Asking)
+    );
+    assert!(lines[0].question.is_some() && lines[0].send);
+
+    let mut w = procs.0.lock().unwrap();
+    w.panes.clear();
+    w.processes.retain(|p| p.pid != 41);
+    drop(w);
+    assert!(watch.listed(&[], 1_001_000).is_empty());
+    assert!(watch.content("m-41-41", 10).is_err());
 }

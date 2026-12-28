@@ -46,7 +46,6 @@ fn only_text_that_was_given_is_typed() {
         "focus the search field",
         "put the caret in the URL box",
         "type in the address bar",
-        "fill in the address bar with google.com",
         "Search the web for pizza",
         "open calculator",
     ] {
@@ -54,6 +53,12 @@ fn only_text_that_was_given_is_typed() {
         let got = desk.say(request);
         assert!(!typed(&got), "{request:?} typed: {got}");
     }
+    // The address given with "fill in" is text that was given.
+    desk.fresh();
+    assert_eq!(
+        desk.say("fill in the address bar with google.com"),
+        "reach Search Google or enter address, type google.com"
+    );
 }
 
 /// Whether the act only goes to this control.
@@ -90,13 +95,10 @@ fn text_for_a_field_that_is_not_there_is_not_typed_elsewhere() {
 
 #[test]
 fn filling_a_named_bar_goes_to_that_bar() {
-    let got = page().say("fill in the address bar with google.com");
-    assert!(
-        got.starts_with("reach Search Google or enter address")
-            || got == "press Search Google or enter address",
-        "{got}"
-    );
-    assert!(!typed(&got), "{got}");
+    page().check(&[(
+        "fill in the address bar with google.com",
+        "reach Search Google or enter address, type google.com",
+    )]);
 }
 
 #[test]

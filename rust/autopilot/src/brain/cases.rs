@@ -457,6 +457,10 @@ fn every_language_has_every_word() {
         "sum_multiply",
         "w.particle",
         "w.chain",
+        // Only a verb before the thing and its words after it can be parted.
+        "w.says",
+        "w.make",
+        "w.any",
     ];
     let english = lang::keys(0);
     for (i, code) in codes.iter().enumerate() {

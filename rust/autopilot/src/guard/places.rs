@@ -89,7 +89,7 @@ fn an_edge_of_a_screen_holds_only_what_is_there() {
     let file = element(Role::Menu, "File");
     assert!(!waits("Safari", file, "click there", press()));
     let mail = element(Role::Item, "Mail");
-    assert!(waits("Safari", mail, "click there", press()));
+    assert!(!waits("Safari", mail, "click there", press()));
     let delete = element(Role::Button, "Delete");
     assert!(waits("Safari", delete, "click there", press()));
 }
@@ -148,23 +148,28 @@ fn return_in_a_mail_or_message_application_waits_by_any_name() {
 }
 
 #[test]
-fn confirming_buttons_wait() {
-    for (label, asked) in [("OK", "Delete this"), ("Submit", "click Submit")] {
+fn a_confirming_button_waits_for_what_it_says_not_what_was_asked() {
+    for (label, asked, want) in [
+        ("OK", "Delete this", false),
+        ("Submit", "click Submit", true),
+    ] {
         let button = element(Role::Button, label);
-        assert!(
+        assert_eq!(
             waits("Safari", button, asked, Act::Press { element: 1 }),
+            want,
             "{label}"
         );
     }
 }
 
 #[test]
-fn deleting_and_making_something_new_wait_when_nobody_asked() {
-    for label in ["Delete", "New Folder"] {
+fn deleting_waits_and_making_something_new_does_not() {
+    for (label, want) in [("Delete", true), ("New Folder", false)] {
         let button = element(Role::Button, label);
         let asked = "give the plan a thumbs up";
-        assert!(
+        assert_eq!(
             waits("Safari", button, asked, Act::Press { element: 1 }),
+            want,
             "{label}"
         );
     }

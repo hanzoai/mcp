@@ -38,7 +38,12 @@ fn asking_to_be_shown_something_clicks_nothing() {
         let stub = first_choice();
         let r = start(with(&extra), Mode::Autopilot, &stub.url);
         r.say("Montre-moi mon panier");
-        assert!(r.sent().is_empty(), "{carts}: {:?}", r.sent());
+        // Being shown it moves the pointer there and presses nothing.
+        let sent = r.sent();
+        assert!(
+            sent.iter().all(|a| matches!(a, Act::Move { .. })),
+            "{carts}: {sent:?}"
+        );
         assert_eq!(model_calls(&stub), 0, "{carts}");
     }
 }

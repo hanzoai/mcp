@@ -19,6 +19,8 @@ fn roots() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
         roots.push("/Applications".into());
         roots.push("/System/Applications".into());
+        // The simulators and tools Xcode carries inside itself.
+        roots.push("/Applications/Xcode.app/Contents/Developer/Applications".into());
         roots.extend(var("HOME").map(|h| h.join("Applications")));
     } else if cfg!(target_os = "windows") {
         for base in ["ProgramData", "APPDATA"] {

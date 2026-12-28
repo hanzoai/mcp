@@ -503,6 +503,17 @@ impl Core {
         Ok(context)
     }
 
+    /// A new step's number.
+    pub(super) fn number(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// Which stop work belongs to.
+    pub(super) fn epoch(&self) -> u64 {
+        self.shared.epoch.load(Ordering::SeqCst)
+    }
+
     pub(super) fn job(
         &mut self,
         mut plan: Plan,

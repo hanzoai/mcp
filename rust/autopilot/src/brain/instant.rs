@@ -479,7 +479,10 @@ fn a_helper_inside_another_application_is_not_one_to_open() {
         assert_eq!(found(name), 0, "{name}");
     }
     // One shipped inside another is still opened by its name.
-    plain().check(&[("open simulator", "open simulator")]);
+    // Only what is installed is opened.
+    let mut desk = plain();
+    desk.install(&["Simulator"]);
+    desk.check(&[("open simulator", "open simulator")]);
 }
 
 #[test]
