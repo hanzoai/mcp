@@ -21,6 +21,25 @@ Hears and speaks on the device. Text goes in to be spoken, text comes out as hea
 `examples/measure.rs`, from audio files only: `make`, `hear <lang> <tune|held>`, `ends`, `cancel`,
 `echo`, `wake`, `idle`, `mics`. Tune on `tune`, never on `held`.
 
+## Measured
+
+DGX GB10 (arm64 Linux, load about 28), synthetic speech, held voices, 10 requests a language,
+`RTEN_NUM_THREADS=4`. Live devices, Windows and macOS were never run.
+
+| | en | zh | fr | ko | pl | es |
+|---|---|---|---|---|---|---|
+| words wrong, clean | 0.016 | 0.097 | 0.046 | 0.538 | 0.120 | 0.061 |
+| words wrong, hiss 10 dB | 0.016 | 0.204 | 0.062 | 0.519 | 0.140 | 0.061 |
+| end to text ms, median / p95 | 390/449 | 1215/3254 | 313/354 | 1465/3695 | 432/462 | 364/450 |
+
+Open: talk in the room (10 dB under) keeps a turn open until 30 s. The canceller still lets a
+louder echo (0.3 gain) start a turn. Wake: 14 to 20 of 20; 6 false wakes in 1.08 h, all "Hey
+Hansel". Idle 1.2% of a core quiet, 10% with talk.
+
+Qwen3-ASR-0.6B in hanzo-engine (F16, CPU): en 0.000, zh 0.022 wrong, median about 2 s, peak
+3.16 GB; BF16 is refused on CPU. It is the better recogniser for Mandarin and too slow without a
+KV cache.
+
 ## Models
 
 Speech models run on `rten` (Rust, ONNX), not in hanzo-engine: the engine has no Parakeet, voice
