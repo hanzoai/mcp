@@ -22,11 +22,15 @@ const WIDTH: usize = 3200;
 const INK: f32 = 0.3;
 const SURE: f32 = 0.6;
 const GROW: f32 = 1.5;
+/// Around a change, the room its line of text may take.
+const MARGIN: i32 = 24;
 
 pub(super) struct Reader {
     det: Model,
     rec: Model,
     chars: Vec<String>,
+    /// The last picture of an area and what was read in it.
+    last: Option<(Rect, Shot, Vec<Word>)>,
 }
 
 impl Reader {
@@ -47,11 +51,42 @@ impl Reader {
         if chars.is_empty() {
             bail!("rec.yml lists no characters");
         }
-        Ok(Self { det: model("det.onnx")?, rec: model("rec.onnx")?, chars })
+        Ok(Self { det: model("det.onnx")?, rec: model("rec.onnx")?, chars, last: None })
     }
 
-    /// Words in reading order, placed relative to the picture.
-    pub fn read(&self, shot: &Shot) -> Result<Vec<Word>> {
+    /// Words in reading order, placed relative to the picture of `area`.
+    /// Of an area read before, only what has changed since is read again.
+    pub fn read(&mut self, area: Rect, shot: Shot) -> Result<Vec<Word>> {
+        let before = self.last.take().filter(|(a, old, _)| *a == area && (old.w, old.h) == (shot.w, shot.h));
+        let words = match before {
+            Some((_, old, words)) => match changed(&old, &shot) {
+                None => words,
+                Some(dirty) => self.update(&shot, dirty, words)?,
+            },
+            None => self.all(&shot)?,
+        };
+        self.last = Some((area, shot, words.clone()));
+        Ok(words)
+    }
+
+    /// `words` with those where the picture changed read anew.
+    fn update(&self, shot: &Shot, dirty: Rect, mut words: Vec<Word>) -> Result<Vec<Word>> {
+        let (w, h) = (shot.w as i32, shot.h as i32);
+        let part = around(dirty, &words, Rect { x: 0, y: 0, w, h });
+        if part.w * part.h > w * h / 2 {
+            return self.all(shot);
+        }
+        words.retain(|word| !meet(word.rect, part));
+        for mut word in self.all(&crop(shot, part))? {
+            word.rect.x += part.x;
+            word.rect.y += part.y;
+            words.push(word);
+        }
+        words.sort_by_key(|word| (word.rect.y + word.rect.h / 2, word.rect.x));
+        Ok(words)
+    }
+
+    fn all(&self, shot: &Shot) -> Result<Vec<Word>> {
         let mut lines = self.lines(shot)?;
         lines.sort_by_key(|r| (r.y + r.h / 2, r.x));
         let mut words = Vec::new();
@@ -163,6 +198,66 @@ impl Reader {
     }
 }
 
+/// The smallest rectangle holding every pixel that differs, both of one size.
+fn changed(old: &Shot, new: &Shot) -> Option<Rect> {
+    let stride = (new.w as usize * 4).max(4);
+    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+    for (y, (a, b)) in old.rgba.chunks_exact(stride).zip(new.rgba.chunks_exact(stride)).enumerate() {
+        if a == b {
+            continue;
+        }
+        let differ = |(a, b): (&[u8], &[u8])| a != b;
+        let pixels = || a.chunks_exact(4).zip(b.chunks_exact(4));
+        let first = pixels().position(differ).unwrap_or(0);
+        let last = pixels().rposition(differ).unwrap_or(0);
+        (left, top) = (left.min(first), top.min(y));
+        (right, bottom) = (right.max(last + 1), y + 1);
+    }
+    (bottom > 0).then(|| Rect {
+        x: left as i32,
+        y: top as i32,
+        w: (right - left) as i32,
+        h: (bottom - top) as i32,
+    })
+}
+
+fn meet(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// The part to read again for a change: room around it, and the whole of every
+/// word it then touches, so that no word is cut.
+fn around(dirty: Rect, words: &[Word], within: Rect) -> Rect {
+    let span = |a: Rect, b: Rect| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+    };
+    let clip = |r: Rect| {
+        let (x, y) = (r.x.max(within.x), r.y.max(within.y));
+        let (right, bottom) = ((r.x + r.w).min(within.x + within.w), (r.y + r.h).min(within.y + within.h));
+        Rect { x, y, w: right - x, h: bottom - y }
+    };
+    let mut part =
+        clip(Rect { x: dirty.x - MARGIN, y: dirty.y - MARGIN, w: dirty.w + 2 * MARGIN, h: dirty.h + 2 * MARGIN });
+    loop {
+        let grown = words.iter().filter(|w| meet(w.rect, part)).fold(part, |all, w| clip(span(all, w.rect)));
+        if grown == part {
+            return part;
+        }
+        part = grown;
+    }
+}
+
+/// `part` of a picture, which lies inside it.
+fn crop(shot: &Shot, part: Rect) -> Shot {
+    let stride = shot.w as usize * 4;
+    let (from, wide) = (part.x as usize * 4, part.w as usize * 4);
+    let rgba = (part.y..part.y + part.h)
+        .flat_map(|y| shot.rgba[y as usize * stride + from..][..wide].iter().copied())
+        .collect();
+    Shot { w: part.w as u32, h: part.h as u32, rgba }
+}
+
 /// Part of a picture resized to `tw` by `th`, one plane per colour.
 fn planes(shot: &Shot, part: Rect, tw: usize, th: usize, mean: [f32; 3], spread: [f32; 3]) -> NdTensor<f32, 4> {
     let mut out = NdTensor::<f32, 4>::zeros([1, 3, th, tw]);
@@ -203,6 +298,27 @@ fn characters(yml: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{around, changed, crop};
+    use crate::{Rect, Shot, Word};
+
+    #[test]
+    fn only_what_changed_is_read_again() {
+        let blank = Shot { w: 200, h: 100, rgba: vec![0; 200 * 100 * 4] };
+        assert_eq!(changed(&blank, &blank), None);
+        let mut drawn = blank.clone();
+        for (x, y) in [(150, 60), (160, 70)] {
+            drawn.rgba[(y * 200 + x) * 4] = 255;
+        }
+        let dirty = Rect { x: 150, y: 60, w: 11, h: 11 };
+        assert_eq!(changed(&blank, &drawn), Some(dirty));
+        // A word the change comes near is read whole; one far off is left.
+        let word = |x, y| Word { text: "a".into(), rect: Rect { x, y, w: 60, h: 10 } };
+        let within = Rect { x: 0, y: 0, w: 200, h: 100 };
+        let part = around(dirty, &[word(80, 60), word(0, 0)], within);
+        assert_eq!(part, Rect { x: 80, y: 36, w: 105, h: 59 });
+        assert_eq!(crop(&drawn, dirty).rgba.len(), 11 * 11 * 4);
+    }
+
     #[test]
     fn a_dictionary_is_a_list_of_characters() {
         let yml =

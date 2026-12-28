@@ -298,7 +298,13 @@ fn a_window_is_shaped_placed_and_asked_to_close() -> Result<()> {
     assert!(max.iter().all(|m| pane.states().unwrap().iter().any(|s| s == m)) && pane.at()?.w > 1500);
     shaped(desk.as_mut(), Shape::Full)?;
     assert!(pane.states()?.iter().any(|s| s == "_NET_WM_STATE_FULLSCREEN"));
-    assert_eq!(pane.at()?, Rect { x: 0, y: 0, w: 1600, h: 1000 });
+    // The state is told before the manager has finished resizing.
+    let screen = Rect { x: 0, y: 0, w: 1600, h: 1000 };
+    let end = Instant::now() + Duration::from_secs(2);
+    while pane.at()? != screen && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(pane.at()?, screen);
     shaped(desk.as_mut(), Shape::Minimized)?;
     let seen = pane.x.get_window_attributes(pane.window)?.reply()?.map_state;
     assert!(pane.states()?.iter().any(|s| s == "_NET_WM_STATE_HIDDEN") && seen != MapState::VIEWABLE);
@@ -352,7 +358,7 @@ fn over_is_what_a_click_reaches() -> Result<()> {
     under.next(|e| matches!(e, Event::ButtonPress(_)).then_some(()))?;
     // A managed window is named by itself, not by its frame.
     let managed = Pane::new("managed", Rect { x: 700, y: 500, w: 200, h: 100 }, true, true)?;
-    let shown = titled(desk.as_mut(), "managed");
+    let shown = settled(desk.as_mut(), "managed");
     let (x, y) = shown.rect.center();
     assert_eq!(desk.over(x, y)?, Some(u64::from(managed.window)));
     Ok(())
@@ -379,6 +385,7 @@ fn closed_menus_are_listed_and_run_and_new_terminals_are_heard_of() -> Result<()
     let menu = desk.menu(Some(window.id))?;
     assert_eq!(showing(&pane)?, before, "reading a menu opened something");
     let find = |menu: &[Element], name: &str| menu.iter().find(|e| e.name.starts_with(name)).cloned();
+    desk.act(&Act::Focus { window: window.id })?;
     let new = find(&menu, "New Tab").context("no New Tab")?;
     assert!(new.within.iter().any(|w| w == "File") && new.enabled && !new.showing, "{new:?}");
     let locked = find(&menu, "Read-Only").context("no Read-Only")?;
@@ -571,9 +578,10 @@ fn words_are_read_from_pixels_where_they_are() -> Result<()> {
     let mut desk = desk();
     let text = "--text=Harbour lights 4821\nQuiet morning, Oslo";
     let _zenity = Run::new("zenity", &["--info", "--title=reading", "--width=420", text]);
-    let window = titled(desk.as_mut(), "reading");
+    titled(desk.as_mut(), "reading");
     // What is read is what is on the screen, so nothing may lie over it.
     run("xdotool", &["search", "--name", "^reading$", "windowactivate", "--sync"]);
+    let window = settled(desk.as_mut(), "reading");
     let label = control(desk.as_mut(), window.id, "the label", |e| e.name.starts_with("Harbour"));
     let began = Instant::now();
     let words = desk.read(Some(window.rect))?;
@@ -793,6 +801,7 @@ mod fake {
 
     pub const FRAME: &str = "/org/a11y/atspi/accessible/frame";
     pub const BUTTON: &str = "/org/a11y/atspi/accessible/button";
+    pub const REMADE: &str = "/org/a11y/atspi/accessible/remade";
     const ROOT: &str = "/org/a11y/atspi/accessible/root";
 
     pub struct Object {
@@ -830,7 +839,26 @@ mod fake {
         }
     }
 
+    /// One action, which records what was pressed.
+    #[derive(Clone)]
+    pub struct Action(&'static str, Arc<Mutex<Vec<&'static str>>>);
+
+    #[zbus::interface(name = "org.a11y.atspi.Action")]
+    impl Action {
+        #[zbus(property, name = "NActions")]
+        fn count(&self) -> i32 {
+            1
+        }
+        #[zbus(name = "DoAction")]
+        fn run(&self, _index: i32) -> bool {
+            self.1.lock().unwrap().push(self.0);
+            true
+        }
+    }
+
     pub struct App {
+        pressed: Arc<Mutex<Vec<&'static str>>>,
+        place: (i32, i32, i32, i32),
         connection: zbus::Connection,
         button: Arc<Mutex<String>>,
     }
@@ -840,6 +868,7 @@ mod fake {
             let button = Arc::new(Mutex::new("before".to_owned()));
             let object = |role, name: &Arc<Mutex<String>>, children| Object { role, name: name.clone(), children };
             let fixed = |s: &str| Arc::new(Mutex::new(s.to_owned()));
+            let pressed = Arc::new(Mutex::new(Vec::new()));
             let connection = async_io::block_on(async {
                 let session = zbus::Connection::session().await?;
                 let bus = ("org.a11y.Bus", "/org/a11y/bus");
@@ -854,6 +883,7 @@ mod fake {
                     .serve_at(FRAME, Component(place))?
                     .serve_at(BUTTON, object(43, &button, vec![]))?
                     .serve_at(BUTTON, Component((place.0 + 10, place.1 + 10, 80, 30)))?
+                    .serve_at(BUTTON, Action(BUTTON, pressed.clone()))?
                     .build()
                     .await?;
                 let me = connection.unique_name().map(ToString::to_string).unwrap_or_default();
@@ -868,7 +898,29 @@ mod fake {
                     .await?;
                 anyhow::Ok(connection)
             })?;
-            Ok(Self { connection, button })
+            Ok(Self { pressed, place, connection, button })
+        }
+
+        /// Destroys the button and makes one like it elsewhere.
+        pub fn remake(&self) -> anyhow::Result<()> {
+            let server = self.connection.object_server();
+            let place = (self.place.0 + 10, self.place.1 + 60, 80, 30);
+            async_io::block_on(async {
+                server.remove::<Object, _>(BUTTON).await?;
+                server.remove::<Component, _>(BUTTON).await?;
+                server.remove::<Action, _>(BUTTON).await?;
+                server.at(REMADE, Object { role: 43, name: self.button.clone(), children: vec![] }).await?;
+                server.at(REMADE, Component(place)).await?;
+                server.at(REMADE, Action(REMADE, self.pressed.clone())).await?;
+                server.remove::<Object, _>(FRAME).await?;
+                let name = Arc::new(Mutex::new("remade".to_owned()));
+                server.at(FRAME, Object { role: 23, name, children: vec![REMADE] }).await?;
+                anyhow::Ok(())
+            })
+        }
+
+        pub fn pressed(&self) -> Vec<&'static str> {
+            self.pressed.lock().unwrap().clone()
         }
 
         pub fn rename(&self, to: &str) {
@@ -996,15 +1048,33 @@ fn a_dropped_desk_leaves_no_watcher() -> Result<()> {
     Ok(())
 }
 
+/// A window once the manager has stopped placing it.
+fn settled(desk: &mut dyn Native, title: &str) -> Window {
+    let mut window = titled(desk, title);
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = titled(desk, title);
+        if now.rect == window.rect {
+            return now;
+        }
+        window = now;
+    }
+}
+
 #[test]
 #[ignore = "needs a private desktop with a window manager"]
 fn a_click_lands_on_a_gtk4_control() -> Result<()> {
     let mut desk = desk();
     let mut zenity = Run::new("zenity", &["--question", "--title=clicked", "--text=Press yes"]);
-    let window = titled(desk.as_mut(), "clicked");
-    let yes = control(desk.as_mut(), window.id, "Yes", |e| e.role == Role::Button && e.name == "Yes");
+    let id = titled(desk.as_mut(), "clicked").id;
+    control(desk.as_mut(), id, "Yes", |e| e.role == Role::Button && e.name == "Yes");
+    let window = settled(desk.as_mut(), "clicked");
+    let yes = control(desk.as_mut(), id, "Yes", |e| e.role == Role::Button && e.name == "Yes");
     let (x, y) = yes.rect.center();
-    assert_eq!(desk.over(x, y)?, Some(window.id), "{:?} in {:?}", yes.rect, window.rect);
+    assert_eq!(desk.over(x, y)?, Some(id), "{:?} in {:?}", yes.rect, window.rect);
+    // Read after it came to rest, the control is inside the window as it now is.
+    let inside = |r: Rect| r.x <= x && x < r.x + r.w && r.y <= y && y < r.y + r.h;
+    assert!(inside(window.rect), "{:?} outside {:?}", yes.rect, window.rect);
     desk.act(&Act::Click { x, y, button: Button::Left, count: 1 })?;
     let end = Instant::now() + Duration::from_secs(5);
     let status = loop {
@@ -1015,5 +1085,45 @@ fn a_click_lands_on_a_gtk4_control() -> Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "{status}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a private desktop"]
+fn a_control_made_anew_is_pressed_where_it_now_is() -> Result<()> {
+    let mut desk = desk();
+    let (_pane, app, window) = served("remade", PANE, desk.as_mut())?;
+    let old = desk.look(Some(window))?.elements.into_iter().find(|e| e.role == Role::Button).context("no button")?;
+    app.remake()?;
+    desk.act(&Act::Press { element: old.id })?;
+    assert_eq!(app.pressed(), [fake::REMADE]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a private desktop with a window manager and gedit"]
+fn gedits_text_and_its_search_box_are_both_read() -> Result<()> {
+    let mut desk = desk();
+    let file = std::env::temp_dir().join(format!("searched-{}.txt", std::process::id()));
+    std::fs::write(&file, "one\npizza two\nthree\n")?;
+    let _gedit = Run::new("gedit", &["--standalone", file.to_str().context("a path")?]);
+    let window = titled(desk.as_mut(), "searched-");
+    let holds = |e: &Element, text: &str| e.role == Role::Field && e.value.as_deref() == Some(text);
+    control(desk.as_mut(), window.id, "the text view", |e| holds(e, "one\npizza two\nthree"));
+    desk.act(&Act::Focus { window: window.id })?;
+    desk.act(&Act::Keys { chord: keys(&["ctrl", "f"]) })?;
+    // The box takes a moment to open; typing goes where the focus is.
+    control(desk.as_mut(), window.id, "the search box", |e| e.role == Role::Field && e.focused && e.name == "Search");
+    desk.act(&Act::Type { text: "pizza".into() })?;
+    let found =
+        |d: &mut dyn Native| d.look(Some(window.id)).is_ok_and(|t| t.elements.iter().any(|e| holds(e, "pizza")));
+    let end = Instant::now() + Duration::from_secs(5);
+    while !found(desk.as_mut()) {
+        let tree = desk.look(Some(window.id))?;
+        let fields: Vec<_> = tree.elements.iter().filter(|e| e.role == Role::Field).collect();
+        assert!(Instant::now() < end, "never saw the search box: {fields:#?} in {:?}", tree.window);
+        desk.wait(Duration::from_millis(100))?;
+    }
+    std::fs::remove_file(file)?;
     Ok(())
 }
