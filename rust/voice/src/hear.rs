@@ -235,6 +235,9 @@ const SOT: usize = 50258;
 const TRANSCRIBE: usize = 50360;
 const PREV: usize = 50362;
 const NO_TIMESTAMPS: usize = 50364;
+/// Quiet added after the words, 10 s.
+const PAD: usize = 10 * 16_000;
+const MANDARIN: usize = 50260;
 /// Tokens that are sounds, brackets and marks rather than words.
 const NOISE: &[usize] = &[
     1, 2, 7, 8, 9, 10, 14, 25, 26, 27, 28, 29, 31, 58, 59, 60, 61, 62, 63, 90, 91, 92, 93, 359,
@@ -321,9 +324,11 @@ impl Whisper {
         if sound.len() < 1600 {
             return Ok(String::new());
         }
-        // Half a second of quiet after the words, at most the 30 s the model takes.
+        // With too little quiet after the words the model never says it is done
+        // and repeats them. It takes 30 s at most.
         let mut sound = sound[..sound.len().min(29 * 16_000)].to_vec();
-        sound.resize(sound.len() + 8_000, 0.0);
+        let padded = (sound.len() + PAD).min(30 * 16_000);
+        sound.resize(padded, 0.0);
         let (frames, values) = self.mel.features(&sound);
         let e = &self.encoder;
         let [cross_k, cross_v] = e.run_n(
@@ -338,8 +343,18 @@ impl Whisper {
         let cross_v: Tensor<f32> = cross_v.try_into()?;
 
         let mut prompt = Vec::new();
+        // Words said to have come before. For Mandarin they are in the
+        // simplified script, which the answer then keeps to.
+        let mut before = if self.language == MANDARIN {
+            "以下是普通话的句子。".to_string()
+        } else {
+            String::new()
+        };
         if !names.is_empty() {
-            let mut bias = self.tokens(&format!(" {}", names.join(", ")));
+            before = format!("{before} {}", names.join(", "));
+        }
+        if !before.is_empty() {
+            let mut bias = self.tokens(&before);
             bias.truncate(120);
             prompt.push(PREV);
             prompt.extend(bias);
@@ -368,7 +383,7 @@ impl Whisper {
         let mut offset = 0;
         let mut said: Vec<usize> = Vec::new();
         // Nobody says more than a dozen tokens a second.
-        let most = 8 + sound.len() / 16_000 * 12;
+        let most = 8 + (padded - PAD.min(padded)) / 16_000 * 12;
         while said.len() < most.min(200) && offset + next.len() < 448 {
             let tokens: Vec<i32> = next.iter().map(|&t| t as i32).collect();
             let [logits, k, v] = d.run_n(
