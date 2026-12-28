@@ -231,7 +231,7 @@ impl Models {
         )
     }
 
-    /// One schema-bound answer. Every question to a model goes through here.
+    /// One schema-bound answer.
     pub fn ask(
         &self,
         model: &Model,
@@ -241,6 +241,52 @@ impl Models {
         tokens: u32,
         hear: Option<Hear>,
     ) -> Result<Said> {
+        let form = json!({"response_format": {"type": "json_schema", "json_schema": {"name": "choice", "strict": true, "schema": schema}}});
+        let said = self.complete(model, system, user, form, tokens, hear)?;
+        let value = serde_json::from_str(said.content().trim())
+            .map_err(|_| anyhow!("{} did not answer in the given form", model.name))?;
+        Ok(Said {
+            value,
+            name: said.name,
+            ms: said.ms,
+        })
+    }
+
+    /// One token from `allowed`, and how sure the model was of it. The value is
+    /// the text as it came, for a server that took no notice of the grammar.
+    pub fn label(
+        &self,
+        model: &Model,
+        system: &str,
+        user: Value,
+        allowed: &str,
+    ) -> Result<(Said, f64)> {
+        let form = json!({"grammar": {"type": "regex", "value": allowed}, "logprobs": true, "top_logprobs": 5});
+        let said = self.complete(model, system, user, form, 1, None)?;
+        let sure = said.answer["choices"][0]["logprobs"]["content"][0]["logprob"]
+            .as_f64()
+            .map_or(0.0, f64::exp);
+        let value = Value::String(said.content().trim().to_string());
+        Ok((
+            Said {
+                value,
+                name: said.name,
+                ms: said.ms,
+            },
+            sure,
+        ))
+    }
+
+    /// Every question to a model goes through here.
+    fn complete(
+        &self,
+        model: &Model,
+        system: &str,
+        user: Value,
+        form: Value,
+        tokens: u32,
+        hear: Option<Hear>,
+    ) -> Result<Answer> {
         if model.local && !self.loaded(&model.base)?.contains(&model.name) {
             bail!("{} is no longer loaded", model.name);
         }
@@ -249,8 +295,12 @@ impl Models {
             "temperature": 0,
             "max_tokens": tokens,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "response_format": {"type": "json_schema", "json_schema": {"name": "choice", "strict": true, "schema": schema}},
         });
+        if let Value::Object(extra) = form {
+            for (key, value) in extra {
+                body[key] = value;
+            }
+        }
         if model.local {
             body["enable_thinking"] = json!(false);
         }
@@ -262,13 +312,14 @@ impl Models {
             .send(&model.base, "/chat/completions", Some(&body), hear)
             .map_err(|e| anyhow!("{} failed: {e}", model.name))?;
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let content = answer["choices"][0]["message"]["content"]
+        if answer["choices"][0]["message"]["content"]
             .as_str()
-            .ok_or_else(|| anyhow!("{} said nothing", model.name))?;
-        let value = serde_json::from_str(content.trim())
-            .map_err(|_| anyhow!("{} did not answer in the given form", model.name))?;
-        Ok(Said {
-            value,
+            .is_none()
+        {
+            bail!("{} said nothing", model.name);
+        }
+        Ok(Answer {
+            answer,
             name: ran.unwrap_or_else(|| model.name.clone()),
             ms,
         })
@@ -329,6 +380,20 @@ fn written(content: &str) -> Option<String> {
         let text = whole.get(..whole.len().checked_sub(cut)?)?;
         serde_json::from_str(&format!("\"{text}\"")).ok()
     })
+}
+
+struct Answer {
+    answer: Value,
+    name: String,
+    ms: u64,
+}
+
+impl Answer {
+    fn content(&self) -> &str {
+        self.answer["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default()
+    }
 }
 
 fn sees(model: &Value) -> bool {

@@ -301,7 +301,8 @@ impl Core {
     }
 
     /// Whether the window comes to look different from `before`, as `differs`
-    /// judges it, and holds so.
+    /// judges it, and holds so; or, with `read`, its controls come to say
+    /// something else than they did.
     fn shown(
         &mut self,
         job: &Job,
@@ -309,10 +310,16 @@ impl Core {
         before: &Shot,
         limit: Duration,
         differs: fn(&Shot, &Shot) -> bool,
+        read: Option<&str>,
     ) -> Result<bool> {
         let start = Instant::now();
         let mut last: Option<Shot> = None;
         loop {
+            if let Some(read) = read {
+                if self.picture(job)? != read {
+                    return Ok(true);
+                }
+            }
             let now = self.parts.native.shot(rect)?;
             // What holds still is compared: a glow at the end of a page fades.
             let held = last.as_ref().is_some_and(|last| !differs(last, &now));
@@ -593,21 +600,24 @@ impl Core {
                         continue;
                     };
                     // A page that does not move within a moment is at its end.
-                    job.detail = if self.shown(job, window, &picture, END.min(limit), scrolled)? {
-                        self.stirred = None;
-                        "the page moved"
-                    } else {
-                        // The wait for it to move was wait enough.
-                        self.stirred = None;
-                        "already at the end"
-                    };
+                    job.detail =
+                        if self.shown(job, window, &picture, END.min(limit), scrolled, None)? {
+                            self.stirred = None;
+                            "the page moved"
+                        } else {
+                            // The wait for it to move was wait enough.
+                            self.stirred = None;
+                            "already at the end"
+                        };
                 }
                 Act::Type { .. } if unread => {
                     typed_as = None;
                     let Some(picture) = picture else {
                         continue;
                     };
-                    if !self.shown(job, window, &picture, limit, written)? {
+                    if !self.shown(job, window, &picture, limit, written, Some(&before))?
+                        && !self.already(&act)?
+                    {
                         if !self.live(job.epoch) {
                             return Ok(Sent::Stopped);
                         }

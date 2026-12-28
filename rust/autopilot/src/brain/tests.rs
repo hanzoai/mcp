@@ -295,7 +295,14 @@ fn a_model_chooses_among_the_controls() {
         "{:?}",
         plan.source
     );
-    let body = &stub.chats()[0].body;
+    // One token first; this server answers in the longer form, so it is asked
+    // that way next.
+    let first = &stub.chats()[0].body;
+    assert_eq!(first["max_tokens"], 1);
+    assert!(first["grammar"]["value"]
+        .as_str()
+        .is_some_and(|g| g.starts_with("A|B|") && g.ends_with("|0")));
+    let body = &stub.chats()[1].body;
     assert_eq!(body["model"], "zen7");
     assert_eq!(body["temperature"], 0);
     assert!(body["max_tokens"].as_u64().is_some_and(|n| n <= 48));
@@ -313,6 +320,30 @@ fn a_model_chooses_among_the_controls() {
         stub.lines()[0].contains("/engine/status"),
         "asked what is loaded first"
     );
+}
+
+#[test]
+fn a_sure_label_is_taken_and_a_zero_is_kept() {
+    for (label, logprob, chats) in [("M", -0.01, 1), ("M", -1.0, 2), ("0", -1.0, 1)] {
+        let stub = Stub::on("127.0.0.1", move |request| {
+            if request.body["grammar"].is_object() {
+                return super::stub::ok(json!({"choices": [{
+                    "message": {"content": label},
+                    "logprobs": {"content": [{"logprob": logprob}]},
+                }]}));
+            }
+            if request.line.contains("/engine/status") {
+                super::stub::ok(json!({"active_models": [{"id": "zen7", "loaded": true}]}))
+            } else if request.line.contains("/models") {
+                super::stub::ok(json!({"data": [{"id": "zen7", "loaded": true}]}))
+            } else {
+                super::stub::chat(json!({"id": "c13"}))
+            }
+        });
+        let thought = plan(&brain(&stub.url, NONE, false), "wipe the number clear").expect("plan");
+        assert_eq!(stub.chats().len(), chats, "{label} {logprob}");
+        assert_eq!(matches!(thought, Thought::Act(_)), label == "M", "{label}");
+    }
 }
 
 #[test]

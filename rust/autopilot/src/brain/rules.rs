@@ -50,7 +50,11 @@ fn named(app: &str, names: &[&str]) -> bool {
 
 /// Whether a label says it holds a password or a code.
 fn secretive(label: &str) -> bool {
-    let label = format!(" {} ", find::label(label));
+    let mut label = format!(" {} ", find::label(label));
+    // "palabras clave" are keywords, not a key.
+    for plain in lang::all("w.keywords") {
+        label = label.replace(plain, "");
+    }
     lang::all("w.secret").any(|w| {
         if w.is_ascii() {
             label.contains(&format!(" {w} "))
@@ -426,6 +430,22 @@ fn sentence(part: &str) -> &str {
     }
 }
 
+/// A line without the character an icon beside it was read as: a box shape, or
+/// one Latin letter before other script.
+fn behind_icon(line: &str) -> Option<&str> {
+    let mut chars = line.chars();
+    let first = chars.next()?;
+    let rest = chars.as_str();
+    let letter = first.is_ascii_alphabetic()
+        && rest.starts_with(' ')
+        && rest
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_ascii());
+    (letter || "口品回曰田□".contains(first)).then(|| rest.trim_start())
+}
+
 fn field(e: &Element) -> bool {
     matches!(e.role, Role::Field | Role::Text)
 }
@@ -527,7 +547,10 @@ impl Cx<'_> {
         let words = self.eyes.words().unwrap_or_default();
         let found: Vec<_> = words
             .iter()
-            .filter(|w| find::label(&w.text) == want.bare)
+            .filter(|w| {
+                let line = find::label(&w.text);
+                line == want.bare || behind_icon(&line) == Some(want.bare.as_str())
+            })
             .collect();
         let [word] = found.as_slice() else {
             return None;
@@ -1093,7 +1116,14 @@ impl Cx<'_> {
     }
 
     fn shortcut(&mut self, what: &str) -> Out {
-        let menu = self.eyes.menu().unwrap_or_default();
+        // Where the system moves windows by keys, no application's menu is
+        // asked for the move.
+        let moves = matches!(what, "maximize" | "restore" | "lefthalf" | "righthalf");
+        let menu = if moves && !cfg!(target_os = "macos") {
+            Vec::new()
+        } else {
+            self.eyes.menu().unwrap_or_default()
+        };
         let means = |e: &&Element| lang::meanings(&find::label(&e.name)).contains(&what);
         let own: Vec<&Element> = menu.iter().filter(|e| e.enabled).filter(means).collect();
         if let [e] = own.as_slice() {
@@ -1664,8 +1694,12 @@ impl Cx<'_> {
                     }
                 }
                 let asked = lang::plain(query);
-                let linked = shown(self.screen)
-                    .find(|e| e.role == Role::Link && find::label(&e.name) == asked);
+                // A label longer than the words asked for is not compared.
+                let linked = shown(self.screen).find(|e| {
+                    e.role == Role::Link
+                        && e.name.len() <= asked.len() + 4
+                        && find::label(&e.name) == asked
+                });
                 if let Some(e) = linked {
                     return self.press(e, Vec::new(), false);
                 }
@@ -1820,7 +1854,12 @@ impl Cx<'_> {
             && !["openai.", "opentable.", "open."]
                 .iter()
                 .any(|own| low.starts_with(own));
-        if let Some(target) = address(text).filter(|_| !glued || low.contains("://")) {
+        if let Some(target) = address(text) {
+            // Which was meant is asked, not guessed.
+            if glued && !low.contains("://") {
+                let site = if low.starts_with("visit") { 5 } else { 4 };
+                return Out::Ask(self.say("m.address", &[("x", &text[site..]), ("v", text)]));
+            }
             let why = format!("Open {target}.");
             return self.act(vec![Act::Open { target }], why);
         }

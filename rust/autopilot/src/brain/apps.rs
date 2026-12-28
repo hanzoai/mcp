@@ -111,7 +111,12 @@ impl Apps {
         if self.watch.changed() {
             self.read();
         }
-        if want.bare.is_empty() || lang::is("w.article", &want.bare) {
+        // "the aside tab" is a tab, whatever application is called Aside.
+        let thing = matches!(
+            want.role,
+            Some("tab" | "page" | "link" | "menu" | "field" | "button" | "check")
+        );
+        if thing || want.bare.is_empty() || lang::is("w.article", &want.bare) {
             return Vec::new();
         }
         let meant = lang::meanings(&want.bare);

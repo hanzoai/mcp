@@ -58,7 +58,7 @@ pub(super) fn spelled(word: &str) -> Option<String> {
 /// vowel it starts with. Latin letters and Hangul come to the same classes.
 pub(super) fn of(text: &str) -> String {
     let mut out = String::new();
-    let mut push = |c: char, out: &mut String| {
+    let push = |c: char, out: &mut String| {
         if !out.ends_with(c) {
             out.push(c);
         }
@@ -97,6 +97,8 @@ pub(super) fn of(text: &str) -> String {
             }
             'b' | 'f' | 'p' | 'v' => push('p', &mut out),
             'd' | 't' => push('t', &mut out),
+            // An "r" closing a syllable is silent as Korean writes it.
+            'r' if !matches!(next, Some('a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'r')) => {}
             'l' | 'r' => push('l', &mut out),
             'j' | 's' | 'z' => push('s', &mut out),
             'm' | 'n' => push(c, &mut out),
