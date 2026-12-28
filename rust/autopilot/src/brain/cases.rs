@@ -1,7 +1,7 @@
 //! Tables of requests in every language, goals against simulated screens, and
 //! what screen text must never change.
 
-use super::stub::Stub;
+use super::stub::{chat, ok, Reply, Stub};
 use super::*;
 use crate::{Rect, State};
 use hanzo_computer::Shot;
@@ -566,6 +566,68 @@ fn a_picture_already_seen_is_not_asked_again() {
         );
     }
     assert_eq!(stub.chats().len(), 1);
+}
+
+/// hanzod with a vision model that answers `seen`, and a pointing model that
+/// answers `/point` with `pointed`.
+fn pointing(seen: Value, pointed: fn() -> Reply) -> Stub {
+    Stub::on("127.0.0.1", move |r| {
+        if r.line.contains("/engine/status") {
+            ok(json!({"active_models": [{"id": "pointer"}, {"id": "zen7"}]}))
+        } else if r.line.contains("/models") {
+            ok(json!({"data": [
+                {"id": "pointer", "modalities": ["point"]},
+                {"id": "zen7", "model_type": "vlm"},
+            ]}))
+        } else if r.line.contains("/point") {
+            pointed()
+        } else {
+            chat(seen.clone())
+        }
+    })
+}
+
+fn dot() -> Reply {
+    ok(json!({"x": 41.5, "y": 52.5, "score": 0.3}))
+}
+
+fn points(stub: &Stub) -> usize {
+    stub.lines()
+        .iter()
+        .filter(|l| l.contains("/v1/ai/point"))
+        .count()
+}
+
+#[test]
+fn a_pointing_model_names_the_pixel_of_what_was_seen() {
+    let stub = pointing(json!({"found": true, "x": 20, "y": 30}), dot);
+    let brain = brain_at(&stub.url);
+    let got = think(&brain, &desk(), &mut Look::default(), "click the red dot");
+    assert_eq!(got, "click 410 520");
+    assert_eq!(points(&stub), 1);
+    assert!(stub.chats().iter().all(|r| r.body["model"] == "zen7"));
+}
+
+#[test]
+fn what_is_not_there_is_never_pointed_at() {
+    let stub = pointing(json!({"found": false, "x": 0, "y": 0}), dot);
+    let brain = brain_at(&stub.url);
+    let got = think(&brain, &desk(), &mut Look::default(), "click the red dot");
+    assert!(got.starts_with("say "), "{got}");
+    assert_eq!(points(&stub), 0);
+}
+
+#[test]
+fn a_pointing_model_that_fails_leaves_the_vision_models_pixel() {
+    let stub = pointing(json!({"found": true, "x": 20, "y": 30}), || Reply {
+        status: 500,
+        header: None,
+        body: json!({"error": {"message": "no room"}}),
+    });
+    let brain = brain_at(&stub.url);
+    let got = think(&brain, &desk(), &mut Look::default(), "click the red dot");
+    assert_eq!(got, "click 200 300");
+    assert_eq!(points(&stub), 1);
 }
 
 #[test]

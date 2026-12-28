@@ -515,10 +515,7 @@ impl Brain {
             };
             return Ok((value, source));
         }
-        let url = format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(png(picture)?)
-        );
+        let url = data(picture)?;
         let user = json!([{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": text}]);
         let said = self
             .models
@@ -597,7 +594,8 @@ impl Brain {
         let schema = json!({"type": "object", "properties": {"found": {"type": "boolean"}, "x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["found", "x", "y"], "additionalProperties": false});
         let (value, source) =
             self.view(&picture, LOCATE, format!("Find: {part}"), schema, 48, None)?;
-        let name = match &source {
+        let mut source = source;
+        let mut name = match &source {
             Source::Model { name, .. } => name.clone(),
             _ => String::new(),
         };
@@ -607,12 +605,26 @@ impl Brain {
                 lang::say(tongue, "m.missing", &[("x", part)])
             )));
         }
-        let at = |key: &str, size: u32| {
-            value[key]
-                .as_i64()
-                .filter(|v| (0..i64::from(size)).contains(v))
-        };
-        let (Some(x), Some(y)) = (at("x", picture.w), at("y", picture.h)) else {
+        // Whether the thing is there is the vision model's to say: a pointing
+        // model names a pixel for anything it is asked. Where it is, the
+        // pointing model says better, when one is loaded and answers.
+        let mut pixel = (value["x"].as_i64(), value["y"].as_i64());
+        if let Some((at, by, ms)) = self.pointed(&picture, part)? {
+            pixel = at;
+            name = by;
+            if let Source::Model {
+                name: model,
+                local,
+                ms: spent,
+            } = &mut source
+            {
+                model.clone_from(&name);
+                *local = true;
+                *spent += ms;
+            }
+        }
+        let inside = |v: Option<i64>, size: u32| v.filter(|v| (0..i64::from(size)).contains(v));
+        let (Some(x), Some(y)) = (inside(pixel.0, picture.w), inside(pixel.1, picture.h)) else {
             bail!("{name} pointed outside the picture; nothing was done");
         };
         // The picture may be denser than the screen's coordinates.
@@ -630,6 +642,25 @@ impl Brain {
             terminal: None,
             why: format!("Click where \"{part}\" was seen."),
             source,
+        }))
+    }
+
+    /// The pixel a pointing model gives for `part`, its name and the time it
+    /// took; `None` when none is loaded or it did not answer.
+    #[allow(clippy::type_complexity)]
+    fn pointed(
+        &self,
+        picture: &Shot,
+        part: &str,
+    ) -> Result<Option<((Option<i64>, Option<i64>), String, u64)>> {
+        let Some(model) = self.models.pointer() else {
+            return Ok(None);
+        };
+        let url = data(picture)?;
+        Ok(self.models.point(&model, &url, part).ok().map(|said| {
+            // A position within the picture, in pixels; the pixel holds it.
+            let pixel = |key: &str| said.value[key].as_f64().map(|v| v.floor() as i64);
+            ((pixel("x"), pixel("y")), said.name, said.ms)
         }))
     }
 
@@ -660,6 +691,14 @@ impl Brain {
             },
         )))
     }
+}
+
+/// A picture as a model is sent it.
+fn data(picture: &Shot) -> Result<String> {
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png(picture)?)
+    ))
 }
 
 /// Paints out one control in a picture of `window`, at whatever density.

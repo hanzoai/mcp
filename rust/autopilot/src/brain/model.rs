@@ -51,6 +51,8 @@ pub struct Model {
     /// It runs on this computer.
     pub local: bool,
     pub vision: bool,
+    /// It answers a screenshot and a request with one pixel, and holds no chat.
+    points: bool,
     base: String,
 }
 
@@ -167,8 +169,9 @@ impl Models {
 
     fn ready(&self, base: &str) -> Result<Vec<Model>> {
         let local = here(base);
-        let model = |name: String, vision: bool| Model {
-            vision: vision || name == PREFERRED,
+        let model = |name: String, listed: Option<&Value>| Model {
+            vision: listed.is_some_and(sees) || name == PREFERRED,
+            points: listed.is_some_and(points),
             name,
             local,
             base: base.to_string(),
@@ -178,7 +181,7 @@ impl Models {
             return Ok(self
                 .listed(base)?
                 .iter()
-                .filter_map(|m| Some(model(m["id"].as_str()?.to_string(), sees(m))))
+                .filter_map(|m| Some(model(m["id"].as_str()?.to_string(), Some(m))))
                 .filter(|m| m.name.to_ascii_lowercase().starts_with("zen"))
                 .collect());
         }
@@ -190,10 +193,10 @@ impl Models {
         Ok(loaded
             .into_iter()
             .map(|name| {
-                let vision = listed
+                let known = listed
                     .iter()
-                    .any(|m| m["id"].as_str() == Some(name.as_str()) && sees(m));
-                model(name, vision)
+                    .find(|m| m["id"].as_str() == Some(name.as_str()));
+                model(name, known)
             })
             .collect())
     }
@@ -209,7 +212,7 @@ impl Models {
             let place = if here(base) { "this computer" } else { "cloud" };
             match self.ready(base) {
                 Ok(mut ready) => {
-                    ready.retain(|m| !vision || m.vision);
+                    ready.retain(|m| !m.points && (!vision || m.vision));
                     ready.sort_by_key(|m| rank(&m.name));
                     match ready.into_iter().next() {
                         Some(model) => return Ok(model),
@@ -229,6 +232,31 @@ impl Models {
             "No model is ready ({}). Built-in commands still work.",
             why.join("; ")
         )
+    }
+
+    /// The pointing model this computer has loaded, if any. The cloud is never
+    /// asked for one.
+    pub fn pointer(&self) -> Option<Model> {
+        let base = self.config.local.as_str();
+        if !here(base) {
+            return None;
+        }
+        self.ready(base).ok()?.into_iter().find(|m| m.points)
+    }
+
+    /// The pixel of the picture at `url` to click for `instruction`. Asked
+    /// under `/ai`, which hanzod hands to the engine whole.
+    pub fn point(&self, model: &Model, url: &str, instruction: &str) -> Result<Said> {
+        let body = json!({"model": model.name, "image": url, "instruction": instruction});
+        let start = Instant::now();
+        let (value, ran) = self
+            .send(&model.base, "/ai/point", Some(&body), None)
+            .map_err(|e| anyhow!("{} failed: {e}", model.name))?;
+        Ok(Said {
+            value,
+            name: ran.unwrap_or_else(|| model.name.clone()),
+            ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
     }
 
     /// One schema-bound answer.
@@ -407,6 +435,12 @@ fn sees(model: &Value) -> bool {
                         .any(|v| matches!(v.as_str(), Some("vision" | "image")))
                 })
             })
+}
+
+fn points(model: &Value) -> bool {
+    model["modalities"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("point")))
 }
 
 fn rank(name: &str) -> u8 {
