@@ -667,7 +667,21 @@ impl Cx<'_> {
                 return self.press(e, Vec::new(), false)
             }
             [] | [_] => {}
-            many => return self.which(many),
+            // "open the archive" goes to the place, not the command of the name.
+            many => {
+                let places: Vec<&Element> = many
+                    .iter()
+                    .copied()
+                    .filter(|e| e.enabled && matches!(e.role, Role::Item | Role::Link | Role::Tab))
+                    .collect();
+                return match places.as_slice() {
+                    [e] => {
+                        let why = format!("Open \"{}\".", e.name);
+                        self.act(vec![Act::Press { element: e.id }], why)
+                    }
+                    _ => self.which(many),
+                };
+            }
         }
         if matches!(want.role, Some("tab" | "page" | "link" | "menu")) {
             return Out::Missing(want);
@@ -1310,7 +1324,7 @@ impl Cx<'_> {
         match self.open(said) {
             Out::Act { plan, .. } => Out::Act {
                 plan,
-                then: Some("quit".into()),
+                then: lang::chord("quit", false).map(|c| format!("keys {}", c.join("+"))),
             },
             Out::Say(_) => self.shortcut("quit"),
             out => out,

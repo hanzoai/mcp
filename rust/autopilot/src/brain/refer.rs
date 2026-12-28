@@ -267,10 +267,14 @@ impl Cx<'_> {
         }
         // What is asked for is already here under its own name.
         let words: Vec<&str> = low.split(' ').collect();
-        let link = shown(self.screen)
-            .find(|e| e.enabled && e.role == Role::Link && said(&find::label(&e.name), &words));
-        if let Some(e) = link {
-            return Some(self.press(e, Vec::new(), false));
+        let links: Vec<&Element> = shown(self.screen)
+            .filter(|e| e.enabled && e.role == Role::Link)
+            .filter(|e| said(&find::label(&e.name), &words))
+            .collect();
+        if let [e] = links.as_slice() {
+            if starts(&low, "w.upon") {
+                return Some(self.press(e, Vec::new(), false));
+            }
         }
         let (cue, names) = HOMES.iter().find(|(cue, _)| any(&low, cue))?;
         let screen = self.screen;
