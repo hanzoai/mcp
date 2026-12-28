@@ -23,7 +23,7 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -429,12 +429,16 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
     loop {
         // With a goal to carry on, only what is already waiting is read;
         // otherwise it sleeps until the next look or the next wake.
-        let wait = if core.busy() {
-            Duration::ZERO
+        // `try_recv` does not give up the processor, as a wait of nothing does.
+        let got = if core.busy() {
+            inbox.try_recv().map_err(|e| match e {
+                TryRecvError::Empty => RecvTimeoutError::Timeout,
+                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+            })
         } else {
-            core.due(next).saturating_duration_since(Instant::now())
+            inbox.recv_timeout(core.due(next).saturating_duration_since(Instant::now()))
         };
-        match inbox.recv_timeout(wait) {
+        match got {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return core.quit(),
             Ok(Command::Silence { step, epoch }) => core.silence(step, epoch),
             Ok(Command::Read(read)) => read(&core.parts.store),

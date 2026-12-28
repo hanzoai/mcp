@@ -251,8 +251,12 @@ impl Core {
         });
     }
 
-    /// A step did not work: twice for a part and the person is asked.
+    /// A step did not work. A quick request ends there; in long work, twice for
+    /// a part and the person is asked.
     pub(super) fn missed(&mut self, id: u64, why: &str) {
+        if self.goals.get(&id).is_some_and(|r| !r.goal.long()) {
+            return self.end(id, Status::Failed, why);
+        }
         let mut stalled = false;
         self.change(id, |run| {
             run.goal.missed();
@@ -284,6 +288,14 @@ impl Core {
     pub(super) fn keep_on(&mut self, id: u64) {
         let turn = self.heard;
         if let Some(run) = self.goals.get_mut(&id) {
+            run.turn = turn;
+        }
+    }
+
+    /// Words that replace nothing: what is under way carries on.
+    fn keep_all(&mut self) {
+        let turn = self.heard;
+        for run in self.goals.values_mut() {
             run.turn = turn;
         }
     }
@@ -368,11 +380,13 @@ impl Core {
                             .look()
                             .is_ok_and(|screen| self.parts.brain.picks(&text, &screen));
                         if picks {
+                            self.keep_all();
                             return self.said(open, by, &text, at, epoch);
                         }
                         // A few words that name no act are an answer that fits
                         // nothing: the question stands.
                         if !brain::commands(&text) && text.split_whitespace().count() <= 6 {
+                            self.keep_all();
                             return self.say(open, question);
                         }
                         self.unask();
@@ -670,9 +684,9 @@ impl Core {
                     return self.say(id, text);
                 }
                 goal.stall();
-                let stalled = goal.stalled();
+                // Long work looks once more; a quick request asks at once.
+                let stalled = goal.stalled() || !goal.long();
                 self.change(id, |run| run.goal = goal);
-                // Once more on a new look; the second time is the person's.
                 if stalled {
                     self.ask_person(id, text.clone());
                     self.say(id, text);

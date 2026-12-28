@@ -172,7 +172,7 @@ fn take(native: &mut dyn Native, picture: &mut Picture) -> Result<()> {
     let shot = native.shot(None)?;
     let windows = native.windows()?;
     if shot.rgba != picture.pixels || windows != picture.windows {
-        picture.jpeg = encode(&shot)?;
+        picture.jpeg = jpeg(&shot)?;
         picture.size = native.screen()?;
         picture.pixels = shot.rgba;
         picture.windows = windows;
@@ -194,8 +194,9 @@ fn answer(picture: &Picture, watcher: Watcher) {
     (watcher.to)(framed(&super::envelope(Ok(data)), jpeg));
 }
 
-/// A JPEG no longer than `EDGE` and no larger than `BYTES`.
-fn encode(shot: &Shot) -> Result<Vec<u8>> {
+/// The picture a watcher gets of a shot: a JPEG no longer than 1600 pixels and
+/// no larger than 512 KiB.
+pub fn jpeg(shot: &Shot) -> Result<Vec<u8>> {
     let long = shot.w.max(shot.h);
     let small;
     let (mut pixels, mut w, mut h) = (&shot.rgba[..], shot.w, shot.h);

@@ -612,8 +612,10 @@ impl Goal {
                         return Ok(Next::Look);
                     }
                     // Long work: no rule reads it, so Zen writes the parts. With
-                    // no model ready the step below says so.
-                    if !self.memo.planned {
+                    // no model ready the step below says so. A choice of one thing
+                    // on screen ("the other one") is no work to plan.
+                    let choice = lang::read(&part).is_some_and(|r| r.kind == "pick");
+                    if !self.memo.planned && !choice {
                         let done = self.texts(true);
                         let rest = self.texts(false);
                         if let Ok(found) = brain.review(&self.text, &done, &rest, screen) {

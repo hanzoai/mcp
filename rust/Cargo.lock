@@ -1734,6 +1734,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "base64 0.22.1",
+ "dirs 5.0.1",
  "fast_image_resize",
  "futures-util",
  "hanzo-computer",
