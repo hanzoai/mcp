@@ -72,12 +72,16 @@ fn claims(value: &Value) -> Result<Value, String> {
             return Err("Invalid claim label or track".into());
         }
         let receipt = audit_digest(c, "receipt_ref")?;
+        let measurement = text(&c["value"], "value", 64, true)?;
+        if !serde_json::from_str::<f64>(measurement).is_ok_and(f64::is_finite) {
+            return Err("Expected a finite decimal measurement".into());
+        }
         if !seen.insert((track, label, receipt.clone())) {
             return Err("Duplicate claim".into());
         }
         let mut row = json!({
             "label": label, "track": track, "receipt_ref": receipt,
-            "value": text(&c["value"],"value",64,true)?,
+            "value": measurement,
             "methodology": text(&c["methodology"],"methodology",480,true)?
         });
         if let Some(id) = c.get("id") {
@@ -280,6 +284,205 @@ pub(super) fn valid_agent(row: &Value) -> bool {
         && present(&row["status"])
 }
 
+pub(super) struct Release<'a> {
+    pub(super) id: String,
+    digest: &'a str,
+    pub(super) approved: bool,
+}
+
+fn exact_audit(path: &str, body: &Value, row: &Value) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    let same = |name: &str, i: usize| {
+        row[name]
+            .as_str()
+            .zip(parts.get(i))
+            .is_some_and(|(v, p)| !v.is_empty() && encode_segment(v).eq_ignore_ascii_case(p))
+    };
+    if row["visibility"] != "private"
+        || !same("family", 4)
+        || !same("generation", 6)
+        || claim_id(&body["weight_sha256"]).is_err()
+        || row["weight_sha256"] != body["weight_sha256"]
+        || !row["hf_revision"]
+            .as_str()
+            .is_some_and(|r| matches!(r.len(), 40 | 64) && r.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return false;
+    }
+    let key = &row["artifact_key"];
+    if !present(key)
+        || body
+            .get("artifact_key")
+            .is_some_and(|s| !s.as_str().is_some_and(|s| s.to_ascii_lowercase() == *key))
+    {
+        return false;
+    }
+    if !path.ends_with("/audits") {
+        return present(&body["artifact_key"]);
+    }
+    let (Some(format), Some(repo)) = (body["format"].as_str(), body["hf_repo"].as_str()) else {
+        return false;
+    };
+    let slug = format
+        .to_ascii_lowercase()
+        .replace(' ', "-")
+        .replace("gguf-ptq1_0", "ptq1_0");
+    row["hf_repo"] == repo && *key == format!("{slug}:{}", repo.to_ascii_lowercase())
+}
+
+// A reviewer pins both digests. Resolve the immutable artifact revision from
+// that single private report before either confirming or revoking it.
+pub(super) fn reviewed_artifact(path: &str, body: &Value, detail: &Value) -> Option<String> {
+    let key = body["artifact_key"].as_str()?;
+    let confirm = body["confirmed"].as_bool()?;
+    let mut rows = detail["audits"].as_array()?.iter().filter(|r| {
+        r["artifact_key"]
+            .as_str()
+            .is_some_and(|v| v.eq_ignore_ascii_case(key))
+    });
+    let a = rows.next()?;
+    if rows.next().is_some()
+        || detail.get("error").is_some()
+        || detail.get("operations").is_some()
+        || detail["visibility"] != "private_included"
+        || !exact_audit(path, body, a)
+        || !detail["family"]
+            .as_str()?
+            .eq_ignore_ascii_case(a["family"].as_str()?)
+        || !detail["generation"]["id"]
+            .as_str()?
+            .eq_ignore_ascii_case(a["generation"].as_str()?)
+        || claim_id(&body["evidence_digest"]).is_err()
+        || a["evidence_digest"] != body["evidence_digest"]
+        || a["confirmed"] != !confirm
+        || a["status"] != if confirm { "ready" } else { "confirmed" }
+        || !confirm && a["confirmed_sha256"] != body["weight_sha256"]
+    {
+        return None;
+    }
+    Some(a["hf_revision"].as_str()?.to_owned())
+}
+
+pub(super) fn valid_audit(path: &str, body: &Value, revision: Option<&str>, row: &Value) -> bool {
+    let a = &row["audit"];
+    if row.get("error").is_some()
+        || row.get("operations").is_some()
+        || row["visibility"] != "private_included"
+        || !exact_audit(path, body, a)
+    {
+        return false;
+    }
+    if path.ends_with("/audits") {
+        return a["confirmed"] == false && a["hf_revision"] == body["hf_revision"];
+    }
+    if !revision.is_some_and(|r| a["hf_revision"] == r)
+        || claim_id(&body["evidence_digest"]).is_err()
+        || a["evidence_digest"] != body["evidence_digest"]
+        || a["confirmed"] != body["confirmed"]
+    {
+        return false;
+    }
+    match body["confirmed"].as_bool() {
+        Some(true) => {
+            a["status"] == "confirmed"
+                && a["confirmed_sha256"] == body["weight_sha256"]
+                && present(&a["confirmed_by"])
+        }
+        Some(false) => a["status"] == "ready" && a.get("confirmed_sha256").is_none_or(|s| s == ""),
+        None => false,
+    }
+}
+
+// Approving a paired release creates the grant. Publishing needs an existing
+// grant. Revocations must still work after a qualification has lapsed.
+pub(super) fn release<'a>(
+    action: &str,
+    path: &str,
+    body: Option<&'a Value>,
+) -> Result<Option<Release<'a>>, String> {
+    if !matches!(action, "publish" | "review") {
+        return Ok(None);
+    }
+    let body = body.ok_or("Missing release decision")?;
+    if action == "review" && body["action"] == "revoke" {
+        return Ok(None);
+    }
+    let id = if action == "review" {
+        body["subject_id"].as_str()
+    } else {
+        path.split('/').nth(4)
+    }
+    .filter(|v| !v.is_empty())
+    .ok_or("Missing release model")?;
+    Ok(Some(Release {
+        id: id.to_ascii_lowercase(),
+        digest: claim_id(&body["subject_digest"])?,
+        approved: action == "publish",
+    }))
+}
+
+impl Release<'_> {
+    pub(super) fn matches(&self, row: &Value, approved: bool) -> bool {
+        let model = &row["model"];
+        let gates = &model["gates_summary"];
+        row.get("error").is_none()
+            && row.get("operations").is_none()
+            && row["visibility"] == "private_included"
+            && model["id"] == self.id
+            && gates["paired_certified"] == true
+            && gates["subject_digest"] == self.digest
+            && (!approved || (model["certified"] == true && gates["publication_allowed"] == true))
+    }
+}
+
+fn saved_claims(publication: &Value) -> Option<&[Value]> {
+    let rows = match publication.get("published_claims") {
+        None => &[][..],
+        Some(value) => value.as_array()?.as_slice(),
+    };
+    if rows.len() > 32 {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    for c in rows {
+        if !seen.insert(claim_id(&c["id"]).ok()?) {
+            return None;
+        }
+    }
+    Some(rows)
+}
+
+fn publication_matches(publication: &Value, body: &Value) -> bool {
+    let Some(saved) = saved_claims(publication) else {
+        return false;
+    };
+    if publication["subject_digest"] != body["subject_digest"]
+        || body.get("published_summary").is_some_and(|s| {
+            match publication.get("published_summary") {
+                Some(value) => s != value,
+                None => s != "",
+            }
+        })
+        || body
+            .get("publish_gate_receipts")
+            .is_some_and(|b| *b != publication["publish_gate_receipts"])
+    {
+        return false;
+    }
+    let Some(requested) = body.get("published_claims") else {
+        return true;
+    };
+    requested.as_array().is_some_and(|wanted| {
+        wanted.len() == saved.len()
+            && wanted.iter().zip(saved).all(|(req, claim)| {
+                req.get("id").is_none_or(|id| *id == claim["id"])
+                    && ["label", "value", "track", "methodology", "receipt_ref"]
+                        .iter()
+                        .all(|&key| req[key] == claim[key])
+            })
+    })
+}
+
 pub(super) fn valid_result(action: &str, path: &str, body: Option<&Value>, row: &Value) -> bool {
     if !row.is_object() || row.get("error").is_some() || row.get("operations").is_some() {
         return false;
@@ -297,7 +500,16 @@ pub(super) fn valid_result(action: &str, path: &str, body: Option<&Value>, row: 
             && present(&row["id"])
             && present(&row["created_at"])
             && body.is_some_and(|b| {
-                row["model_slug"] == b["subject_id"] && row["receipt_ref"] == b["subject_digest"]
+                b["subject_id"]
+                    .as_str()
+                    .is_some_and(|id| row["model_slug"] == id.to_ascii_lowercase())
+                    && row["receipt_ref"] == b["subject_digest"]
+                    && row["title"]
+                        == format!(
+                            "Release review · {}",
+                            b["action"].as_str().unwrap_or_default()
+                        )
+                    && row["message"] == b["message"].as_str().unwrap_or_default()
             });
     }
     if row["visibility"] != "private_included" {
@@ -317,17 +529,28 @@ pub(super) fn valid_result(action: &str, path: &str, body: Option<&Value>, row: 
             && path
                 .split('/')
                 .nth(4)
-                .is_some_and(|s| s.eq_ignore_ascii_case(id))
+                .is_some_and(|s| s.to_ascii_lowercase() == id)
     }) {
         return false;
     }
     let publication = model.get("publication");
     match action {
-        "publish" => body.is_some_and(|b| {
-            publication.is_some_and(|p| p["subject_digest"] == b["subject_digest"])
-        }),
-        "retract" => publication
-            .is_none_or(|p| p.is_object() && p.get("subject_digest").is_none_or(|d| d == "")),
+        "publish" => {
+            release(action, path, body)
+                .is_ok_and(|parsed| parsed.is_some_and(|r| r.matches(row, true)))
+                && body
+                    .zip(publication)
+                    .is_some_and(|(b, p)| publication_matches(p, b))
+        }
+        "retract" => match path.split('/').nth(6) {
+            Some("all") => publication.is_none(),
+            Some(id) => publication.is_some_and(|p| {
+                present(&p["updated_at"])
+                    && p.get("subject_digest").is_none_or(|d| d == "")
+                    && saved_claims(p).is_some_and(|rows| rows.iter().all(|c| c["id"] != id))
+            }),
+            None => false,
+        },
         _ => false,
     }
 }
@@ -335,6 +558,167 @@ pub(super) fn valid_result(action: &str, path: &str, body: Option<&Value>, row: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_decisions_pin_private_evidence_and_artifact_revision() {
+        let path = "/v1/zoo/families/zen/generations/zen7/confirm";
+        let sha = "a".repeat(64);
+        let revision = "c".repeat(40);
+        let confirm = json!({"artifact_key":"bf16:zenlm/zen7","weight_sha256":sha,
+            "evidence_digest":"b".repeat(64),"confirmed":true});
+        let mut revoke = confirm.clone();
+        revoke["confirmed"] = json!(false);
+        let ready = json!({"family":"zen","generation":"zen7","artifact_key":confirm["artifact_key"],
+            "visibility":"private","confirmed":false,"format":"BF16","hf_repo":"zenlm/zen7",
+            "weight_sha256":sha,"evidence_digest":confirm["evidence_digest"],"hf_revision":revision,
+            "status":"ready"});
+        let mut approved = ready.clone();
+        approved["confirmed"] = json!(true);
+        approved["status"] = json!("confirmed");
+        approved["confirmed_by"] = json!("reviewer");
+        approved["confirmed_sha256"] = json!(sha);
+        let detail = |audits: Value| {
+            json!({"family":"zen","generation":{"id":"zen7"},
+            "visibility":"private_included","audits":audits})
+        };
+        assert_eq!(
+            reviewed_artifact(path, &confirm, &detail(json!([ready]))),
+            Some(revision.clone())
+        );
+        assert_eq!(
+            reviewed_artifact(path, &revoke, &detail(json!([approved]))),
+            Some(revision.clone())
+        );
+        assert!(reviewed_artifact(path, &confirm, &detail(json!([ready, ready]))).is_none());
+        for (key, v) in [
+            ("status", json!("pending")),
+            ("confirmed", json!(true)),
+            ("artifact_key", json!("other")),
+            ("hf_revision", json!("main")),
+            ("family", json!("other")),
+            ("weight_sha256", json!("d".repeat(64))),
+            ("evidence_digest", json!("e".repeat(64))),
+        ] {
+            let mut bad = ready.clone();
+            bad[key] = v;
+            assert!(reviewed_artifact(path, &confirm, &detail(json!([bad]))).is_none());
+        }
+        let result = |audit: &Value| json!({"visibility":"private_included","audit":audit});
+        assert!(valid_audit(
+            path,
+            &confirm,
+            Some(&revision),
+            &result(&approved)
+        ));
+        assert!(valid_audit(path, &revoke, Some(&revision), &result(&ready)));
+        assert!(!valid_audit(
+            path,
+            &revoke,
+            Some(&revision),
+            &result(&approved)
+        ));
+        for (key, v) in [
+            ("confirmed_by", json!("")),
+            ("hf_revision", json!("e".repeat(40))),
+            ("confirmed_sha256", json!("d".repeat(64))),
+            ("generation", json!("zen6")),
+            ("evidence_digest", json!("f".repeat(64))),
+            ("status", json!("ready")),
+        ] {
+            let mut bad = approved.clone();
+            bad[key] = v;
+            assert!(!valid_audit(path, &confirm, Some(&revision), &result(&bad)));
+        }
+        let report = json!({"format":"BF16","hf_repo":"zenlm/zen7","hf_revision":revision,"weight_sha256":sha});
+        let audits = path.replace("/confirm", "/audits");
+        assert!(valid_audit(&audits, &report, None, &result(&ready)));
+        assert!(!valid_audit(&audits, &report, None, &result(&approved)));
+    }
+
+    #[test]
+    fn publication_binds_private_grant_and_exact_editorial_choice() {
+        let digest = "a".repeat(64);
+        let claim = json!({"id":"b".repeat(64),"track":"efficiency","label":"speed / latency_ms",
+            "value":"0","methodology":"elapsed time","receipt_ref":"c".repeat(64)});
+        let args = json!({"id":"zen7-35b-a3b","include_private":true,"subject_digest":digest,
+            "publish_gate_receipts":false,"published_summary":"","published_claims":[claim]});
+        let (_, path, body) = request("publish", &args, None, &mut vec![]).unwrap();
+        let subject = release("publish", &path, body.as_ref()).unwrap().unwrap();
+        let detail = json!({"visibility":"private_included","model":{"id":args["id"],"certified":true,
+            "gates_summary":{"paired_certified":true,"publication_allowed":true,"subject_digest":digest},
+            "publication":{"subject_digest":digest,"publish_gate_receipts":false,"published_claims":[claim]}}});
+        let acknowledged = |row: &Value| valid_result("publish", &path, body.as_ref(), row);
+        assert!(subject.matches(&detail, subject.approved));
+        assert!(acknowledged(&detail));
+        for (pointer, value) in [
+            ("/visibility", json!("public")),
+            ("/model/id", json!("other")),
+            ("/model/certified", json!(false)),
+            ("/model/gates_summary/paired_certified", json!(false)),
+            ("/model/gates_summary/publication_allowed", json!(false)),
+            ("/model/gates_summary/subject_digest", json!("e".repeat(64))),
+        ] {
+            let mut bad = detail.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(!subject.matches(&bad, subject.approved));
+            assert!(!acknowledged(&bad));
+        }
+        for (key, value) in [
+            ("subject_digest", json!("d".repeat(64))),
+            ("publish_gate_receipts", json!(true)),
+            ("published_summary", json!("stale")),
+            ("published_claims", json!([])),
+            ("published_claims", json!([claim, claim])),
+        ] {
+            let mut bad = detail.clone();
+            bad["model"]["publication"][key] = value;
+            assert!(!acknowledged(&bad));
+        }
+        for (key, value) in [
+            ("id", "d".repeat(64)),
+            ("value", "1".to_string()),
+            ("receipt_ref", "f".repeat(64)),
+        ] {
+            let mut bad = detail.clone();
+            bad["model"]["publication"]["published_claims"][0][key] = json!(value);
+            assert!(!acknowledged(&bad));
+        }
+    }
+
+    #[test]
+    fn approval_creates_grant_but_revocation_survives_lapsed_certification() {
+        let digest = "a".repeat(64);
+        let id = "zen7-35b-a3b";
+        let args =
+            json!({"id":id,"include_private":true,"decision":"approve","subject_digest":digest});
+        let (_, path, approve) = request("review", &args, None, &mut vec![]).unwrap();
+        let subject = release("review", &path, approve.as_ref()).unwrap().unwrap();
+        let mut detail = json!({"visibility":"private_included","model":{"id":id,"certified":false,
+            "gates_summary":{"paired_certified":true,"publication_allowed":false,"subject_digest":digest}}});
+        assert!(subject.matches(&detail, subject.approved));
+        assert!(!subject.matches(&detail, true));
+        detail["model"]["gates_summary"]["subject_digest"] = json!("b".repeat(64));
+        assert!(!subject.matches(&detail, subject.approved));
+
+        let revoke = json!({"action":"revoke","subject_id":id,"subject_digest":digest});
+        assert!(release("review", &path, Some(&revoke)).unwrap().is_none());
+        let mut review = json!({"id":"decision","kind":"review","visibility":"private",
+            "title":"Release review · revoke","message":"","receipt_ref":digest,
+            "model_slug":id,"created_at":"2026-12-27T01:00:00Z"});
+        assert!(valid_result("review", &path, Some(&revoke), &review));
+        assert!(!valid_result("review", &path, approve.as_ref(), &review));
+        review["message"] = json!("changed");
+        assert!(!valid_result("review", &path, Some(&revoke), &review));
+
+        let claim = "f".repeat(64);
+        let path = format!("/v1/zoo/models/{id}/publish/{claim}");
+        assert!(release("retract", &path, None).unwrap().is_none());
+        detail["model"]["publication"] =
+            json!({"updated_at":review["created_at"],"published_claims":[]});
+        assert!(valid_result("retract", &path, None, &detail));
+        detail["model"]["publication"]["published_claims"] = json!([{"id":claim}]);
+        assert!(!valid_result("retract", &path, None, &detail));
+    }
 
     #[test]
     fn declarations_do_not_grant_execution_authority() {

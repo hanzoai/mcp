@@ -1,6 +1,92 @@
 import { expect, test } from '@jest/globals';
 import { liveRequest, validZooResult } from '../../src/tools/zoo-research.js';
-import { reportRequest, validReport } from '../../src/tools/zoo-reports.js';
+import { matchesRelease, releaseSubject, reportRequest, reviewedArtifact, validAudit, validReport } from '../../src/tools/zoo-reports.js';
+
+test('confirm and revoke bind the only private audit matching artifact, evidence and revision', () => {
+  const path = '/v1/zoo/families/zen/generations/zen7/confirm';
+  const pin = { artifact_key: 'bf16:zenlm/zen7', weight_sha256: 'a'.repeat(64), evidence_digest: 'b'.repeat(64) };
+  const confirm = { ...pin, confirmed: true }, revoke = { ...pin, confirmed: false };
+  const hf_revision = 'c'.repeat(40);
+  const ready = { ...revoke, hf_revision, family: 'zen', generation: 'zen7', visibility: 'private',
+    status: 'ready', hf_repo: 'zenlm/zen7', format: 'BF16' };
+  const approved = { ...ready, confirmed: true, status: 'confirmed', confirmed_sha256: pin.weight_sha256, confirmed_by: 'reviewer' };
+  const detail = { visibility: 'private_included', generation: { id: 'zen7' }, family: 'zen', audits: [ready] };
+  expect(reviewedArtifact(path, confirm, detail)).toBe(hf_revision);
+  expect(reviewedArtifact(path, revoke, { ...detail, audits: [approved] })).toBe(hf_revision);
+  for (const change of [{ visibility: 'public' }, { family: 'other' }, { audits: [ready, ready] },
+    ...[{ status: 'pending' }, { confirmed: true }, { artifact_key: 'other' }, { hf_revision: 'main' },
+      { weight_sha256: 'f'.repeat(64) }, { evidence_digest: 'e'.repeat(64) }]
+      .map(c => ({ audits: [{ ...ready, ...c }] })),
+  ]) expect(reviewedArtifact(path, confirm, { ...detail, ...change })).toBeUndefined();
+  const result = { visibility: 'private_included', audit: approved };
+  expect(validAudit(path, confirm, hf_revision, result)).toBe(true);
+  expect(validAudit(path, revoke, hf_revision, { ...result, audit: ready })).toBe(true);
+  expect(validAudit(path, revoke, hf_revision, result)).toBe(false);
+  for (const change of [{ confirmed_by: '' }, { hf_revision: 'e'.repeat(40) }, { status: 'ready' },
+    { confirmed_sha256: 'f'.repeat(64) }, { evidence_digest: 'd'.repeat(64) }, { generation: 'zen6' },
+  ]) expect(validAudit(path, confirm, hf_revision, { ...result, audit: { ...approved, ...change } })).toBe(false);
+  const report = { format: ready.format, hf_repo: ready.hf_repo, hf_revision, weight_sha256: pin.weight_sha256 };
+  const audits = path.replace('/confirm', '/audits');
+  expect(validAudit(audits, report, undefined, { ...result, audit: ready })).toBe(true);
+  expect(validAudit(audits, report, undefined, result)).toBe(false);
+});
+
+test('publication requires the exact private grant, paired evidence and editorial decision', () => {
+  const id = 'zen7-35b-a3b', subject_digest = 'a'.repeat(64);
+  const claim = { id: 'b'.repeat(64), track: 'efficiency', label: 'speed / latency_ms',
+    value: '0', methodology: 'elapsed time', receipt_ref: 'c'.repeat(64) };
+  const publication = { subject_digest, publish_gate_receipts: false, published_claims: [claim] };
+  const { path, body } = reportRequest('publish', { id, include_private: true, published_summary: '', ...publication });
+  const subject = releaseSubject('publish', path, body)!;
+  const gates = { paired_certified: true, publication_allowed: true, subject_digest };
+  const model = { id, certified: true, gates_summary: gates, publication };
+  const detail = { visibility: 'private_included', model };
+  const acknowledged = (row: unknown) => validReport('publish', path, body, row);
+  expect(matchesRelease(subject, detail)).toBe(true);
+  expect(acknowledged(detail)).toBe(true);
+  for (const bad of [
+    { ...detail, visibility: 'public' }, { ...detail, model: { ...model, id: 'other' } },
+    { ...detail, model: { ...model, certified: false } },
+    ...[{ paired_certified: false }, { publication_allowed: false }, { subject_digest: 'd'.repeat(64) }]
+      .map(change => ({ ...detail, model: { ...model, gates_summary: { ...gates, ...change } } })),
+  ]) {
+    expect(matchesRelease(subject, bad)).toBe(false);
+    expect(acknowledged(bad)).toBe(false);
+  }
+  for (const change of [
+    { subject_digest: 'd'.repeat(64) }, { published_summary: 'stale' }, { publish_gate_receipts: true },
+    { published_claims: [] }, { published_claims: [claim, claim] },
+    ...[{ id: 'e'.repeat(64) }, { value: '1' }, { receipt_ref: 'f'.repeat(64) }]
+      .map(c => ({ published_claims: [{ ...claim, ...c }] })),
+  ]) expect(acknowledged({ ...detail, model: { ...model, publication: { ...publication, ...change } } })).toBe(false);
+});
+
+test('approval creates a grant, but revocation and retraction must survive lapsed certification', () => {
+  const id = 'zen7-35b-a3b', subject_digest = 'a'.repeat(64);
+  const args = { id, include_private: true, subject_digest };
+  const { path, body } = reportRequest('review', { ...args, decision: 'approve' });
+  const subject = releaseSubject('review', path, body)!;
+  const gates = { paired_certified: true, publication_allowed: false, subject_digest };
+  const model = { id, certified: false, gates_summary: gates };
+  const detail = { visibility: 'private_included', model };
+  expect(matchesRelease(subject, detail)).toBe(true);
+  expect(matchesRelease({ ...subject, approved: true }, detail)).toBe(false);
+  expect(matchesRelease({ ...subject, digest: 'b'.repeat(64) }, detail)).toBe(false);
+  const revoke = reportRequest('review', { ...args, decision: 'revoke' });
+  expect(releaseSubject('review', path, revoke.body)).toBeUndefined();
+  const review = { id: 'decision', kind: 'review', visibility: 'private', title: 'Release review · revoke',
+    message: '', receipt_ref: subject_digest, model_slug: id, created_at: '2026-12-27T01:00:00Z' };
+  expect(validReport('review', path, revoke.body, review)).toBe(true);
+  expect(validReport('review', path, body, review)).toBe(false);
+  expect(validReport('review', path, revoke.body, { ...review, message: 'changed' })).toBe(false);
+  const claim_id = 'f'.repeat(64);
+  const req = reportRequest('retract', { id, include_private: true, claim_id });
+  expect(releaseSubject('retract', req.path, req.body)).toBeUndefined();
+  const withdrawn = (claims: unknown[]) => validReport('retract', req.path, req.body,
+    { ...detail, model: { ...model, publication: { updated_at: review.created_at, published_claims: claims } } });
+  expect(withdrawn([])).toBe(true);
+  expect(withdrawn([{ id: claim_id }])).toBe(false);
+});
 
 test('private declarations cannot assert a worker claim, ownership or a revision phase', () => {
   const args = {

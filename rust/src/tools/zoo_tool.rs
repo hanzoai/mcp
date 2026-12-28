@@ -350,6 +350,71 @@ impl ZooTool {
         Ok((base_url, token, explicit_org, header_org))
     }
 
+    fn request(
+        method: Method,
+        base: &str,
+        path: &str,
+        token: Option<&str>,
+        org: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let mut req = crate::hanzo_api::shared_http_client_ref()
+            .request(method, join_url(base, path))
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(t) = token.filter(|s| !s.is_empty()) {
+            req = req.bearer_auth(t);
+        }
+        if let Some(o) = org {
+            req = req.header("X-Org-Id", o);
+        }
+        req
+    }
+
+    async fn check_release<T>(
+        action: &str,
+        base: &str,
+        path: &str,
+        after: bool,
+        token: Option<&str>,
+        org: Option<&str>,
+        check: impl FnOnce(&Value) -> Option<T>,
+    ) -> std::result::Result<T, ToolResult> {
+        let read = Self::request(Method::GET, base, path, token, org)
+            .query(&[("include_private", "true")])
+            .header(reqwest::header::CACHE_CONTROL, "no-store")
+            .send()
+            .await;
+        if let Ok(response) = read {
+            if response.status().as_u16() == 401 && !after {
+                return Err(failed(envelope_err(
+                    "zoo",
+                    action,
+                    "SIGNED_OUT",
+                    hanzo_api::SIGNED_OUT_TEXT,
+                )));
+            }
+            if response.status().is_success() {
+                if let Ok(bytes) = response.bytes().await {
+                    if let Some(value) = serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .as_ref()
+                        .and_then(check)
+                    {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
+        let (code, msg) = if after {
+            (
+                "INCOMPLETE",
+                "Approval could not be confirmed. Inspect private gates before retrying.",
+            )
+        } else {
+            ("REVIEW_REQUIRED", "No matching private release evidence. Review the current digest before proceeding.")
+        };
+        Err(failed(envelope_err("zoo", action, code, msg)))
+    }
+
     async fn call_zoo(
         &self,
         action: &str,
@@ -365,16 +430,45 @@ impl ZooTool {
             || query
                 .iter()
                 .any(|(k, v)| *k == "include_private" && v == "true");
-        let mut req = crate::hanzo_api::shared_http_client_ref()
-            .request(method, join_url(base_url, path))
-            .header(reqwest::header::ACCEPT, "application/json");
-
-        if let Some(t) = token.filter(|s| !s.is_empty()) {
-            req = req.bearer_auth(t);
+        let subject = match reports::release(action, path, body.as_ref()) {
+            Ok(value) => value,
+            Err(e) => return Ok(failed(envelope_err("zoo", action, "INVALID_ARGS", e))),
+        };
+        let audit = matches!(action, "audit" | "confirm");
+        let mut revision = None;
+        if action == "confirm" {
+            match Self::check_release(
+                action,
+                base_url,
+                path.trim_end_matches("/confirm"),
+                false,
+                token,
+                header_org,
+                |row| reports::reviewed_artifact(path, body.as_ref()?, row),
+            )
+            .await
+            {
+                Ok(value) => revision = Some(value),
+                Err(failure) => return Ok(failure),
+            }
         }
-        if let Some(o) = header_org {
-            req = req.header("X-Org-Id", o);
+        if let Some(release) = &subject {
+            let resource = format!("/v1/zoo/models/{}", encode_segment(&release.id));
+            if let Err(failure) = Self::check_release(
+                action,
+                base_url,
+                &resource,
+                false,
+                token,
+                header_org,
+                |row| release.matches(row, release.approved).then_some(()),
+            )
+            .await
+            {
+                return Ok(failure);
+            }
         }
+        let mut req = Self::request(method, base_url, path, token, header_org);
         if !query.is_empty() {
             req = req.query(query);
         }
@@ -414,12 +508,23 @@ impl ZooTool {
             }
         };
         let parsed = serde_json::from_str::<Value>(&text).unwrap_or_default();
-        let valid = if reports::handles(action) {
+        let valid = if audit {
+            body.as_ref()
+                .is_some_and(|b| reports::valid_audit(path, b, revision.as_deref(), &parsed))
+        } else if reports::handles(action) {
             reports::valid_result(action, path, body.as_ref(), &parsed)
         } else {
             research::valid_result(action, &parsed, private)
         };
         if (200..300).contains(&status) && !valid {
+            if reports::handles(action) || audit {
+                return Ok(failed(envelope_err(
+                    "zoo",
+                    action,
+                    "INCOMPLETE",
+                    "The response did not match the requested change. Inspect the record before retrying.",
+                )));
+            }
             return Ok(failed(envelope_err(
                 "zoo",
                 action,
@@ -444,6 +549,22 @@ impl ZooTool {
         }
 
         if (200..300).contains(&status) {
+            if let Some(release) = subject.filter(|_| action == "review") {
+                let resource = format!("/v1/zoo/models/{}", encode_segment(&release.id));
+                if let Err(failure) = Self::check_release(
+                    action,
+                    base_url,
+                    &resource,
+                    true,
+                    token,
+                    header_org,
+                    |row| release.matches(row, true).then_some(()),
+                )
+                .await
+                {
+                    return Ok(failure);
+                }
+            }
             return Ok(ToolResult::ok(envelope_ok("zoo", action, parsed)));
         }
 

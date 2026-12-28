@@ -64,7 +64,10 @@ import {
   type ZooSpecies,
 } from './zoo-schema.js';
 
-import { auditDigest, isReport, reportRequest, REPORT_ACTIONS, validReport } from './zoo-reports.js';
+import {
+  auditDigest, isReport, matchesRelease, releaseSubject, reportRequest,
+  REPORT_ACTIONS, reviewedArtifact, validAudit, validReport,
+} from './zoo-reports.js';
 import { isGeneration, needsIAM, researchRequest, validZooResult, RESEARCH_ACTIONS, type ResearchAction } from './zoo-research.js';
 
 export { ZOO_ACTIONS, ZOO_SPECIES, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, type ZooAction, type ZooSpecies, type ZooDescendantRelation };
@@ -343,9 +346,42 @@ async function callZoo(
   if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
   if (opts.org) headers['X-Org-Id'] = opts.org;
 
+  const base = resolveHanzoApiBase();
+  const subject = releaseSubject(action, reqPath, opts.body);
+  const audit = action === 'confirm' || action === 'audit';
+  let revision: string | undefined;
+  const checkRelease = async (after: boolean): Promise<ToolResult | undefined> => {
+    const code = after ? 'INCOMPLETE' : 'REVIEW_REQUIRED';
+    const message = after
+      ? 'Approval could not be confirmed. Inspect private gates before retrying.'
+      : 'No matching private release evidence. Review the current digest before proceeding.';
+    try {
+      const resource = subject ? '/v1/zoo/models/' + encodeURIComponent(subject.id) : reqPath.slice(0, -'/confirm'.length);
+      const url = base + resource + '?include_private=true';
+      const snapshot = await hanzoFetch(url, { method: 'GET', headers, redirect: 'error', cache: 'no-store' });
+      const text = await snapshot.text();
+      const refused = refusal(snapshot.status, text);
+      if (refused && !after) return refused.result;
+      if (snapshot.ok) {
+        const row: unknown = JSON.parse(text);
+        if (subject && matchesRelease({ ...subject, approved: after || subject.approved }, row)) return;
+        if (action === 'confirm') {
+          revision = reviewedArtifact(reqPath, opts.body, row);
+          if (revision) return;
+        }
+      }
+    } catch (e) {
+      if (e instanceof SignedOut && !after) return errEnvelope(action, 'SIGNED_OUT', e.message);
+    }
+    return errEnvelope(action, code, message);
+  };
+  if (subject || action === 'confirm') {
+    const denied = await checkRelease(false);
+    if (denied) return denied;
+  }
   let res: Response;
   try {
-    res = await hanzoFetch(`${resolveHanzoApiBase()}${reqPath}`, {
+    res = await hanzoFetch(`${base}${reqPath}`, {
       method,
       headers,
       redirect: 'error',
@@ -373,11 +409,17 @@ async function callZoo(
   if (refused) return refused.result;
 
   if (res.ok) {
-    const valid = isReport(action)
-      ? validReport(action, reqPath, opts.body, parsed)
-      : validZooResult(action, parsed, method !== 'GET' || new URLSearchParams(reqPath.split('?')[1]).get('include_private') === 'true');
+    const valid = audit ? validAudit(reqPath, opts.body, revision, parsed)
+      : isReport(action) ? validReport(action, reqPath, opts.body, parsed)
+        : validZooResult(action, parsed, method !== 'GET' || new URLSearchParams(reqPath.split('?')[1]).get('include_private') === 'true');
     if (!valid) {
-      return errEnvelope(action, 'UPSTREAM', 'Zoo returned an invalid response');
+      return isReport(action) || audit
+        ? errEnvelope(action, 'INCOMPLETE', 'The response did not match the requested change. Inspect the record before retrying.')
+        : errEnvelope(action, 'UPSTREAM', 'Zoo returned an invalid response');
+    }
+    if (subject && action === 'review') {
+      const unconfirmed = await checkRelease(true);
+      if (unconfirmed) return unconfirmed;
     }
     return okEnvelope(action, parsed);
   }

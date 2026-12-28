@@ -88,6 +88,8 @@ function claims(input: unknown): Args[] {
     seen.add(key);
     const row: Args = { label, track, receipt_ref, value: text(c.value, 'value', 64, true),
       methodology: text(c.methodology, 'methodology', 480, true) };
+    if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(String(row.value)) ||
+        !Number.isFinite(Number(row.value))) throw new Error('Expected a finite decimal measurement');
     if ('id' in c) row.id = claimID(c.id);
     return row;
   });
@@ -140,18 +142,118 @@ function present(v: unknown): v is string {
   return typeof v === 'string' && Boolean(v.trim());
 }
 
+type Subject = { id: string; digest: string; approved: boolean };
+
+function exactAudit(path: string, body: Args, row: Args): boolean {
+  const parts = path.split('/');
+  if (!present(row.family) || !present(row.generation) || !present(row.artifact_key) ||
+      !present(row.hf_revision) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(row.hf_revision) ||
+      !present(body.weight_sha256) || !/^[a-f0-9]{64}$/.test(body.weight_sha256) ||
+      row.visibility !== 'private' || row.weight_sha256 !== body.weight_sha256 ||
+      encodeURIComponent(row.family).toLowerCase() !== parts[4]?.toLowerCase() ||
+      encodeURIComponent(row.generation).toLowerCase() !== parts[6]?.toLowerCase()) return false;
+  if ('artifact_key' in body && (!present(body.artifact_key) || body.artifact_key.toLowerCase() !== row.artifact_key)) return false;
+  if (!path.endsWith('/audits')) return present(body.artifact_key) && present(body.evidence_digest) &&
+    /^[a-f0-9]{64}$/.test(body.evidence_digest) && row.evidence_digest === body.evidence_digest;
+  if (!present(body.format) || !present(body.hf_repo) || row.hf_repo !== body.hf_repo) return false;
+  const format = body.format.toLowerCase().replaceAll(' ', '-').replaceAll('gguf-ptq1_0', 'ptq1_0');
+  return row.artifact_key === format + ':' + body.hf_repo.toLowerCase();
+}
+
+// Pin a single report in the current private generation before recording a
+// decision. Resolve the artifact revision from the audit, never a model label.
+export function reviewedArtifact(path: string, body: unknown, detail: unknown): string | undefined {
+  if (!object(body) || !present(body.artifact_key) || typeof body.confirmed !== 'boolean' ||
+      !object(detail) || 'error' in detail || 'operations' in detail || detail.visibility !== 'private_included' ||
+      !present(detail.family) || !object(detail.generation) || !present(detail.generation.id) || !Array.isArray(detail.audits)) return;
+  const key = body.artifact_key.toLowerCase();
+  const rows = detail.audits.filter(a => object(a) && present(a.artifact_key) && a.artifact_key.toLowerCase() === key);
+  const a = rows[0];
+  if (rows.length !== 1 || !exactAudit(path, body, a) || detail.family.toLowerCase() !== a.family.toLowerCase() ||
+      detail.generation.id.toLowerCase() !== a.generation.toLowerCase() ||
+      a.confirmed !== !body.confirmed || a.status !== (body.confirmed ? 'ready' : 'confirmed') ||
+      (!body.confirmed && a.confirmed_sha256 !== body.weight_sha256)) return;
+  return a.hf_revision;
+}
+
+export function validAudit(path: string, body: unknown, revision: string | undefined, row: unknown): boolean {
+  if (!object(body) || !object(row) || 'error' in row || 'operations' in row || row.visibility !== 'private_included' ||
+      !object(row.audit) || !exactAudit(path, body, row.audit)) return false;
+  const a = row.audit;
+  if (path.endsWith('/audits')) return a.confirmed === false && a.hf_revision === body.hf_revision;
+  if (!revision || a.hf_revision !== revision ||
+      typeof body.confirmed !== 'boolean' || a.confirmed !== body.confirmed) return false;
+  return body.confirmed
+    ? a.status === 'confirmed' && a.confirmed_sha256 === body.weight_sha256 && present(a.confirmed_by)
+    : a.status === 'ready' && (a.confirmed_sha256 === undefined || a.confirmed_sha256 === '');
+}
+
+// Approval creates the publication grant. Before approval, only the current
+// paired digest is available. A withdrawal must also work during an outage.
+export function releaseSubject(action: string, path: string, body: unknown): Subject | undefined {
+  if (action !== 'publish' && action !== 'review') return;
+  if (action === 'review' && object(body) && body.action === 'revoke') return;
+  if (!object(body)) throw new Error('Missing release decision');
+  const id = action === 'review' ? body.subject_id : path.split('/')[4];
+  if (!present(id)) throw new Error('Missing release model');
+  return { id: id.toLowerCase(), digest: claimID(body.subject_digest), approved: action === 'publish' };
+}
+
+export function matchesRelease(subject: Subject, row: unknown): boolean {
+  if (!object(row) || 'error' in row || 'operations' in row || row.visibility !== 'private_included' ||
+      !object(row.model) || row.model.id !== subject.id || !object(row.model.gates_summary)) return false;
+  const gates = row.model.gates_summary;
+  return gates.subject_digest === subject.digest && gates.paired_certified === true &&
+    (!subject.approved || (row.model.certified === true && gates.publication_allowed === true));
+}
+
+function savedClaims(pub: Args): Args[] | undefined {
+  const rows = pub.published_claims === undefined ? [] : pub.published_claims;
+  if (!Array.isArray(rows) || rows.length > 32) return;
+  const seen = new Set<string>();
+  for (const c of rows) {
+    if (!object(c) || !present(c.id) || !/^[0-9a-f]{64}$/.test(c.id) || seen.has(c.id)) return;
+    seen.add(c.id);
+  }
+  return rows;
+}
+
+function matchesPublication(body: Args, pub: Args): boolean {
+  if (pub.subject_digest !== body.subject_digest ||
+      ('published_summary' in body && body.published_summary !== (pub.published_summary === undefined ? '' : pub.published_summary)) ||
+      ('publish_gate_receipts' in body && body.publish_gate_receipts !== pub.publish_gate_receipts)) return false;
+  const saved = savedClaims(pub);
+  const requested = body.published_claims;
+  if (!saved || requested === undefined) return !!saved;
+  return Array.isArray(requested) && saved.length === requested.length && saved.every((c, i) => {
+    const wanted = requested[i];
+    return object(wanted) && (wanted.id === undefined || wanted.id === c.id) &&
+      ['label', 'value', 'track', 'methodology', 'receipt_ref'].every(k => c[k] === wanted[k]);
+  });
+}
+
 export function validReport(action: Report, reqPath: string, body: unknown, row: unknown): boolean {
   if (!object(row) || 'error' in row || 'operations' in row) return false;
   const path = reqPath.split('?')[0];
   if (action === 'agent_delete') return row.deleted === true && row.status === 'completed' && present(row.agent_id) &&
     path === '/v1/zoo/agents/' + encodeURIComponent(row.agent_id);
   if (action === 'review') return object(body) && row.kind === 'review' && row.visibility === 'private' &&
-    row.model_slug === body.subject_id && row.receipt_ref === body.subject_digest && present(row.id) && present(row.created_at);
+    present(body.subject_id) && row.model_slug === body.subject_id.toLowerCase() &&
+    row.title === 'Release review · ' + body.action && row.receipt_ref === body.subject_digest &&
+    row.message === (body.message ?? '') && present(row.id) && present(row.created_at);
   if (row.visibility !== 'private_included') return false;
   if (action === 'agent_heartbeat') return object(body) && object(row.agent) && validAgent(row.agent) &&
     row.agent.agent_id === body.agent_id && row.agent.status === (body.status ?? 'active');
-  if (!object(row.model) || !present(row.model.id) || row.model.id.toLowerCase() !== path.split('/')[4]?.toLowerCase()) return false;
+  if (!object(row.model) || !present(row.model.id) || row.model.id !== path.split('/')[4]?.toLowerCase()) return false;
   const pub = row.model.publication;
-  if (action === 'publish') return object(body) && object(pub) && pub.subject_digest === body.subject_digest;
-  return pub === undefined || (object(pub) && (pub.subject_digest === undefined || pub.subject_digest === ''));
+  if (action === 'publish') {
+    if (!object(body) || !object(pub) || !present(body.subject_digest)) return false;
+    return matchesRelease({ id: row.model.id, digest: body.subject_digest, approved: true }, row) &&
+      matchesPublication(body, pub);
+  }
+  const claim = path.split('/')[6];
+  if (claim === 'all') return pub === undefined;
+  if (!object(pub) || !present(pub.updated_at) || (pub.subject_digest !== undefined && pub.subject_digest !== '')) return false;
+  const remaining = savedClaims(pub);
+  return Boolean(remaining && remaining.every(c => c.id !== claim));
 }
