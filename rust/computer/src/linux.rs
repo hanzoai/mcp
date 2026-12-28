@@ -765,7 +765,7 @@ impl Native for Linux {
             Some(reader) => reader,
             None => ocr::Reader::open()?,
         };
-        let mut words = self.reader.insert(reader).read(&shot)?;
+        let mut words = self.reader.insert(reader).read(area, shot)?;
         for word in &mut words {
             word.rect.x += area.x;
             word.rect.y += area.y;
