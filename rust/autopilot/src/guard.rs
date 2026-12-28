@@ -5,6 +5,8 @@
 
 #[cfg(test)]
 mod combos;
+#[cfg(test)]
+mod controls;
 mod git;
 mod prompt;
 mod screen;

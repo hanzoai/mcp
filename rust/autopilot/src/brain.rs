@@ -18,6 +18,8 @@ mod goal;
 #[cfg(test)]
 mod instant;
 mod lang;
+#[cfg(test)]
+mod menus;
 mod model;
 #[cfg(test)]
 mod named;

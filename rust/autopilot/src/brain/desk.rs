@@ -84,6 +84,8 @@ pub(super) struct Look {
     pub menu: Vec<Element>,
     /// Times the words on the screen were asked for.
     pub reads: usize,
+    /// Times the menus were asked for.
+    pub menus: usize,
 }
 
 impl Eyes for Look {
@@ -99,6 +101,7 @@ impl Eyes for Look {
         Ok(self.words.clone())
     }
     fn menu(&mut self) -> Result<Vec<Element>> {
+        self.menus += 1;
         Ok(self.menu.clone())
     }
     fn pointer(&mut self) -> Option<(i32, i32)> {
@@ -251,6 +254,7 @@ impl Desk {
         self.screen
             .elements
             .iter()
+            .chain(&self.look.menu)
             .find(|e| e.id == id)
             .filter(|e| !e.name.is_empty())
             .map_or_else(|| format!("#{id}"), |e| e.name.clone())
