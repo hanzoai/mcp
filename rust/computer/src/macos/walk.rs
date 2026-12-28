@@ -5,11 +5,13 @@ use super::{common, rules};
 use crate::{Element, Rect, Role};
 use anyhow::Result;
 use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const BUDGET: Duration = Duration::from_secs(4);
 const NODES: usize = 4000;
-const DEPTH: usize = 60;
+/// Web pages nest deeply.
+const DEPTH: usize = 100;
 /// Longest value carried on an element; `text` reads the rest.
 const VALUE: usize = 1000;
 
@@ -38,6 +40,8 @@ pub struct Walked {
     pub tabs: Vec<(u64, bool)>,
     /// A web area with something in it was seen.
     pub page: bool,
+    /// A web area with nothing in it yet was seen.
+    pub empty: bool,
 }
 
 fn names() -> CFRetained<CFArray<CFString>> {
@@ -76,13 +80,33 @@ pub struct Frame {
     pub terminal: bool,
 }
 
+/// A list row has no name of its own: the first two texts in it name it.
+fn row_name(row: &Ax) -> String {
+    let mut texts: Vec<String> = Vec::new();
+    let mut pending = std::collections::VecDeque::from([row.clone()]);
+    for _ in 0..8 {
+        let Some(node) = pending.pop_front() else {
+            break;
+        };
+        if node.string("AXRole").as_deref() == Some("AXStaticText") {
+            texts.extend(node.string("AXValue").filter(|t| !t.is_empty()));
+        } else {
+            pending.extend(node.elements("AXChildren").unwrap_or_default());
+        }
+        if texts.len() == 2 {
+            break;
+        }
+    }
+    texts.join(", ")
+}
+
 pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
     let names = names();
     let deadline = Instant::now() + BUDGET;
     let mut out = Walked::default();
-    let mut stack = vec![(root.clone(), 0usize, false)];
+    let mut stack = vec![(root.clone(), 0usize, false, Rc::new(Vec::<String>::new()))];
     let mut visited = 0;
-    while let Some((node, depth, tabbed)) = stack.pop() {
+    while let Some((node, depth, tabbed, within)) = stack.pop() {
         if visited >= NODES || Instant::now() >= deadline {
             break;
         }
@@ -97,9 +121,18 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
         let string = |i: usize| at(i).and_then(|v| ax::text(v)).filter(|s| !s.is_empty());
         let axrole = string(0).unwrap_or_default();
         let subrole = string(1).unwrap_or_default();
-        let children = at(8).map(ax::elements).unwrap_or_default();
-        if axrole == "AXWebArea" && !children.is_empty() {
-            out.page = true;
+        let mut children = at(8).map(ax::elements).unwrap_or_default();
+        if axrole == "AXWebArea" {
+            out.page |= !children.is_empty();
+            out.empty |= children.is_empty();
+        }
+        // Of a long list only what shows.
+        if matches!(axrole.as_str(), "AXTable" | "AXOutline") {
+            if let Ok(rows) = node.elements("AXVisibleRows") {
+                if !rows.is_empty() {
+                    children = rows;
+                }
+            }
         }
         let role = rules::role(&axrole, &subrole, frame.terminal, tabbed);
         let secret = rules::secret(&subrole);
@@ -125,6 +158,14 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
         if name.is_empty() && role == Role::Text {
             name = value.clone().unwrap_or_default();
         }
+        if name.is_empty() && axrole == "AXRow" {
+            name = row_name(&node);
+        }
+        let on = match role {
+            Role::Check | Role::Radio => value.as_deref().and_then(rules::switched),
+            _ => None,
+        };
+        let holds = name.clone();
         if depth > 0 && (role != Role::Other || !name.is_empty()) {
             let bounds = rect(at(4), at(5));
             let id = common::id(frame.pid, node.identity());
@@ -144,14 +185,46 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
                     focused: at(7).and_then(|v| ax::text(v)).is_some_and(|v| v == "true"),
                     showing: overlaps(bounds, frame.rect),
                     secret,
+                    on,
+                    within: within.to_vec(),
                 },
                 ax: node.clone(),
             });
         }
-        if depth < DEPTH {
+        // A closed menu inside a window has nothing on the screen.
+        let closed = axrole == "AXMenu" && rect(at(4), at(5)).w <= 0;
+        if depth < DEPTH && !closed {
             let tabbed = axrole == "AXTabGroup";
-            stack.extend(children.into_iter().rev().map(|c| (c, depth + 1, tabbed)));
+            // The window's own title is not a container's name.
+            let within = match string(2).or_else(|| string(3)) {
+                Some(label) if depth > 0 => holding(&within, label),
+                _ if depth > 0 && axrole == "AXRow" => holding(&within, holds),
+                _ => within,
+            };
+            stack.extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|c| (c, depth + 1, tabbed, within.clone())),
+            );
         }
     }
+    let (mut elements, handles): (Vec<Element>, Vec<Ax>) =
+        out.found.into_iter().map(|f| (f.element, f.ax)).unzip();
+    common::label_switches(&mut elements);
+    out.found = elements
+        .into_iter()
+        .zip(handles)
+        .map(|(element, ax)| Found { element, ax })
+        .collect();
     Ok(out)
+}
+
+fn holding(within: &Rc<Vec<String>>, name: String) -> Rc<Vec<String>> {
+    if name.is_empty() {
+        return within.clone();
+    }
+    let mut out = within.to_vec();
+    out.push(name);
+    Rc::new(out)
 }
