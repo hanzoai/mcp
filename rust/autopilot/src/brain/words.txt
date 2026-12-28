@@ -26,6 +26,11 @@ term.find = ctrl+shift+f | cmd+f | ctrl+shift+f
 # Where a web search opens: the default browser, and this engine, since no
 # system says which engine its person uses.
 web = https://duckduckgo.com/?q={q}
+youtube = https://www.youtube.com/results?search_query={q}
+google = https://www.google.com/search?q={q}
+github = https://github.com/search?q={q}
+wikipedia = https://en.wikipedia.org/w/index.php?search={q}
+amazon = https://www.amazon.com/s?k={q}
 selectall = ctrl+a | cmd+a | ctrl+a
 newtab = ctrl+t | cmd+t | ctrl+t
 term.newtab = ctrl+shift+t | cmd+t | ctrl+shift+t
@@ -52,6 +57,9 @@ lefthalf = super+left | - | super+left
 righthalf = super+right | - | super+right
 
 [en]
+w.formats = highlight | underline | bold | italicize
+w.site_on = on | in
+w.definite = the
 w.back = it | that one | this one | them
 w.follows = one | with | to | for | please | email | message | instead
 w.here = page | tab | window | screen | desktop
@@ -301,6 +309,9 @@ m.role_button = button
 m.role_other = control
 
 [zh]
+w.formats = 高亮 | 下划线 | 加粗
+w.site_on = 在 | 上
+w.definite = 这个 | 那个
 w.back = 它 | 它们
 w.follows = 给 | 一下
 w.here = 页面 | 网页 | 标签页 | 窗口 | 屏幕 | 桌面
@@ -549,6 +560,9 @@ m.role_button = 按钮
 m.role_other = 控件
 
 [fr]
+w.formats = surligne | souligne
+w.site_on = sur | dans
+w.definite = le | la
 w.back = ça | cela | celui-là | celle-là | les
 w.follows = avec | à | pour | svp
 w.here = page | onglet | fenêtre | écran | bureau
@@ -797,6 +811,9 @@ m.role_button = bouton
 m.role_other = élément
 
 [ko]
+w.formats = 강조 | 밑줄
+w.site_on = 에서
+w.definite = 그
 w.back = 그거 | 이거 | 저거 | 그것
 w.follows = 좀 | 해줘
 w.here = 페이지 | 탭 | 창 | 화면 | 바탕화면
@@ -1047,6 +1064,9 @@ m.role_button = 버튼
 m.role_other = 항목
 
 [pl]
+w.formats = podświetl | podkreśl | pogrub
+w.site_on = na | w
+w.definite = ten | ta
 w.back = go | je | tamto
 w.follows = z | do | dla | proszę
 w.here = strona | stronie | karta | okno | ekran | pulpit
@@ -1071,12 +1091,12 @@ t.set = ustaw {f} na {v} | zmień {f} na {v}
 t.on = włącz {x} | aktywuj {x} | zaznacz pole {x}
 t.off = wyłącz {x} | dezaktywuj {x} | odznacz {x}
 t.up = przewiń w górę | przewiń do góry
-t.down = przewiń w dół | przewiń na dół | niżej | przewiń trochę w dół | przewiń na sam dół
+t.down = przewiń w dół | przewiń na dół | niżej | przewiń trochę w dół
 t.show = pokaż {x} | pokaż mi {x}
 t.caret = ustaw kursor w {x}
 t.compose = napisz nową wiadomość
 t.clear = wyczyść kalkulator
-t.more = przewiń mocno w dół
+t.more = przewiń mocno w dół | przewiń na sam dół
 t.place = ustaw okno po {x}
 t.center = wyśrodkuj okno
 t.closein = zamknij okno {x}
@@ -1295,6 +1315,9 @@ m.role_button = przycisk
 m.role_other = element
 
 [es]
+w.formats = resalta | subraya
+w.site_on = en
+w.definite = el | la
 w.back = eso | esto | ése | éste | lo
 w.follows = con | a | para | por favor
 w.here = página | pestaña | ventana | pantalla | escritorio

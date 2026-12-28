@@ -96,7 +96,7 @@ impl Cx<'_> {
             .collect::<Vec<_>>()
             .windows(2)
             .any(|pair| lang::is("w.demonstrative", pair[0]) && lang::is("w.here", pair[1]));
-        if before.is_empty() || here {
+        if here {
             return None;
         }
         let about = starts(&low, "w.about");
@@ -137,7 +137,12 @@ impl Cx<'_> {
             })
             .filter(|e| {
                 let label = find::label(&e.name);
-                (points || words.first() == Some(&label.as_str())) && said(&label, &words)
+                // With nothing said before, only "archive the invoice".
+                let verb = words.first() == Some(&label.as_str())
+                    && (!before.is_empty()
+                        || words.get(1).is_some_and(|w| lang::is("w.definite", w)));
+                // "highlight the total" formats it; it asks for no button.
+                (points || verb && !lang::is("w.formats", &label)) && said(&label, &words)
             })
             .collect();
         match doers.as_slice() {
@@ -158,7 +163,7 @@ impl Cx<'_> {
                 });
             }
         }
-        if !points {
+        if !points || before.is_empty() {
             return None;
         }
         if let Some(e) = thing {
@@ -177,6 +182,68 @@ impl Cx<'_> {
             .1;
         let why = format!("Open {target}.");
         Some(self.act(vec![Act::Open { target }], why))
+    }
+
+    /// One of several controls of a name: the one of the row or card whose
+    /// name the request says.
+    pub(super) fn row(&mut self, part: &str) -> Option<Out> {
+        let low = plain(part);
+        let words: Vec<&str> = low.split(' ').collect();
+        let screen = self.screen;
+        // The controls the request names, by the words of their label.
+        let named: Vec<(&Element, String)> = shown(screen)
+            .filter(|e| e.enabled && matches!(e.role, Role::Button | Role::Link | Role::Item))
+            .map(|e| (e, find::label(&e.name)))
+            .filter(|(_, label)| !label.is_empty() && label.split(' ').all(|w| words.contains(&w)))
+            .collect();
+        let label = named
+            .iter()
+            .map(|(_, l)| l)
+            .find(|l| named.iter().filter(|(_, o)| o == *l).count() > 1)?;
+        let controls: Vec<&Element> = named
+            .iter()
+            .filter(|(_, l)| l == label)
+            .map(|(e, _)| *e)
+            .collect();
+        // What the request says beyond the control's own name picks the row.
+        let others: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| !lang::is("w.article", w) && !label.split(' ').any(|l| l == *w))
+            .collect();
+        let score = |e: &Element| {
+            let name = find::label(&e.name);
+            let held: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+            others.iter().filter(|w| held.contains(w)).count()
+        };
+        let mut names = shown(screen)
+            .filter(|e| !controls.iter().any(|c| c.id == e.id))
+            .map(|e| (score(e), e))
+            .filter(|(n, _)| *n > 0)
+            .collect::<Vec<_>>();
+        names.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+        let name = match names.as_slice() {
+            [(_, one)] => *one,
+            [(best, one), (next, _), ..] if best > next => *one,
+            _ => return None,
+        };
+        let at = name.rect;
+        let overlap = |a: i32, al: i32, b: i32, bl: i32| a < b + bl && b < a + al;
+        let beside = controls
+            .iter()
+            .find(|c| overlap(c.rect.y, c.rect.h, at.y, at.h));
+        // Above and touching is a caption under its button; else a card has
+        // its button below its name.
+        let touching = controls.iter().find(|c| {
+            overlap(c.rect.x, c.rect.w, at.x, at.w)
+                && (0..4).contains(&(at.y - c.rect.y - c.rect.h))
+        });
+        let below = controls
+            .iter()
+            .filter(|c| overlap(c.rect.x, c.rect.w, at.x, at.w) && c.rect.y >= at.y + at.h)
+            .min_by_key(|c| c.rect.y);
+        let chosen = *beside.or(touching).or(below)?;
+        Some(self.press(chosen, Vec::new(), false))
     }
 
     /// The application, or the web, that what is asked for lives in.

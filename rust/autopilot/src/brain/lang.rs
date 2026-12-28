@@ -299,9 +299,10 @@ pub(super) fn chord(shortcut: &str, terminal: bool) -> Option<Vec<String>> {
 
 /// The address of the results page for `query`.
 pub(super) fn search(query: &str) -> String {
+    let (site, query) = site(query);
     let page = book()
         .chords
-        .get("web")
+        .get(site)
         .and_then(|row| row.first())
         .copied()
         .unwrap_or_default();
@@ -316,6 +317,28 @@ pub(super) fn search(query: &str) -> String {
         }
     }
     page.replace("{q}", &escaped)
+}
+
+/// The site a search names, "cats on youtube", and what is left to look for.
+fn site(query: &str) -> (&str, &str) {
+    for name in ["youtube", "google", "github", "wikipedia", "amazon"] {
+        for on in all("w.site_on") {
+            let tail = format!(" {on} {name}");
+            let head = format!("{on} {name} ");
+            let at = query.len().saturating_sub(tail.len());
+            if query.is_char_boundary(at) && query[at..].eq_ignore_ascii_case(&tail) {
+                return (name, &query[..at]);
+            }
+            if query.is_char_boundary(head.len())
+                && query
+                    .get(..head.len())
+                    .is_some_and(|q| q.eq_ignore_ascii_case(&head))
+            {
+                return (name, &query[head.len()..]);
+            }
+        }
+    }
+    ("web", query)
 }
 
 /// The language a text is written in, when its script or its words say.
@@ -974,7 +997,7 @@ pub fn split(request: &str) -> Vec<String> {
             rest = rest.replace(&format!("{linked} "), &format!("{plain}; "));
         }
     }
-    loop {
+    'parts: loop {
         if read(&rest).is_some_and(|r| matches!(r.kind, "tell" | "answer" | "actually" | "other")) {
             break;
         }
@@ -1006,6 +1029,21 @@ pub fn split(request: &str) -> Vec<String> {
                     }
                     let after: String = chars[i + with.len()..].iter().collect();
                     let after = after.trim();
+                    let before: String = chars[..i].iter().collect();
+                    // "abre Safari y Notas": the verb is said once.
+                    if key == "w.and" && !after.is_empty() && !begins(after) {
+                        let named = || applications().any(|a| a == plain(after));
+                        let carried = read(&before).filter(|r| match r.kind {
+                            "open" => named(),
+                            "on" | "off" => after.split(' ').count() <= 2,
+                            _ => false,
+                        });
+                        if let Some(said) = carried {
+                            parts.push(before);
+                            rest = phrase(said.lang, said.kind, after);
+                            continue 'parts;
+                        }
+                    }
                     if !after.is_empty() && (sure || begins(after)) {
                         cut = Some((i, i + with.len()));
                         break 'scan;

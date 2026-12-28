@@ -1310,7 +1310,7 @@ impl Cx<'_> {
         match self.open(said) {
             Out::Act { plan, .. } => Out::Act {
                 plan,
-                then: lang::chord("quit", false).map(|c| format!("keys {}", c.join("+"))),
+                then: Some("quit".into()),
             },
             Out::Say(_) => self.shortcut("quit"),
             out => out,
@@ -1691,6 +1691,9 @@ impl Cx<'_> {
         self.past.hear(part);
         let out = self.stated(part);
         match out {
+            Out::Unknown { .. } | Out::Missing(_) | Out::Ask(_) if self.row(part).is_some() => {
+                self.row(part).unwrap_or(out)
+            }
             Out::Unknown { .. } | Out::Missing(_) | Out::No(_) => self
                 .referred(part)
                 .or_else(|| self.implied(part))
