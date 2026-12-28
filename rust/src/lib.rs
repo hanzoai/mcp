@@ -7,7 +7,6 @@
 pub mod broker;
 pub mod catalog;
 pub mod brain;
-pub mod bridge;
 pub mod config;
 pub mod context;
 pub mod doctor;
@@ -407,7 +406,7 @@ impl ToolRegistry {
             || self.tools.contains_key(name)
     }
 
-    /// Whether `name` may be invoked via `tools/call` or bridge `mcp.call`.
+    /// Whether `name` may be invoked via `tools/call`.
     /// Includes silent `LEGACY_ALIASES` unless `--tools` restricted the server.
     pub fn is_callable(&self, name: &str) -> bool {
         match &self.allow {
