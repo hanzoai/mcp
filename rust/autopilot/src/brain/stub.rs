@@ -81,12 +81,16 @@ impl Stub {
                 let Some(request) = request else { continue };
                 let reply = answer(&request);
                 log.lock().expect("log").push(request);
-                let body = reply.body.to_string();
+                // A string is a stream of events, sent as written.
+                let (kind, body) = match reply.body {
+                    Value::String(events) => ("text/event-stream", events),
+                    body => ("application/json", body.to_string()),
+                };
                 let extra = reply
                     .header
                     .map(|(k, v)| format!("{k}: {v}\r\n"))
                     .unwrap_or_default();
-                let _ = write!(stream, "HTTP/1.1 {} X\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}", reply.status, body.len());
+                let _ = write!(stream, "HTTP/1.1 {} X\r\ncontent-type: {kind}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}", reply.status, body.len());
             }
         });
         Stub { url, seen }

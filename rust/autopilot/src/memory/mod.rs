@@ -272,9 +272,10 @@ impl Store {
                     None,
                 )?
             }
-            Event::Mode { .. } | Event::Paused { .. } | Event::Reply { .. } => {
-                self.insert(at, event, None, None, None, None, None)?
-            }
+            Event::Mode { .. }
+            | Event::Paused { .. }
+            | Event::Reply { .. }
+            | Event::Answering { .. } => self.insert(at, event, None, None, None, None, None)?,
         }
         self.prune(at)
     }
@@ -390,8 +391,7 @@ impl Store {
                     let state = state.as_deref();
                     // Still waiting counts however long ago it began to.
                     if state == Some("asking") && latest == Some(true) {
-                        out.stuck
-                            .push(item(t.question.clone().unwrap_or_default()));
+                        out.stuck.push(item(t.question.clone().unwrap_or_default()));
                     }
                     if at < since {
                         continue;

@@ -6,6 +6,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use reqwest::blocking::Client;
 use reqwest::{redirect::Policy, Url};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -104,6 +105,7 @@ impl Models {
         base: &str,
         path: &str,
         body: Option<&Value>,
+        hear: Option<Hear>,
     ) -> Result<(Value, Option<String>)> {
         let local = here(base);
         if !local && !self.config.cloud {
@@ -129,16 +131,24 @@ impl Models {
             .get("x-hanzo-rung")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let value = response
-            .json()
-            .map_err(|e| anyhow!("unreadable answer: {}", e.without_url()))?;
+        let streamed = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| t.starts_with("text/event-stream"));
+        let value = match hear {
+            Some(hear) if streamed => listen(BufReader::new(response), hear)?,
+            _ => response
+                .json()
+                .map_err(|e| anyhow!("unreadable answer: {}", e.without_url()))?,
+        };
         Ok((value, ran))
     }
 
     /// The models hanzod has in memory now. Asked before any chat request,
     /// because naming a model that is not loaded would start a load.
     fn loaded(&self, base: &str) -> Result<Vec<String>> {
-        let (status, _) = self.send(base, "/engine/status", None)?;
+        let (status, _) = self.send(base, "/engine/status", None, None)?;
         Ok(status["active_models"]
             .as_array()
             .into_iter()
@@ -149,7 +159,7 @@ impl Models {
     }
 
     fn listed(&self, base: &str) -> Result<Vec<Value>> {
-        Ok(self.send(base, "/models", None)?.0["data"]
+        Ok(self.send(base, "/models", None, None)?.0["data"]
             .as_array()
             .cloned()
             .unwrap_or_default())
@@ -229,6 +239,7 @@ impl Models {
         user: Value,
         schema: Value,
         tokens: u32,
+        hear: Option<Hear>,
     ) -> Result<Said> {
         if model.local && !self.loaded(&model.base)?.contains(&model.name) {
             bail!("{} is no longer loaded", model.name);
@@ -243,9 +254,12 @@ impl Models {
         if model.local {
             body["enable_thinking"] = json!(false);
         }
+        if hear.is_some() {
+            body["stream"] = json!(true);
+        }
         let start = Instant::now();
         let (answer, ran) = self
-            .send(&model.base, "/chat/completions", Some(&body))
+            .send(&model.base, "/chat/completions", Some(&body), hear)
             .map_err(|e| anyhow!("{} failed: {e}", model.name))?;
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         let content = answer["choices"][0]["message"]["content"]
@@ -259,6 +273,62 @@ impl Models {
             ms,
         })
     }
+}
+
+/// Is given the answer so far as it is written; `false` ends the writing.
+pub type Hear<'a> = &'a mut dyn FnMut(&str) -> bool;
+
+/// Collects a streamed completion into the shape of a whole one.
+fn listen(stream: impl BufRead, hear: Hear) -> Result<Value> {
+    let mut content = String::new();
+    for line in stream.lines() {
+        let line = line.map_err(|e| anyhow!("the answer broke off: {e}"))?;
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        if data == "[DONE]" {
+            break;
+        }
+        let part: Value = serde_json::from_str(data).map_err(|_| anyhow!("unreadable answer"))?;
+        if let Some(more) = part["choices"][0]["delta"]["content"].as_str() {
+            content.push_str(more);
+            if let Some(words) = written(&content) {
+                if !hear(&words) {
+                    bail!("stopped");
+                }
+            }
+        }
+    }
+    Ok(json!({"choices": [{"message": {"content": content}}]}))
+}
+
+/// The words of `{"answer": "...` that have arrived.
+fn written(content: &str) -> Option<String> {
+    let rest = content.split_once("\"answer\"")?.1;
+    let rest = rest
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    let mut end = rest.len();
+    let mut escaped = false;
+    for (at, c) in rest.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => {
+                end = at;
+                break;
+            }
+            _ => {}
+        }
+    }
+    // An escape cut in two waits for its other half.
+    let whole = &rest[..end];
+    (0..=6).find_map(|cut| {
+        let text = whole.get(..whole.len().checked_sub(cut)?)?;
+        serde_json::from_str(&format!("\"{text}\"")).ok()
+    })
 }
 
 fn sees(model: &Value) -> bool {

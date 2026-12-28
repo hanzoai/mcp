@@ -84,6 +84,10 @@ pub(super) enum End {
 struct Sight<'a> {
     native: &'a mut dyn Native,
     rect: Option<Rect>,
+    shared: Arc<Shared>,
+    /// The stop and the request this look belongs to.
+    epoch: u64,
+    turn: Option<u64>,
 }
 
 impl Eyes for Sight<'_> {
@@ -93,6 +97,19 @@ impl Eyes for Sight<'_> {
 
     fn pointer(&mut self) -> Option<(i32, i32)> {
         self.native.pointer().ok()
+    }
+
+    fn hear(&mut self, so_far: &str) -> bool {
+        let wanted = self.shared.epoch.load(Ordering::SeqCst) == self.epoch
+            && self
+                .turn
+                .is_none_or(|t| self.shared.turn.load(Ordering::SeqCst) == t);
+        if wanted {
+            self.shared.publish(&Event::Answering {
+                text: so_far.to_string(),
+            });
+        }
+        wanted
     }
 
     fn menu(&mut self) -> Result<Vec<Element>> {
@@ -571,9 +588,16 @@ impl Core {
                 let mut sight = Sight {
                     native: native.as_mut(),
                     rect,
+                    shared: self.shared.clone(),
+                    epoch,
+                    turn: (by == Caller::Person).then_some(self.turn),
                 };
                 goal.next(brain, &screen, &mut sight)
             };
+            // What was stopped or replaced while a model worked says no more.
+            if !self.live(epoch) || self.superseded(&by) {
+                return;
+            }
             if let Ok(Next::Await(limit)) = next {
                 if let Err(e) = self.parts.native.wait(limit) {
                     return self.reply(format!("The screen could not be watched: {e}"));
