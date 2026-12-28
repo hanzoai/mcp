@@ -644,8 +644,9 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 A grouped row counts once per Python tool it names. `npx` and `uvx` are
 `exec` of the argv they build, with no shell and a two-minute auto-background,
 so a package server lands in `exec ps` / `exec logs`; in Rust a backgrounded
-exec now keeps draining its output to a log and records its exit, where
-before its pipes were dropped with the wait. Not in Python: TS
+exec drains output to a log and records its exit. Rust `shell logs` counts
+all lines while retaining at most the last 4 MiB of log bytes. It reports
+`truncated` when that window omits part of the requested tail. Not in Python: TS
 `code_*`, `tracker_*`, `kai_*`; Rust `code_*`, `web_search`, `web_read`,
 `research`, `system`. Rust's `search` alias of fs is gone: `fs action=search_text`
 is the one search. Recount after closing a gap and update both numbers.
