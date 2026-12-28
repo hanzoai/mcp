@@ -205,7 +205,9 @@ fn in_terminal(element: u64, step: &Step, context: &Context) -> Result<Found, &'
     let Some(terminal) = context.terminal.as_ref().filter(|t| t.element == element) else {
         return Err("the terminal is not there");
     };
-    if terminal.tty.is_none() {
+    // A person naming the element has said which; the program in it need not be
+    // told for their words to land there.
+    if terminal.tty.is_none() && !context.once {
         return Err("which terminal this is cannot be told");
     }
     if terminal.own {

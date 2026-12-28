@@ -1,4 +1,4 @@
-//! `ask`, `goals`, `stop` and `answer`: passed to whoever has the seat on this
+//! `ask`, `goals`, `stop`, `answer` and the list of terminals: passed to whoever has the seat on this
 //! login's router.
 
 use super::{ComputerToolArgs, UiAction};
@@ -15,10 +15,19 @@ fn arguments(args: &ComputerToolArgs) -> Value {
         ("step", args.step.map(Value::from)),
         ("allow", args.allow.map(Value::from)),
         ("limit", args.limit.map(Value::from)),
+        ("id", args.id.clone().map(Value::from)),
+        ("program", args.program.clone().map(Value::from)),
+        ("folder", args.folder.clone().map(Value::from)),
+        ("enter", args.enter.map(Value::from)),
+        ("question", args.question.clone().map(Value::from)),
+        ("lines", args.lines.map(Value::from)),
     ] {
         if let Some(value) = value {
             out.insert(key.into(), value);
         }
+    }
+    if args.machine.as_deref() == Some("all") {
+        out.insert("machine".into(), Value::from("all"));
     }
     Value::Object(out)
 }
@@ -27,7 +36,12 @@ fn arguments(args: &ComputerToolArgs) -> Value {
 fn opened(answer: &str) -> Result<Value> {
     let mut answer: Value = serde_json::from_str(answer)?;
     if answer["ok"] != json!(true) {
-        bail!("{}", answer["error"].as_str().unwrap_or("the seat did not answer"));
+        bail!(
+            "{}",
+            answer["error"]
+                .as_str()
+                .unwrap_or("the seat did not answer")
+        );
     }
     Ok(answer["data"].take())
 }
@@ -37,6 +51,10 @@ pub(super) async fn forward(action: &UiAction, args: &ComputerToolArgs) -> Resul
         UiAction::Ask => "ask",
         UiAction::Goals => "goals",
         UiAction::Stop => "stop",
+        UiAction::Terminals => "terminals",
+        UiAction::Read => "read",
+        UiAction::Send => "send",
+        UiAction::Start => "start",
         _ => "answer",
     };
     let nodes = zap::seat().nodes(Duration::from_secs(2)).await?;

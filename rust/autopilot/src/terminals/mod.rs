@@ -1,11 +1,14 @@
 //! Every terminal on the desktop, what runs in it and what it is waiting for.
 
+pub(crate) mod lines;
 mod link;
+mod mux;
 mod procs;
 mod screen;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use procs::host;
 use screen::Question;
 pub(crate) use screen::{secret_ask, typed};
 
@@ -74,6 +77,14 @@ pub struct Watch {
     tracks: HashMap<u64, Track>,
     /// Settled pairs: element to the shell's pid and start time.
     links: HashMap<u64, (u32, u64)>,
+    /// The process that drew each element.
+    emulators: HashMap<u64, u32>,
+    panes: HashMap<String, lines::Held>,
+    /// Agents with no terminal.
+    quiet: HashMap<u32, lines::Idle>,
+    /// Command lines, by pid, with what tells a reused pid or an exec apart.
+    commands: HashMap<u32, ((u64, String), Vec<String>)>,
+    reported: Vec<crate::Reported>,
 }
 
 impl Default for Watch {
@@ -92,6 +103,11 @@ impl Watch {
             procs,
             tracks: HashMap::new(),
             links: HashMap::new(),
+            emulators: HashMap::new(),
+            panes: HashMap::new(),
+            quiet: HashMap::new(),
+            commands: HashMap::new(),
+            reported: Vec::new(),
         }
     }
 
@@ -188,6 +204,7 @@ impl Watch {
             &self.procs.home(),
         );
         drop(shown);
+        self.emulators = seen.iter().map(|(e, _)| (e.id, e.pid)).collect();
         self.links.clear();
         for ((element, _), pair) in seen.iter().zip(&pairs) {
             if let Some(tab) = pair.and_then(|t| tabs.get(t)) {
@@ -229,7 +246,11 @@ impl Watch {
                 since: track.since,
                 question: track.question.clone(),
                 tail: track.tail.clone(),
-                own: tab.is_some_and(|t| t.own),
+                // Unplaced beside a tab this process runs in, it may be that one.
+                own: tab.map_or(
+                    tabs.iter().any(|t| t.own && t.emulator == element.pid),
+                    |t| t.own,
+                ),
             });
         }
         Ok(out)
@@ -291,8 +312,7 @@ impl Watch {
                 let agent = if at_prompt {
                     None
                 } else {
-                    args.iter()
-                        .find_map(|a| a.iter().take(2).find_map(|w| screen::agent(w)))
+                    args.iter().find_map(|a| screen::running(a))
                 };
                 let program = match agent {
                     Some(a) => a.name.to_string(),

@@ -3,7 +3,9 @@
 //! the app holds.
 
 mod act;
+mod far;
 mod goals;
+mod manage;
 #[cfg(test)]
 mod parity;
 mod run;
@@ -18,24 +20,77 @@ use crate::brain::{self, Brain, Goal, Said};
 use crate::guard::Grant;
 use crate::memory::{Record, Store};
 use crate::terminals::Watch;
-use crate::{Caller, Event, Mode, Native, Step, Terminal};
+use crate::{Act, Caller, Event, Line, Mode, Native, Reported, Step, Terminal};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+pub use manage::Request;
+
 /// Where terminals are read from.
 pub trait Scan {
     fn scan(&mut self, native: &mut dyn Native) -> Result<Vec<Terminal>>;
+
+    /// Every terminal and agent, given the windows' of the last scan.
+    fn lines(&mut self, _: &[Terminal]) -> Vec<Line> {
+        Vec::new()
+    }
+    /// What another watcher on this computer says runs here.
+    fn told(&mut self, _: Vec<Reported>) {}
+    /// A pane as last seen.
+    fn seen(&self, _: &str) -> Option<Terminal> {
+        None
+    }
+    /// The last lines of what has no window.
+    fn content(&mut self, id: &str, _: usize) -> Result<String> {
+        Err(anyhow!("there is no `{id}`"))
+    }
+    /// One act sent to a pane.
+    fn press(&mut self, id: &str, _: &Act) -> Result<()> {
+        Err(anyhow!("there is no `{id}`"))
+    }
+    /// Ends what a line runs.
+    fn finish(&mut self, id: &str, _: &[Terminal]) -> Result<()> {
+        Err(anyhow!("`{id}` cannot be stopped here"))
+    }
+    /// Starts a program in a folder; gives the new line's id.
+    fn begin(&mut self, _: &str, _: &str) -> Result<String> {
+        Err(anyhow!("nothing can be started here"))
+    }
 }
 
 impl Scan for Watch {
     fn scan(&mut self, native: &mut dyn Native) -> Result<Vec<Terminal>> {
         Watch::scan(self, native)
+    }
+    fn lines(&mut self, terminals: &[Terminal]) -> Vec<Line> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.listed(terminals, now)
+    }
+    fn told(&mut self, agents: Vec<Reported>) {
+        Watch::told(self, agents)
+    }
+    fn seen(&self, id: &str) -> Option<Terminal> {
+        Watch::seen(self, id)
+    }
+    fn content(&mut self, id: &str, lines: usize) -> Result<String> {
+        Watch::content(self, id, lines)
+    }
+    fn press(&mut self, id: &str, act: &Act) -> Result<()> {
+        self.pressed(id, act)
+    }
+    fn finish(&mut self, id: &str, terminals: &[Terminal]) -> Result<()> {
+        Watch::finish(self, id, terminals)
+    }
+    fn begin(&mut self, folder: &str, program: &str) -> Result<String> {
+        Watch::begin(self, folder, program)
     }
 }
 
@@ -90,6 +145,9 @@ pub struct Snapshot {
     /// Screen text may be sent to the cloud.
     pub cloud: bool,
     pub terminals: Vec<Terminal>,
+    /// Every terminal and agent of this computer.
+    #[serde(default)]
+    pub lines: Vec<Line>,
     pub pending: Vec<Pending>,
     /// What the person has allowed for good.
     pub grants: Vec<Grant>,
@@ -100,6 +158,9 @@ pub struct Snapshot {
 #[derive(Default)]
 struct Shared {
     state: Mutex<Snapshot>,
+    /// Other computers as last heard, and whether they are being watched.
+    others: Mutex<BTreeMap<String, crate::Computer>>,
+    watching: std::sync::OnceLock<()>,
     subscribers: Mutex<Vec<Sender<Event>>>,
     /// Held while an act is checked and sent, so `stop` and `set_mode` fall
     /// between acts.
@@ -163,6 +224,12 @@ enum Command {
         epoch: u64,
     },
     Halt(u64),
+    Manage {
+        by: Caller,
+        request: Request,
+        reply: Sender<Result<serde_json::Value>>,
+    },
+    Told(Vec<Reported>),
     Cloud(bool),
     Forget(Grant),
     Mode(Mode),
@@ -314,6 +381,20 @@ impl Pilot {
         self.send(Command::Halt(goal));
     }
 
+    /// Does what `request` asks of one line of the list, for `by`, who is held
+    /// to what `by` may do. Waits for the act.
+    pub fn manage(&self, by: Caller, request: Request) -> Result<serde_json::Value> {
+        let (reply, done) = channel();
+        self.send(Command::Manage { by, request, reply });
+        done.recv()
+            .map_err(|_| anyhow!("Autopilot is not running"))?
+    }
+
+    /// What another watcher on this computer says runs here.
+    pub fn told(&self, agents: Vec<Reported>) {
+        self.send(Command::Told(agents));
+    }
+
     /// The last `limit` goals, newest first.
     pub fn goals(&self, limit: usize) -> Result<Vec<Goal>> {
         self.read(move |store| store.goals(limit))
@@ -462,6 +543,12 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 epoch,
             }) => core.said(goal, by, &text, at, epoch),
             Ok(Command::Halt(goal)) => core.halt(goal),
+            Ok(Command::Manage { by, request, reply }) => {
+                // The caller may have stopped waiting.
+                let _ = reply.send(core.manage(&by, request));
+                acted = true;
+            }
+            Ok(Command::Told(agents)) => core.parts.watch.told(agents),
             Ok(Command::Answer {
                 step,
                 allow,

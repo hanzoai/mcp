@@ -9,6 +9,7 @@
 //! login's computers share a network identity, so a connection may land on
 //! another of them: that one refuses, and the next is tried.
 
+use crate::{encode, Caller};
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -29,26 +30,33 @@ const ANSWER: Duration = Duration::from_secs(15);
 
 /// One computer's circuit.
 #[derive(Default)]
-struct Link {
+pub(crate) struct Link {
+    /// Who the far side is told dials.
+    pub(crate) caller: Caller,
     /// The computer's device id.
     id: String,
     /// Where the tunnel to it listens.
     at: Option<SocketAddr>,
     tunnel: Option<Child>,
-    stream: Option<TcpStream>,
+    pub(crate) stream: Option<TcpStream>,
 }
 
-type Links = Mutex<HashMap<String, Arc<tokio::sync::Mutex<Link>>>>;
+type Links = Mutex<HashMap<(String, Caller), Arc<tokio::sync::Mutex<Link>>>>;
 
 /// Does `action` on the computer named `machine` and gives back its data.
-pub async fn ask(machine: &str, action: &str, args: &Value) -> Result<Value> {
+pub async fn ask(caller: Caller, machine: &str, action: &str, args: &Value) -> Result<Value> {
     static LINKS: OnceLock<Links> = OnceLock::new();
     let link = LINKS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .entry(machine.to_string())
-        .or_default()
+        .entry((machine.to_string(), caller))
+        .or_insert_with(|| {
+            Arc::new(tokio::sync::Mutex::new(Link {
+                caller,
+                ..Link::default()
+            }))
+        })
         .clone();
     let mut link = link.lock().await;
     link.ensure(machine).await?;
@@ -57,7 +65,7 @@ pub async fn ask(machine: &str, action: &str, args: &Value) -> Result<Value> {
 
 impl Link {
     /// Leaves an open stream in place, or opens one.
-    async fn ensure(&mut self, machine: &str) -> Result<()> {
+    pub(crate) async fn ensure(&mut self, machine: &str) -> Result<()> {
         // Between requests the far side says nothing: readable means it has gone.
         if let Some(stream) = &self.stream {
             let idle = matches!(stream.try_read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
@@ -82,7 +90,7 @@ impl Link {
         let at = self.at.context("no tunnel")?;
         let end = Instant::now() + OPEN;
         loop {
-            match tokio::time::timeout(ANSWER, dial(at, &self.id)).await {
+            match tokio::time::timeout(ANSWER, dial(at, &self.id, self.caller)).await {
                 Ok(Ok(stream)) => {
                     self.stream = Some(stream);
                     return Ok(());
@@ -102,13 +110,13 @@ impl Link {
 
     /// One request on the open stream. A request is sent once: after a failure
     /// the stream is dropped and the next call opens another.
-    async fn ask(&mut self, action: &str, args: &Value) -> Result<Value> {
+    pub(crate) async fn ask(&mut self, action: &str, args: &Value) -> Result<Value> {
         let mut stream = self.stream.take().context("no circuit")?;
         let request = Frame::new(
             frame::ROUTE,
             format!("agent/p{}", std::process::id()),
             "desktop/computer",
-            crate::zap::encode(action, &[("args".into(), args.to_string())]),
+            encode(action, &[("args".into(), args.to_string())]),
         );
         let payload = tokio::time::timeout(ANSWER, async {
             stream.write_all(&request.encode()).await?;
@@ -149,10 +157,10 @@ fn opened(action: &str, payload: &[u8]) -> Result<Value> {
 }
 
 /// Asks the daemon on the far side for its seat.
-async fn dial(at: SocketAddr, id: &str) -> Result<TcpStream> {
+async fn dial(at: SocketAddr, id: &str, caller: Caller) -> Result<TcpStream> {
     let mut stream = TcpStream::connect(at).await?;
     stream.set_nodelay(true)?;
-    let ask = format!("GET /v1/computer/dial HTTP/1.1\r\nUpgrade: zapd\r\nConnection: Upgrade\r\nCaller: agent\r\nComputer: {id}\r\n\r\n");
+    let ask = format!("GET /v1/computer/dial HTTP/1.1\r\nUpgrade: zapd\r\nConnection: Upgrade\r\nCaller: {}\r\nComputer: {id}\r\n\r\n", caller.header());
     stream.write_all(ask.as_bytes()).await?;
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -181,7 +189,7 @@ fn organisation(token: &str) -> Result<String> {
 }
 
 /// The signed-in person's token.
-async fn token() -> Result<String> {
+pub(crate) async fn token() -> Result<String> {
     let out = Command::new("hanzo")
         .args(["auth", "token"])
         .output()
@@ -197,7 +205,7 @@ async fn token() -> Result<String> {
 }
 
 /// The linked devices, as `/v1/devices` lists them.
-async fn devices(token: &str) -> Result<Value> {
+pub(crate) async fn devices(token: &str) -> Result<Value> {
     let api = std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into());
     let answer = reqwest::Client::new()
         .get(format!("{api}/v1/devices"))
