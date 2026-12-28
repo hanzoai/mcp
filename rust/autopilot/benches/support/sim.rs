@@ -9,7 +9,8 @@ use hanzo_autopilot::brain::{Brain, Config};
 use hanzo_autopilot::memory::Store;
 use hanzo_autopilot::pilot::{Pace, Parts, Pilot, Scan};
 use hanzo_autopilot::{Act, Element, Event, Mode, Native, Rect, Role, Terminal, Verdict, Window};
-use hanzo_computer::{Shot, Tree};
+use hanzo_autopilot::apps::App;
+use hanzo_computer::{Screen, Shot, Tree, Word};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -402,6 +403,8 @@ impl World {
                 enabled: true,
                 showing: true,
                 secret: false,
+                on: None,
+                within: Vec::new(),
             })
             .collect()
     }
@@ -607,8 +610,23 @@ impl World {
                 self.open(app)?;
             }
             Act::Open { target } => self.open(target)?,
-            Act::Move { .. } => {}
-            Act::Drag { .. } => {}
+            Act::Set { element, value } => {
+                let field = self
+                    .controls()
+                    .into_iter()
+                    .find(|c| id_of(self.front(), &c.name) == *element)
+                    .and_then(|c| c.field)
+                    .ok_or_else(|| anyhow!("that control takes no value"))?;
+                self.set("ui.focus", &field);
+                self.set(&field, value);
+            }
+            Act::Close { .. } => self.set("ui.front", ""),
+            Act::Move { .. }
+            | Act::Drag { .. }
+            | Act::Hold { .. }
+            | Act::Release { .. }
+            | Act::Shape { .. }
+            | Act::Place { .. } => {}
         }
         Ok(())
     }
@@ -672,6 +690,31 @@ impl Native for Desk {
     fn idle(&mut self) -> Result<Duration> {
         Ok(Duration::from_secs(3600))
     }
+
+    fn menu(&mut self, _window: Option<u64>) -> Result<Vec<Element>> {
+        Ok(Vec::new())
+    }
+
+    fn read(&mut self, _rect: Option<Rect>) -> Result<Vec<Word>> {
+        Ok(Vec::new())
+    }
+
+    fn screens(&mut self) -> Result<Vec<Screen>> {
+        Ok(vec![Screen {
+            name: "main".into(),
+            rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+            scale: 100,
+        }])
+    }
+
+    fn over(&mut self, _x: i32, _y: i32) -> Result<Option<u64>> {
+        Ok(lock(&self.0).windows().first().map(|w| w.id))
+    }
+
+    fn wait(&mut self, within: Duration) -> Result<bool> {
+        std::thread::sleep(within.min(Duration::from_millis(60)));
+        Ok(false)
+    }
 }
 
 struct Quiet;
@@ -729,6 +772,13 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
                 watch: Box::new(Quiet),
                 store: Store::open(&path, 1)?,
                 brain: Brain::new(config)?,
+                apps: APPS
+                    .iter()
+                    .map(|a| App {
+                        name: (*a).into(),
+                        id: (*a).into(),
+                    })
+                    .collect(),
             })
         },
         pace,

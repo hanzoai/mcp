@@ -175,9 +175,9 @@ fn elements(desk: &mut dyn Native, window: u64) -> Vec<Element> {
     desk.look(Some(window)).map(|t| t.elements).unwrap_or_default()
 }
 
-/// Whether some field or text view of the window holds exactly, or contains,
-/// `text`. Each is asked for its text now: a read of the window may be served
-/// again for a while, with what a field held before.
+/// Whether some field of the window holds exactly, or contains, `text`. Each is
+/// asked for its text now: a read of the window may be served again for a
+/// while, with what a field held before.
 fn holds(desk: &mut dyn Native, window: u64, text: &str, whole: bool) -> bool {
     elements(desk, window).iter().any(|e| {
         let value = match e.role {
@@ -210,6 +210,8 @@ enum Want {
     Field { text: &'static str, whole: bool },
     Exit(i32),
     Scrolled { from: usize, down: bool },
+    /// The editor marks its title as changed; saved, the file holds the text.
+    Typed { path: String, text: &'static str },
     /// Nothing moves and the engine says it is at the end.
     End { at: usize },
     Front(&'static str),
@@ -282,8 +284,9 @@ fn set(desk: &mut dyn Native, name: &'static str, dir: &std::path::Path) -> anyh
             ("press 7".into(), (app, w), Want::Field { text: "7", whole: true })
         }
         "type" => {
-            let on = editor(desk, &[file("empty.txt", "")?])?;
-            ("type hello".into(), on, Want::Field { text: "hello", whole: false })
+            let path = file("empty.txt", "")?;
+            let on = editor(desk, std::slice::from_ref(&path))?;
+            ("type hello".into(), on, Want::Typed { path, text: "hello" })
         }
         "fill" => {
             let on = zenity(desk, &["--entry", "--text=Name"])?;
@@ -367,6 +370,7 @@ fn done(desk: &mut dyn Native, case: &mut Case) -> bool {
     let window = case.window;
     let exited = |app: &mut Option<App>| app.as_mut().and_then(|a| a.0.try_wait().ok().flatten());
     match case.want {
+        Want::Typed { .. } => title(desk, window).starts_with('*'),
         Want::Field { text, whole } => holds(desk, window, text, whole),
         Want::Exit(code) => exited(&mut case.app).is_some_and(|s| code < 0 || s.code() == Some(code)),
         Want::Scrolled { from, down } => {
@@ -389,6 +393,13 @@ fn done(desk: &mut dyn Native, case: &mut Case) -> bool {
 /// The checks that can only be made once the engine has finished.
 fn after(desk: &mut dyn Native, case: &mut Case, said: &str) -> anyhow::Result<Option<bool>> {
     Ok(match case.want {
+        Want::Typed { ref path, text } => {
+            keys(desk, &["ctrl", "s"])?;
+            let saved = until(Duration::from_secs(3), || {
+                std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
+            });
+            Some(saved.is_some_and(|s| s.trim() == text))
+        }
         Want::End { at } => {
             let words = said.to_lowercase();
             Some(top(desk, case.window) == Some(at) && words.contains("end"))

@@ -41,6 +41,12 @@ fn named(act: &Act, start: &sim::World) -> String {
     match act {
         Act::Press { element } | Act::Reach { element } => format!("press:{}", control(*element)),
         Act::Keys { chord } => format!("keys:{}", chord.join("+")),
+        // A click on a control is that control pressed.
+        Act::Click { x, y, .. } => start
+            .elements()
+            .into_iter()
+            .find(|e| e.rect.holds(*x, *y))
+            .map_or_else(|| "click:?".into(), |e| format!("press:{}", e.name)),
         Act::Scroll { lines, .. } => format!("scroll:{}", if *lines < 0 { "down" } else { "up" }),
         Act::Type { text } => format!("type:{text}"),
         Act::Open { target } => format!("open:{target}"),

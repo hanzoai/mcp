@@ -26,6 +26,8 @@ pub fn element(id: u64, role: Role, name: &str, rect: Rect) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 
