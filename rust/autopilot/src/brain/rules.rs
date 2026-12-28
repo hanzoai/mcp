@@ -605,7 +605,7 @@ impl Cx<'_> {
                 };
                 self.act(vec![Act::Open { target }], why)
             }
-            [] if self.pair(said).is_some() => return self.both(said),
+            [] if self.pair(said).is_some() => self.both(said),
             // With no index to say what is installed, the system is asked.
             [] if target.is_ascii() && self.installed_nothing() => {
                 // The name as the person wrote it; some launchers care about case.
