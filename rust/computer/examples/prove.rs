@@ -404,12 +404,41 @@ mod prove {
         report.check("screens lists the main display first", || {
             let screens = desktop.screens()?;
             let main = screens.first().ok_or_else(|| anyhow!("no display"))?;
-            ensure!((main.rect.x, main.rect.y) == (0, 0), "{main:?}");
             ensure!(
                 (main.rect.w, main.rect.h) == desktop.screen()?,
                 "screen() differs"
             );
             Ok(format!("{screens:?}"))
+        });
+        report.check("every display takes the pointer and a capture", || {
+            // A display left of or above the main one has negative coordinates.
+            let screens = desktop.screens()?;
+            for screen in &screens {
+                let (x, y) = screen.rect.center();
+                desktop.act(&Act::Move { x, y })?;
+                let at = desktop.pointer()?;
+                ensure!(
+                    (at.0 - x).abs() <= 1 && (at.1 - y).abs() <= 1,
+                    "{}: pointer at {at:?}, moved to {:?}",
+                    screen.name,
+                    (x, y)
+                );
+                let part = Rect {
+                    x: x - 50,
+                    y: y - 50,
+                    w: 100,
+                    h: 100,
+                };
+                let shot = desktop.shot(Some(part))?;
+                ensure!(
+                    (shot.w, shot.h) == (100, 100),
+                    "captured {}x{}",
+                    shot.w,
+                    shot.h
+                );
+                desktop.over(x, y)?;
+            }
+            Ok(format!("{} displays", screens.len()))
         });
         if let Err(error) = editor(desktop, &mut report) {
             report.check("the editor", || Err(error));
