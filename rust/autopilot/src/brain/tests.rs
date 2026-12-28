@@ -266,7 +266,8 @@ fn the_rule_path_takes_under_a_millisecond() {
 
 #[test]
 fn a_model_chooses_among_the_controls() {
-    let stub = Stub::hanzod("zen7", json!({"id": "c1"}));
+    // Controls are listed in screen order, so "Clear" is the thirteenth.
+    let stub = Stub::hanzod("zen7", json!({"id": "c13"}));
     let brain = brain(&stub.url, NONE, false);
     let Thought::Act(plan) = plan(&brain, "wipe the number clear").expect("plan") else {
         panic!()
