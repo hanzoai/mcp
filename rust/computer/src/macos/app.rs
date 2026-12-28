@@ -36,90 +36,97 @@ const SMALLEST: i32 = 40;
 /// The window server's list, in one call that asks no application anything: a
 /// hung one is listed like any other.
 pub fn listed() -> Vec<Listed> {
-    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, 0)
-    else {
-        return Vec::new();
-    };
-    // SAFETY: the window list is an array of dictionaries keyed by strings.
-    let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
-        unsafe { CFRetained::cast_unchecked(list) };
-    let mut out = Vec::new();
-    for info in list.iter() {
-        // SAFETY: immutable constants CoreGraphics provides.
-        let keys = unsafe {
-            (
-                kCGWindowLayer,
-                kCGWindowNumber,
-                kCGWindowOwnerPID,
-                kCGWindowOwnerName,
-                kCGWindowName,
-                kCGWindowBounds,
-                kCGWindowAlpha,
-                kCGWindowIsOnscreen,
-            )
-        };
-        let (layer, number, owner, app, name, bounds, alpha, onscreen) = keys;
-        let integer = |key| {
-            info.get(key)
-                .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
-        };
-        let text = |key| info.get(key).and_then(|v| ax::text(&v)).unwrap_or_default();
-        let (Some(0), Some(number), Some(pid)) = (integer(layer), integer(number), integer(owner))
-        else {
-            continue;
-        };
-        let clear = info
-            .get(alpha)
-            .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_f64))
-            .is_some_and(|a| a <= 0.0);
-        let mut frame = CGRect::default();
-        let Some(dictionary) = info
-            .get(bounds)
-            .and_then(|v| v.downcast::<CFDictionary>().ok())
-        else {
-            continue;
-        };
-        // SAFETY: a bounds dictionary and a writable rectangle.
-        if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&dictionary), &mut frame) } {
-            continue;
-        }
-        let rect = Rect {
-            x: frame.origin.x.round() as i32,
-            y: frame.origin.y.round() as i32,
-            w: frame.size.width.round() as i32,
-            h: frame.size.height.round() as i32,
-        };
-        let onscreen = info
-            .get(onscreen)
-            .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
-            == Some(true);
-        let title = text(name);
-        let pid = pid as u32;
-        // Off the screen are minimized and hidden windows and those on other
-        // spaces, which have titles, and many that were never shown, which
-        // have none.
-        if clear
-            || rect.w < SMALLEST
-            || rect.h < SMALLEST
-            || (!onscreen && title.is_empty())
-            || pid == std::process::id()
-        {
-            continue;
-        }
-        out.push(Listed {
-            number: number as u32,
-            pid,
-            owner: text(app),
-            title,
-            rect,
-            onscreen,
-        });
-    }
+    let mut out: Vec<Listed> = described(CGWindowListOption::ExcludeDesktopElements, 0);
     // The full list comes in no particular order; the one on screen is front to
     // back.
     let order = front_to_back();
     out.sort_by_key(|w| order.get(&w.number).copied().unwrap_or(usize::MAX));
     out
+}
+
+/// One window, without listing the others.
+pub fn one(number: u32) -> Option<Listed> {
+    described(CGWindowListOption::OptionIncludingWindow, number).pop()
+}
+
+fn described(option: CGWindowListOption, window: u32) -> Vec<Listed> {
+    let Some(list) = CGWindowListCopyWindowInfo(option, window) else {
+        return Vec::new();
+    };
+    // SAFETY: the window list is an array of dictionaries keyed by strings.
+    let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
+        unsafe { CFRetained::cast_unchecked(list) };
+    list.iter().filter_map(|info| parsed(&info)).collect()
+}
+
+/// An ordinary window, from its description.
+fn parsed(info: &CFDictionary<CFString, CFType>) -> Option<Listed> {
+    // SAFETY: immutable constants CoreGraphics provides.
+    let keys = unsafe {
+        (
+            kCGWindowLayer,
+            kCGWindowNumber,
+            kCGWindowOwnerPID,
+            kCGWindowOwnerName,
+            kCGWindowName,
+            kCGWindowBounds,
+            kCGWindowAlpha,
+            kCGWindowIsOnscreen,
+        )
+    };
+    let (layer, number, owner, app, name, bounds, alpha, onscreen) = keys;
+    let integer = |key| {
+        info.get(key)
+            .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+    };
+    let text = |key| info.get(key).and_then(|v| ax::text(&v)).unwrap_or_default();
+    let (Some(0), Some(number), Some(pid)) = (integer(layer), integer(number), integer(owner))
+    else {
+        return None;
+    };
+    let clear = info
+        .get(alpha)
+        .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_f64))
+        .is_some_and(|a| a <= 0.0);
+    let mut frame = CGRect::default();
+    let dictionary = info
+        .get(bounds)
+        .and_then(|v| v.downcast::<CFDictionary>().ok())?;
+    // SAFETY: a bounds dictionary and a writable rectangle.
+    if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&dictionary), &mut frame) } {
+        return None;
+    }
+    let rect = Rect {
+        x: frame.origin.x.round() as i32,
+        y: frame.origin.y.round() as i32,
+        w: frame.size.width.round() as i32,
+        h: frame.size.height.round() as i32,
+    };
+    let onscreen = info
+        .get(onscreen)
+        .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
+        == Some(true);
+    let title = text(name);
+    let pid = pid as u32;
+    // Off the screen are minimized and hidden windows and those on other
+    // spaces, which have titles, and many that were never shown, which
+    // have none.
+    if clear
+        || rect.w < SMALLEST
+        || rect.h < SMALLEST
+        || (!onscreen && title.is_empty())
+        || pid == std::process::id()
+    {
+        return None;
+    }
+    Some(Listed {
+        number: number as u32,
+        pid,
+        owner: text(app),
+        title,
+        rect,
+        onscreen,
+    })
 }
 
 /// Each window on screen, with its place counted from the front.

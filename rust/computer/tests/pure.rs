@@ -276,3 +276,28 @@ fn windows_coordinates_and_pixels() {
     };
     assert!(r.holds(r.center().0, r.center().1));
 }
+
+#[test]
+fn a_picture_is_reordered_and_halved() {
+    // Two by two pixels, blue green red alpha.
+    let bytes = [
+        10, 20, 30, 255, 20, 30, 40, 255, //
+        30, 40, 50, 255, 40, 50, 60, 255,
+    ];
+    let source = common::Bgra {
+        bytes: &bytes,
+        stride: 8,
+        w: 2,
+        h: 2,
+    };
+    let mut whole = [0; 16];
+    source.scaled((0, 0), 1.0, &mut whole, 8, (2, 2));
+    assert_eq!(whole[..8], [30, 20, 10, 255, 40, 30, 20, 255]);
+    let mut half = [0; 4];
+    source.scaled((0, 0), 2.0, &mut half, 4, (1, 1));
+    assert_eq!(half, [45, 35, 25, 255]);
+    // A part, and past the edge the last pixel again.
+    let mut part = [0; 8];
+    source.scaled((1, 1), 1.0, &mut part, 8, (2, 1));
+    assert_eq!(part, [60, 50, 40, 255, 60, 50, 40, 255]);
+}

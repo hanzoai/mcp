@@ -390,6 +390,16 @@ mod prove {
         let id = opened.id;
         desktop.ours.insert(id);
         focus(desktop, id)?;
+        // The editor remembers its last size, which may be a sliver.
+        desktop.act(&Act::Place {
+            window: id,
+            rect: Rect {
+                x: 80,
+                y: 80,
+                w: 700,
+                h: 500,
+            },
+        })?;
         let field = element(desktop, id, |e| e.role == Role::Field)?;
         let at = field.rect.center();
 
@@ -432,9 +442,10 @@ mod prove {
             })?;
             focus(desktop, id)?;
             let line = field.rect.y + 10;
+            // Right to left, and clear of the edges, which resize the window.
             desktop.act(&Act::Drag {
-                from: (field.rect.x + 2, line),
-                to: (field.rect.x + field.rect.w - 30, line),
+                from: (field.rect.x + field.rect.w - 60, line),
+                to: (field.rect.x + 8, line),
                 button: Button::Left,
             })?;
             desktop.act(&Act::Type { text: "x".into() })?;

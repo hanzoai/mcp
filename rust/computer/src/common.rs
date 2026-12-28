@@ -334,3 +334,67 @@ impl Tabs {
             .map(|(tab, _)| *tab)
     }
 }
+
+/// A picture as blue, green, red and alpha bytes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct Bgra<'a> {
+    pub bytes: &'a [u8],
+    /// Bytes from one row to the next.
+    pub stride: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Bgra<'_> {
+    /// Fill a `w` by `h` part of `rgba`, rows `stride` bytes apart, from the
+    /// pixels starting at (`x`, `y`), `step` of them to each one written. A
+    /// whole step averages them; what lies past an edge repeats it.
+    pub fn scaled(
+        &self,
+        (x, y): (usize, usize),
+        step: f64,
+        rgba: &mut [u8],
+        stride: usize,
+        (w, h): (usize, usize),
+    ) {
+        if self.w == 0 || self.h == 0 || w == 0 {
+            return;
+        }
+        let whole = if step >= 1.0 && step.fract() == 0.0 {
+            step as usize
+        } else {
+            1
+        };
+        let place =
+            |i: usize, start: usize, end: usize| (start + (i as f64 * step) as usize).min(end - 1);
+        for (row, out) in rgba.chunks_mut(stride).take(h).enumerate() {
+            let top = place(row, y, self.h);
+            let line = |at: usize| &self.bytes[at.min(self.h - 1) * self.stride..][..self.w * 4];
+            let (out, _) = out[..w * 4].as_chunks_mut::<4>();
+            let order = |[b, g, r, a]: [u8; 4]| [r, g, b, a];
+            if step == 1.0 && x + w <= self.w {
+                let (from, _) = line(top)[x * 4..][..w * 4].as_chunks::<4>();
+                for (to, from) in out.iter_mut().zip(from) {
+                    *to = order(*from);
+                }
+            } else if whole == 2 && x + 2 * w <= self.w {
+                let (a, _) = line(top)[x * 4..][..w * 8].as_chunks::<8>();
+                let (b, _) = line(top + 1)[x * 4..][..w * 8].as_chunks::<8>();
+                for ((to, a), b) in out.iter_mut().zip(a).zip(b) {
+                    let mean = |c: usize| {
+                        let four = [a[c], a[c + 4], b[c], b[c + 4]];
+                        ((four.iter().map(|&v| u16::from(v)).sum::<u16>() + 2) / 4) as u8
+                    };
+                    *to = order([mean(0), mean(1), mean(2), mean(3)]);
+                }
+            } else {
+                for (column, to) in out.iter_mut().enumerate() {
+                    let at = place(column, x, self.w) * 4;
+                    let from = &line(top)[at..at + 4];
+                    *to = order([from[0], from[1], from[2], from[3]]);
+                }
+            }
+        }
+    }
+}
