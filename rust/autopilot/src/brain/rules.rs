@@ -1165,7 +1165,10 @@ impl Cx<'_> {
         }
         // A mail program's keys for a new window write a new message.
         let app = self.app().to_lowercase();
-        let mail = named(&app, &["mail", "outlook", "thunderbird", "evolution", "geary"]);
+        let mail = named(
+            &app,
+            &["mail", "outlook", "thunderbird", "evolution", "geary"],
+        );
         if what == "newwindow" && mail {
             return Out::No(self.say("m.nocommand", &[("x", &self.app())]));
         }

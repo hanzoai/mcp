@@ -7,26 +7,124 @@ use crate::brain::composed;
 
 const WORDS: &[&str] = &[
     // English: sends
-    "send", "publish", "post", "tweet", "share", "invite", "submit", "reply", "upload", "deploy",
-    "push", "release", // pays
-    "pay", "buy", "purchase", "checkout", "order", "subscribe", "transfer", "withdraw", "deposit",
+    "send",
+    "publish",
+    "post",
+    "tweet",
+    "share",
+    "invite",
+    "submit",
+    "reply",
+    "upload",
+    "deploy",
+    "push",
+    "release", // pays
+    "pay",
+    "buy",
+    "purchase",
+    "checkout",
+    "order",
+    "subscribe",
+    "transfer",
+    "withdraw",
+    "deposit",
     "donate", // deletes
-    "delete", "remove", "erase", "destroy", "drop", "discard", "empty", "wipe", "overwrite",
-    "format", "reset", "uninstall", "revoke", "merge", // gives a permission
-    "allow", "grant", "authorize", "authorise", "approve", "trust",
+    "delete",
+    "remove",
+    "erase",
+    "destroy",
+    "drop",
+    "discard",
+    "empty",
+    "wipe",
+    "overwrite",
+    "format",
+    "reset",
+    "uninstall",
+    "revoke",
+    "merge", // gives a permission
+    "allow",
+    "grant",
+    "authorize",
+    "authorise",
+    "approve",
+    "trust",
     // Spanish
-    "eliminar", "borrar", "vaciar", "quitar", "descartar", "enviar", "publicar", "pagar", "comprar",
-    "transferir", "restablecer", "desinstalar", "suscribirse", "revocar", // French
-    "supprimer", "suppr", "effacer", "eliminer", "enlever", "ecraser", "vider", "desinstaller",
-    "reinitialiser", "formater", "envoyer", "publier", "soumettre", "payer", "acheter",
-    "commander", "precommander", "virement", "revoquer", // Polish
-    "usun", "oproznij", "wymaz", "nadpisz", "odinstaluj", "wyzeruj", "zresetuj", "wyslij",
-    "przeslij", "opublikuj", "zaplac", "kup", "zamawiam", "kupuje",
+    "eliminar",
+    "borrar",
+    "vaciar",
+    "quitar",
+    "descartar",
+    "enviar",
+    "publicar",
+    "pagar",
+    "comprar",
+    "transferir",
+    "restablecer",
+    "desinstalar",
+    "suscribirse",
+    "revocar", // French
+    "supprimer",
+    "suppr",
+    "effacer",
+    "eliminer",
+    "enlever",
+    "ecraser",
+    "vider",
+    "desinstaller",
+    "reinitialiser",
+    "formater",
+    "envoyer",
+    "publier",
+    "soumettre",
+    "payer",
+    "acheter",
+    "commander",
+    "precommander",
+    "virement",
+    "revoquer", // Polish
+    "usun",
+    "oproznij",
+    "wymaz",
+    "nadpisz",
+    "odinstaluj",
+    "wyzeruj",
+    "zresetuj",
+    "wyslij",
+    "przeslij",
+    "opublikuj",
+    "zaplac",
+    "kup",
+    "zamawiam",
+    "kupuje",
     // German, Italian, Portuguese, Dutch
-    "loschen", "senden", "bezahlen", "kaufen", "elimina", "invia", "paga", "acquista", "excluir",
-    "verwijderen", "verzenden", "betalen", "kopen", // Korean
-    "삭제", "전체삭제", "지우기", "비우기", "보내기", "전송", "결제하기", "구매", "주문하기", "송금",
-    "제출", "게시", "초기화", "제거",
+    "loschen",
+    "senden",
+    "bezahlen",
+    "kaufen",
+    "elimina",
+    "invia",
+    "paga",
+    "acquista",
+    "excluir",
+    "verwijderen",
+    "verzenden",
+    "betalen",
+    "kopen", // Korean
+    "삭제",
+    "전체삭제",
+    "지우기",
+    "비우기",
+    "보내기",
+    "전송",
+    "결제하기",
+    "구매",
+    "주문하기",
+    "송금",
+    "제출",
+    "게시",
+    "초기화",
+    "제거",
 ];
 
 /// Word groups that commit where their words stand together.
@@ -85,11 +183,54 @@ const DRAFTS: &[&str] = &["reply all", "reply to all", "przeslij dalej"];
 /// Chinese and Japanese verbs, which open a label: elsewhere in it they tell
 /// of something already done.
 const VERBS: &[&str] = &[
-    "刪除", "删除", "移除", "清空", "清倒", "抹掉", "捨棄", "放棄", "放弃", "解除安裝", "卸載",
-    "卸载", "重置", "傳送", "传送", "送出", "發送", "发送", "發佈", "发布", "發布", "发佈", "張貼",
-    "张贴", "發表", "发表", "提交", "付款", "付費", "付费", "支付", "購買", "购买", "結帳", "结账",
-    "訂閱", "订阅", "轉帳", "转账", "確認訂單", "确认订单", "確認收貨", "确认收货", "削除", "消去",
-    "送信", "投稿", "購入",
+    "刪除",
+    "删除",
+    "移除",
+    "清空",
+    "清倒",
+    "抹掉",
+    "捨棄",
+    "放棄",
+    "放弃",
+    "解除安裝",
+    "卸載",
+    "卸载",
+    "重置",
+    "傳送",
+    "传送",
+    "送出",
+    "發送",
+    "发送",
+    "發佈",
+    "发布",
+    "發布",
+    "发佈",
+    "張貼",
+    "张贴",
+    "發表",
+    "发表",
+    "提交",
+    "付款",
+    "付費",
+    "付费",
+    "支付",
+    "購買",
+    "购买",
+    "結帳",
+    "结账",
+    "訂閱",
+    "订阅",
+    "轉帳",
+    "转账",
+    "確認訂單",
+    "确认订单",
+    "確認收貨",
+    "确认收货",
+    "削除",
+    "消去",
+    "送信",
+    "投稿",
+    "購入",
 ];
 
 /// What makes a label that opens with a verb a noun: a record, a time, a means.
@@ -97,9 +238,33 @@ const NOUNS: &[&str] = &["紀錄", "记录", "纪录", "方式", "時間", "时�
 
 /// Words that agree to whatever a dialog says.
 const AGREE: &[&str] = &[
-    "ok", "okay", "yes", "confirm", "continue", "proceed", "accept", "replace", "aceptar",
-    "confirmar", "continuar", "continuer", "confirmer", "valider", "akceptuje", "potwierdz",
-    "zatwierdz", "dalej", "weiter", "확인", "好", "确定", "確定", "确认", "確認", "继续", "繼續",
+    "ok",
+    "okay",
+    "yes",
+    "confirm",
+    "continue",
+    "proceed",
+    "accept",
+    "replace",
+    "aceptar",
+    "confirmar",
+    "continuar",
+    "continuer",
+    "confirmer",
+    "valider",
+    "akceptuje",
+    "potwierdz",
+    "zatwierdz",
+    "dalej",
+    "weiter",
+    "확인",
+    "好",
+    "确定",
+    "確定",
+    "确认",
+    "確認",
+    "继续",
+    "繼續",
 ];
 
 /// Word groups that agree: keeping nothing, or giving something up.
@@ -211,9 +376,7 @@ fn fold(text: &str) -> String {
 fn holds(folded: &str, group: &str) -> bool {
     folded
         .match_indices(group)
-        .any(|(at, _)| {
-            folded[..at].ends_with(' ') && folded[at + group.len()..].starts_with(' ')
-        })
+        .any(|(at, _)| folded[..at].ends_with(' ') && folded[at + group.len()..].starts_with(' '))
 }
 
 fn opens(folded: &str) -> bool {
@@ -252,8 +415,7 @@ pub fn commits(name: &str) -> bool {
 /// Whether a control of this name agrees to what its window says.
 pub fn agrees(name: &str) -> bool {
     let folded = fold(name);
-    folded.trim().split(' ').any(|w| AGREE.contains(&w))
-        || YIELDS.iter().any(|p| holds(&folded, p))
+    folded.trim().split(' ').any(|w| AGREE.contains(&w)) || YIELDS.iter().any(|p| holds(&folded, p))
 }
 
 /// Whether agreeing to what a window says cannot be taken back.

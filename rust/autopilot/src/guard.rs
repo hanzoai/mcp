@@ -18,8 +18,8 @@ mod screen;
 mod tongues;
 
 pub use prompt::{declines, headers, once, read as question, Choice, Kind, Prompt};
-pub use screen::terminal as terminal_window;
 pub(crate) use screen::prompting;
+pub use screen::terminal as terminal_window;
 pub use screen::web as web_window;
 pub(crate) use screen::words;
 
@@ -459,9 +459,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                         // A key presses the control it lands on, and Return
                         // answers a dialog with the button that agrees.
                         let pressed = match into {
-                            Some(e) if screen::activates(chord, e.role) => {
-                                screen::press(e, &about)
-                            }
+                            Some(e) if screen::activates(chord, e.role) => screen::press(e, &about),
                             _ if enters(chord) => context
                                 .elements
                                 .iter()

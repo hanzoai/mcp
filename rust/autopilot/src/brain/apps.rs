@@ -265,10 +265,8 @@ fn translated(bundle: &Path) -> Vec<String> {
 /// A strings file as text: UTF-16 with a byte order mark, else UTF-8.
 fn text(bytes: &[u8]) -> String {
     let wide = |unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|b| unit([b[0], b[1]]))
-            .collect();
+        let pairs = bytes[2..].as_chunks::<2>().0;
+        let units: Vec<u16> = pairs.iter().copied().map(unit).collect();
         String::from_utf16_lossy(&units)
     };
     match bytes {

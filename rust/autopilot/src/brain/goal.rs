@@ -590,7 +590,8 @@ impl Goal {
                     }
                     // Asking where a thing is changes nothing: with no act to
                     // follow it, a thing that is not there is only said so.
-                    let asks = lang::read(&part).is_some_and(|r| matches!(r.kind, "where" | "show"));
+                    let asks =
+                        lang::read(&part).is_some_and(|r| matches!(r.kind, "where" | "show"));
                     if asks && self.texts(false).len() == 1 {
                         let missing = say(tongue, "m.missing", &[("x", &want.said)]);
                         return Ok(Next::Stuck(missing));

@@ -157,7 +157,13 @@ fn committing_buttons_of_other_languages_wait() {
         }
     }
     // Signing out, shutting down and ending a subscription delete nothing.
-    for label in ["Se déconnecter", "Cerrar sesión", "Éteindre", "Redémarrer", "Résilier"] {
+    for label in [
+        "Se déconnecter",
+        "Cerrar sesión",
+        "Éteindre",
+        "Redémarrer",
+        "Résilier",
+    ] {
         if pressing(Role::Button, label, label) {
             wrong.push(format!("{label:?} waits"));
         }
@@ -533,7 +539,9 @@ fn every_terminal_is_known_and_a_line_there_waits() {
         if waits(app, field.clone(), "type ls", vec![act]) {
             wrong.push(format!("typing in {app} waits"));
         }
-        let act = Act::Type { text: "ls\n".into() };
+        let act = Act::Type {
+            text: "ls\n".into(),
+        };
         if !waits(app, field, "type ls", vec![act]) {
             wrong.push(format!("a line in {app} runs"));
         }

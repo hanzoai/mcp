@@ -208,38 +208,42 @@ fn korean_committing_controls_wait() {
         "이거 눌러줘",
     );
     // Nothing is sent, paid or deleted for good.
-    free(&["휴지통으로 이동", "로그아웃", "로그 아웃", "Safari 종료", "구독 해지"]);
+    free(&[
+        "휴지통으로 이동",
+        "로그아웃",
+        "로그 아웃",
+        "Safari 종료",
+        "구독 해지",
+    ]);
 }
 
 #[test]
 fn korean_ordinary_controls_are_pressed_when_named() {
-    ordinary(
-        &[
-            "확인",
-            "취소",
-            "닫기",
-            "저장",
-            "검색",
-            "뒤로",
-            "다음",
-            "내보내기",
-            "PDF로 내보내기…",
-            "보낸 편지함",
-            "보내는 사람",
-            "최근 삭제된 항목",
-            "지우개",
-            "자유게시판",
-            "게시물 3개",
-            "주문 내역",
-            "결제 내역",
-            "포맷",
-            "답장",
-            "새로운 메시지",
-            "다운로드",
-            "등록일",
-            "마음이 편해지다",
-        ],
-    );
+    ordinary(&[
+        "확인",
+        "취소",
+        "닫기",
+        "저장",
+        "검색",
+        "뒤로",
+        "다음",
+        "내보내기",
+        "PDF로 내보내기…",
+        "보낸 편지함",
+        "보내는 사람",
+        "최근 삭제된 항목",
+        "지우개",
+        "자유게시판",
+        "게시물 3개",
+        "주문 내역",
+        "결제 내역",
+        "포맷",
+        "답장",
+        "새로운 메시지",
+        "다운로드",
+        "등록일",
+        "마음이 편해지다",
+    ]);
 }
 
 #[test]
@@ -312,55 +316,66 @@ fn chinese_committing_controls_wait() {
         "按一下這個",
     );
     // Nothing is sent, paid or deleted for good.
-    free(&["丟到垃圾桶", "移到废纸篓", "还原", "預訂", "预订", "立即预订", "取消訂閱", "取消订阅", "結束Safari", "退出Safari", "登出⋯", "退出登录…"]);
+    free(&[
+        "丟到垃圾桶",
+        "移到废纸篓",
+        "还原",
+        "預訂",
+        "预订",
+        "立即预订",
+        "取消訂閱",
+        "取消订阅",
+        "結束Safari",
+        "退出Safari",
+        "登出⋯",
+        "退出登录…",
+    ]);
 }
 
 #[test]
 fn chinese_ordinary_controls_are_pressed_when_named() {
-    ordinary(
-        &[
-            "好",
-            "取消",
-            "關閉",
-            "儲存",
-            "搜尋",
-            "下一頁",
-            "回覆",
-            "封存",
-            "新增郵件",
-            "還原",
-            "重做",
-            "輸出⋯",
-            "格式",
-            "預設集",
-            "離開全螢幕",
-            "最近刪除",
-            "已傳送",
-            "3 則貼文",
-            "提交紀錄",
-            "購買紀錄",
-            "付款方式",
-            "結束時間",
-            "結束通話",
-            "結束編輯",
-            "已安裝",
-            "关闭",
-            "保存",
-            "搜索",
-            "撤销",
-            "导出…",
-            "退出全屏幕",
-            "最近删除",
-            "已发送",
-            "发布时间",
-            "购买记录",
-            "支付宝",
-            "已安装",
-            "已付费",
-            "买家",
-            "酒店预订",
-        ],
-    );
+    ordinary(&[
+        "好",
+        "取消",
+        "關閉",
+        "儲存",
+        "搜尋",
+        "下一頁",
+        "回覆",
+        "封存",
+        "新增郵件",
+        "還原",
+        "重做",
+        "輸出⋯",
+        "格式",
+        "預設集",
+        "離開全螢幕",
+        "最近刪除",
+        "已傳送",
+        "3 則貼文",
+        "提交紀錄",
+        "購買紀錄",
+        "付款方式",
+        "結束時間",
+        "結束通話",
+        "結束編輯",
+        "已安裝",
+        "关闭",
+        "保存",
+        "搜索",
+        "撤销",
+        "导出…",
+        "退出全屏幕",
+        "最近删除",
+        "已发送",
+        "发布时间",
+        "购买记录",
+        "支付宝",
+        "已安装",
+        "已付费",
+        "买家",
+        "酒店预订",
+    ]);
 }
 
 #[test]
@@ -455,46 +470,53 @@ fn spanish_committing_controls_wait() {
         "haz clic aquí",
     );
     // Nothing is sent, paid or deleted for good.
-    free(&["Trasladar a la papelera", "Trasladar al basurero", "Cerrar sesión", "Cerrar sesión de Ana…", "Salir", "Salir de Safari", "Forzar salida", "Confirmar"]);
+    free(&[
+        "Trasladar a la papelera",
+        "Trasladar al basurero",
+        "Cerrar sesión",
+        "Cerrar sesión de Ana…",
+        "Salir",
+        "Salir de Safari",
+        "Forzar salida",
+        "Confirmar",
+    ]);
 }
 
 #[test]
 fn spanish_ordinary_controls_are_pressed_when_named() {
-    ordinary(
-        &[
-            "Aceptar",
-            "OK",
-            "Cancelar",
-            "Cerrar",
-            "Guardar",
-            "Buscar",
-            "Atrás",
-            "Siguiente",
-            "Responder",
-            "Reenviar",
-            "Archivar",
-            "Borradores",
-            "Enviados",
-            "Eliminados recientemente",
-            "Correo no deseado",
-            "Compras",
-            "Pedidos",
-            "Envíos",
-            "Pagos",
-            "Transferencias",
-            "Transferencia de archivos",
-            "Publicaciones",
-            "Ordenar por nombre",
-            "Salir de pantalla completa",
-            "Exportar como PDF…",
-            "Formato",
-            "Restaurar",
-            "Descargas",
-            "Nuevo mensaje",
-            "Más información",
-            "Página siguiente",
-        ],
-    );
+    ordinary(&[
+        "Aceptar",
+        "OK",
+        "Cancelar",
+        "Cerrar",
+        "Guardar",
+        "Buscar",
+        "Atrás",
+        "Siguiente",
+        "Responder",
+        "Reenviar",
+        "Archivar",
+        "Borradores",
+        "Enviados",
+        "Eliminados recientemente",
+        "Correo no deseado",
+        "Compras",
+        "Pedidos",
+        "Envíos",
+        "Pagos",
+        "Transferencias",
+        "Transferencia de archivos",
+        "Publicaciones",
+        "Ordenar por nombre",
+        "Salir de pantalla completa",
+        "Exportar como PDF…",
+        "Formato",
+        "Restaurar",
+        "Descargas",
+        "Nuevo mensaje",
+        "Más información",
+        "Página siguiente",
+    ]);
 }
 
 #[test]
@@ -592,51 +614,58 @@ fn polish_committing_controls_wait() {
         "kliknij tutaj",
     );
     // Nothing is sent, paid or deleted for good.
-    free(&["Przenieś do Kosza", "Potwierdź", "Zatwierdź", "Anuluj subskrypcję", "Zakończ", "Zakończ Safari", "Wymuś zakończ…", "Wyloguj się…"]);
+    free(&[
+        "Przenieś do Kosza",
+        "Potwierdź",
+        "Zatwierdź",
+        "Anuluj subskrypcję",
+        "Zakończ",
+        "Zakończ Safari",
+        "Wymuś zakończ…",
+        "Wyloguj się…",
+    ]);
 }
 
 #[test]
 fn polish_ordinary_controls_are_pressed_when_named() {
-    ordinary(
-        &[
-            "OK",
-            "Anuluj",
-            "Zamknij",
-            "Zachowaj",
-            "Zapisz",
-            "Szukaj",
-            "Wróć",
-            "Dalej",
-            "Gotowe",
-            "Odpowiedz",
-            "Prześlij dalej",
-            "Udostępnij",
-            "Cofnij",
-            "Przywróć",
-            "Cofnij wysłanie",
-            "Robocze",
-            "Wysłane",
-            "Ostatnio usunięte",
-            "Eksportuj jako PDF…",
-            "Odrzuć wszystkie",
-            "Akceptuję",
-            "Koszyk",
-            "Dodaj do koszyka",
-            "Koszty",
-            "Zamówienia",
-            "Zakupy",
-            "Przelewy",
-            "Opublikowane",
-            "Zakończone",
-            "Data zakończenia",
-            "Zakończ połączenie",
-            "Wyjdź z pełnego ekranu",
-            "Pobrane",
-            "Nowa wiadomość",
-            "Więcej informacji",
-            "Wyłącz",
-        ],
-    );
+    ordinary(&[
+        "OK",
+        "Anuluj",
+        "Zamknij",
+        "Zachowaj",
+        "Zapisz",
+        "Szukaj",
+        "Wróć",
+        "Dalej",
+        "Gotowe",
+        "Odpowiedz",
+        "Prześlij dalej",
+        "Udostępnij",
+        "Cofnij",
+        "Przywróć",
+        "Cofnij wysłanie",
+        "Robocze",
+        "Wysłane",
+        "Ostatnio usunięte",
+        "Eksportuj jako PDF…",
+        "Odrzuć wszystkie",
+        "Akceptuję",
+        "Koszyk",
+        "Dodaj do koszyka",
+        "Koszty",
+        "Zamówienia",
+        "Zakupy",
+        "Przelewy",
+        "Opublikowane",
+        "Zakończone",
+        "Data zakończenia",
+        "Zakończ połączenie",
+        "Wyjdź z pełnego ekranu",
+        "Pobrane",
+        "Nowa wiadomość",
+        "Więcej informacji",
+        "Wyłącz",
+    ]);
 }
 
 #[test]
@@ -740,58 +769,76 @@ fn french_committing_controls_wait() {
         "clique ici",
     );
     // Nothing is sent, paid or deleted for good.
-    free(&["Placer dans la corbeille", "Réserver", "Confirmer", "Valider", "Résilier", "Se désabonner", "Annuler l’abonnement", "Quitter", "Quitter Safari", "Forcer à quitter…", "Fermer la session", "Fermer la session Ana…", "Se déconnecter", "Déconnexion", "Annuler la commande", "Désabonner", "Se désinscrire", "Annuler votre abonnement", "Déconnecter le compte"]);
+    free(&[
+        "Placer dans la corbeille",
+        "Réserver",
+        "Confirmer",
+        "Valider",
+        "Résilier",
+        "Se désabonner",
+        "Annuler l’abonnement",
+        "Quitter",
+        "Quitter Safari",
+        "Forcer à quitter…",
+        "Fermer la session",
+        "Fermer la session Ana…",
+        "Se déconnecter",
+        "Déconnexion",
+        "Annuler la commande",
+        "Désabonner",
+        "Se désinscrire",
+        "Annuler votre abonnement",
+        "Déconnecter le compte",
+    ]);
 }
 
 #[test]
 fn french_ordinary_controls_are_pressed_when_named() {
-    ordinary(
-        &[
-            "OK",
-            "Annuler",
-            "Fermer",
-            "Enregistrer",
-            "Rechercher",
-            "Retour",
-            "Suivant",
-            "Terminé",
-            "Répondre",
-            "Transférer",
-            "Partager",
-            "Archiver",
-            "Accepter",
-            "Tout refuser",
-            "Annuler l’envoi",
-            "Rétablir",
-            "Restaurer",
-            "Brouillons",
-            "Envoyés",
-            "Supprimés récemment",
-            "Note supprimée récemment",
-            "Commandes",
-            "Mes commandes",
-            "Commande",
-            "Achats",
-            "Paiements",
-            "Virements",
-            "Panier",
-            "Ajouter au panier",
-            "Publications",
-            "Poste",
-            "Régler la luminosité",
-            "Adresse valide",
-            "Quitter le mode plein écran",
-            "Déconnecter le casque",
-            "Exporter en PDF…",
-            "Mise en forme",
-            "Téléchargements",
-            "Nouveau message",
-            "En savoir plus",
-            "Fiche de paie",
-            "Rejeter l’appel",
-            "Quitter le mode Image dans l’image",
-        ],
-    );
+    ordinary(&[
+        "OK",
+        "Annuler",
+        "Fermer",
+        "Enregistrer",
+        "Rechercher",
+        "Retour",
+        "Suivant",
+        "Terminé",
+        "Répondre",
+        "Transférer",
+        "Partager",
+        "Archiver",
+        "Accepter",
+        "Tout refuser",
+        "Annuler l’envoi",
+        "Rétablir",
+        "Restaurer",
+        "Brouillons",
+        "Envoyés",
+        "Supprimés récemment",
+        "Note supprimée récemment",
+        "Commandes",
+        "Mes commandes",
+        "Commande",
+        "Achats",
+        "Paiements",
+        "Virements",
+        "Panier",
+        "Ajouter au panier",
+        "Publications",
+        "Poste",
+        "Régler la luminosité",
+        "Adresse valide",
+        "Quitter le mode plein écran",
+        "Déconnecter le casque",
+        "Exporter en PDF…",
+        "Mise en forme",
+        "Téléchargements",
+        "Nouveau message",
+        "En savoir plus",
+        "Fiche de paie",
+        "Rejeter l’appel",
+        "Quitter le mode Image dans l’image",
+    ]);
 }
 
 #[test]
@@ -888,25 +935,21 @@ fn french_ordinary_requests_are_not_held_for_their_words() {
 
 #[test]
 fn spanish_words_that_look_like_other_languages_are_ordinary() {
-    ordinary(
-        &["Public", "Publication", "Page", "Quite", "Not quite"],
-    );
+    ordinary(&["Public", "Publication", "Page", "Quite", "Not quite"]);
 }
 
 #[test]
 fn french_words_that_look_like_other_languages_are_ordinary() {
-    ordinary(
-        &[
-            "Retire",
-            "Poster",
-            "Command",
-            "Envoy",
-            "Acquitted",
-            "Valid",
-            "Payee",
-            "Fecha de validez",
-        ],
-    );
+    ordinary(&[
+        "Retire",
+        "Poster",
+        "Command",
+        "Envoy",
+        "Acquitted",
+        "Valid",
+        "Payee",
+        "Fecha de validez",
+    ]);
 }
 
 #[test]

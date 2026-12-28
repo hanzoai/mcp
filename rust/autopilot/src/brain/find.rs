@@ -89,8 +89,8 @@ pub(super) fn name(said: &str, tongue: usize) -> Name {
         })
         // "documents folder" is Documents; "new folder" is not New.
         .or_else(|| {
-            let rest = lang::all("w.holder")
-                .find_map(|w| before(&full, w).or_else(|| after(&full, w)))?;
+            let rest =
+                lang::all("w.holder").find_map(|w| before(&full, w).or_else(|| after(&full, w)))?;
             (!lang::is("w.position", rest)).then(|| Box::new(name(rest, tongue)))
         });
     let mut bare = full.clone();
