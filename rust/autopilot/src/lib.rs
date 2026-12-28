@@ -5,10 +5,12 @@
 use serde::{Deserialize, Serialize};
 
 pub mod apps;
+pub mod ask;
 pub mod brain;
 pub mod guard;
 pub mod memory;
 pub mod pilot;
+pub mod seat;
 pub mod terminals;
 
 pub use hanzo_computer::{Act, Element, Native, Rect, Role, Tree, Window};
@@ -16,13 +18,28 @@ pub use hanzo_computer::{Act, Element, Native, Rect, Role, Tree, Window};
 /// How far it may go. Manual is the default and proposes only. Cowork runs a
 /// step the person allowed and yields when they touch the keyboard. Autopilot
 /// runs what `guard` calls safe and holds the rest for the person.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
     Manual,
     Cowork,
     Autopilot,
+}
+
+/// Who a request comes from, set from how it arrived. It is never read from a
+/// request: it cannot be deserialized.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "caller", rename_all = "snake_case")]
+pub enum Caller {
+    /// At this computer: the process holding the seat, calling in process.
+    #[default]
+    Person,
+    /// Another program. `name` is the id its connection has on the router,
+    /// which it chose: it is shown, and nothing is allowed on the strength of it.
+    Agent { name: String },
+    /// The person, from a device paired with this computer.
+    Remote { person: String, device: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

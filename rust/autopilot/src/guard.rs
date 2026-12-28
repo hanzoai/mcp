@@ -11,8 +11,7 @@ pub use screen::terminal as terminal_window;
 pub use screen::web as web_window;
 pub(crate) use screen::words;
 
-use crate::{Act, Element, Mode, Risk, Role, Step, Terminal, Verdict, Window};
-use hanzo_computer::Button;
+use crate::{Act, Caller, Element, Mode, Risk, Role, Step, Terminal, Verdict, Window};
 use serde::{Deserialize, Serialize};
 
 /// What the person has allowed for good: one command in one folder, or the
@@ -55,6 +54,8 @@ pub struct Context {
     pub apps: Vec<String>,
     /// The person's home directory.
     pub home: Option<String>,
+    /// Who wants the step.
+    pub by: Caller,
 }
 
 /// The one decision. Refusals hold in every mode.
@@ -71,13 +72,19 @@ pub fn judge(mode: Mode, step: &Step, context: &Context) -> Verdict {
         reason: reason.into(),
     };
     let granted = grant.is_some_and(|g| context.grants.contains(&g));
+    if context.once {
+        return Verdict::Run;
+    }
+    // Outside Autopilot an application is worked once allowed, for this step or
+    // for good. In Autopilot only what cannot be undone is asked, whoever wants it.
     match (mode, risk) {
-        (Mode::Manual, _) => hold("Manual only proposes"),
-        _ if context.once || granted => Verdict::Run,
+        // Hanzo's own Manual proposes; another program is asked about.
+        (Mode::Manual, _) if context.by == Caller::Person => hold("Manual only proposes"),
+        _ if granted => Verdict::Run,
         (_, Risk::Read) => Verdict::Run,
         (Mode::Autopilot, Risk::Undo) => Verdict::Run,
         (_, Risk::Final) => hold("this cannot be undone, or what it does is not known"),
-        (Mode::Cowork, Risk::Undo) => hold("Cowork asks first"),
+        (_, Risk::Undo) => hold("this needs your permission"),
     }
 }
 
@@ -333,8 +340,31 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         .window
         .as_ref()
         .is_some_and(|w| w.pid == context.own);
-    // A page's own words name its controls, so nothing there is taken at its word.
-    let web = context.window.as_ref().is_some_and(screen::web);
+    // Enter in a page's search or address field only looks something up.
+    let search = context.elements.iter().any(|e| {
+        e.focused && screen::words(&e.name).iter().any(|w| w == "search" || w == "address")
+    });
+    let sends = !search && context.window.as_ref().is_some_and(screen::sends);
+    // What the window says it is for, which an agreeing button agrees to.
+    let about = context
+        .window
+        .iter()
+        .map(|w| w.title.as_str())
+        .chain(
+            context
+                .elements
+                .iter()
+                .filter(|e| e.role != Role::Field && e.value.is_none())
+                .map(|e| e.name.as_str()),
+        )
+        .collect::<Vec<_>>()
+        .join(" ");
+    // A point with no control under it goes by what the step is aimed at.
+    let aimed = if screen::commits(&step.target) {
+        Risk::Final
+    } else {
+        Risk::Undo
+    };
     let terminal = context.window.as_ref().is_some_and(screen::terminal);
     let focus = context.elements.iter().find(|e| e.focused);
     // What one act reaches, the next one types into.
@@ -352,15 +382,10 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 if matches!(act, Act::Reach { .. }) {
                     Risk::Read
                 } else {
-                    screen::press(e, &context.asked)
+                    screen::press(e, &about)
                 }
             }
-            Act::Click {
-                x,
-                y,
-                button,
-                count,
-            } => {
+            Act::Click { x, y, .. } => {
                 if ours {
                     return Err("Autopilot does not work its own window");
                 }
@@ -373,13 +398,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                     Some(e) => {
                         touch(e, context)?;
                         reached = Some(e);
-                        if *button == Button::Middle || *count > 2 {
-                            Risk::Final
-                        } else {
-                            screen::press(e, &context.asked)
-                        }
+                        screen::press(e, &about)
                     }
-                    None => Risk::Final,
+                    None => aimed,
                 }
             }
             Act::Type { .. } | Act::Keys { .. } => {
@@ -395,27 +416,36 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 }
                 match act {
                     Act::Type { text } => {
-                        let typed =
-                            into.is_some_and(|e| matches!(e.role, Role::Field | Role::Text));
-                        if typed
-                            && !terminal
-                            && !text.chars().any(|c| c.is_control() || hidden(c))
+                        // A line break is Enter.
+                        if text.chars().any(|c| (c.is_control() && c != '\n') || hidden(c))
+                            || (text.contains('\n') && (terminal || sends))
                         {
-                            Risk::Undo
-                        } else {
                             Risk::Final
+                        } else {
+                            Risk::Undo
                         }
                     }
-                    Act::Keys { chord } => screen::chord(chord, terminal),
+                    Act::Keys { chord } => screen::chord(chord, terminal, sends),
                     _ => Risk::Final,
                 }
             }
-            Act::Scroll { .. } | Act::Move { .. } | Act::Focus { .. } => Risk::Read,
-            Act::Drag { .. } => Risk::Final,
+            Act::Scroll { .. } | Act::Move { .. } | Act::Focus { .. } | Act::Release { .. } => {
+                Risk::Read
+            }
+            Act::Hold { chord } => screen::chord(chord, terminal, sends),
+            Act::Set { element, .. } => {
+                let Some(e) = context.elements.iter().find(|e| e.id == *element) else {
+                    risk = Risk::Final;
+                    continue;
+                };
+                touch(e, context)?;
+                Risk::Undo
+            }
+            Act::Shape { .. } | Act::Place { .. } | Act::Close { .. } => Risk::Undo,
+            Act::Drag { .. } => aimed,
             Act::Open { target } => screen::open(target, &context.apps)?,
         };
-        let loose = matches!(act, Act::Scroll { .. } | Act::Focus { .. } | Act::Open { .. });
-        risk = higher(risk, if web && !loose { Risk::Final } else { next });
+        risk = higher(risk, next);
     }
     Ok(risk)
 }

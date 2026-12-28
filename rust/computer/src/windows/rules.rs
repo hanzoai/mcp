@@ -65,6 +65,42 @@ pub fn key(name: &str) -> Option<(u16, bool)> {
     })
 }
 
+/// A menu item's text as a name: the shortcut after the tab and the `&` that
+/// marks a mnemonic removed, `&&` kept as one `&`.
+pub fn menu_label(text: &str) -> String {
+    let text = text.split('\t').next().unwrap_or_default();
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '&' => out.extend(chars.next()),
+            c => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+/// RGBA reduced by a whole factor, each pixel the mean of a square of them.
+pub fn shrink(rgba: &[u8], width: usize, height: usize, by: usize) -> (Vec<u8>, usize, usize) {
+    let (w, h) = (width / by, height / by);
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0usize; 4];
+            for row in 0..by {
+                for column in 0..by {
+                    let at = ((y * by + row) * width + x * by + column) * 4;
+                    for (total, &value) in sum.iter_mut().zip(&rgba[at..at + 4]) {
+                        *total += usize::from(value);
+                    }
+                }
+            }
+            out.extend(sum.map(|total| (total / (by * by)) as u8));
+        }
+    }
+    (out, w, h)
+}
+
 /// A screen pixel as `SendInput`'s 0..=65535 position across the virtual
 /// desktop, which starts at `origin` and is `span` pixels long.
 pub fn normalize(at: i32, origin: i32, span: i32) -> i32 {
@@ -75,7 +111,7 @@ pub fn normalize(at: i32, origin: i32, span: i32) -> i32 {
 
 /// GDI's BGRX rows as opaque RGBA.
 pub fn rgba(mut pixels: Vec<u8>) -> Vec<u8> {
-    for p in pixels.chunks_exact_mut(4) {
+    for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         p[3] = 255;
     }

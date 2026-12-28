@@ -5,6 +5,7 @@ use super::*;
 use crate::apps::App;
 use crate::brain::stub::Stub;
 use crate::brain::Config;
+use crate::Caller;
 use crate::memory::Store;
 use crate::{Act, Element, Rect, Risk, Role, Source, State, Verdict, Window};
 use hanzo_computer::{Shot, Tree};
@@ -95,6 +96,8 @@ fn element(id: u64, role: Role, name: &str) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 
@@ -230,6 +233,27 @@ impl Fake {
 }
 
 impl Native for Fake {
+    fn menu(&mut self, _: Option<u64>) -> Result<Vec<Element>> {
+        Ok(Vec::new())
+    }
+
+    fn read(&mut self, _: Option<crate::Rect>) -> Result<Vec<hanzo_computer::Word>> {
+        Ok(Vec::new())
+    }
+
+    fn screens(&mut self) -> Result<Vec<hanzo_computer::Screen>> {
+        Ok(Vec::new())
+    }
+
+    fn over(&mut self, _: i32, _: i32) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    // It cannot say what changed, so everything is read again.
+    fn wait(&mut self, _: Duration) -> Result<bool> {
+        Ok(true)
+    }
+
     fn windows(&mut self) -> Result<Vec<Window>> {
         Ok(self.desk().windows())
     }
@@ -468,10 +492,13 @@ fn starts_in_manual_and_only_proposes() {
     let (step, verdict) = r.proposed();
     assert!(matches!(verdict, Verdict::Hold { .. }));
     assert_eq!((step.risk, step.source.clone()), (Risk::Undo, Source::Rule));
-    r.pilot.answer(step.id, true, false);
-    assert!(r.said().contains("Manual only proposes"));
+    r.quiet();
     assert!(r.desk.sent().is_empty());
     assert_eq!(r.pilot.snapshot().pending.len(), 1);
+    // Manual asks; the person's yes is a yes.
+    r.pilot.answer(step.id, true, false);
+    assert_eq!(r.ran(), (step.id, true, "done".into()));
+    assert_eq!(r.desk.sent(), presses(&[8]));
 }
 
 #[test]
@@ -930,4 +957,37 @@ fn a_redirect_is_not_the_cursor() {
     assert_eq!(asked("Run?\n❯ 1. Yes\n  2. No"), asked("Run?\n  1. Yes\n❯ 2. No"));
     assert_ne!(asked("cat a x"), asked("cat a > x"));
     assert_ne!(asked("cat a\n> x"), asked("cat a\nx"));
+}
+
+#[test]
+fn a_question_from_any_door_gets_words_and_nothing_else() {
+    // A stand-in model that answers every question with a press.
+    let stub = Stub::hanzod("zen7", json!({"id": "c1", "found": true, "x": 5, "y": 5}));
+    let r = rig_with(desk(), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let doors = [
+        Caller::Person,
+        Caller::Agent { name: "mcp/box/p1".into() },
+        Caller::Agent { name: "cli/box/p2".into() },
+        Caller::Remote {
+            person: "z".into(),
+            device: "phone".into(),
+        },
+    ];
+    // Each asks something else, so no answer is one remembered.
+    for (i, door) in doors.into_iter().enumerate() {
+        let asked = stub.chats().len();
+        r.pilot.ask_by(
+            door.clone(),
+            format!("why is the total on page {i} so high?"),
+        );
+        r.until("a reply", |e| match e {
+            Event::Proposed { step, .. } => panic!("{door:?} got a card: {step:?}"),
+            Event::Reply { text } => Some(text.clone()),
+            _ => None,
+        });
+        assert!(stub.chats().len() > asked, "{door:?}: no model was asked");
+        assert!(r.desk.sent().is_empty(), "{door:?}");
+        assert!(r.pilot.snapshot().pending.is_empty(), "{door:?}");
+    }
 }

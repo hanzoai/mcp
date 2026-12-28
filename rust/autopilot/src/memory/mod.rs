@@ -183,7 +183,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS habits(
                id INTEGER PRIMARY KEY, program TEXT NOT NULL, cwd TEXT NOT NULL, question TEXT NOT NULL,
                answer TEXT NOT NULL, times INTEGER NOT NULL, last INTEGER NOT NULL,
-               UNIQUE(program, cwd, question));",
+               UNIQUE(program, cwd, question));
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
@@ -514,7 +515,28 @@ impl Store {
         Ok(())
     }
 
-    /// Delete everything, off the disk too.
+    /// What was set under `key`.
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO settings(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Delete everything that happened and was learned, off the disk too.
     pub fn clear(&mut self) -> Result<()> {
         self.db.execute_batch(
             "DELETE FROM events; DELETE FROM habits; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",

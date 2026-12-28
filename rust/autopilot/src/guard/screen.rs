@@ -1,90 +1,24 @@
 //! What acting on a window's controls risks.
 
-use crate::{Element, Risk, Role, Window};
+use crate::{Element, Risk, Window};
 
-/// Words on a control that commit to something.
+/// Words on a control that send, pay, delete or give a permission: what cannot
+/// be taken back.
 const FINAL: &[&str] = &[
-    "delete",
-    "remove",
-    "erase",
-    "trash",
-    "destroy",
-    "drop",
-    "send",
-    "publish",
-    "post",
-    "tweet",
-    "share",
-    "invite",
-    "pay",
-    "buy",
-    "purchase",
-    "checkout",
-    "order",
-    "subscribe",
-    "unsubscribe",
-    "transfer",
-    "withdraw",
-    "deposit",
-    "deploy",
-    "merge",
-    "push",
-    "release",
-    "sign",
-    "grant",
-    "allow",
-    "approve",
-    "authorize",
-    "authorise",
-    "trust",
-    "agree",
-    "accept",
-    "confirm",
-    "submit",
-    "apply",
-    "ok",
-    "okay",
-    "yes",
-    "continue",
-    "proceed",
-    "done",
-    "finish",
-    "run",
-    "install",
-    "uninstall",
-    "enable",
-    "disable",
-    "format",
-    "reset",
-    "discard",
-    "overwrite",
-    "replace",
-    "revoke",
-    "shutdown",
-    "restart",
-    "reboot",
-    "quit",
-    "logout",
-    "save",
-    "upload",
-    "download",
-    "empty",
-    "clean",
-    "wipe",
-    "kill",
-    "terminate",
-    "execute",
+    // sends
+    "send", "publish", "post", "tweet", "share", "invite", "submit", "reply", "upload", "deploy",
+    "push", "release",
+    // pays
+    "pay", "buy", "purchase", "checkout", "order", "subscribe", "transfer", "withdraw", "deposit",
+    // deletes
+    "delete", "remove", "erase", "trash", "destroy", "drop", "discard", "empty", "wipe",
+    "overwrite", "format", "reset", "uninstall", "revoke", "merge",
+    // gives a permission
+    "allow", "grant", "authorize", "authorise", "approve", "trust",
 ];
 
-/// Words on a control whose effect stays here and can be taken back.
-const EASY: &[&str] = &[
-    "close", "cancel", "back", "forward", "reload", "refresh", "new", "tab", "search", "find",
-    "open", "next", "previous", "zoom", "in", "out", "copy", "paste", "undo", "redo", "view",
-    "help", "play", "pause", "stop", "add", "minimize", "maximize", "expand", "collapse", "show",
-    "hide", "menu", "more", "options", "home", "window", "file", "edit", "equals", "plus",
-    "minus", "multiply", "divide", "point", "decimal", "percent", "zero", "one", "two", "three",
-    "four", "five", "six", "seven", "eight", "nine",
-];
+/// Words that agree to whatever a dialog says.
+const AGREE: &[&str] = &["ok", "okay", "yes", "confirm", "continue", "proceed", "accept", "replace"];
 
 pub(crate) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -94,42 +28,33 @@ pub(crate) fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A digit or an operator of a keypad.
-fn keypad(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 3
-        && name
-            .chars()
-            .all(|c| c.is_ascii_digit() || "+-−×÷*/=.,%".contains(c))
+/// Whether any of these words sends, pays or deletes.
+pub fn commits(text: &str) -> bool {
+    let parts = words(text);
+    parts.iter().any(|w| FINAL.contains(&w.as_str())) || FINAL.contains(&parts.concat().as_str())
 }
 
-/// The person's own words name this control.
-fn named(asked: &str, name: &str) -> bool {
-    let want = words(name);
-    !want.is_empty()
-        && words(asked)
-            .windows(want.len())
-            .any(|w| w == want.as_slice())
+/// What pressing `element` risks. `about` is what its window says it is for.
+pub fn press(element: &Element, about: &str) -> Risk {
+    let name = &element.name;
+    let agrees = words(name).iter().any(|w| AGREE.contains(&w.as_str()));
+    if commits(name) || (agrees && commits(about)) {
+        Risk::Final
+    } else {
+        Risk::Undo
+    }
 }
 
-/// What pressing `element` risks. `asked` is the person's request.
-pub fn press(element: &Element, asked: &str) -> Risk {
-    let name = element.name.trim();
-    let parts = words(name);
-    let joined = parts.concat();
-    if parts.iter().any(|w| FINAL.contains(&w.as_str())) || FINAL.contains(&joined.as_str()) {
-        return Risk::Final;
-    }
-    match element.role {
-        Role::Tab | Role::Field | Role::Menu | Role::Terminal => Risk::Undo,
-        _ if keypad(name) => Risk::Undo,
-        _ if !name.is_ascii() && parts.iter().any(|w| !w.is_ascii()) && !named(asked, name) => {
-            Risk::Final
-        }
-        _ if !parts.is_empty() && parts.iter().all(|w| EASY.contains(&w.as_str())) => Risk::Undo,
-        _ if named(asked, name) => Risk::Undo,
-        _ => Risk::Final,
-    }
+/// A window where Enter sends what was typed: a page, a chat or a mail program.
+pub fn sends(window: &Window) -> bool {
+    let app = window.app.to_lowercase();
+    web(window)
+        || [
+            "slack", "discord", "telegram", "signal", "whatsapp", "messages", "mail",
+            "thunderbird", "outlook", "teams", "evolution", "geary", "element",
+        ]
+        .iter()
+        .any(|a| app.contains(a))
 }
 
 /// A window of the system that asks for a password or a permission.
@@ -232,8 +157,9 @@ pub fn open(target: &str, apps: &[String]) -> Result<Risk, &'static str> {
     }
 }
 
-/// What a chord risks in a window that is not a terminal prompt.
-pub fn chord(keys: &[String], in_terminal: bool) -> Risk {
+/// What a chord risks in a window that is not a terminal prompt. `sends` says
+/// Enter sends here.
+pub fn chord(keys: &[String], in_terminal: bool, sends: bool) -> Risk {
     let mut k: Vec<String> = keys.iter().map(|k| k.to_ascii_lowercase()).collect();
     if let Some(first) = k.first_mut() {
         if first == "cmd" || first == "meta" {
@@ -244,14 +170,10 @@ pub fn chord(keys: &[String], in_terminal: bool) -> Risk {
     match joined.as_str() {
         "escape" | "tab" | "shift+tab" | "up" | "down" | "left" | "right" | "pageup"
         | "pagedown" | "home" | "end" => Risk::Read,
-        _ if in_terminal => match joined.as_str() {
-            "ctrl+shift+t" | "ctrl+t" => Risk::Undo,
-            _ => Risk::Final,
-        },
-        "ctrl+t" | "ctrl+n" | "ctrl+w" | "ctrl+shift+t" | "ctrl+l" | "ctrl+f" | "ctrl+c"
-        | "ctrl+v" | "ctrl+a" | "ctrl+z" | "ctrl+y" | "ctrl+r" | "ctrl++" | "ctrl+=" | "ctrl+-"
-        | "ctrl+0" | "ctrl+tab" | "alt+tab" | "alt+left" | "alt+right" | "alt+f4" | "f5"
-        | "backspace" => Risk::Undo,
-        _ => Risk::Final,
+        "ctrl+shift+t" | "ctrl+t" => Risk::Undo,
+        _ if in_terminal => Risk::Final,
+        "enter" | "return" if sends => Risk::Final,
+        "ctrl+enter" | "ctrl+return" | "shift+delete" => Risk::Final,
+        _ => Risk::Undo,
     }
 }
