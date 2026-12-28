@@ -76,5 +76,5 @@ pub fn over(x: i32, y: i32) -> Option<u64> {
     let window = element
         .element("AXWindow")
         .or_else(|| (element.string("AXRole").as_deref() == Some("AXWindow")).then_some(element))?;
-    Some(common::id(window.pid()?, window.identity()))
+    Some(common::id(window.pid()?, window.window_number()?.into()))
 }

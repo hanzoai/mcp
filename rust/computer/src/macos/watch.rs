@@ -3,7 +3,7 @@
 //! notifications. One thread runs the loop both report on.
 
 use super::ax::Ax;
-use super::common::Changes;
+use super::common::{Changes, Subscriptions};
 use super::input::TAG;
 use anyhow::{anyhow, bail, Result};
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -124,13 +124,96 @@ struct Loop(CFRetained<CFRunLoop>);
 // SAFETY: the CFRunLoop functions used on it are thread safe.
 unsafe impl Send for Loop {}
 
+/// The observers, shared with the thread that makes them.
+#[derive(Default)]
+struct Observers {
+    asked: Subscriptions<u32>,
+    live: HashMap<u32, CFRetained<AXObserver>>,
+    /// Boxed so their addresses hold; kept for as long as any observer.
+    contexts: HashMap<u32, Box<Context>>,
+}
+
+// SAFETY: the observers are only created, attached to the run loop and released,
+// all of which CoreFoundation allows from any thread, one at a time under the
+// lock.
+unsafe impl Send for Observers {}
+
+fn lock(observers: &Mutex<Observers>) -> MutexGuard<'_, Observers> {
+    // A panic elsewhere leaves maps that are still whole.
+    observers.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Watch {
     tap: Arc<Tap>,
     run: Loop,
     thread: Option<JoinHandle<()>>,
-    observed: HashMap<u32, CFRetained<AXObserver>>,
-    /// Boxed so their addresses hold; freed only after the thread has ended.
-    contexts: HashMap<u32, Box<Context>>,
+    observers: Arc<Mutex<Observers>>,
+    /// Applications to subscribe to. Closing it ends the subscriber.
+    ask: Option<mpsc::Sender<u32>>,
+    subscriber: Option<JoinHandle<()>>,
+}
+
+/// Ask one application for its notifications. `None` when it would not take a
+/// single one, or did not answer.
+fn observer(pid: u32, context: *mut c_void) -> Option<CFRetained<AXObserver>> {
+    let mut out: *mut AXObserver = ptr::null_mut();
+    // SAFETY: `out` is a valid slot for a +1 observer and the callback has the
+    // required signature.
+    let error =
+        unsafe { AXObserver::create(pid as libc::pid_t, Some(notified), NonNull::from(&mut out)) };
+    let out = NonNull::new(out).filter(|_| error == AXError::Success)?;
+    // SAFETY: a +1 reference written by the create function.
+    let observer = unsafe { CFRetained::from_raw(out) };
+    let app = Ax::app(pid);
+    let mut taken = false;
+    for name in NOTIFICATIONS {
+        let name = CFString::from_static_str(name);
+        // SAFETY: live observer and element; `context` outlives both.
+        match unsafe { observer.add_notification(app.raw(), &name, context) } {
+            AXError::Success => taken = true,
+            // Waiting for the rest would take as long each.
+            AXError::CannotComplete => return None,
+            _ => {}
+        }
+    }
+    taken.then_some(observer)
+}
+
+fn subscribe(
+    ask: mpsc::Receiver<u32>,
+    observers: Arc<Mutex<Observers>>,
+    changes: Arc<Changes>,
+    run: Loop,
+) {
+    for pid in ask {
+        let context = {
+            let mut held = lock(&observers);
+            let changes = changes.clone();
+            let context = held
+                .contexts
+                .entry(pid)
+                .or_insert_with(|| Box::new(Context { pid, changes }));
+            ptr::from_ref::<Context>(context)
+                .cast_mut()
+                .cast::<c_void>()
+        };
+        // Not under the lock: the application takes its own time to answer.
+        let made = observer(pid, context);
+        let mut held = lock(&observers);
+        held.asked.answered(pid, made.is_some());
+        let Some(made) = made.filter(|_| held.asked.heard(pid)) else {
+            continue;
+        };
+        // SAFETY: a live observer and an immutable constant.
+        unsafe {
+            run.0
+                .add_source(Some(&made.run_loop_source()), kCFRunLoopCommonModes);
+        }
+        run.0.wake_up();
+        held.live.insert(pid, made);
+        // What changed before it was listening was not reported.
+        changes.changed(pid);
+    }
 }
 
 fn listen(tap: &Arc<Tap>, run: &CFRunLoop) -> Option<CFRetained<CFMachPort>> {
@@ -201,79 +284,65 @@ impl Watch {
         let run = receive
             .recv_timeout(Duration::from_secs(2))
             .map_err(|_| anyhow!("could not start watching the desktop"))?;
+        let observers = Arc::new(Mutex::new(Observers::default()));
+        let (ask, asked) = mpsc::channel();
+        let shared = observers.clone();
+        let (changes, on) = (tap.changes.clone(), Loop(run.0.clone()));
+        let subscriber = std::thread::Builder::new()
+            .name("subscribe".into())
+            .spawn(move || subscribe(asked, shared, changes, on))?;
         Ok(Self {
             tap,
             run,
             thread: Some(thread),
-            observed: HashMap::new(),
-            contexts: HashMap::new(),
+            observers,
+            ask: Some(ask),
+            subscriber: Some(subscriber),
         })
     }
 
-    /// Listen to each of these applications, and to no other.
-    pub fn observe(&mut self, pids: &[u32]) {
-        // SAFETY: an immutable constant CoreFoundation provides.
-        let mode = unsafe { kCFRunLoopCommonModes };
-        let run = &self.run.0;
-        self.observed.retain(|pid, observer| {
-            let keep = pids.contains(pid);
-            if !keep {
-                // SAFETY: a live observer.
-                let source = unsafe { observer.run_loop_source() };
-                run.remove_source(Some(&source), mode);
+    /// Listen to this application from now on. Returns at once.
+    pub fn observe(&self, pid: u32) {
+        if lock(&self.observers).asked.want(pid) {
+            // The subscriber only ends when this sender is dropped.
+            if let Some(ask) = &self.ask {
+                let _ = ask.send(pid);
             }
-            keep
+        }
+    }
+
+    /// The application now in front: one that refused is asked again.
+    pub fn front(&self, pid: u32) {
+        lock(&self.observers).asked.front(pid);
+    }
+
+    /// Stop listening to applications that have quit.
+    pub fn prune(&self) {
+        let mut held = lock(&self.observers);
+        let gone = held.asked.keep(|pid| {
+            // SAFETY: signal 0 only asks whether the process is there.
+            unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
         });
-        for &pid in pids {
-            if !self.observed.contains_key(&pid) {
-                if let Some(observer) = self.observer(pid) {
-                    // SAFETY: a live observer.
-                    let source = unsafe { observer.run_loop_source() };
-                    self.run.0.add_source(Some(&source), mode);
-                    self.observed.insert(pid, observer);
+        for pid in gone {
+            if let Some(observer) = held.live.remove(&pid) {
+                // SAFETY: a live observer and an immutable constant.
+                unsafe {
+                    self.run
+                        .0
+                        .remove_source(Some(&observer.run_loop_source()), kCFRunLoopCommonModes);
                 }
             }
         }
-        self.run.0.wake_up();
-    }
-
-    /// `None` when the application would not take a single notification.
-    fn observer(&mut self, pid: u32) -> Option<CFRetained<AXObserver>> {
-        let mut out: *mut AXObserver = ptr::null_mut();
-        // SAFETY: `out` is a valid slot for a +1 observer and the callback has
-        // the required signature.
-        let error = unsafe {
-            AXObserver::create(pid as libc::pid_t, Some(notified), NonNull::from(&mut out))
-        };
-        let out = NonNull::new(out).filter(|_| error == AXError::Success)?;
-        // SAFETY: a +1 reference written by the create function.
-        let observer = unsafe { CFRetained::from_raw(out) };
-        let changes = self.tap.changes.clone();
-        let context = self
-            .contexts
-            .entry(pid)
-            .or_insert_with(|| Box::new(Context { pid, changes }));
-        let context = ptr::from_ref::<Context>(context)
-            .cast_mut()
-            .cast::<c_void>();
-        let app = Ax::app(pid);
-        let mut taken = false;
-        for name in NOTIFICATIONS {
-            let name = CFString::from_static_str(name);
-            // SAFETY: live observer and element; `context` outlives both.
-            match unsafe { observer.add_notification(app.raw(), &name, context) } {
-                AXError::Success => taken = true,
-                // An application that does not answer is asked again later.
-                AXError::CannotComplete => return None,
-                _ => {}
-            }
-        }
-        taken.then_some(observer)
     }
 
     /// Whether changes in this application are being reported.
     pub fn observes(&self, pid: u32) -> bool {
-        self.observed.contains_key(&pid)
+        lock(&self.observers).asked.heard(pid)
+    }
+
+    /// Whether no application is listened to or about to be.
+    pub fn deaf(&self) -> bool {
+        lock(&self.observers).asked.none()
     }
 
     /// Whether the event tap could be made at all.
@@ -305,6 +374,12 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        // The subscriber finishes what it is asking before the loop goes.
+        self.ask = None;
+        if let Some(subscriber) = self.subscriber.take() {
+            // A panic in it has nothing left to clean up.
+            let _ = subscriber.join();
+        }
         let Some(thread) = self.thread.take() else {
             return;
         };

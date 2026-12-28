@@ -14,6 +14,13 @@ use std::ptr::{self, NonNull};
 #[derive(Clone)]
 pub struct Ax(CFRetained<AXUIElement>);
 
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    /// The window server's number for an accessibility window. Not in the
+    /// headers; it has kept this signature since OS X 10.
+    fn _AXUIElementGetWindow(element: &AXUIElement, window: *mut u32) -> AXError;
+}
+
 /// Takes over a +1 reference an accessibility copy function wrote.
 ///
 /// # Safety
@@ -48,6 +55,14 @@ impl Ax {
     pub fn timeout(&self, seconds: f32) {
         // SAFETY: a valid element and a positive timeout.
         unsafe { self.0.set_messaging_timeout(seconds) };
+    }
+
+    /// The window server's number, for a window.
+    pub fn window_number(&self) -> Option<u32> {
+        let mut number = 0;
+        // SAFETY: a live element and a writable number.
+        let error = unsafe { _AXUIElementGetWindow(&self.0, &mut number) };
+        (error == AXError::Success && number != 0).then_some(number)
     }
 
     pub fn raw(&self) -> &AXUIElement {

@@ -184,6 +184,30 @@ fn windows_menu_names_and_pictures() {
 }
 
 #[test]
+fn a_refusal_is_not_asked_again_until_in_front() {
+    let mut asked = common::Subscriptions::default();
+    assert!(asked.want(1) && asked.want(2));
+    assert!(!asked.want(1), "asked once while it has not answered");
+    assert!(!asked.heard(1));
+    asked.answered(1, true);
+    asked.answered(2, false);
+    assert!(asked.heard(1) && !asked.heard(2));
+    assert!(!asked.want(1) && !asked.want(2));
+    asked.front(2);
+    assert!(asked.want(2), "in front again");
+    asked.answered(2, false);
+    asked.front(2);
+    assert!(!asked.want(2), "it never left the front");
+    asked.front(1);
+    asked.front(2);
+    assert!(asked.want(2));
+    assert_eq!(asked.keep(|k| k == 2), [1]);
+    assert!(!asked.none() && !asked.heard(1));
+    assert_eq!(asked.keep(|_| false), [2]);
+    assert!(asked.none());
+}
+
+#[test]
 fn tabs_remember_their_terminals() {
     let mut tabs = common::Tabs::default();
     tabs.learn(&[(1, true), (2, false)], &[10, 11]);

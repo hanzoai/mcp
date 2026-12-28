@@ -2,7 +2,7 @@
 //! `tests/pure.rs` run them on any host.
 
 use crate::{Element, Rect, Role};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -242,6 +242,61 @@ pub fn label_switches(elements: &mut [Element]) {
         if let Some(name) = line_label(switch.rect, texts) {
             switch.name = name.to_string();
         }
+    }
+}
+
+/// Which applications or windows are listened to. Each is asked once, and one
+/// that refused is asked again only after it comes to the front, so no call
+/// ever waits on it twice.
+#[derive(Default)]
+pub struct Subscriptions<K> {
+    /// True once it has taken the subscription.
+    asked: HashMap<K, bool>,
+    refused: HashSet<K>,
+    front: Option<K>,
+}
+
+impl<K: Copy + Eq + Hash> Subscriptions<K> {
+    /// Whether to subscribe now; it counts as asked from here on.
+    pub fn want(&mut self, key: K) -> bool {
+        if self.refused.contains(&key) || self.asked.contains_key(&key) {
+            return false;
+        }
+        self.asked.insert(key, false);
+        true
+    }
+    pub fn answered(&mut self, key: K, took: bool) {
+        // One forgotten meanwhile stays forgotten.
+        if let Some(state) = self.asked.get_mut(&key) {
+            if took {
+                *state = true;
+            } else {
+                self.asked.remove(&key);
+                self.refused.insert(key);
+            }
+        }
+    }
+    pub fn heard(&self, key: K) -> bool {
+        self.asked.get(&key) == Some(&true)
+    }
+    /// Nothing is listened to or about to be.
+    pub fn none(&self) -> bool {
+        self.asked.is_empty()
+    }
+    pub fn front(&mut self, key: K) {
+        if self.front != Some(key) {
+            self.front = Some(key);
+            self.refused.remove(&key);
+        }
+    }
+    /// Forget those that are gone, and hand them back.
+    pub fn keep(&mut self, alive: impl Fn(K) -> bool) -> Vec<K> {
+        self.refused.retain(|&k| alive(k));
+        let gone: Vec<K> = self.asked.keys().copied().filter(|&k| !alive(k)).collect();
+        for key in &gone {
+            self.asked.remove(key);
+        }
+        gone
     }
 }
 

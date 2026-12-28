@@ -32,7 +32,7 @@ use ::windows::Win32::UI::HiDpi::{
 use ::windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
 use anyhow::{anyhow, bail, Result};
 use common::{Cache, Changes, Tabs};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,6 +61,8 @@ pub struct Windows {
     commands: HashMap<u64, (u64, u32)>,
     tabs: Tabs,
     trees: Cache<u64, Tree>,
+    /// Windows whose page has been waited for.
+    waited: HashSet<u64>,
     _apartment: system::Apartment,
 }
 
@@ -98,7 +100,7 @@ impl Windows {
         let changes = Arc::new(Changes::default());
         Ok(Self {
             held: input::Held::default(),
-            events: events::Events::new(reader.automation.clone(), changes.clone()),
+            events: events::Events::new(reader.automation.clone(), changes.clone())?,
             reader,
             watch: watch::Watch::new(changes.clone()).map_err(|e| e.to_string()),
             changes,
@@ -107,6 +109,7 @@ impl Windows {
             commands: HashMap::new(),
             tabs: Tabs::default(),
             trees: Cache::new(),
+            waited: HashSet::new(),
             _apartment: apartment,
         })
     }
@@ -115,6 +118,9 @@ impl Windows {
         let windows = system::windows()?;
         let open: Vec<u64> = windows.iter().map(|w| w.id).collect();
         self.events.keep(&open);
+        if let Some(front) = windows.iter().find(|w| w.focused) {
+            self.events.front(front.id);
+        }
         Ok(windows)
     }
 
@@ -147,7 +153,12 @@ impl Windows {
             let (root, walked) = self.reader.walk(window.id, window.pid)?;
             self.events.listen(window.id, window.pid, &root);
             let left = deadline.saturating_duration_since(Instant::now());
-            if walked.page || !(walked.empty || chromium) || left.is_zero() {
+            // Once for each window: one with no page is not waited on again.
+            if walked.page
+                || !(walked.empty || chromium)
+                || self.waited.contains(&window.id)
+                || left.is_zero()
+            {
                 break walked;
             }
             // A window with no page at all is not waited on twice.
@@ -155,6 +166,7 @@ impl Windows {
                 break walked;
             }
         };
+        self.waited.insert(window.id);
         if self.handles.len() + walked.found.len() > HANDLES {
             self.handles.clear();
         }

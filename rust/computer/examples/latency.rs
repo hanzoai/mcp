@@ -22,6 +22,7 @@ fn summary(name: &str, mut ms: Vec<f64>) -> Value {
 }
 
 fn time(name: &str, runs: usize, mut op: impl FnMut() -> Result<()>) -> Result<Value> {
+    eprintln!("timing {name}");
     for _ in 0..3 {
         op().with_context(|| name.to_owned())?;
     }
@@ -37,6 +38,7 @@ fn time(name: &str, runs: usize, mut op: impl FnMut() -> Result<()>) -> Result<V
 /// The first look of a connection that has only listed the windows: what a look
 /// costs when nothing is cached.
 fn first_look(runs: usize, window: u64) -> Result<Value> {
+    eprintln!("timing look, first");
     let mut ms = Vec::with_capacity(runs);
     for _ in 0..runs {
         let mut desk = native()?;

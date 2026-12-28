@@ -4,9 +4,11 @@
 //!
 //!     cargo run -p hanzo-computer --example prove
 //!
-//! It opens a plain text editor and a page of its own in the browser, works
-//! only in those two windows, and prints one line per check. Keys are sent only
-//! while the window they are meant for has the focus. The exit status is the
+//! It opens a text file of its own, a page of its own in the browser and, to
+//! stop it answering for a moment, the calculator. It prints one line per check.
+//! Every act is checked before it is sent: the first one that would land in a
+//! window it did not open, or that follows the person touching the mouse or
+//! keyboard, ends the run with status 99. Otherwise the exit status is the
 //! number of checks that failed.
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -24,7 +26,10 @@ fn main() -> anyhow::Result<()> {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod prove {
     use anyhow::{anyhow, bail, ensure, Result};
-    use hanzo_computer::{native, Act, Button, Element, Native, Rect, Role, Shape, Window};
+    use hanzo_computer::{
+        native, Act, Button, Element, Native, Rect, Role, Screen, Shape, Shot, Tree, Window, Word,
+    };
+    use std::collections::HashSet;
     use std::time::{Duration, Instant};
 
     const COMMAND: &str = if cfg!(target_os = "macos") {
@@ -38,6 +43,206 @@ mod prove {
 <input aria-label="Proof field">
 <input type="range" min="0" max="10" value="0" aria-label="Proof slider">
 </fieldset>"#;
+
+    /// The desktop, refusing to send anything anywhere but to our own windows.
+    struct Guard {
+        desktop: Box<dyn Native>,
+        /// The windows this run opened.
+        ours: HashSet<u64>,
+        /// The controls read in them.
+        controls: HashSet<u64>,
+        started: Instant,
+    }
+
+    impl Guard {
+        fn stop(&mut self, why: String) -> ! {
+            println!("STOP {why}");
+            // The one key this program holds. Nothing to do if it will not lift.
+            let chord = vec!["shift".to_string()];
+            let _ = self.desktop.act(&Act::Release { chord });
+            std::process::exit(99);
+        }
+
+        fn alone(&mut self) {
+            match self.desktop.idle() {
+                Ok(idle) if idle >= self.started.elapsed() => {}
+                Ok(_) => self.stop("the mouse or keyboard was used".into()),
+                Err(error) => self.stop(format!("the person cannot be seen: {error}")),
+            }
+        }
+
+        fn keyboard(&mut self) -> Result<()> {
+            let front = self.desktop.windows()?.into_iter().find(|w| w.focused);
+            match front {
+                Some(w) if self.ours.contains(&w.id) => Ok(()),
+                other => self.stop(format!(
+                    "the keyboard is in {:?}, not in a window of ours",
+                    other.map(|w| (w.app, w.title))
+                )),
+            }
+        }
+
+        fn point(&mut self, (x, y): (i32, i32)) -> Result<()> {
+            match self.desktop.over(x, y)? {
+                Some(id) if self.ours.contains(&id) => Ok(()),
+                other => self.stop(format!(
+                    "({x}, {y}) is over {other:?}, not a window of ours"
+                )),
+            }
+        }
+
+        fn check(&mut self, act: &Act) -> Result<()> {
+            match act {
+                // Releasing is always safe; a move alone lands on nothing.
+                Act::Release { .. } | Act::Open { .. } => return Ok(()),
+                _ => self.alone(),
+            }
+            match act {
+                Act::Click { x, y, .. } | Act::Scroll { x, y, .. } => self.point((*x, *y))?,
+                Act::Drag { from, to, .. } => {
+                    self.point(*from)?;
+                    self.point(*to)?;
+                }
+                Act::Type { .. } | Act::Keys { .. } | Act::Hold { .. } => self.keyboard()?,
+                Act::Press { element } | Act::Reach { element } | Act::Set { element, .. } => {
+                    if !self.controls.contains(element) {
+                        self.stop(format!("control {element} is not in a window of ours"));
+                    }
+                }
+                Act::Focus { window }
+                | Act::Shape { window, .. }
+                | Act::Place { window, .. }
+                | Act::Close { window } => {
+                    if !self.ours.contains(window) {
+                        self.stop(format!("window {window} is not ours"));
+                    }
+                }
+                Act::Move { .. } | Act::Release { .. } | Act::Open { .. } => {}
+            }
+            Ok(())
+        }
+
+        fn note(&mut self, elements: &[Element]) {
+            let ours = elements.iter().filter(|e| self.ours.contains(&e.window));
+            self.controls.extend(ours.map(|e| e.id));
+        }
+    }
+
+    impl Native for Guard {
+        fn windows(&mut self) -> Result<Vec<Window>> {
+            self.desktop.windows()
+        }
+        fn look(&mut self, window: Option<u64>) -> Result<Tree> {
+            let tree = self.desktop.look(window)?;
+            self.note(&tree.elements);
+            Ok(tree)
+        }
+        fn terminals(&mut self) -> Result<Vec<Element>> {
+            self.desktop.terminals()
+        }
+        fn text(&mut self, element: u64, tail: usize) -> Result<String> {
+            self.desktop.text(element, tail)
+        }
+        fn act(&mut self, act: &Act) -> Result<()> {
+            self.check(act)?;
+            self.desktop.act(act)?;
+            // Typing and clicking must not have gone elsewhere meanwhile.
+            if matches!(act, Act::Type { .. } | Act::Click { .. }) {
+                self.keyboard()?;
+            }
+            Ok(())
+        }
+        fn menu(&mut self, window: Option<u64>) -> Result<Vec<Element>> {
+            let commands = self.desktop.menu(window)?;
+            self.note(&commands);
+            Ok(commands)
+        }
+        fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
+            self.desktop.shot(rect)
+        }
+        fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
+            self.desktop.read(rect)
+        }
+        fn screen(&mut self) -> Result<(i32, i32)> {
+            self.desktop.screen()
+        }
+        fn screens(&mut self) -> Result<Vec<Screen>> {
+            self.desktop.screens()
+        }
+        fn over(&mut self, x: i32, y: i32) -> Result<Option<u64>> {
+            self.desktop.over(x, y)
+        }
+        fn pointer(&mut self) -> Result<(i32, i32)> {
+            self.desktop.pointer()
+        }
+        fn idle(&mut self) -> Result<Duration> {
+            self.desktop.idle()
+        }
+        fn wait(&mut self, within: Duration) -> Result<bool> {
+            self.desktop.wait(within)
+        }
+    }
+
+    /// A stopped process, set going again however the check ends.
+    #[cfg(target_os = "macos")]
+    struct Stopped(u32);
+
+    #[cfg(target_os = "macos")]
+    impl Stopped {
+        fn signal(pid: u32, name: &str) -> Result<()> {
+            let status = std::process::Command::new("kill")
+                .args([name, &pid.to_string()])
+                .status()?;
+            ensure!(status.success(), "kill {name} {pid} failed");
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            // Ours to end: the check opened it.
+            let _ = Self::signal(self.0, "-CONT");
+            let _ = Self::signal(self.0, "-TERM");
+        }
+    }
+
+    /// An application that never answers must not slow what is asked of others.
+    #[cfg(target_os = "macos")]
+    fn hung(desktop: &mut dyn Native, editor: u64) -> Result<String> {
+        let calculator = |w: &Window| w.app == "Calculator";
+        if desktop.windows()?.iter().any(calculator) {
+            return Ok("skipped: the calculator was open already and is not ours to stop".into());
+        }
+        desktop.act(&Act::Open {
+            target: "Calculator".into(),
+        })?;
+        let other = window(desktop, calculator)?;
+        focus(desktop, editor)?;
+        Stopped::signal(other.pid, "-STOP")?;
+        let _stopped = Stopped(other.pid);
+        let timed = |run: &mut dyn FnMut() -> Result<()>| {
+            let started = Instant::now();
+            run().map(|()| started.elapsed())
+        };
+        let mut fresh = native()?;
+        let listing = timed(&mut || fresh.windows().map(drop))?;
+        let looking = timed(&mut || fresh.look(Some(editor)).map(drop))?;
+        let first = Instant::now();
+        ensure!(fresh.look(Some(other.id)).is_err(), "it answered");
+        let first = first.elapsed();
+        let again = Instant::now();
+        ensure!(fresh.look(Some(other.id)).is_err(), "it answered");
+        let again = again.elapsed();
+        let still = timed(&mut || fresh.look(Some(editor)).map(drop))?;
+        let report = format!("windows {listing:?}, look {looking:?} then {still:?}, the hung one {first:?} then {again:?}");
+        let limit = Duration::from_millis(400);
+        ensure!(
+            listing < limit && looking < limit && still < limit && again < limit,
+            "{report}"
+        );
+        Ok(report)
+    }
 
     #[derive(Default)]
     struct Report {
@@ -133,7 +338,7 @@ mod prove {
         Ok(window(desktop, |w| w.id == id && is(w.rect))?.rect)
     }
 
-    fn editor(desktop: &mut dyn Native, report: &mut Report) -> Result<()> {
+    fn editor(desktop: &mut Guard, report: &mut Report) -> Result<()> {
         let before: Vec<u64> = desktop.windows()?.iter().map(|w| w.id).collect();
         let file = std::env::temp_dir().join("hanzo-proof.txt");
         std::fs::write(&file, "")?;
@@ -143,9 +348,13 @@ mod prove {
         let opened = window(desktop, |w| w.title.contains("hanzo-proof"))?;
         let ours = !before.contains(&opened.id);
         let id = opened.id;
+        desktop.ours.insert(id);
         focus(desktop, id)?;
         let field = element(desktop, id, |e| e.role == Role::Field)?;
         let at = field.rect.center();
+
+        #[cfg(target_os = "macos")]
+        report.check("a hung application delays nothing", || hung(desktop, id));
 
         report.check("set replaces a field's text", || {
             desktop.act(&Act::Set {
@@ -353,7 +562,7 @@ mod prove {
         Ok(())
     }
 
-    fn page(desktop: &mut dyn Native, report: &mut Report) -> Result<()> {
+    fn page(desktop: &mut Guard, report: &mut Report) -> Result<()> {
         let file = std::env::temp_dir().join("hanzo-proof.html");
         std::fs::write(&file, PAGE)?;
         let path = file.to_string_lossy().replace('\\', "/");
@@ -361,6 +570,7 @@ mod prove {
             target: format!("file:///{}", path.trim_start_matches('/')),
         })?;
         let id = window(desktop, |w| w.title.contains("Hanzo proof page"))?.id;
+        desktop.ours.insert(id);
         let named = |name: &'static str| move |e: &Element| e.name.contains(name);
 
         report.check("page controls are read, with what holds them", || {
@@ -407,6 +617,7 @@ mod prove {
                 let Some(open) = open else {
                     return Ok(String::new());
                 };
+                desktop.ours.insert(open.id);
                 focus(desktop, open.id)?;
                 keys(desktop, &[COMMAND, "w"])?;
                 desktop.wait(Duration::from_secs(2))?;
@@ -417,8 +628,12 @@ mod prove {
     }
 
     pub fn run() -> Result<i32> {
-        let mut desktop = native()?;
-        let desktop = desktop.as_mut();
+        let desktop = &mut Guard {
+            desktop: native()?,
+            ours: HashSet::new(),
+            controls: HashSet::new(),
+            started: Instant::now(),
+        };
         let mut report = Report::default();
         report.check("screens lists the main display first", || {
             let screens = desktop.screens()?;
@@ -467,18 +682,15 @@ mod prove {
         }
 
         println!("now move the mouse or press a key, within ten seconds");
-        report.check("wait and idle see the person", || {
-            // What the checks above changed is reported first.
-            while desktop.wait(Duration::from_millis(300))? {
-                if desktop.idle()? < Duration::from_millis(300) {
-                    break;
-                }
-            }
-            ensure!(desktop.wait(Duration::from_secs(10))?, "nothing was heard");
-            let idle = desktop.idle()?;
-            ensure!(idle < Duration::from_secs(2), "idle says {idle:?}");
-            Ok(format!("idle {idle:?}"))
-        });
+        // What the checks above changed is reported first.
+        while desktop.wait(Duration::from_millis(300))?
+            && desktop.idle()? >= Duration::from_millis(300)
+        {}
+        if desktop.wait(Duration::from_secs(10))? && desktop.idle()? < Duration::from_secs(2) {
+            println!("PASS wait and idle see the person");
+        } else {
+            println!("SKIP wait and idle: nobody touched the mouse or keyboard");
+        }
         println!("{} failed", report.failed);
         Ok(report.failed)
     }

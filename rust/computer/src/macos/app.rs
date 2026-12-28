@@ -1,35 +1,40 @@
-//! Applications: which own windows, which one is in front, starting one, and
-//! asking a browser for its page tree.
+//! Applications and their windows: what the window server lists, starting one,
+//! and asking a browser for its page tree.
 
 use super::ax::{self, Ax};
 use super::common::{self, Target};
+use crate::Rect;
 use anyhow::{anyhow, bail, Result};
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
-use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
+};
 use objc2_core_graphics::{
-    kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID, CGWindowListCopyWindowInfo,
-    CGWindowListOption,
+    kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
+    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, CGRectMakeWithDictionaryRepresentation,
+    CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::{NSString, NSURL};
 use std::path::{Path, PathBuf};
 
-/// An application that owns an ordinary window.
-pub struct Owner {
+/// One ordinary window as the window server lists it, front to back.
+pub struct Listed {
+    pub number: u32,
     pub pid: u32,
-    pub name: String,
-    pub bundle: String,
+    /// The name of the application that owns it.
+    pub owner: String,
+    /// Empty without the Screen Recording permission.
+    pub title: String,
+    pub rect: Rect,
+    pub onscreen: bool,
 }
 
-fn entry(
-    dictionary: &CFDictionary<CFString, CFType>,
-    key: &CFString,
-) -> Option<CFRetained<CFType>> {
-    dictionary.get(key)
-}
+/// Smaller than this each way is a marker or a shadow, not a window.
+const SMALLEST: i32 = 40;
 
-/// Owners of ordinary windows, front to back. Read from the window server each
-/// time: NSWorkspace's list only updates on a running main loop.
-pub fn owners() -> Vec<Owner> {
+/// The window server's list, in one call that asks no application anything: a
+/// hung one is listed like any other.
+pub fn listed() -> Vec<Listed> {
     let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, 0)
     else {
         return Vec::new();
@@ -37,39 +42,88 @@ pub fn owners() -> Vec<Owner> {
     // SAFETY: the window list is an array of dictionaries keyed by strings.
     let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
         unsafe { CFRetained::cast_unchecked(list) };
-    let mut out: Vec<Owner> = Vec::new();
+    let mut out = Vec::new();
     for info in list.iter() {
         // SAFETY: immutable constants CoreGraphics provides.
-        let (layer, owner, name) =
-            unsafe { (kCGWindowLayer, kCGWindowOwnerPID, kCGWindowOwnerName) };
-        let number = |key| {
-            entry(&info, key).and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+        let keys = unsafe {
+            (
+                kCGWindowLayer,
+                kCGWindowNumber,
+                kCGWindowOwnerPID,
+                kCGWindowOwnerName,
+                kCGWindowName,
+                kCGWindowBounds,
+                kCGWindowAlpha,
+                kCGWindowIsOnscreen,
+            )
         };
-        let (Some(0), Some(pid)) = (number(layer), number(owner)) else {
+        let (layer, number, owner, app, name, bounds, alpha, onscreen) = keys;
+        let integer = |key| {
+            info.get(key)
+                .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+        };
+        let text = |key| info.get(key).and_then(|v| ax::text(&v)).unwrap_or_default();
+        let (Some(0), Some(number), Some(pid)) = (integer(layer), integer(number), integer(owner))
+        else {
             continue;
         };
-        let pid = pid as u32;
-        if pid == std::process::id() || out.iter().any(|o| o.pid == pid) {
+        let clear = info
+            .get(alpha)
+            .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_f64))
+            .is_some_and(|a| a <= 0.0);
+        let mut frame = CGRect::default();
+        let Some(dictionary) = info
+            .get(bounds)
+            .and_then(|v| v.downcast::<CFDictionary>().ok())
+        else {
+            continue;
+        };
+        // SAFETY: a bounds dictionary and a writable rectangle.
+        if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&dictionary), &mut frame) } {
             continue;
         }
-        let name = entry(&info, name)
-            .and_then(|v| ax::text(&v))
-            .unwrap_or_default();
-        let application = running(pid);
-        // Background services own windows too and may never answer.
-        if application
-            .as_ref()
-            .is_some_and(|a| a.activationPolicy() == NSApplicationActivationPolicy::Prohibited)
+        let rect = Rect {
+            x: frame.origin.x.round() as i32,
+            y: frame.origin.y.round() as i32,
+            w: frame.size.width.round() as i32,
+            h: frame.size.height.round() as i32,
+        };
+        let onscreen = info
+            .get(onscreen)
+            .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
+            == Some(true);
+        let title = text(name);
+        let pid = pid as u32;
+        // Off the screen are minimized and hidden windows and those on other
+        // spaces, which have titles, and many that were never shown, which
+        // have none.
+        if clear
+            || rect.w < SMALLEST
+            || rect.h < SMALLEST
+            || (!onscreen && title.is_empty())
+            || pid == std::process::id()
         {
             continue;
         }
-        let bundle = application
-            .and_then(|a| a.bundleIdentifier())
-            .map(|b| b.to_string())
-            .unwrap_or_default();
-        out.push(Owner { pid, name, bundle });
+        out.push(Listed {
+            number: number as u32,
+            pid,
+            owner: text(app),
+            title,
+            rect,
+            onscreen,
+        });
     }
     out
+}
+
+/// The bundle identifier of a process, empty when it has none. LaunchServices
+/// knows it; the application is not asked.
+pub fn bundle(pid: u32) -> String {
+    running(pid)
+        .and_then(|a| a.bundleIdentifier())
+        .map(|b| b.to_string())
+        .unwrap_or_default()
 }
 
 pub fn running(pid: u32) -> Option<objc2::rc::Retained<NSRunningApplication>> {
@@ -84,17 +138,6 @@ pub fn electron(pid: u32) -> bool {
             Path::new(&p.to_string())
                 .join("Contents/Frameworks/Electron Framework.framework")
                 .exists()
-        })
-}
-
-pub fn frontmost() -> Option<u32> {
-    Ax::system()
-        .element("AXFocusedApplication")
-        .and_then(|a| a.pid())
-        .or_else(|| {
-            NSWorkspace::sharedWorkspace()
-                .frontmostApplication()
-                .map(|a| a.processIdentifier() as u32)
         })
 }
 

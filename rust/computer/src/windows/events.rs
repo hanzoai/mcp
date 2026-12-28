@@ -1,7 +1,7 @@
 //! UI Automation events for the windows that have been read. Applications that
 //! draw their own controls raise these and no WinEvent.
 
-use super::common::Changes;
+use super::common::{Changes, Subscriptions};
 use ::windows::Win32::System::Variant::VARIANT;
 use ::windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler, IUIAutomationEventHandler_Impl,
@@ -10,12 +10,11 @@ use ::windows::Win32::UI::Accessibility::{
     StructureChangeType, TreeScope_Subtree, UIA_NamePropertyId, UIA_Text_TextChangedEventId,
     UIA_ToggleToggleStatePropertyId, UIA_ValueValuePropertyId, UIA_EVENT_ID, UIA_PROPERTY_ID,
 };
+use anyhow::Result;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use windows_core::{implement, Ref};
-
-/// Most windows listened to at once; the oldest is dropped for a new one.
-const WINDOWS: usize = 32;
 
 #[implement(
     IUIAutomationEventHandler,
@@ -69,30 +68,49 @@ struct Listening {
     structure: IUIAutomationStructureChangedEventHandler,
 }
 
-pub struct Events {
-    automation: IUIAutomation,
-    changes: Arc<Changes>,
-    windows: HashMap<u64, Listening>,
-    /// Oldest first.
-    order: Vec<u64>,
+/// UI Automation objects are free threaded in the multithreaded apartment.
+struct Passed<T>(T);
+// SAFETY: the interfaces passed are used from the multithreaded apartment only.
+unsafe impl<T> Send for Passed<T> {}
+
+enum Order {
+    Listen(u64, u32, Passed<IUIAutomationElement>),
+    Stop(u64),
 }
 
-impl Events {
-    pub fn new(automation: IUIAutomation, changes: Arc<Changes>) -> Self {
-        Self {
-            automation,
-            changes,
-            windows: HashMap::new(),
-            order: Vec::new(),
+type Asked = Arc<Mutex<Subscriptions<u64>>>;
+
+fn lock(asked: &Asked) -> MutexGuard<'_, Subscriptions<u64>> {
+    // A panic elsewhere leaves sets that are still whole.
+    asked.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Adding and removing handlers, which waits on the window's application, so it
+/// has its own thread.
+struct Listener {
+    automation: IUIAutomation,
+    changes: Arc<Changes>,
+    asked: Asked,
+    windows: HashMap<u64, Listening>,
+}
+
+impl Listener {
+    fn run(mut self, orders: mpsc::Receiver<Order>) {
+        for order in orders {
+            match order {
+                Order::Listen(window, pid, root) => {
+                    let took = self.listen(window, pid, root.0);
+                    lock(&self.asked).answered(window, took);
+                }
+                Order::Stop(window) => self.stop(window),
+            }
+        }
+        for window in self.windows.keys().copied().collect::<Vec<_>>() {
+            self.stop(window);
         }
     }
 
-    pub fn listens(&self, window: u64) -> bool {
-        self.windows.contains_key(&window)
-    }
-
     fn stop(&mut self, window: u64) {
-        self.order.retain(|&w| w != window);
         let Some(l) = self.windows.remove(&window) else {
             return;
         };
@@ -114,23 +132,16 @@ impl Events {
         }
     }
 
-    /// Listen to a window. One that refuses is read again each time instead.
-    pub fn listen(&mut self, window: u64, pid: u32, root: &IUIAutomationElement) {
-        if self.listens(window) {
-            return;
-        }
-        if self.order.len() >= WINDOWS {
-            self.stop(self.order[0]);
-        }
+    fn listen(&mut self, window: u64, pid: u32, root: IUIAutomationElement) -> bool {
         let handler = |changes: &Arc<Changes>| Handler {
             pid,
             changes: changes.clone(),
         };
         let listening = Listening {
-            root: root.clone(),
             text: handler(&self.changes).into(),
             property: handler(&self.changes).into(),
             structure: handler(&self.changes).into(),
+            root,
         };
         let properties = [
             UIA_NamePropertyId,
@@ -142,14 +153,14 @@ impl Events {
             self.automation
                 .AddAutomationEventHandler(
                     UIA_Text_TextChangedEventId,
-                    root,
+                    &listening.root,
                     TreeScope_Subtree,
                     None,
                     &listening.text,
                 )
                 .and_then(|()| {
                     self.automation.AddPropertyChangedEventHandlerNativeArray(
-                        root,
+                        &listening.root,
                         TreeScope_Subtree,
                         None,
                         &listening.property,
@@ -158,7 +169,7 @@ impl Events {
                 })
                 .and_then(|()| {
                     self.automation.AddStructureChangedEventHandler(
-                        root,
+                        &listening.root,
                         TreeScope_Subtree,
                         None,
                         &listening.structure,
@@ -166,24 +177,85 @@ impl Events {
                 })
         };
         self.windows.insert(window, listening);
-        self.order.push(window);
         if added.is_err() {
             self.stop(window);
+            return false;
+        }
+        // What changed before it was listening was not reported.
+        self.changes.changed(pid);
+        true
+    }
+}
+
+pub struct Events {
+    asked: Asked,
+    /// Closing it ends the listener.
+    orders: Option<mpsc::Sender<Order>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Events {
+    pub fn new(automation: IUIAutomation, changes: Arc<Changes>) -> Result<Self> {
+        let asked: Asked = Arc::default();
+        let (orders, received) = mpsc::channel();
+        let (automation, shared) = (Passed(automation), asked.clone());
+        let thread = std::thread::Builder::new()
+            .name("listen".into())
+            .spawn(move || {
+                let automation = automation;
+                Listener {
+                    automation: automation.0,
+                    changes,
+                    asked: shared,
+                    windows: HashMap::new(),
+                }
+                .run(received);
+            })?;
+        Ok(Self {
+            asked,
+            orders: Some(orders),
+            thread: Some(thread),
+        })
+    }
+
+    fn order(&self, order: Order) {
+        // The listener only ends when this sender is dropped.
+        if let Some(orders) = &self.orders {
+            let _ = orders.send(order);
         }
     }
 
+    pub fn listens(&self, window: u64) -> bool {
+        lock(&self.asked).heard(window)
+    }
+
+    /// Listen to a window from now on. Returns at once; one that refuses is
+    /// asked again when it next comes to the front.
+    pub fn listen(&self, window: u64, pid: u32, root: &IUIAutomationElement) {
+        if lock(&self.asked).want(window) {
+            self.order(Order::Listen(window, pid, Passed(root.clone())));
+        }
+    }
+
+    pub fn front(&self, window: u64) {
+        lock(&self.asked).front(window);
+    }
+
     /// Stop listening to every window that is not in the list.
-    pub fn keep(&mut self, open: &[u64]) {
-        for window in self.order.clone() {
-            if !open.contains(&window) {
-                self.stop(window);
-            }
+    pub fn keep(&self, open: &[u64]) {
+        let gone = lock(&self.asked).keep(|window| open.contains(&window));
+        for window in gone {
+            self.order(Order::Stop(window));
         }
     }
 }
 
 impl Drop for Events {
     fn drop(&mut self) {
-        self.keep(&[]);
+        self.orders = None;
+        if let Some(thread) = self.thread.take() {
+            // A panic in it has nothing left to clean up.
+            let _ = thread.join();
+        }
     }
 }

@@ -42,8 +42,8 @@ const HANDLES: usize = 20_000;
 
 struct Known {
     window: Window,
-    ax: Ax,
-    bundle: String,
+    /// The window server's number.
+    number: u32,
 }
 
 pub struct Mac {
@@ -53,7 +53,17 @@ pub struct Mac {
     changes: Arc<Changes>,
     /// How far `wait` has reported.
     seen: u64,
+    /// The windows as the window server last listed them.
     windows: HashMap<u64, Known>,
+    /// The accessibility element of each window that has been looked at or
+    /// acted on.
+    elements: HashMap<u64, Ax>,
+    /// Applications that did not answer: not asked again until in front.
+    silent: HashSet<u32>,
+    front: Option<u32>,
+    bundles: HashMap<u32, String>,
+    /// Windows whose page has been waited for.
+    waited: HashSet<u64>,
     handles: HashMap<u64, (Ax, Element)>,
     /// The elements that are menu commands.
     commands: HashSet<u64>,
@@ -83,6 +93,11 @@ impl Mac {
             changes,
             seen: 0,
             windows: HashMap::new(),
+            elements: HashMap::new(),
+            silent: HashSet::new(),
+            front: None,
+            bundles: HashMap::new(),
+            waited: HashSet::new(),
             handles: HashMap::new(),
             commands: HashSet::new(),
             tabs: Tabs::default(),
@@ -92,48 +107,39 @@ impl Mac {
         })
     }
 
+    /// The windows, from the window server alone.
     fn refresh(&mut self) -> Vec<Window> {
-        let front = app::frontmost();
-        let mut out = Vec::new();
-        self.windows.clear();
-        let owners = app::owners();
-        let pids: Vec<u32> = owners.iter().map(|o| o.pid).collect();
-        self.watch.observe(&pids);
-        for owner in owners {
-            let app = Ax::app(owner.pid);
-            app.timeout(TIMEOUT);
-            // An application that does not answer is left out, not waited for.
-            let Ok(windows) = app.elements("AXWindows") else {
-                continue;
-            };
-            let key = (front == Some(owner.pid))
-                .then(|| app.element("AXFocusedWindow"))
-                .flatten()
-                .map(|w| w.identity());
-            for ax in windows {
-                let identity = ax.identity();
-                let window = Window {
-                    id: common::id(owner.pid, identity),
-                    pid: owner.pid,
-                    app: owner.name.clone(),
-                    title: ax.string("AXTitle").unwrap_or_default(),
-                    rect: walk::rect(
-                        ax.attr("AXPosition").ok().as_ref(),
-                        ax.attr("AXSize").ok().as_ref(),
-                    ),
-                    focused: key == Some(identity),
-                };
-                out.push(window.clone());
-                self.windows.insert(
-                    window.id,
-                    Known {
-                        window,
-                        ax,
-                        bundle: owner.bundle.clone(),
-                    },
-                );
+        let listed = app::listed();
+        let front = listed.iter().find(|w| w.onscreen).map(|w| w.pid);
+        if front != self.front {
+            self.front = front;
+            if let Some(pid) = front {
+                self.silent.remove(&pid);
+                self.watch.front(pid);
             }
         }
+        self.windows.clear();
+        let mut focused = front;
+        let mut out = Vec::with_capacity(listed.len());
+        for w in listed {
+            // The front application's first window on screen has the keyboard.
+            let has = w.onscreen && focused == Some(w.pid);
+            if has {
+                focused = None;
+            }
+            let window = Window {
+                id: common::id(w.pid, w.number.into()),
+                pid: w.pid,
+                app: w.owner,
+                title: w.title,
+                rect: w.rect,
+                focused: has,
+            };
+            out.push(window.clone());
+            let number = w.number;
+            self.windows.insert(window.id, Known { window, number });
+        }
+        self.elements.retain(|id, _| self.windows.contains_key(id));
         out
     }
 
@@ -150,35 +156,71 @@ impl Mac {
         .ok_or_else(|| anyhow!("no such window"))
     }
 
+    fn bundle(&mut self, pid: u32) -> &str {
+        self.bundles.entry(pid).or_insert_with(|| app::bundle(pid))
+    }
+
+    /// The accessibility element of one window, asking only its application.
+    fn element(&mut self, window: u64) -> Result<Ax> {
+        if let Some(ax) = self.elements.get(&window) {
+            if ax.alive() {
+                return Ok(ax.clone());
+            }
+        }
+        let known = self.known(window)?;
+        let (pid, number) = (known.window.pid, known.number);
+        if self.silent.contains(&pid) && self.front != Some(pid) {
+            bail!("the application did not answer; it is asked again when it comes to the front");
+        }
+        let found = match Ax::app(pid).elements("AXWindows") {
+            Ok(windows) => windows
+                .into_iter()
+                .find(|w| w.window_number() == Some(number)),
+            Err(error) => {
+                if error == AXError::CannotComplete {
+                    self.silent.insert(pid);
+                }
+                bail!("could not reach the window: {}", ax::describe(error));
+            }
+        };
+        let ax = found.ok_or_else(|| {
+            anyhow!("accessibility does not list that window: it may be on another space or a background tab")
+        })?;
+        self.elements.insert(window, ax.clone());
+        Ok(ax)
+    }
+
     /// Walk a window, waking a browser's page tree if it has none, then keep
     /// what was found.
     fn read_window(&mut self, id: u64) -> Result<Walked> {
-        let known = self
-            .windows
-            .get(&id)
-            .ok_or_else(|| anyhow!("no such window"))?;
+        let root = self.element(id)?;
+        let window = self.known(id)?.window.clone();
+        let bundle = self.bundle(window.pid);
+        let (terminal, chromium) = (rules::terminal(bundle), rules::chromium(bundle));
         let frame = Frame {
             id,
-            pid: known.window.pid,
-            rect: known.window.rect,
-            terminal: rules::terminal(&known.bundle),
+            pid: window.pid,
+            rect: window.rect,
+            terminal,
         };
-        let root = known.ax.clone();
-        let chromium = rules::chromium(&known.bundle) || app::electron(frame.pid);
         let mut walked = walk::walk(&root, &frame)?;
-        if !walked.page {
+        // Once for each window: one with no page is not waited on again.
+        if !walked.page && !self.waited.contains(&id) {
             let mut woken = false;
-            if chromium && !self.woken.contains_key(&frame.pid) {
-                if let Some(switched) = app::Woken::new(frame.pid) {
-                    self.woken.insert(frame.pid, switched);
+            if !self.woken.contains_key(&window.pid) && (chromium || app::electron(window.pid)) {
+                if let Some(switched) = app::Woken::new(window.pid) {
+                    self.woken.insert(window.pid, switched);
                     woken = true;
                 }
             }
             // A WebKit page fills in once something has asked for it.
             if woken || walked.empty {
+                self.waited.insert(id);
                 walked = self.page(&root, &frame)?;
             }
         }
+        // Asked for after the walk, so the two do not queue behind each other.
+        self.watch.observe(window.pid);
         self.keep(&walked.found);
         let visible: Vec<u64> = walked
             .found
@@ -244,16 +286,16 @@ impl Mac {
     }
 
     fn focus(&mut self, window: u64) -> Result<()> {
-        let known = self.known(window)?;
-        let app = Ax::app(known.window.pid);
+        let ax = self.element(window)?;
+        let app = Ax::app(self.known(window)?.window.pid);
         // Restoring a minimized window and marking it main are refused by some
         // applications that still raise; the raise decides.
-        if known.ax.boolean("AXMinimized") == Some(true) {
-            known.ax.set_boolean("AXMinimized", false);
+        if ax.boolean("AXMinimized") == Some(true) {
+            ax.set_boolean("AXMinimized", false);
         }
         let front = app.set_boolean("AXFrontmost", true);
-        known.ax.set_boolean("AXMain", true);
-        let raised = known.ax.perform("AXRaise");
+        ax.set_boolean("AXMain", true);
+        let raised = ax.perform("AXRaise");
         for error in [front, raised] {
             if error != AXError::Success {
                 bail!("could not focus the window: {}", ax::describe(error));
@@ -347,11 +389,15 @@ impl Mac {
 
     fn terminals_now(&mut self) -> Vec<Element> {
         self.refresh();
-        let ids: Vec<u64> = self
+        let all: Vec<(u64, u32)> = self
             .windows
             .values()
-            .filter(|k| rules::terminal(&k.bundle))
-            .map(|k| k.window.id)
+            .map(|k| (k.window.id, k.window.pid))
+            .collect();
+        let ids: Vec<u64> = all
+            .into_iter()
+            .filter(|&(_, pid)| rules::terminal(self.bundle(pid)))
+            .map(|(id, _)| id)
             .collect();
         let mut out: Vec<Element> = Vec::new();
         for id in ids {
@@ -399,7 +445,7 @@ impl Mac {
     }
 
     fn shape(&mut self, window: u64, shape: Shape) -> Result<()> {
-        let ax = self.known(window)?.ax.clone();
+        let ax = self.element(window)?;
         match shape {
             Shape::Minimized => window::flag(&ax, "AXMinimized", true),
             Shape::Full => window::flag(&ax, "AXFullScreen", true),
@@ -449,12 +495,10 @@ impl Native for Mac {
             }
             let stamp = self.changes.stamp();
             let walked = self.read_window(id)?;
-            let window = self
-                .windows
-                .get(&id)
-                .ok_or_else(|| anyhow!("no such window"))?
-                .window
-                .clone();
+            let mut window = self.known(id)?.window.clone();
+            if window.title.is_empty() {
+                window.title = self.element(id)?.string("AXTitle").unwrap_or_default();
+            }
             let ttl = if self.watch.observes(window.pid) {
                 HEARD
             } else {
@@ -515,8 +559,8 @@ impl Native for Mac {
             Act::Set { element, value } => self.set(*element, value),
             Act::Focus { window } => self.focus(*window),
             Act::Shape { window, shape } => self.shape(*window, *shape),
-            Act::Place { window, rect } => window::place(&self.known(*window)?.ax, *rect),
-            Act::Close { window } => window::close(&self.known(*window)?.ax),
+            Act::Place { window, rect } => window::place(&self.element(*window)?, *rect),
+            Act::Close { window } => window::close(&self.element(*window)?),
             Act::Reach { element } => self.reach(*element),
             Act::Open { target } => app::open(target),
         })
@@ -566,9 +610,13 @@ impl Native for Mac {
     }
 
     fn wait(&mut self, within: Duration) -> Result<bool> {
-        // Listen to whatever owns a window now.
-        let windows = autoreleasepool(|_| self.refresh());
-        if !self.watch.tapped() && !windows.iter().any(|w| self.watch.observes(w.pid)) {
+        // Besides what has been looked at, listen to what is in front now.
+        autoreleasepool(|_| self.refresh());
+        self.watch.prune();
+        if let Some(pid) = self.front {
+            self.watch.observe(pid);
+        }
+        if !self.watch.tapped() && self.watch.deaf() {
             bail!("nothing on this desktop reports its changes: grant Accessibility and Input Monitoring");
         }
         let happened = self.changes.wait(self.seen, within);
