@@ -1012,7 +1012,14 @@ impl Cx<'_> {
     }
 
     fn shortcut(&mut self, what: &str) -> Out {
-        let menu = self.eyes.menu().unwrap_or_default();
+        // Where the system moves windows by keys, no application's menu is
+        // asked for the move.
+        let moves = matches!(what, "maximize" | "restore" | "lefthalf" | "righthalf");
+        let menu = if moves && !cfg!(target_os = "macos") {
+            Vec::new()
+        } else {
+            self.eyes.menu().unwrap_or_default()
+        };
         let means = |e: &&Element| lang::meanings(&find::label(&e.name)).contains(&what);
         let own: Vec<&Element> = menu.iter().filter(|e| e.enabled).filter(means).collect();
         if let [e] = own.as_slice() {
