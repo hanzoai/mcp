@@ -270,6 +270,7 @@ impl Desk {
             Act::Move { x, y } => format!("point {}", self.at(*x, *y)),
             Act::Click { x, y, .. } => format!("click {}", self.at(*x, *y)),
             Act::Focus { window } => format!("focus {window}"),
+            Act::Set { element, value } => format!("set {} to {value}", self.name(*element)),
             other => format!("{other:?}"),
         }
     }

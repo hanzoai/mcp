@@ -202,3 +202,26 @@ fn a_list_is_loaded_further_and_closing_is_not_opening() {
         assert_eq!(waits(&desk, press, request), held, "{name} for {request:?}");
     }
 }
+
+#[test]
+fn a_slider_is_set_to_the_number_asked_for() {
+    let slider = |id: u64, name: &str, value: &str| {
+        let mut e = control(id, Role::Slider, name);
+        e.value = Some(value.into());
+        e
+    };
+    settings(vec![
+        slider(1, "Volume", "75"),
+        slider(2, "Brightness", "0.75"),
+        slider(3, "Balance", "1"),
+    ])
+    .check(&[
+        ("set the volume to 40", "set Volume to 40"),
+        ("Set volume to 40%", "set Volume to 40"),
+        ("change the brightness to 40%", "set Brightness to 0.4"),
+        ("set the brightness to 0.4", "set Brightness to 0.4"),
+        ("set the balance to 50%", "set Balance to 0.5"),
+        ("set the volume to 75", "say Volume: 75"),
+        ("set the volume to quiet", "say"),
+    ]);
+}

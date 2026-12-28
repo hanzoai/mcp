@@ -17,7 +17,7 @@ steps: the next acts toward the goal, in order. After an act that brings up some
 {"press": the name of a button, item, tab, link or menu command}
 {"fill": a field that is shown, "with": the text}
 {"type": the text, where the keyboard is and no field has a name}
-{"set": a setting that is shown, "to": "on" or "off"}
+{"set": a setting that is shown, "to": "on" or "off", or the number of a slider}
 {"open": an application that is not in front, or an address}
 {"search": what to look for on the web}
 {"run": a command, in the terminal}
@@ -181,7 +181,11 @@ fn request(goal: &str, step: &Value) -> Option<String> {
         return Some(format!("type \"{text}\" into {field}"));
     }
     if let (Some(name), Some(way)) = (said("set"), said("to")) {
-        return Some(format!("turn {way} {name}"));
+        return Some(if matches!(way, "on" | "off") {
+            format!("turn {way} {name}")
+        } else {
+            format!("set {name} to {way}")
+        });
     }
     let (act, what) = ["press", "type", "open", "search", "run"]
         .iter()
@@ -293,6 +297,12 @@ fn answer(goal: &str, screen: &Screen) -> Value {
     if !settings.is_empty() {
         let setting = json!({"type": "string", "enum": settings});
         acts.push(form(&[("set", setting), ("to", one(&["on", "off"]))]));
+    }
+    let sliders = names(|e| e.role == Role::Slider);
+    if !sliders.is_empty() {
+        let slider = json!({"type": "string", "enum": sliders});
+        let number = json!({"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$"});
+        acts.push(form(&[("set", slider), ("to", number)]));
     }
     acts.extend(["open", "search", "run"].map(|act| form(&[(act, text())])));
     let waits = json!({"anyOf": [

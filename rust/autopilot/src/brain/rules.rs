@@ -33,6 +33,26 @@ fn called(window: &crate::Window, name: &str) -> bool {
         .any(|have| *have == name || lang::meanings(have).iter().any(|m| meant.contains(m)))
 }
 
+/// The number a slider is asked to stand at. One that counts from nothing to
+/// one is told in hundredths: "40%" is 0.4 where it stands at 0.75.
+fn level(said: &str, now: Option<&str>) -> Option<f64> {
+    let digits = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-');
+    let end = said.find(|c| !digits(c)).unwrap_or(said.len());
+    let (number, unit) = said.split_at(end);
+    let number: f64 = number.replace(',', ".").parse().ok()?;
+    if unit.contains(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let now = now.map(str::trim).unwrap_or_default();
+    let whole = now.parse::<f64>().is_ok_and(|n| (0.0..=1.0).contains(&n))
+        && (now.contains('.') || unit.trim_start().starts_with('%'));
+    Some(if whole && number > 1.0 {
+        number / 100.0
+    } else {
+        number
+    })
+}
+
 /// Applications that show pages, by a word of their name.
 const BROWSERS: &[&str] = &[
     "firefox", "chrom", "safari", "edge", "msedge", "brave", "opera", "vivaldi", "browser",
@@ -776,7 +796,26 @@ impl Cx<'_> {
             return self.write(what, value, true);
         }
         if first.role == Role::Slider {
-            return Out::Lost(self.say("m.noslider", &[("x", first.name.trim())]));
+            let e = match self.one(&want, screen) {
+                Ok(e) => e,
+                Err(out) => return out,
+            };
+            let title = e.name.trim();
+            let Some(value) = level(value, e.value.as_deref()) else {
+                return Out::Lost(self.say("m.noslider", &[("x", title)]));
+            };
+            if e.value.as_deref().and_then(|v| v.trim().parse().ok()) == Some(value) {
+                return Out::Say(format!("{title}: {value}"));
+            }
+            let why = format!("Set {title} to {value}.");
+            let value = value.to_string();
+            return self.act(
+                vec![Act::Set {
+                    element: e.id,
+                    value,
+                }],
+                why,
+            );
         }
         if first.value.as_deref().map(lang::plain).as_deref() == Some(low.as_str()) {
             return Out::Say(format!("{}: {value}", first.name.trim()));
