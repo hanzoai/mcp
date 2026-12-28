@@ -639,6 +639,16 @@ impl Core {
                     }
                     self.stirred = None;
                 }
+                // In a run of presses of controls already on screen, the first
+                // shows the application is listening and the last is checked;
+                // those between do not wait to be told what they changed.
+                Act::Press { .. }
+                    if job.done > 1
+                        && matches!(job.step.acts.get(job.done), Some(Act::Press { element })
+                        if job.seen.elements.iter().any(|e| e.id == *element && e.showing)) =>
+                {
+                    typed_as = None;
+                }
                 // In front already, so there is nothing to wait for.
                 Act::Open { .. } if self.already(&act)? => {
                     typed_as = None;
