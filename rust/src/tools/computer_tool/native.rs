@@ -4,7 +4,8 @@
 
 use anyhow::{anyhow, Context, Result};
 use hanzo_computer::{Act, Button, Native, Rect, Shape, Tree, Window};
-use std::sync::Mutex;
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -15,6 +16,9 @@ fn absent<T>(what: &str) -> Result<T> {
         "{what} is not supported on this system: native desktop control has no operation for it"
     ))
 }
+
+/// The longest one native call may take before the desktop is let go of it.
+const ANSWER: Duration = Duration::from_secs(10);
 
 /// Linux does keys, drags and windows with acts; macOS and Windows still
 /// through [`Extra`].
@@ -52,7 +56,57 @@ pub struct Control<P> {
     platform: P,
     /// Connected on first use, and again after a failure such as a permission
     /// that has since been granted.
-    native: Mutex<Option<Box<dyn Native>>>,
+    native: Slot<Box<dyn Native>>,
+}
+
+/// One connection to the desktop, one call at a time. A call that does not answer
+/// in time takes the connection with it, and the next call makes its own.
+struct Slot<N>(Mutex<Option<N>>);
+
+impl<N> Default for Slot<N> {
+    fn default() -> Self {
+        Slot(Mutex::new(None))
+    }
+}
+
+impl<N: Send + 'static> Slot<N> {
+    fn run<T: Send + 'static>(
+        &self,
+        within: Duration,
+        connect: fn() -> Result<N>,
+        f: impl FnOnce(&mut N) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = slot.take();
+        let (answer, answered) = sync_channel(1);
+        thread::Builder::new()
+            .name("desktop".into())
+            .spawn(move || {
+                let made = match held {
+                    Some(native) => Ok(native),
+                    None => connect(),
+                };
+                let _ = answer.send(match made {
+                    Ok(mut native) => {
+                        let out = f(&mut native);
+                        (Some(native), out)
+                    }
+                    Err(e) => (None, Err(e)),
+                });
+            })
+            .context("desktop thread")?;
+        match answered.recv_timeout(within) {
+            Ok((native, out)) => {
+                *slot = native;
+                out
+            }
+            Err(RecvTimeoutError::Timeout) => Err(anyhow!(
+                "the desktop did not answer in {} s",
+                within.as_secs_f32()
+            )),
+            Err(RecvTimeoutError::Disconnected) => Err(anyhow!("the desktop call panicked")),
+        }
+    }
 }
 
 fn button(name: &str) -> Button {
@@ -100,27 +154,28 @@ impl<P: Extra> Control<P> {
         Self::default()
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut dyn Native) -> Result<T>) -> Result<T> {
-        let mut slot = self
-            .native
-            .lock()
-            .map_err(|_| anyhow!("desktop control stopped after a panic"))?;
-        let native = match slot.take() {
-            Some(native) => native,
-            None => hanzo_computer::native()?,
-        };
-        f(slot.insert(native).as_mut())
+    fn with<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut dyn Native) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.native
+            .run(ANSWER, hanzo_computer::native, |n| f(n.as_mut()))
     }
 
     fn send(&self, act: Act) -> Result<()> {
-        self.with(|n| n.act(&act))
+        self.with(move |n| n.act(&act))
     }
 
     /// One act on the window a title means. False when none matches.
-    fn on_window(&self, title: &str, act: impl FnOnce(&Window) -> Act) -> Result<bool> {
-        self.with(|n| {
+    fn on_window(
+        &self,
+        title: &str,
+        act: impl FnOnce(&Window) -> Act + Send + 'static,
+    ) -> Result<bool> {
+        let title = title.to_string();
+        self.with(move |n| {
             let windows = n.windows()?;
-            match named(&windows, title) {
+            match named(&windows, &title) {
                 Some(w) => n.act(&act(w)).map(|()| true),
                 None => Ok(false),
             }
@@ -128,7 +183,7 @@ impl<P: Extra> Control<P> {
     }
 
     fn png(&self, rect: Option<Rect>) -> Result<Vec<u8>> {
-        let shot = self.with(|n| n.shot(rect))?;
+        let shot = self.with(move |n| n.shot(rect))?;
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, shot.w, shot.h);
         encoder.set_color(png::ColorType::Rgba);
@@ -154,11 +209,11 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn look(&self, window: Option<u64>) -> Result<Tree> {
-        self.with(|n| n.look(window))
+        self.with(move |n| n.look(window))
     }
 
     fn act(&self, act: &Act) -> Result<()> {
-        self.with(|n| n.act(act))
+        self.send(act.clone())
     }
 
     fn click(&self, x: i32, y: i32, name: &str) -> Result<()> {
@@ -265,7 +320,7 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn get_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8)> {
-        let shot = self.with(|n| n.shot(Some(Rect { x, y, w: 1, h: 1 })))?;
+        let shot = self.with(move |n| n.shot(Some(Rect { x, y, w: 1, h: 1 })))?;
         match shot.rgba.as_slice() {
             [r, g, b, ..] => Ok((*r, *g, *b)),
             _ => Err(anyhow!("no pixel at ({x}, {y})")),
@@ -312,7 +367,7 @@ impl<P: Extra> NativeControl for Control<P> {
         if !ACTS {
             return self.platform.resize_window(title, width, height);
         }
-        self.on_window(title, |w| Act::Place {
+        self.on_window(title, move |w| Act::Place {
             window: w.id,
             rect: Rect {
                 w: width,
@@ -326,7 +381,7 @@ impl<P: Extra> NativeControl for Control<P> {
         if !ACTS {
             return self.platform.move_window(title, x, y);
         }
-        self.on_window(title, |w| Act::Place {
+        self.on_window(title, move |w| Act::Place {
             window: w.id,
             rect: Rect { x, y, ..w.rect },
         })
@@ -344,5 +399,35 @@ impl<P: Extra> NativeControl for Control<P> {
             target: app.to_string(),
         })
         .map(|()| true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    #[test]
+    fn a_stuck_call_ends_and_the_next_one_runs() {
+        let slot: Slot<u32> = Slot::default();
+        let connect = || Ok(1);
+        let within = Duration::from_millis(100);
+        slot.run(within, connect, |n| {
+            *n = 7;
+            Ok(())
+        })
+        .unwrap();
+        let (release, held) = mpsc::channel::<()>();
+        let start = Instant::now();
+        let stuck = slot.run(within, connect, move |_| {
+            let _ = held.recv();
+            Ok(())
+        });
+        assert!(stuck.unwrap_err().to_string().contains("did not answer"));
+        assert!(start.elapsed() >= within);
+        // A new connection: the stuck one went with its call.
+        assert_eq!(slot.run(within, connect, |n| Ok(*n)).unwrap(), 1);
+        drop(release);
     }
 }
