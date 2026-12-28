@@ -12,6 +12,7 @@ mod input;
 mod menu;
 mod rules;
 mod screen;
+mod stream;
 mod text;
 mod walk;
 mod watch;
@@ -32,6 +33,8 @@ use watch::Watch;
 
 /// Longest one message to an application may take.
 const TIMEOUT: f32 = 0.5;
+/// How long a field may take to show what it was given.
+const TAKEN: Duration = Duration::from_millis(500);
 /// How long a walk is reused: while the application reports its changes, and
 /// while it does not.
 const HEARD: Duration = Duration::from_secs(5);
@@ -69,6 +72,9 @@ pub struct Mac {
     commands: HashSet<u64>,
     tabs: Tabs,
     trees: Cache<u64, Tree>,
+    /// The terminals found in each window that has any to find.
+    shells: Cache<u64, Vec<Element>>,
+    capture: screen::Capture,
     woken: HashMap<u32, app::Woken>,
     /// Where each maximized window was before.
     placed: HashMap<u64, Rect>,
@@ -102,6 +108,8 @@ impl Mac {
             commands: HashSet::new(),
             tabs: Tabs::default(),
             trees: Cache::new(),
+            shells: Cache::new(),
+            capture: screen::Capture::default(),
             woken: HashMap::new(),
             placed: HashMap::new(),
         })
@@ -141,6 +149,19 @@ impl Mac {
         }
         self.elements.retain(|id, _| self.windows.contains_key(id));
         out
+    }
+
+    /// Bring one listed window up to date without listing the others.
+    fn update(&mut self, id: u64) -> bool {
+        let Some(known) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        let Some(now) = app::one(known.number) else {
+            return false;
+        };
+        known.window.rect = now.rect;
+        known.window.title = now.title;
+        true
     }
 
     fn find(&mut self, window: Option<u64>) -> Result<u64> {
@@ -348,10 +369,25 @@ impl Mac {
             }
             Role::Field => {
                 let before = ax.string("AXValue");
-                let error = ax.set("AXValue", &CFString::from_str(value));
-                let unchanged = before.as_deref() != Some(value) && ax.string("AXValue") == before;
-                if error == AXError::Success && unchanged {
-                    bail!("the field did not take the text: Reach it and Type instead");
+                let text = CFString::from_str(value);
+                let error = ax.set("AXValue", &text);
+                // A page takes it in its own time, and some only once the
+                // field has the focus.
+                let taken = || {
+                    before.as_deref() == Some(value) || {
+                        let started = Instant::now();
+                        while ax.string("AXValue") == before && started.elapsed() < TAKEN {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        ax.string("AXValue") != before
+                    }
+                };
+                if error == AXError::Success && !taken() {
+                    ax.set_boolean("AXFocused", true);
+                    ax.set("AXValue", &text);
+                    if !taken() {
+                        bail!("the field did not take the text: Reach it and Type instead");
+                    }
                 }
                 error
             }
@@ -387,6 +423,62 @@ impl Mac {
         Ok(())
     }
 
+    /// The terminals of one window, kept while its application reports nothing.
+    fn shells_of(&mut self, id: u64) -> Vec<Element> {
+        let Some(pid) = self.windows.get(&id).map(|k| k.window.pid) else {
+            return Vec::new();
+        };
+        if let Some((stamp, held)) = self.shells.get(&id, Instant::now()) {
+            if self.changes.quiet(pid, stamp) {
+                return held;
+            }
+        }
+        let stamp = self.changes.stamp();
+        // One stuck window must not hide the others.
+        let Ok(walked) = self.read_window(id) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Element> = walked
+            .found
+            .iter()
+            .filter(|f| f.element.role == Role::Terminal)
+            .map(|f| f.element.clone())
+            .collect();
+        for (tab, _) in walked.tabs.iter().filter(|(_, selected)| !selected) {
+            let held: Vec<Element> = self
+                .tabs
+                .terminals(*tab)
+                .iter()
+                .filter_map(|t| self.handles.get(t))
+                .filter(|(ax, _)| ax.alive())
+                .map(|(_, e)| Element {
+                    showing: false,
+                    focused: false,
+                    ..e.clone()
+                })
+                .collect();
+            if !held.is_empty() {
+                out.extend(held);
+            } else if let Some((_, button)) = self.handles.get(tab) {
+                // Never shown: stand in with the tab, which Reach selects.
+                out.push(Element {
+                    role: Role::Terminal,
+                    value: None,
+                    focused: false,
+                    showing: false,
+                    ..button.clone()
+                });
+            }
+        }
+        let ttl = if self.watch.observes(pid) {
+            HEARD
+        } else {
+            UNHEARD
+        };
+        self.shells.put(id, out.clone(), stamp, Instant::now(), ttl);
+        out
+    }
+
     fn terminals_now(&mut self) -> Vec<Element> {
         self.refresh();
         let all: Vec<(u64, u32)> = self
@@ -401,76 +493,57 @@ impl Mac {
             .collect();
         let mut out: Vec<Element> = Vec::new();
         for id in ids {
-            // One stuck window must not hide the others.
-            let Ok(walked) = self.read_window(id) else {
-                continue;
-            };
-            out.extend(
-                walked
-                    .found
-                    .iter()
-                    .filter(|f| f.element.role == Role::Terminal)
-                    .map(|f| f.element.clone()),
-            );
-            for (tab, _) in walked.tabs.iter().filter(|(_, selected)| !selected) {
-                let held: Vec<Element> = self
-                    .tabs
-                    .terminals(*tab)
-                    .iter()
-                    .filter_map(|t| self.handles.get(t))
-                    .filter(|(ax, _)| ax.alive())
-                    .map(|(_, e)| Element {
-                        showing: false,
-                        focused: false,
-                        ..e.clone()
-                    })
-                    .collect();
-                if !held.is_empty() {
-                    out.extend(held);
-                } else if let Some((_, button)) = self.handles.get(tab) {
-                    // Never shown: stand in with the tab, which Reach selects.
-                    out.push(Element {
-                        role: Role::Terminal,
-                        value: None,
-                        focused: false,
-                        showing: false,
-                        ..button.clone()
-                    });
-                }
-            }
+            out.extend(self.shells_of(id));
         }
         out.sort_by_key(|e| (e.pid, e.window, e.rect.y, e.rect.x, e.id));
         out.dedup_by_key(|e| e.id);
         out
     }
 
+    /// Returns once the window server shows the window as asked.
     fn shape(&mut self, window: u64, shape: Shape) -> Result<()> {
         let ax = self.element(window)?;
+        let number = self.known(window)?.number;
+        let full = || ax.boolean("AXFullScreen") == Some(true);
+        let minimized = || ax.boolean("AXMinimized") == Some(true);
+        let restored = || window::settled(number, |shown, _| shown && !minimized() && !full());
         match shape {
-            Shape::Minimized => window::flag(&ax, "AXMinimized", true),
-            Shape::Full => window::flag(&ax, "AXFullScreen", true),
+            Shape::Minimized => {
+                window::flag(&ax, "AXMinimized", true)?;
+                window::settled(number, |shown, _| !shown)
+            }
+            Shape::Full => {
+                window::flag(&ax, "AXFullScreen", true)?;
+                window::settled(number, |shown, _| shown && full())
+            }
             Shape::Maximized => {
                 let known = self.known(window)?;
                 let (pid, before) = (known.window.pid, known.window.rect);
-                if ax.boolean("AXFullScreen") == Some(true) {
+                if full() {
                     bail!("the window is full screen: make it Normal first");
                 }
-                if ax.boolean("AXMinimized") == Some(true) {
+                if minimized() {
                     window::flag(&ax, "AXMinimized", false)?;
+                    restored()?;
                 }
                 window::maximize(&ax, pid, before)?;
                 self.placed.entry(window).or_insert(before);
-                Ok(())
+                window::caught_up(&ax, number)
             }
             Shape::Normal => {
-                if ax.boolean("AXFullScreen") == Some(true) {
-                    return window::flag(&ax, "AXFullScreen", false);
+                if full() {
+                    window::flag(&ax, "AXFullScreen", false)?;
+                    return restored();
                 }
-                if ax.boolean("AXMinimized") == Some(true) {
-                    return window::flag(&ax, "AXMinimized", false);
+                if minimized() {
+                    window::flag(&ax, "AXMinimized", false)?;
+                    return restored();
                 }
                 match self.placed.remove(&window) {
-                    Some(rect) => window::place(&ax, rect),
+                    Some(rect) => {
+                        window::place(&ax, rect)?;
+                        window::caught_up(&ax, number)
+                    }
                     None => Ok(()),
                 }
             }
@@ -487,7 +560,7 @@ impl Native for Mac {
         autoreleasepool(|_| {
             let id = match window {
                 // A named window read a moment ago needs no look at the others.
-                Some(id) if self.cached(id).is_some() => id,
+                Some(id) if self.cached(id).is_some() || self.update(id) => id,
                 _ => self.find(window)?,
             };
             if let Some(tree) = self.cached(id) {
@@ -536,6 +609,8 @@ impl Native for Mac {
 
     fn act(&mut self, act: &Act) -> Result<()> {
         self.trees.clear();
+        self.shells.clear();
+        self.capture.acted = Some(Instant::now());
         autoreleasepool(|_| match act {
             Act::Press { element } => self.press(*element),
             Act::Click {
@@ -559,7 +634,11 @@ impl Native for Mac {
             Act::Set { element, value } => self.set(*element, value),
             Act::Focus { window } => self.focus(*window),
             Act::Shape { window, shape } => self.shape(*window, *shape),
-            Act::Place { window, rect } => window::place(&self.element(*window)?, *rect),
+            Act::Place { window, rect } => {
+                let ax = self.element(*window)?;
+                window::place(&ax, *rect)?;
+                window::caught_up(&ax, self.known(*window)?.number)
+            }
             Act::Close { window } => window::close(&self.element(*window)?),
             Act::Reach { element } => self.reach(*element),
             Act::Open { target } => app::open(target),
@@ -578,11 +657,11 @@ impl Native for Mac {
     }
 
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
-        autoreleasepool(|_| screen::shot(rect))
+        autoreleasepool(|_| self.capture.shot(rect))
     }
 
     fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
-        autoreleasepool(|_| text::read(rect))
+        autoreleasepool(|_| text::read(&mut self.capture, rect))
     }
 
     fn screen(&mut self) -> Result<(i32, i32)> {

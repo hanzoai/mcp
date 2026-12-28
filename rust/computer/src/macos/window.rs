@@ -5,6 +5,8 @@ use super::{app, common, rules, screen, walk};
 use crate::Rect;
 use anyhow::{anyhow, bail, Result};
 use objc2_application_services::AXError;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 fn done(error: AXError, what: &str) -> Result<()> {
     if error != AXError::Success {
@@ -55,6 +57,52 @@ pub fn maximize(window: &Ax, pid: u32, now: Rect) -> Result<()> {
             .map(frame)
     });
     place(window, rules::usable(display, bar, dock))
+}
+
+/// How long a window may take to get where it was sent, full screen included.
+const ARRIVAL: Duration = Duration::from_secs(5);
+/// An animation is over once nothing has moved for this long.
+const STILL: Duration = Duration::from_millis(120);
+
+/// Wait until the window server shows what was asked for, unchanged for `still`.
+/// `there` is given whether the window is on screen, and where.
+pub fn arrived(number: u32, still: Duration, there: impl Fn(bool, Rect) -> bool) -> Result<()> {
+    let started = Instant::now();
+    let mut since: Option<(Instant, bool, Rect)> = None;
+    loop {
+        // One that is off screen with no title is not listed at all.
+        let (shown, rect) =
+            app::one(number).map_or((false, Rect::default()), |w| (w.onscreen, w.rect));
+        if there(shown, rect) {
+            match since {
+                Some((from, was, at)) if was == shown && at == rect => {
+                    if from.elapsed() >= still {
+                        return Ok(());
+                    }
+                }
+                _ => since = Some((Instant::now(), shown, rect)),
+            }
+            if still.is_zero() {
+                return Ok(());
+            }
+        } else {
+            since = None;
+        }
+        if started.elapsed() > ARRIVAL {
+            bail!("the window did not get there: it is at {rect:?}, on screen: {shown}");
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait for the window server to show the frame the application reports.
+pub fn caught_up(window: &Ax, number: u32) -> Result<()> {
+    arrived(number, Duration::ZERO, |_, rect| rect == frame(window))
+}
+
+/// Wait out the animation of a window leaving or returning.
+pub fn settled(number: u32, there: impl Fn(bool, Rect) -> bool) -> Result<()> {
+    arrived(number, STILL, there)
 }
 
 /// Press the window's own close button.

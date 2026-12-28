@@ -1,6 +1,7 @@
 //! Words read from pixels on this machine, by the Vision framework.
 
-use super::{rules, screen};
+use super::rules;
+use super::screen::Capture;
 use crate::{Rect, Word};
 use anyhow::{anyhow, Result};
 use objc2::runtime::AnyObject;
@@ -11,8 +12,8 @@ use objc2_vision::{
 };
 
 /// The lines of text in that part of the screen, the main display when `None`.
-pub fn read(rect: Option<Rect>) -> Result<Vec<Word>> {
-    let (area, image) = screen::image(rect)?;
+pub fn read(capture: &mut Capture, rect: Option<Rect>) -> Result<Vec<Word>> {
+    let (area, image) = capture.image(rect)?;
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
     // Names of controls are not sentences: a corrected one is another one.

@@ -1,25 +1,23 @@
-//! Capture through ScreenCaptureKit (macOS 14 and later), one image per display
-//! under the rectangle, drawn into one RGBA canvas at one pixel per point.
+//! Capture through ScreenCaptureKit (macOS 14 and later): a stream to each
+//! display, and pictures cut from its newest frame.
 
+use super::stream::{Picture, Stream};
 use crate::{Rect, Screen, Shot};
 use anyhow::{anyhow, bail, Result};
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::AnyThread;
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFRetained, CGRect};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGDirectDisplayID,
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayMode, CGError,
     CGGetActiveDisplayList, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID,
     CGPreflightScreenCaptureAccess,
 };
-use objc2_foundation::{NSArray, NSError};
-use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
-};
-use std::ptr::NonNull;
+use objc2_foundation::NSError;
+use objc2_screen_capture_kit::SCShareableContent;
+use std::collections::HashMap;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(5);
 /// A bound on the canvas, far above any real desktop.
@@ -60,63 +58,6 @@ fn content() -> Result<Retained<SCShareableContent>> {
         .map_err(|e| anyhow!("could not list displays: {e}"))
 }
 
-fn capture(
-    display: &SCDisplay,
-    part: Rect,
-    origin: CGPoint,
-    size: (usize, usize),
-) -> Result<CFRetained<CGImage>> {
-    // SAFETY: a live display and an empty exclusion list.
-    let filter = unsafe {
-        SCContentFilter::initWithDisplay_excludingWindows(
-            SCContentFilter::alloc(),
-            display,
-            &NSArray::new(),
-        )
-    };
-    // SAFETY: a fresh configuration with in-range values; the source rectangle
-    // is in the display's own coordinates.
-    let config = unsafe {
-        let config = SCStreamConfiguration::new();
-        config.setWidth(size.0);
-        config.setHeight(size.1);
-        config.setShowsCursor(false);
-        config.setSourceRect(CGRect {
-            origin: CGPoint {
-                x: f64::from(part.x) - origin.x,
-                y: f64::from(part.y) - origin.y,
-            },
-            size: CGSize {
-                width: part.w.into(),
-                height: part.h.into(),
-            },
-        });
-        config
-    };
-    let (send, receive) = mpsc::channel();
-    let done = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
-        // SAFETY: null or a live image, retained here before the block returns.
-        let result = NonNull::new(image)
-            .map(|i| Passed(unsafe { CFRetained::retain(i) }))
-            .ok_or_else(|| failure(error));
-        // The receiver may have timed out.
-        let _ = send.send(result);
-    });
-    // SAFETY: live filter and configuration, and a block of the handler's signature.
-    unsafe {
-        SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-            &filter,
-            &config,
-            Some(&done),
-        )
-    };
-    receive
-        .recv_timeout(WAIT)
-        .map_err(|_| anyhow!("ScreenCaptureKit did not answer"))?
-        .map(|p| p.0)
-        .map_err(|e| anyhow!("capture failed: {e}"))
-}
-
 fn intersect(a: Rect, b: Rect) -> Option<Rect> {
     let x = a.x.max(b.x);
     let y = a.y.max(b.y);
@@ -152,6 +93,13 @@ fn scale(display: CGDirectDisplayID) -> u32 {
 
 /// The active displays, the main one first.
 pub fn displays() -> Result<Vec<Screen>> {
+    Ok(identified()?
+        .into_iter()
+        .map(|(_, screen)| screen)
+        .collect())
+}
+
+fn identified() -> Result<Vec<(CGDirectDisplayID, Screen)>> {
     let main = CGMainDisplayID();
     let mut ids = [0 as CGDirectDisplayID; 16];
     let mut count = 0;
@@ -165,14 +113,19 @@ pub fn displays() -> Result<Vec<Screen>> {
     Ok(ids
         .iter()
         .enumerate()
-        .map(|(n, &d)| Screen {
-            name: if CGDisplayIsBuiltin(d) {
-                "built-in".to_string()
-            } else {
-                format!("display {}", n + 1)
-            },
-            rect: rect_of(CGDisplayBounds(d)),
-            scale: scale(d),
+        .map(|(n, &d)| {
+            (
+                d,
+                Screen {
+                    name: if CGDisplayIsBuiltin(d) {
+                        "built-in".to_string()
+                    } else {
+                        format!("display {}", n + 1)
+                    },
+                    rect: rect_of(CGDisplayBounds(d)),
+                    scale: scale(d),
+                },
+            )
         })
         .collect())
 }
@@ -184,53 +137,119 @@ struct Canvas {
     rgba: Vec<u8>,
 }
 
-/// Draw what every display shows of `rect` into one canvas.
-fn draw(rect: Rect, scale: u32) -> Result<Canvas> {
-    if !CGPreflightScreenCaptureAccess() {
-        bail!("Screen Recording permission is missing: System Settings > Privacy & Security > Screen & System Audio Recording");
-    }
-    let scaled =
-        |points: i32| usize::try_from(i64::from(points) * i64::from(scale) / 100).unwrap_or(0);
-    let (w, h) = (scaled(rect.w), scaled(rect.h));
-    if w == 0 || h == 0 || w.saturating_mul(h) > PIXELS {
-        bail!("cannot capture a {}x{} rectangle", rect.w, rect.h);
-    }
-    let mut canvas = Canvas {
-        w,
-        h,
-        rgba: vec![0u8; w * h * 4],
-    };
-    let context = context(&mut canvas)?;
-    let content = content()?;
-    let mut covered = false;
-    // SAFETY: reading properties of the live content object.
-    for display in unsafe { content.displays() }.iter() {
-        // SAFETY: as above.
-        let frame = unsafe { display.frame() };
-        let Some(part) = intersect(rect, rect_of(frame)) else {
-            continue;
+/// The open streams, one to a display, each as it was when it was opened.
+#[derive(Default)]
+pub struct Capture {
+    streams: HashMap<CGDirectDisplayID, (Screen, Stream)>,
+    /// When input was last sent, which the next picture should show.
+    pub acted: Option<Instant>,
+}
+
+impl Capture {
+    /// Streams for the displays `rect` touches, opened or replaced as needed.
+    fn open(&mut self, rect: Rect) -> Result<Vec<(CGDirectDisplayID, Screen)>> {
+        let touched: Vec<_> = identified()?
+            .into_iter()
+            .filter(|(_, screen)| intersect(rect, screen.rect).is_some())
+            .collect();
+        if touched.is_empty() {
+            bail!("the rectangle is on no display");
+        }
+        let stale = |(id, screen): &&(CGDirectDisplayID, Screen)| {
+            self.streams
+                .get(id)
+                .is_none_or(|(was, stream)| was != screen || !stream.alive())
         };
-        let size = (scaled(part.w), scaled(part.h));
-        let image = capture(&display, part, frame.origin, size)?;
-        // The context's origin is bottom left.
-        let target = CGRect {
-            origin: CGPoint {
-                x: scaled(part.x - rect.x) as f64,
-                y: scaled(rect.y + rect.h - part.y - part.h) as f64,
-            },
-            size: CGSize {
-                width: size.0 as f64,
-                height: size.1 as f64,
-            },
+        let needed: Vec<_> = touched.iter().filter(stale).cloned().collect();
+        if needed.is_empty() {
+            return Ok(touched);
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            bail!("Screen Recording permission is missing: System Settings > Privacy & Security > Screen & System Audio Recording");
+        }
+        let content = content()?;
+        // SAFETY: reading properties of the live content object.
+        let displays = unsafe { content.displays() };
+        for (id, screen) in needed {
+            let display = displays
+                .iter()
+                // SAFETY: as above.
+                .find(|d| unsafe { d.displayID() } == id)
+                .ok_or_else(|| anyhow!("the display cannot be captured"))?;
+            let pixels = |points: i32| points.max(0) as usize * screen.scale as usize / 100;
+            let stream = Stream::new(&display, pixels(screen.rect.w), pixels(screen.rect.h))?;
+            self.streams.insert(id, (screen, stream));
+        }
+        Ok(touched)
+    }
+
+    /// Copy what every display shows of `rect` into one canvas.
+    fn draw(&mut self, rect: Rect, scale: u32) -> Result<Canvas> {
+        let scaled =
+            |points: i32| usize::try_from(i64::from(points) * i64::from(scale) / 100).unwrap_or(0);
+        let (w, h) = (scaled(rect.w), scaled(rect.h));
+        if w == 0 || h == 0 || w.saturating_mul(h) > PIXELS {
+            bail!("cannot capture a {}x{} rectangle", rect.w, rect.h);
+        }
+        let mut canvas = Canvas {
+            w,
+            h,
+            rgba: vec![0u8; w * h * 4],
         };
-        CGContext::draw_image(Some(&context), target, Some(&image));
-        covered = true;
+        for (id, screen) in self.open(rect)? {
+            let (Some(part), Some((_, stream))) =
+                (intersect(rect, screen.rect), self.streams.get(&id))
+            else {
+                continue;
+            };
+            let pixels = |points: i32| points.max(0) as usize * screen.scale as usize / 100;
+            let offset = scaled(part.y - rect.y) * w * 4 + scaled(part.x - rect.x) * 4;
+            let picture = Picture {
+                rgba: &mut canvas.rgba[offset..],
+                stride: w * 4,
+                w: scaled(part.w).min(w - scaled(part.x - rect.x)),
+                h: scaled(part.h).min(h - scaled(part.y - rect.y)),
+            };
+            let from = (
+                pixels(part.x - screen.rect.x),
+                pixels(part.y - screen.rect.y),
+            );
+            let step = f64::from(screen.scale) / f64::from(scale);
+            stream.copy(self.acted, from, step, picture)?;
+        }
+        Ok(canvas)
     }
-    drop(context);
-    if !covered {
-        bail!("the rectangle is on no display");
+
+    /// The main display when `rect` is `None`, one pixel to the point.
+    pub fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
+        // Also connects this process to the window server, which capture requires.
+        let main = CGMainDisplayID();
+        let rect = rect.unwrap_or_else(|| rect_of(CGDisplayBounds(main)));
+        let canvas = self.draw(rect, 100)?;
+        Ok(Shot {
+            w: canvas.w as u32,
+            h: canvas.h as u32,
+            rgba: canvas.rgba,
+        })
     }
-    Ok(canvas)
+
+    /// The same part of the screen at the pixels of the finest display it
+    /// touches, for reading, with the rectangle it covers.
+    pub fn image(&mut self, rect: Option<Rect>) -> Result<(Rect, CFRetained<CGImage>)> {
+        let main = CGMainDisplayID();
+        let rect = rect.unwrap_or_else(|| rect_of(CGDisplayBounds(main)));
+        let finest = displays()?
+            .iter()
+            .filter(|s| intersect(rect, s.rect).is_some())
+            .map(|s| s.scale)
+            .max()
+            .unwrap_or(100);
+        let mut canvas = self.draw(rect, finest)?;
+        // The image copies the pixels, so it outlives the canvas.
+        let image = CGBitmapContextCreateImage(Some(&*context(&mut canvas)?))
+            .ok_or_else(|| anyhow!("no image of the capture"))?;
+        Ok((rect, image))
+    }
 }
 
 /// A bitmap context that draws into the canvas, which must outlive it.
@@ -251,35 +270,4 @@ fn context(canvas: &mut Canvas) -> Result<CFRetained<CGContext>> {
         )
     }
     .ok_or_else(|| anyhow!("no bitmap context"))
-}
-
-/// The main display when `rect` is `None`, one pixel to the point.
-pub fn shot(rect: Option<Rect>) -> Result<Shot> {
-    // Also connects this process to the window server, which capture requires.
-    let main = CGMainDisplayID();
-    let rect = rect.unwrap_or_else(|| rect_of(CGDisplayBounds(main)));
-    let canvas = draw(rect, 100)?;
-    Ok(Shot {
-        w: canvas.w as u32,
-        h: canvas.h as u32,
-        rgba: canvas.rgba,
-    })
-}
-
-/// The same part of the screen at the pixels of the display it starts on, for
-/// reading, with the rectangle it covers.
-pub fn image(rect: Option<Rect>) -> Result<(Rect, CFRetained<CGImage>)> {
-    let main = CGMainDisplayID();
-    let rect = rect.unwrap_or_else(|| rect_of(CGDisplayBounds(main)));
-    let finest = displays()?
-        .iter()
-        .filter(|s| intersect(rect, s.rect).is_some())
-        .map(|s| s.scale)
-        .max()
-        .unwrap_or(100);
-    let mut canvas = draw(rect, finest)?;
-    // The image copies the pixels, so it outlives the canvas.
-    let image = CGBitmapContextCreateImage(Some(&*context(&mut canvas)?))
-        .ok_or_else(|| anyhow!("no image of the capture"))?;
-    Ok((rect, image))
 }
