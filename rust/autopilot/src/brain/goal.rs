@@ -206,7 +206,7 @@ impl Goal {
                         Err(e) => self.stuck(format!("{missing} {e}")),
                     });
                 }
-                Out::Unknown { question: true } => {
+                Out::Unknown { question } if question || lang::answer_only(&part) => {
                     if asked {
                         return Ok(Next::Look);
                     }
@@ -214,7 +214,7 @@ impl Goal {
                     self.finish();
                     return Ok(Next::Say(text));
                 }
-                Out::Unknown { question: false } => {
+                Out::Unknown { .. } => {
                     if asked {
                         return Ok(Next::Look);
                     }

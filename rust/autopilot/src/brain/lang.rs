@@ -593,6 +593,46 @@ pub(super) fn edits(a: &str, b: &str) -> usize {
     rows[a.len()][b.len()]
 }
 
+/// Whether the request asks something: it opens with a word that asks, holds
+/// one where a language puts it elsewhere, or ends in a question mark without
+/// being worded as a command ("can you press save?" is one, and acts). A
+/// request that asks is answered in words; no model is given anything to press
+/// for it.
+pub(super) fn asks(text: &str) -> bool {
+    let text = text.trim();
+    let request = read(text);
+    let worded = request.as_ref().map(|r| r.kind);
+    // Text to type, send or look for may itself be a question.
+    if request.as_ref().is_some_and(|r| {
+        literal(r.kind) || matches!(r.kind, "find_text" | "web")
+    }) {
+        return false;
+    }
+    let low = folded(&trimmed(text));
+    let opens = all("w.asks").any(|w| {
+        low.strip_prefix(w)
+            .is_some_and(|r| r.is_empty() || r.starts_with([' ', '?', '\'']))
+    });
+    if opens || all("w.asking").any(|w| low.contains(w)) || low.starts_with('¿') {
+        return true;
+    }
+    let marked = text.ends_with(['?', '？']);
+    marked
+        && matches!(
+            worded,
+            None | Some(
+                "ask" | "sum" | "screen" | "state" | "reads" | "where" | "pointwhat" | "status"
+                    | "doing" | "pick"
+            )
+        )
+}
+
+/// Whether a model may only answer in words: the request asks, or it ends in a
+/// question mark and no rule could act on it.
+pub(super) fn answer_only(text: &str) -> bool {
+    asks(text) || text.trim().ends_with(['?', '？'])
+}
+
 /// Whether what follows could begin a request of its own.
 fn begins(text: &str) -> bool {
     let low = folded(text);

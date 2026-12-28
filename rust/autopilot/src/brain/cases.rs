@@ -1069,3 +1069,88 @@ fn the_web_is_searched_by_opening_a_results_page() {
         "https://duckduckgo.com/?q=a%26b+%231+%C3%A9"
     );
 }
+
+#[test]
+fn a_question_reaches_a_model_with_nothing_to_press() {
+    // A stand-in that would press the first control if it were offered one.
+    let stub = Stub::hanzod("zen7", json!({"id": "c1", "answer": "42."}));
+    let brain = brain_at(&stub.url);
+    let mut screen = desk();
+    screen
+        .elements
+        .push(element(30, Role::Button, "=", 600, 400));
+    screen
+        .elements
+        .push(element(31, Role::Button, "Continue? [y/N]", 600, 440));
+    let questions = [
+        "what does the display show?",
+        "what does the display show",
+        "which button finishes this?",
+        "continue?",
+        "can you see the total?",
+        "did it open the file?",
+        "显示的数字是什么？",
+        "打开成功了吗",
+        "哪个按钮能完成",
+        "que montre l'affichage ?",
+        "pourquoi le total est faux",
+        "est-ce que ça a marché",
+        "표시된 숫자가 뭐야?",
+        "왜 안 눌려",
+        "co pokazuje wyświetlacz?",
+        "czy to się zapisało",
+        "¿qué muestra el visor?",
+        "cuál botón termina esto",
+    ];
+    for question in questions {
+        let got = think(&brain, &screen, &mut Look::default(), question);
+        assert_eq!(got, "say 42.", "{question}");
+        let mut goal = Goal::new(question);
+        let next = goal
+            .next(&brain, &screen, &mut Look::default())
+            .expect("next");
+        assert!(
+            matches!(&next, Next::Say(text) if text == "42."),
+            "{question}: {next:?}"
+        );
+    }
+    let chats = stub.chats();
+    assert!(!chats.is_empty());
+    for chat in chats {
+        let answers = &chat.body["response_format"]["json_schema"]["schema"]["properties"];
+        assert_eq!(
+            answers.as_object().expect("form").keys().collect::<Vec<_>>(),
+            ["answer"]
+        );
+    }
+}
+
+#[test]
+fn which_terminal_needs_me_is_answered_by_rule() {
+    let brain = brain_at(NONE);
+    for question in [
+        "which terminal needs me?",
+        "哪个终端需要我",
+        "quel terminal a besoin de moi ?",
+        "어느 터미널이 나를 기다려?",
+        "który terminal mnie potrzebuje?",
+        "¿qué terminal me necesita?",
+    ] {
+        let got = think(&brain, &desk(), &mut Look::default(), question);
+        assert!(got.starts_with("say terminal 1 (zsh"), "{question}: {got}");
+    }
+}
+
+#[test]
+fn a_command_worded_politely_still_acts() {
+    let brain = brain_at(NONE);
+    for request in [
+        "can you press save?",
+        "press save?",
+        "type what is this into search",
+        "search for why is the sky blue",
+    ] {
+        let got = think(&brain, &desk(), &mut Look::default(), request);
+        assert!(!got.starts_with("say") && !got.starts_with("error"), "{request}: {got}");
+    }
+}

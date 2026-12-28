@@ -33,6 +33,26 @@ fn called(window: &crate::Window, name: &str) -> bool {
         .any(|have| *have == name || lang::meanings(have).iter().any(|m| meant.contains(m)))
 }
 
+/// The window and what can be used in it, in words.
+pub(super) fn summary(screen: &Screen, tongue: usize) -> String {
+    let names: Vec<&str> = screen
+        .elements
+        .iter()
+        .filter(find::usable)
+        .map(|e| e.name.trim())
+        .collect();
+    let mut listed = names
+        .iter()
+        .take(20)
+        .map(|n| n.chars().take(40).collect::<String>())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > 20 {
+        listed.push_str(&format!(" +{}", names.len() - 20));
+    }
+    say(tongue, "m.screen", &[("x", &place(screen)), ("v", &listed)])
+}
+
 /// What a rule makes of one part of a request.
 #[derive(Debug)]
 pub(super) enum Out {
@@ -630,26 +650,6 @@ impl Cx<'_> {
         self.act(vec![open, Act::Type { text: text.into() }], why)
     }
 
-    fn summary(&self) -> String {
-        let names: Vec<&str> = self
-            .screen
-            .elements
-            .iter()
-            .filter(find::usable)
-            .map(|e| e.name.trim())
-            .collect();
-        let mut listed = names
-            .iter()
-            .take(20)
-            .map(|n| n.chars().take(40).collect::<String>())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if names.len() > 20 {
-            listed.push_str(&format!(" +{}", names.len() - 20));
-        }
-        self.say("m.screen", &[("x", &place(self.screen)), ("v", &listed)])
-    }
-
     /// Where a control is in its window, in words.
     fn position(&self, r: Rect) -> String {
         let window = self.screen.window.as_ref().map(|w| w.rect).unwrap_or(r);
@@ -1024,7 +1024,7 @@ impl Cx<'_> {
                     format!("Search the web for \"{query}\"."),
                 )
             }
-            "screen" => Out::Say(self.summary()),
+            "screen" => Out::Say(summary(self.screen, self.lang)),
             "state" => {
                 let want = name(x, self.lang);
                 let screen = self.screen;
@@ -1103,6 +1103,10 @@ impl Cx<'_> {
         if let Some(out) = self.picked(text) {
             return out;
         }
+        // "continue?" asks about a button; it does not press it.
+        if lang::asks(text) {
+            return Out::Unknown { question: true };
+        }
         let want = name(text, self.lang);
         let screen = self.screen;
         let found: Vec<&Element> = find::matches(&want, shown(screen).filter(|e| e.enabled))
@@ -1155,6 +1159,15 @@ impl Cx<'_> {
         match lang::read(part) {
             Some(request) => {
                 self.lang = request.lang;
+                // "did it open?" is worded like a command and is not one.
+                if !matches!(
+                    request.kind,
+                    "ask" | "sum" | "sum_add" | "sum_multiply" | "screen" | "state" | "reads"
+                        | "where" | "pointwhat" | "status" | "doing" | "pick" | "answer"
+                ) && lang::asks(part)
+                {
+                    return Out::Unknown { question: true };
+                }
                 let text = part.trim().trim_end_matches(['.', '!', '。', '！']);
                 self.kind(&request, text)
             }
