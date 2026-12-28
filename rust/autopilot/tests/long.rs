@@ -1,0 +1,304 @@
+//! Goals on a real desktop: a seat on the private display `:142` with a stub in
+//! the model's place, asked through the router as another program would, and
+//! restarted in the middle of a goal. The stage brings up a terminal.
+//!
+//! It sends real input, so it runs when asked for and on that display only.
+
+#![cfg(target_os = "linux")]
+
+use anyhow::Result;
+use hanzo_autopilot::ask::{Answer, Ask, Question, Reply};
+use hanzo_autopilot::brain::{Brain, Config};
+use hanzo_autopilot::memory::Store;
+use hanzo_autopilot::pilot::Parts;
+use hanzo_autopilot::terminals::Watch;
+use hanzo_autopilot::{apps, seat, Act, Mode, Native};
+use hanzo_computer::native;
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+/// The person at this desktop, who says yes and is heard to.
+struct Person;
+
+impl Ask for Person {
+    fn ask(&self, question: Question, reply: Reply) -> Result<(), String> {
+        println!("ALLOWED {:?}", question.pending.step.why);
+        reply.send(Answer::Once);
+        Ok(())
+    }
+}
+
+/// The private display and a router of its own, or nothing runs.
+fn stage() -> PathBuf {
+    assert_eq!(std::env::var("DISPLAY").as_deref(), Ok(":142"));
+    let run = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
+    assert!(run.starts_with("/data/autopilot/goals/"), "{run}");
+    PathBuf::from(std::env::var("HOME").expect("HOME"))
+}
+
+#[test]
+#[ignore = "sends input to the private desktop :142"]
+fn holds() {
+    let home = stage();
+    let url = std::fs::read_to_string(home.join("stub")).expect("stub");
+    let store = home.join("memory.db");
+    let seat = seat::hold(
+        move || {
+            Ok(Parts {
+                native: native()?,
+                watch: Box::new(Watch::new()),
+                store: Store::open(&store, 1)?,
+                brain: Brain::new(Config {
+                    local: url,
+                    ..Config::default()
+                })?,
+                apps: apps::installed(),
+            })
+        },
+        Box::new(Person),
+    )
+    .expect("the seat");
+    let events = seat.subscribe();
+    seat.set_mode(Mode::Autopilot);
+    for event in events {
+        println!("EVENT {}", serde_json::to_string(&event).unwrap());
+    }
+}
+
+/// hanzod with Zen loaded. It plans "look after the build"; it has no other
+/// opinion.
+fn model() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/v1", listener.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut data = Vec::new();
+            let mut buffer = [0u8; 4096];
+            let (line, body) = loop {
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                data.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&data);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length || n == 0 {
+                        break (
+                            head.lines().next().unwrap_or("").to_string(),
+                            body.to_string(),
+                        );
+                    }
+                }
+                if n == 0 {
+                    break (String::new(), String::new());
+                }
+            };
+            let reply = if line.contains("/engine/status") {
+                json!({"active_models": [{"id": "zen7", "loaded": true}]})
+            } else if line.contains("/models") {
+                json!({"data": [{"id": "zen7", "model_type": "vlm", "loaded": true}]})
+            } else {
+                let body: Value = serde_json::from_str(&body).unwrap_or_default();
+                let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+                let user = body["messages"][1]["content"].as_str().unwrap_or_default();
+                println!(
+                    "MODEL {}",
+                    user.split_once("\nGoal: ").map_or("choice", |(_, t)| t)
+                );
+                let answer = if system.starts_with("You plan") {
+                    plan(user)
+                } else {
+                    json!({"id": "none"})
+                };
+                json!({"choices": [{"message": {"content": answer.to_string()}}]})
+            };
+            let body = reply.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    url
+}
+
+/// Two parts with a command to be waited out between them.
+fn plan(user: &str) -> Value {
+    let left = user.split_once("To do:\n").map_or("", |(_, rest)| rest);
+    let judged = |done: bool, parts: &[&str], wait: &str, name: &str| json!({"done": done, "parts": parts, "wait": wait, "name": name, "seconds": 0});
+    if left.contains("look after the build") {
+        judged(
+            false,
+            &["open Text Editor", "type alpha-part", "type omega-part"],
+            "nothing",
+            "",
+        )
+    } else if left.starts_with("- open Text Editor") {
+        judged(true, &["type alpha-part", "type omega-part"], "nothing", "")
+    } else if left.starts_with("- type alpha-part") {
+        judged(true, &["type omega-part"], "terminal", "sleep")
+    } else {
+        judged(true, &[], "nothing", "")
+    }
+}
+
+/// The seat's process; ended when dropped, as a crash would end it.
+struct Holder(Child);
+
+impl Holder {
+    fn start(node: &zapd::Node) -> Holder {
+        let child = Command::new(std::env::current_exe().expect("this program"))
+            .args(["--exact", "holds", "--ignored", "--nocapture"])
+            .spawn()
+            .expect("the seat");
+        let holder = Holder(child);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !matches!(
+            zapd::block_on(seat::call(
+                node,
+                "status",
+                &json!({}),
+                Duration::from_secs(2)
+            )),
+            Ok(Some(_))
+        ) {
+            assert!(Instant::now() < end, "no seat on the router");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        holder
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn call(node: &zapd::Node, action: &str, args: Value) -> Value {
+    let answer = zapd::block_on(seat::call(node, action, &args, Duration::from_secs(20)))
+        .expect("call")
+        .expect("the seat");
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["data"].clone()
+}
+
+/// The goal once `when` holds of it, or as it is after a minute.
+fn until(node: &zapd::Node, id: u64, when: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let goal = call(node, "goals", json!({"goal": id}));
+        if when(&goal) || Instant::now() >= end {
+            return goal;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Ended, or waiting for words. A held step is answered by the person here.
+fn over(goal: &Value) -> bool {
+    matches!(goal["state"].as_str(), Some("done" | "failed" | "stopped")) || goal["ask"].is_string()
+}
+
+fn shown(goal: &Value) -> String {
+    let mut goal = goal.clone();
+    goal.as_object_mut().unwrap().remove("log");
+    goal.to_string()
+}
+
+/// Every text on the screen that holds `word`.
+fn texts(eye: &mut dyn Native, word: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for window in eye.windows().expect("windows") {
+        let Ok(tree) = eye.look(Some(window.id)) else {
+            continue;
+        };
+        for element in tree.elements {
+            if let Ok(text) = eye.text(element.id, 4000) {
+                if text.contains(word) {
+                    found.push(format!("{}: {text:?}", window.app));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "sends input to the private desktop :142"]
+fn three_goals() {
+    let home = stage();
+    std::fs::write(home.join("stub"), model()).expect("stub");
+    let node = zapd::Node::join("cli/driver", zapd::frame::ROLE_CONSUMER, "hanzo", &[]);
+    let holder = Holder::start(&node);
+    let mut eye = native().expect("the desktop");
+    let terminal = eye
+        .windows()
+        .expect("windows")
+        .into_iter()
+        .find(|w| w.app.to_lowercase().contains("terminal"))
+        .expect("the stage's terminal");
+    let type_in_terminal = |eye: &mut dyn Native, line: &str| {
+        eye.act(&Act::Focus {
+            window: terminal.id,
+        })
+        .expect("focus");
+        std::thread::sleep(Duration::from_millis(500));
+        eye.act(&Act::Type {
+            text: line.to_string(),
+        })
+        .expect("type");
+        eye.act(&Act::Keys {
+            chord: vec!["enter".into()],
+        })
+        .expect("enter");
+        std::thread::sleep(Duration::from_millis(500));
+    };
+
+    let ask = |request: &str| {
+        let id = call(&node, "ask", json!({"text": request}))["goal"]
+            .as_u64()
+            .expect("id");
+        let goal = until(&node, id, over);
+        println!("GOAL {}", shown(&goal));
+        goal
+    };
+
+    ask("open Text Editor then type the quick brown fox");
+    println!("ON SCREEN {:?}", texts(eye.as_mut(), "quick brown fox"));
+
+    type_in_terminal(eye.as_mut(), "printf 'ant\\nzebra\\nyak\\n'");
+    eye.act(&Act::Focus {
+        window: terminal.id,
+    })
+    .expect("focus");
+    ask("find zebra");
+    println!("ON SCREEN {:?}", texts(eye.as_mut(), "zebra"));
+
+    type_in_terminal(eye.as_mut(), "sleep 25; echo built");
+    let id = call(&node, "ask", json!({"text": "look after the build"}))["goal"]
+        .as_u64()
+        .expect("id");
+    let waiting = until(&node, id, |g| !g["wait"].is_null() || over(g));
+    println!("BEFORE RESTART {}", shown(&waiting));
+    drop(holder);
+    let _holder = Holder::start(&node);
+    println!(
+        "AFTER RESTART {}",
+        shown(&call(&node, "goals", json!({"goal": id})))
+    );
+    let goal = until(&node, id, over);
+    println!("GOAL {}", shown(&goal));
+    println!("ON SCREEN {:?}", texts(eye.as_mut(), "-part"));
+}
