@@ -3,15 +3,15 @@
 use super::*;
 
 const NAMES: [&str; 3] = [
-    "Owala SmoothSip Travel Coffee Cup",
-    "DOWAN Coffee Mugs, Black",
-    "YETI Rambler Tumbler",
+    "Acme Steel Travel Mug",
+    "Borealis Cups, Black",
+    "Cirrus Camp Tumbler",
 ];
 
 /// The buttons under the three products.
-const OWALA: u64 = 101;
-const DOWAN: u64 = 103;
-const YETI: u64 = 105;
+const ACME: u64 = 101;
+const BOREALIS: u64 = 103;
+const CIRRUS: u64 = 105;
 
 /// Three products side by side, each with its own button of the same name.
 fn shop(label: &str) -> Desk {
@@ -38,9 +38,9 @@ fn ask(label: &str, request: &str) -> Rig {
 #[test]
 fn naming_the_item_presses_its_own_button() {
     for (answer, id) in [
-        ("The Owala cup.", OWALA),
-        ("the black one", DOWAN),
-        ("Um, the one from YETI", YETI),
+        ("The Acme mug.", ACME),
+        ("the black one", BOREALIS),
+        ("Um, the one from Cirrus", CIRRUS),
     ] {
         let r = ask("Add to cart", "Click the Add to cart button");
         r.say(answer);
@@ -51,9 +51,9 @@ fn naming_the_item_presses_its_own_button() {
 #[test]
 fn the_rest_of_the_request_goes_on_after_the_answer() {
     let r = rig(shop("Add to cart"), Mode::Autopilot);
-    r.say("click Add to cart then press Owala SmoothSip Travel Coffee Cup");
-    r.say("the Owala cup");
-    assert_eq!(r.sent(), [press(OWALA), press(OWALA - 1)]);
+    r.say("click Add to cart then press Acme Steel Travel Mug");
+    r.say("the Acme mug");
+    assert_eq!(r.sent(), [press(ACME), press(ACME - 1)]);
 }
 
 #[test]
@@ -62,23 +62,23 @@ fn an_answer_that_fits_none_keeps_the_question_open() {
     r.say("the yellow one");
     r.say("Yes.");
     assert!(r.sent().is_empty());
-    r.say("the YETI tumbler");
-    assert_eq!(r.sent(), [press(YETI)]);
+    r.say("the Cirrus tumbler");
+    assert_eq!(r.sent(), [press(CIRRUS)]);
 }
 
 #[test]
 fn after_no_a_name_said_later_is_no_answer() {
     let r = ask("Add to cart", "Click the Add to cart button");
     r.say("No");
-    r.say("the YETI tumbler");
+    r.say("the Cirrus tumbler");
     assert!(r.sent().is_empty());
 }
 
 #[test]
 fn a_choice_that_deletes_still_waits_for_a_yes() {
     let r = ask("Delete", "Click the Delete button");
-    r.say("the Owala cup");
-    assert_eq!(r.held().step.acts, [press(OWALA)]);
+    r.say("the Acme mug");
+    assert_eq!(r.held().step.acts, [press(ACME)]);
     assert!(r.sent().is_empty());
 }
 
