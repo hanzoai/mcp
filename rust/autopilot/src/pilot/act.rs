@@ -55,6 +55,17 @@ fn written(a: &Shot, b: &Shot) -> bool {
     (a.w, a.h) != (b.w, b.h) || change(a, b, 0, 0).1 > CARET
 }
 
+/// Whether a terminal's step works a control beside the terminal, such as its
+/// find box. What it does is then seen in the window, not the terminal's text.
+fn beside(job: &Job) -> bool {
+    job.step.terminal.is_some_and(|terminal| {
+        job.step
+            .acts
+            .iter()
+            .any(|a| matches!(a, Act::Press { element } if *element != terminal))
+    })
+}
+
 /// How much of a terminal is read.
 pub(super) const DEEP: usize = 8000;
 
@@ -262,7 +273,7 @@ impl Core {
     /// What the step could change, to see whether it did.
     fn picture(&mut self, job: &Job) -> Result<String> {
         let native = &mut self.parts.native;
-        if let Some(t) = &job.seen.terminal {
+        if let Some(t) = job.seen.terminal.as_ref().filter(|_| !beside(job)) {
             return native.text(t.element, DEEP);
         }
         let windows = native.windows()?;
@@ -498,7 +509,14 @@ impl Core {
                 return Ok(Sent::Person);
             }
             let context = self.again(job, &act, typed_as.is_some())?;
-            let terminal = job.step.terminal;
+            let terminal = job.step.terminal.filter(|_| !beside(job));
+            // Text meant for a box beside the terminal never goes into it.
+            if let (Some(element), true, Act::Type { .. }) = (job.step.terminal, beside(job), &act)
+            {
+                if self.focused(element)? {
+                    bail!("the terminal still has the keyboard; nothing was typed into it");
+                }
+            }
             if let (Some(element), Act::Type { .. } | Act::Keys { .. }) = (terminal, &act) {
                 if !self.focused(element)? {
                     bail!("the terminal does not have the keyboard; nothing was sent");
@@ -510,7 +528,8 @@ impl Core {
                 }
             }
             let before = self.picture(job)?;
-            if let (Some(seen), Act::Type { .. }) = (&job.seen.terminal, &act) {
+            let prompt = job.seen.terminal.as_ref().filter(|_| !beside(job));
+            if let (Some(seen), Act::Type { .. }) = (prompt, &act) {
                 // What the person half typed is theirs: nothing is added to it.
                 if !seen.agent && !empty_line(&before, seen.state != State::Asking) {
                     bail!("something is already typed there; nothing was sent");

@@ -443,7 +443,7 @@ fn a_press_is_timed() {
                         assert!(ok, "{detail}");
                         break;
                     }
-                    Event::Reply { text } => panic!("{text}"),
+                    Event::Reply { text, .. } => panic!("{text}"),
                     _ => {}
                 }
             }
@@ -719,7 +719,7 @@ fn a_sum_is_timed() {
                     last = Some(start.elapsed());
                     said.push(format!("{ok} {detail} at {:.0?}", start.elapsed()));
                 }
-                Event::Reply { text } => said.push(text),
+                Event::Reply { text, .. } => said.push(text),
                 _ => {}
             }
         }
@@ -750,5 +750,59 @@ fn a_sum_is_timed() {
         of(times),
         load.trim()
     );
+    pilot.stop();
+}
+
+/// Finding in a terminal presses its find button and types into the box.
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn a_word_is_found_in_a_terminal() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut eye = native().expect("the desktop");
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: native()?,
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    focus(eye.as_mut(), "terminal", "").unwrap();
+    pilot.ask("find zebra");
+    let (ok, detail) = loop {
+        match events
+            .recv_timeout(Duration::from_secs(30))
+            .expect("an end")
+        {
+            Event::Proposed { step, verdict, .. } => {
+                println!("{step:?} {verdict:?}");
+                if format!("{verdict:?}").starts_with("Hold") {
+                    pilot.answer(step.id, true, false);
+                }
+            }
+            Event::Ran { ok, detail, .. } => break (ok, detail),
+            Event::Reply { text, .. } => break (false, text),
+            _ => {}
+        }
+    };
+    println!("find zebra: {ok} {detail}");
+    eye.act(&Act::Keys {
+        chord: vec!["escape".into()],
+    })
+    .unwrap();
+    assert!(ok, "{detail}");
     pilot.stop();
 }

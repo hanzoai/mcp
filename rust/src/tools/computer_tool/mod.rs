@@ -251,11 +251,6 @@ pub struct ComputerToolArgs {
     pub machine: Option<String>,
     /// `watch`: the last view held, so it answers when there is news.
     pub have: Option<u64>,
-    /// `answer`: the held step, and whether it may run.
-    pub step: Option<u64>,
-    pub allow: Option<bool>,
-    /// `goals`, `stop`, `answer`: one goal by its number.
-    pub goal: Option<u64>,
     // Coordinates
     pub x: Option<i32>,
     pub y: Option<i32>,
@@ -1122,9 +1117,6 @@ BATCH & INFO:
                         "default": "info"
                     },
                     "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history"},
-                    "step": {"type": "integer", "description": "answer: the held step"},
-                    "allow": {"type": "boolean", "description": "answer: whether the step may run; only a person allows"},
-                    "goal": {"type": "integer", "description": "goals, stop, answer: one goal"},
                     "have": {"type": "integer", "description": "look on another computer: the last view you hold, to wait for news"},
                     "x": {"type": "integer", "description": "X coordinate (or drag start X when end_x is set)"},
                     "y": {"type": "integer", "description": "Y coordinate (or drag start Y when end_y is set)"},
@@ -1177,7 +1169,7 @@ BATCH & INFO:
                     "input": {"type": "object", "description": "act: {act, ...} as listed in the tool description"},
                     "goal": {"type": "integer", "description": "goals, stop, answer: a goal's number"},
                     "step": {"type": "integer", "description": "answer: a held step's number"},
-                    "allow": {"type": "boolean", "description": "answer: whether the held step may run"},
+                    "allow": {"type": "boolean", "description": "answer: whether the held step may run; only a person allows"},
                     "actions": {
                         "type": "array",
                         "items": {"type": "object"},
