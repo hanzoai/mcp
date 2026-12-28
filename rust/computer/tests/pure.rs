@@ -301,3 +301,14 @@ fn a_picture_is_reordered_and_halved() {
     source.scaled((1, 1), 1.0, &mut part, 8, (2, 1));
     assert_eq!(part, [60, 50, 40, 255, 60, 50, 40, 255]);
 }
+
+#[test]
+fn a_drifting_pointer_is_not_the_person() {
+    let rest = common::Rest::default();
+    rest.set(-500, 300);
+    assert!(!rest.left(-492, 306));
+    // Small steps add up from where it rested, not from the last one.
+    assert!(rest.left(-487, 300));
+    assert!(!rest.left(-487, 312));
+    assert!(rest.left(-487, 313));
+}

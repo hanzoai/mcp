@@ -2,7 +2,7 @@
 //! from low-level hooks that tell injected events apart, and window changes,
 //! from WinEvent hooks. One thread pumps the messages both arrive on.
 
-use super::common::Changes;
+use super::common::{Changes, Rest};
 use super::system;
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
@@ -15,18 +15,21 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_TEXTSELECTIONCHANGED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, GA_ROOT,
     HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED,
     MSG, MSLLHOOKSTRUCT, OBJID_CURSOR, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_QUIT,
 };
 use anyhow::{anyhow, bail, Result};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, LazyLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// `GetTickCount64` at the person's last event. Hooks carry no context, so it
 /// is process wide.
 static LAST: AtomicU64 = AtomicU64::new(0);
+/// Where the pointer rests.
+static REST: LazyLock<Rest> = LazyLock::new(Rest::default);
 /// `GetTickCount` when a hook was last called, for any event.
 static CALLED: AtomicU32 = AtomicU32::new(0);
 /// Longest the system's own record of input may run ahead of the hooks.
@@ -46,11 +49,11 @@ fn count(with: impl FnOnce(&Changes)) {
     });
 }
 
-fn input(injected: bool) {
+fn input(theirs: bool) {
     // SAFETY: reads the tick counters.
     let (long, short) = unsafe { (GetTickCount64(), GetTickCount()) };
     CALLED.store(short, Ordering::Relaxed);
-    if !injected {
+    if theirs {
         LAST.store(long, Ordering::Relaxed);
         count(Changes::person);
     }
@@ -60,7 +63,7 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION `l` points to a KBDLLHOOKSTRUCT.
         let event = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
-        input(event.flags.0 & LLKHF_INJECTED.0 != 0);
+        input(event.flags.0 & LLKHF_INJECTED.0 == 0);
     }
     // SAFETY: passes the arguments on unchanged.
     unsafe { CallNextHookEx(None, code, w, l) }
@@ -70,7 +73,13 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION `l` points to an MSLLHOOKSTRUCT.
         let event = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
-        input(event.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0);
+        let drifting = matches!(w.0 as u32, WM_MOUSEMOVE | WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
+        if event.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0 {
+            REST.set(event.pt.x, event.pt.y);
+            input(false);
+        } else {
+            input(!drifting || REST.left(event.pt.x, event.pt.y));
+        }
     }
     // SAFETY: passes the arguments on unchanged.
     unsafe { CallNextHookEx(None, code, w, l) }

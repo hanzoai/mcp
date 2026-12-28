@@ -3,7 +3,7 @@
 //! notifications. One thread runs the loop both report on.
 
 use super::ax::Ax;
-use super::common::{Changes, Subscriptions};
+use super::common::{Changes, Rest, Subscriptions};
 use super::input::TAG;
 use anyhow::{anyhow, bail, Result};
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
@@ -66,6 +66,7 @@ struct Tap {
     last: AtomicU64,
     /// Null when there is no tap.
     port: AtomicPtr<CFMachPort>,
+    rest: Rest,
     changes: Arc<Changes>,
 }
 
@@ -84,11 +85,14 @@ unsafe extern "C-unwind" fn seen(
         }
     } else {
         // SAFETY: the tap passes a live event.
-        let tag = CGEvent::integer_value_field(
-            Some(unsafe { event.as_ref() }),
-            CGEventField::EventSourceUserData,
-        );
-        if tag != TAG {
+        let live = unsafe { event.as_ref() };
+        let tag = CGEvent::integer_value_field(Some(live), CGEventField::EventSourceUserData);
+        let at = CGEvent::location(Some(live));
+        let (x, y) = (at.x.round() as i32, at.y.round() as i32);
+        let drifting = matches!(kind, CGEventType::MouseMoved | CGEventType::ScrollWheel);
+        if tag == TAG {
+            tap.rest.set(x, y);
+        } else if !drifting || tap.rest.left(x, y) {
             tap.last.store(
                 tap.start.elapsed().as_millis() as u64 + 1,
                 Ordering::Relaxed,
@@ -257,8 +261,13 @@ impl Watch {
             before: Duration::try_from_secs_f64(before).unwrap_or_default(),
             last: AtomicU64::new(0),
             port: AtomicPtr::new(ptr::null_mut()),
+            rest: Rest::default(),
             changes,
         });
+        if let Some(now) = CGEvent::new(None) {
+            let at = CGEvent::location(Some(&now));
+            tap.rest.set(at.x.round() as i32, at.y.round() as i32);
+        }
         let (send, receive) = mpsc::channel();
         let shared = tap.clone();
         let thread = std::thread::Builder::new()

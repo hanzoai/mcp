@@ -398,3 +398,34 @@ impl Bgra<'_> {
         }
     }
 }
+
+/// How far the pointer may drift from where it rests before moving it, or
+/// scrolling, counts as the person taking over. Keys and buttons always count.
+const DRIFT: i64 = 12;
+
+/// Where the pointer was left: by our own input, or by the person's last
+/// counted move.
+#[derive(Default)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub struct Rest(std::sync::atomic::AtomicU64);
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+impl Rest {
+    pub fn set(&self, x: i32, y: i32) {
+        let both = u64::from(x as u32) << 32 | u64::from(y as u32);
+        self.0.store(both, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the pointer at (`x`, `y`) has left its resting place; it then
+    /// rests there.
+    pub fn left(&self, x: i32, y: i32) -> bool {
+        let both = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        let across = i64::from(x) - i64::from((both >> 32) as u32 as i32);
+        let down = i64::from(y) - i64::from(both as u32 as i32);
+        let left = across * across + down * down > DRIFT * DRIFT;
+        if left {
+            self.set(x, y);
+        }
+        left
+    }
+}

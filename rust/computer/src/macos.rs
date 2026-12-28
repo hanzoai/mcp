@@ -33,6 +33,8 @@ use watch::Watch;
 
 /// Longest one message to an application may take.
 const TIMEOUT: f32 = 0.5;
+/// How long a field may take to show what it was given.
+const TAKEN: Duration = Duration::from_millis(500);
 /// How long a walk is reused: while the application reports its changes, and
 /// while it does not.
 const HEARD: Duration = Duration::from_secs(5);
@@ -367,10 +369,25 @@ impl Mac {
             }
             Role::Field => {
                 let before = ax.string("AXValue");
-                let error = ax.set("AXValue", &CFString::from_str(value));
-                let unchanged = before.as_deref() != Some(value) && ax.string("AXValue") == before;
-                if error == AXError::Success && unchanged {
-                    bail!("the field did not take the text: Reach it and Type instead");
+                let text = CFString::from_str(value);
+                let error = ax.set("AXValue", &text);
+                // A page takes it in its own time, and some only once the
+                // field has the focus.
+                let taken = || {
+                    before.as_deref() == Some(value) || {
+                        let started = Instant::now();
+                        while ax.string("AXValue") == before && started.elapsed() < TAKEN {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        ax.string("AXValue") != before
+                    }
+                };
+                if error == AXError::Success && !taken() {
+                    ax.set_boolean("AXFocused", true);
+                    ax.set("AXValue", &text);
+                    if !taken() {
+                        bail!("the field did not take the text: Reach it and Type instead");
+                    }
                 }
                 error
             }
