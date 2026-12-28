@@ -1,7 +1,7 @@
 //! When more than one thing fits, it asks, and the answer finishes the job.
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 const NAMES: [&str; 3] = [
     "Acme Steel Travel Mug",
@@ -83,46 +83,38 @@ fn a_choice_that_deletes_still_waits_for_a_yes() {
     assert!(r.sent().is_empty());
 }
 
-/// Waits until the model has been given a choice to make.
-fn deciding(stub: &Stub) {
-    let end = std::time::Instant::now() + HUNG;
-    while !lock(&stub.seen).iter().any(|r| r.line.starts_with("POST")) {
-        assert!(std::time::Instant::now() < end, "no model was asked");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// A model that keeps its choice of `id` until released.
-fn held_model(id: &'static str) -> (Stub, Arc<AtomicBool>) {
+/// A model that keeps its choice of `id` until released: the first channel
+/// says a choice has been put to it, dropping the second lets it answer.
+fn held_model(id: &'static str) -> (Stub, Receiver<()>, Sender<()>) {
     use crate::brain::stub;
-    let release = Arc::new(AtomicBool::new(false));
-    let released = release.clone();
+    let (ask, asked) = channel();
+    let (release, held) = channel::<()>();
     let stub = Stub::on("127.0.0.1", move |r| {
         if r.line.contains("/engine/status") {
             stub::ok(serde_json::json!({"active_models": [{"id": "zen7", "loaded": true}]}))
         } else if r.line.contains("/models") {
             stub::ok(serde_json::json!({"data": [{"id": "zen7", "loaded": true}]}))
         } else {
-            while !released.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            // The test may be done listening.
+            let _ = ask.send(());
+            let _ = held.recv();
             stub::chat(serde_json::json!({"id": id}))
         }
     });
-    (stub, release)
+    (stub, asked, release)
 }
 
 #[test]
 fn a_request_stopped_while_it_is_decided_leaves_nothing_behind() {
     for request in ["the calculating one", "press 7 then the calculating one"] {
         // The model answers only once the stop is in, however busy the machine.
-        let (stub, release) = held_model("c1");
+        let (stub, asked, release) = held_model("c1");
         let r = start(desk(), Mode::Autopilot, &stub.url);
         r.pilot.ask(request);
-        deciding(&stub);
+        asked.recv_timeout(HUNG).expect("no model was asked");
         let sent = r.sent();
         r.pilot.stop();
-        release.store(true, Ordering::SeqCst);
+        drop(release);
         r.heard();
         assert_eq!(r.sent(), sent, "\"{request}\"");
         assert!(r.pending().is_empty(), "\"{request}\"");
