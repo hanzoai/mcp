@@ -829,9 +829,7 @@ where
                             break true;
                         }
                     }
-                    Some((action, ..))
-                        if !person && (action == "sound" || action == "play") =>
-                    {
+                    Some((action, ..)) if !person && (action == "sound" || action == "play") => {
                         answer(Err("only a person may hear or speak here".into()))
                     }
                     Some((action, args, _)) if action == "sound" => {

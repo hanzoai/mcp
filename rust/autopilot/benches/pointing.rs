@@ -93,7 +93,10 @@ fn licence(set: &str) -> &'static str {
 }
 
 fn hex(data: &[u8]) -> String {
-    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn fetch(list: &List, shots: &Path) -> anyhow::Result<()> {
@@ -116,10 +119,20 @@ fn fetch(list: &List, shots: &Path) -> anyhow::Result<()> {
             .split("/resolve/")
             .nth(1)
             .or_else(|| image.url.split("/raw/").nth(1))
-            .or_else(|| image.url.split("raw.githubusercontent.com/").nth(1).and_then(|r| r.splitn(3, '/').nth(2)))
+            .or_else(|| {
+                image
+                    .url
+                    .split("raw.githubusercontent.com/")
+                    .nth(1)
+                    .and_then(|r| r.splitn(3, '/').nth(2))
+            })
             .and_then(|r| r.split('/').next())
             .unwrap_or_default();
-        anyhow::ensure!(revision.len() == 40, "not pinned to a revision: {}", image.url);
+        anyhow::ensure!(
+            revision.len() == 40,
+            "not pinned to a revision: {}",
+            image.url
+        );
         let file = shots.join(format!("{}.png", image.sha256));
         let data = match std::fs::read(&file) {
             Ok(data) => data,
@@ -129,10 +142,13 @@ fn fetch(list: &List, shots: &Path) -> anyhow::Result<()> {
                     let last = part.offset + part.bytes - 1;
                     request = request.header("Range", format!("bytes={}-{last}", part.offset));
                 }
-                let got = request.send().and_then(|r| r.error_for_status()).and_then(|r| {
-                    let status = r.status().as_u16();
-                    Ok((status, r.bytes()?))
-                });
+                let got = request
+                    .send()
+                    .and_then(|r| r.error_for_status())
+                    .and_then(|r| {
+                        let status = r.status().as_u16();
+                        Ok((status, r.bytes()?))
+                    });
                 let (status, body) = match got {
                     Ok(got) => got,
                     Err(e) => {
@@ -170,7 +186,12 @@ fn fetch(list: &List, shots: &Path) -> anyhow::Result<()> {
     }
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/pointing.json");
     std::fs::write(&path, serde_json::to_string_pretty(&manifest)? + "\n")?;
-    println!("{} of {} screenshots; manifest in {}", manifest.len(), list.images.len(), path.display());
+    println!(
+        "{} of {} screenshots; manifest in {}",
+        manifest.len(),
+        list.images.len(),
+        path.display()
+    );
     anyhow::ensure!(failed.is_empty(), "{}", failed.join("\n"));
     Ok(())
 }
@@ -191,7 +212,10 @@ fn shown(w: u32, h: u32) -> (u32, u32) {
     if w <= WIDEST {
         return (w, h);
     }
-    (WIDEST, (u64::from(h) * u64::from(WIDEST) / u64::from(w)) as u32)
+    (
+        WIDEST,
+        (u64::from(h) * u64::from(WIDEST) / u64::from(w)) as u32,
+    )
 }
 
 /// The control's size in the picture the model gets: the side of a square of
@@ -212,7 +236,11 @@ fn size(b: [f64; 4], w: u32, h: u32) -> &'static str {
 
 /// The words each case is asked with.
 fn words(list: &List) -> anyhow::Result<BTreeMap<String, String>> {
-    let mut words: BTreeMap<String, String> = list.cases.iter().map(|c| (c.id.clone(), c.request.clone())).collect();
+    let mut words: BTreeMap<String, String> = list
+        .cases
+        .iter()
+        .map(|c| (c.id.clone(), c.request.clone()))
+        .collect();
     if let Some(path) = support::arg("words") {
         #[derive(Deserialize)]
         struct Asked {
@@ -224,9 +252,16 @@ fn words(list: &List) -> anyhow::Result<BTreeMap<String, String>> {
             results: Vec<Asked>,
         }
         let theirs: Theirs = serde_json::from_str(&std::fs::read_to_string(path)?)?;
-        let asked: BTreeMap<String, String> = theirs.results.into_iter().map(|a| (a.id, a.target)).collect();
+        let asked: BTreeMap<String, String> = theirs
+            .results
+            .into_iter()
+            .map(|a| (a.id, a.target))
+            .collect();
         for (id, request) in &mut words {
-            *request = asked.get(id).cloned().ok_or_else(|| anyhow::anyhow!("{id}: no words for it"))?;
+            *request = asked
+                .get(id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("{id}: no words for it"))?;
         }
     }
     Ok(words)
@@ -289,11 +324,16 @@ fn prepare(list: &List, shots: &Path, out: &Path) -> anyhow::Result<()> {
             let picture = vision::png(&shots.join(format!("{}.png", case.image)))?;
             std::fs::write(&path, jpeg(picture)?.0)?;
         }
-        let line = json!({"id": case.id, "set": case.set, "request": words[&case.id], "picture": path});
+        let line =
+            json!({"id": case.id, "set": case.set, "request": words[&case.id], "picture": path});
         lines.push_str(&format!("{line}\n"));
     }
     std::fs::write(out.join("cases.jsonl"), lines)?;
-    println!("{} cases in {}", list.cases.len(), out.join("cases.jsonl").display());
+    println!(
+        "{} cases in {}",
+        list.cases.len(),
+        out.join("cases.jsonl").display()
+    );
     Ok(())
 }
 
@@ -342,7 +382,9 @@ fn ask(brain: &Brain, picture: Shot, request: &str) -> Answer {
             }
             other => answer.said = Some(format!("{other:?}")),
         },
-        Ok(Next::Say(text) | Next::Ask(text) | Next::Done(text) | Next::Stuck(text)) => answer.said = Some(text),
+        Ok(Next::Say(text) | Next::Ask(text) | Next::Done(text) | Next::Stuck(text)) => {
+            answer.said = Some(text)
+        }
         Ok(Next::Look | Next::Await(_) | Next::Wait) => answer.said = Some("looks again".into()),
         Err(e) => answer.said = Some(format!("error: {e}")),
     }
@@ -468,7 +510,12 @@ fn main() -> anyhow::Result<()> {
             tally.2.extend(ms);
         }
         let said = answer.and_then(|a| a.said.clone());
-        println!("{} {:<22} {:>8.0} ms  {place:?}", if hit { "hit " } else { "miss" }, case.id, ms.unwrap_or(0.0));
+        println!(
+            "{} {:<22} {:>8.0} ms  {place:?}",
+            if hit { "hit " } else { "miss" },
+            case.id,
+            ms.unwrap_or(0.0)
+        );
         rows.push(json!({
             "id": case.id, "set": case.set, "size": band, "hit": hit, "ms": answer.map(|a| a.ms),
             "point": place, "said": said,
@@ -499,7 +546,10 @@ fn main() -> anyhow::Result<()> {
     results.insert("rss_bytes_most".into(), json!(rss));
     results.insert("load_while_answering".into(), support::timing(&loads));
     results.insert("stub".into(), json!(stubbed));
-    results.insert("pointing_model".into(), json!(pointer.as_ref().map(|(_, m)| &m.name)));
+    results.insert(
+        "pointing_model".into(),
+        json!(pointer.as_ref().map(|(_, m)| &m.name)),
+    );
     results.insert("cases".into(), rows.into());
     report.write(results.into())?;
     Ok(())

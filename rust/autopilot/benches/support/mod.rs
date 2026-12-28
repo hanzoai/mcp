@@ -184,12 +184,19 @@ pub fn show(name: &str, figure: &Value) {
     } else if figure["median"].is_number() {
         println!(
             "{name:<44} median {:>10} ms  p95 {:>10} ms  95% CI {}  n {}  [{}]",
-            figure["median"], figure["p95"], figure["median_95ci"], figure["n"], caveat()
+            figure["median"],
+            figure["p95"],
+            figure["median_95ci"],
+            figure["n"],
+            caveat()
         );
     } else {
         println!(
             "{name:<44} {}/{}  95% CI {}  [{}]",
-            figure["passed"], figure["n"], figure["share_95ci"], caveat()
+            figure["passed"],
+            figure["n"],
+            figure["share_95ci"],
+            caveat()
         );
     }
 }

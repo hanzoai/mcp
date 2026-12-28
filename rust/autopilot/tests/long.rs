@@ -114,7 +114,7 @@ fn model() -> String {
                     "MODEL {}",
                     user.split_once("\nGoal: ").map_or("choice", |(_, t)| t)
                 );
-                let answer = if system.starts_with("You plan") {
+                let answer = if system.starts_with("You work") {
                     plan(user)
                 } else {
                     json!({"id": "none"})
@@ -134,21 +134,18 @@ fn model() -> String {
 
 /// Two parts with a command to be waited out between them.
 fn plan(user: &str) -> Value {
-    let left = user.split_once("To do:\n").map_or("", |(_, rest)| rest);
-    let judged = |done: bool, parts: &[&str], wait: &str, name: &str| json!({"done": done, "parts": parts, "wait": wait, "name": name, "seconds": 0});
-    if left.contains("look after the build") {
-        judged(
-            false,
-            &["open Text Editor", "type alpha-part", "type omega-part"],
-            "nothing",
-            "",
-        )
-    } else if left.starts_with("- open Text Editor") {
-        judged(true, &["type alpha-part", "type omega-part"], "nothing", "")
-    } else if left.starts_with("- type alpha-part") {
-        judged(true, &["type omega-part"], "terminal", "sleep")
+    let done = user.split_once("Acts done:\n").map_or("", |(_, rest)| rest);
+    let act = |step: Value| json!({"at": "", "next": "act", "steps": [step]});
+    if !done.contains("open Text Editor") {
+        act(json!({"open": "Text Editor"}))
+    } else if !done.contains("alpha-part") {
+        act(json!({"type": "alpha-part"}))
+    } else if !done.contains("wait for sleep") {
+        json!({"at": "", "next": "wait", "until": {"terminal": "sleep"}})
+    } else if !done.contains("omega-part") {
+        act(json!({"type": "omega-part"}))
     } else {
-        judged(true, &[], "nothing", "")
+        json!({"at": "", "next": "done"})
     }
 }
 

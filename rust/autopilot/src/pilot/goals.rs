@@ -260,10 +260,11 @@ impl Core {
         self.goals.get(&id).is_some_and(|r| r.goal.spent())
     }
 
-    /// A step did not work. A quick request ends there; in long work, twice for
-    /// a part and the person is asked.
+    /// A step did not work. A quick request ends there, unless it was only
+    /// looking around; in long work, twice for a part and the person is asked.
     pub(super) fn missed(&mut self, id: u64, why: &str) {
-        if self.goals.get(&id).is_some_and(|r| !r.goal.long()) {
+        let over = |r: &Run| !r.goal.long() && !r.goal.looking();
+        if self.goals.get(&id).is_some_and(over) {
             return self.end(id, Status::Failed, why);
         }
         let mut stalled = false;

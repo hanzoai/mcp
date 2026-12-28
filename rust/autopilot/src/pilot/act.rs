@@ -66,6 +66,13 @@ fn beside(job: &Job) -> bool {
     })
 }
 
+/// Whether the control empties what is shown, which may be empty already.
+fn clears(job: &Job, element: u64) -> bool {
+    let named = |e: &Element| e.name.trim().eq_ignore_ascii_case("clear");
+    let mut all = job.seen.elements.iter();
+    all.any(|e| e.id == element && named(e))
+}
+
 /// How much of a terminal is read.
 pub(super) const DEEP: usize = 8000;
 
@@ -654,9 +661,10 @@ impl Core {
                 }
                 // In a run of presses of controls already on screen, the first
                 // shows the application is listening and the last is checked;
-                // those between do not wait to be told what they changed.
-                Act::Press { .. }
-                    if job.done > 1
+                // those between do not wait to be told what they changed, nor
+                // does a "Clear" that may find nothing to clear.
+                Act::Press { element }
+                    if (job.done > 1 || clears(job, *element))
                         && matches!(job.step.acts.get(job.done), Some(Act::Press { element })
                         if job.seen.elements.iter().any(|e| e.id == *element && e.showing)) =>
                 {

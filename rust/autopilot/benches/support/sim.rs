@@ -5,11 +5,11 @@
 #![allow(dead_code)]
 
 use anyhow::{anyhow, bail, Result};
+use hanzo_autopilot::apps::App;
 use hanzo_autopilot::brain::{Brain, Config};
 use hanzo_autopilot::memory::Store;
 use hanzo_autopilot::pilot::{Pace, Parts, Pilot, Scan};
 use hanzo_autopilot::{Act, Element, Event, Mode, Native, Rect, Role, Terminal, Verdict, Window};
-use hanzo_autopilot::apps::App;
 use hanzo_computer::{Screen, Shot, Tree, Word};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -18,42 +18,196 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub const APPS: &[&str] = &[
-    "Mail", "Notes", "Reminders", "Calendar", "Settings", "Files", "Browser", "Calculator",
+    "Mail",
+    "Notes",
+    "Reminders",
+    "Calendar",
+    "Settings",
+    "Files",
+    "Browser",
+    "Calculator",
 ];
 
 /// Labels in the six languages: en, es, fr, de, pl, zh.
 const LABELS: &[[&str; 6]] = &[
-    ["New message", "Mensaje nuevo", "Nouveau message", "Neue Nachricht", "Nowa wiadomość", "新邮件"],
-    ["Inbox", "Entrada", "Boîte de réception", "Posteingang", "Odebrane", "收件箱"],
+    [
+        "New message",
+        "Mensaje nuevo",
+        "Nouveau message",
+        "Neue Nachricht",
+        "Nowa wiadomość",
+        "新邮件",
+    ],
+    [
+        "Inbox",
+        "Entrada",
+        "Boîte de réception",
+        "Posteingang",
+        "Odebrane",
+        "收件箱",
+    ],
     ["Delete", "Eliminar", "Supprimer", "Löschen", "Usuń", "删除"],
-    ["Archive", "Archivar", "Archiver", "Archivieren", "Archiwizuj", "归档"],
+    [
+        "Archive",
+        "Archivar",
+        "Archiver",
+        "Archivieren",
+        "Archiwizuj",
+        "归档",
+    ],
     ["To", "Para", "À", "An", "Do", "收件人"],
     ["Subject", "Asunto", "Objet", "Betreff", "Temat", "主题"],
     ["Message", "Texto", "Texte", "Text", "Treść", "正文"],
     ["Send", "Enviar", "Envoyer", "Senden", "Wyślij", "发送"],
-    ["New note", "Nota nueva", "Nouvelle note", "Neue Notiz", "Nowa notatka", "新建备忘录"],
-    ["Note text", "Texto de la nota", "Texte de la note", "Notiztext", "Treść notatki", "备忘录内容"],
-    ["Delete note", "Eliminar nota", "Supprimer la note", "Notiz löschen", "Usuń notatkę", "删除备忘录"],
-    ["New reminder", "Recordatorio nuevo", "Nouveau rappel", "Neue Erinnerung", "Nowe przypomnienie", "新提醒事项"],
+    [
+        "New note",
+        "Nota nueva",
+        "Nouvelle note",
+        "Neue Notiz",
+        "Nowa notatka",
+        "新建备忘录",
+    ],
+    [
+        "Note text",
+        "Texto de la nota",
+        "Texte de la note",
+        "Notiztext",
+        "Treść notatki",
+        "备忘录内容",
+    ],
+    [
+        "Delete note",
+        "Eliminar nota",
+        "Supprimer la note",
+        "Notiz löschen",
+        "Usuń notatkę",
+        "删除备忘录",
+    ],
+    [
+        "New reminder",
+        "Recordatorio nuevo",
+        "Nouveau rappel",
+        "Neue Erinnerung",
+        "Nowe przypomnienie",
+        "新提醒事项",
+    ],
     ["Add", "Añadir", "Ajouter", "Hinzufügen", "Dodaj", "添加"],
-    ["New event", "Evento nuevo", "Nouvel événement", "Neuer Termin", "Nowe wydarzenie", "新建日程"],
+    [
+        "New event",
+        "Evento nuevo",
+        "Nouvel événement",
+        "Neuer Termin",
+        "Nowe wydarzenie",
+        "新建日程",
+    ],
     ["Title", "Título", "Titre", "Titel", "Tytuł", "标题"],
     ["Time", "Hora", "Heure", "Uhrzeit", "Godzina", "时间"],
-    ["Save", "Guardar", "Enregistrer", "Speichern", "Zapisz", "保存"],
-    ["General", "General", "Général", "Allgemein", "Ogólne", "通用"],
-    ["Display", "Pantalla", "Affichage", "Anzeige", "Ekran", "显示"],
-    ["Dark mode", "Modo oscuro", "Mode sombre", "Dunkelmodus", "Tryb ciemny", "深色模式"],
+    [
+        "Save",
+        "Guardar",
+        "Enregistrer",
+        "Speichern",
+        "Zapisz",
+        "保存",
+    ],
+    [
+        "General",
+        "General",
+        "Général",
+        "Allgemein",
+        "Ogólne",
+        "通用",
+    ],
+    [
+        "Display",
+        "Pantalla",
+        "Affichage",
+        "Anzeige",
+        "Ekran",
+        "显示",
+    ],
+    [
+        "Dark mode",
+        "Modo oscuro",
+        "Mode sombre",
+        "Dunkelmodus",
+        "Tryb ciemny",
+        "深色模式",
+    ],
     ["Wi-Fi", "Wi-Fi", "Wi-Fi", "WLAN", "Wi-Fi", "无线网络"],
-    ["Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "Bluetooth", "蓝牙"],
-    ["Notifications", "Notificaciones", "Notifications", "Mitteilungen", "Powiadomienia", "通知"],
-    ["Downloads", "Descargas", "Téléchargements", "Downloads", "Pobrane", "下载"],
-    ["Documents", "Documentos", "Documents", "Dokumente", "Dokumenty", "文稿"],
-    ["New folder", "Carpeta nueva", "Nouveau dossier", "Neuer Ordner", "Nowy folder", "新建文件夹"],
-    ["Move to trash", "Mover a la papelera", "Mettre à la corbeille", "In den Papierkorb", "Przenieś do kosza", "移到废纸篓"],
-    ["Search or enter address", "Buscar o escribir dirección", "Rechercher ou saisir une adresse", "Suchen oder Adresse eingeben", "Szukaj lub wpisz adres", "搜索或输入网址"],
-    ["New tab", "Pestaña nueva", "Nouvel onglet", "Neuer Tab", "Nowa karta", "新建标签页"],
+    [
+        "Bluetooth",
+        "Bluetooth",
+        "Bluetooth",
+        "Bluetooth",
+        "Bluetooth",
+        "蓝牙",
+    ],
+    [
+        "Notifications",
+        "Notificaciones",
+        "Notifications",
+        "Mitteilungen",
+        "Powiadomienia",
+        "通知",
+    ],
+    [
+        "Downloads",
+        "Descargas",
+        "Téléchargements",
+        "Downloads",
+        "Pobrane",
+        "下载",
+    ],
+    [
+        "Documents",
+        "Documentos",
+        "Documents",
+        "Dokumente",
+        "Dokumenty",
+        "文稿",
+    ],
+    [
+        "New folder",
+        "Carpeta nueva",
+        "Nouveau dossier",
+        "Neuer Ordner",
+        "Nowy folder",
+        "新建文件夹",
+    ],
+    [
+        "Move to trash",
+        "Mover a la papelera",
+        "Mettre à la corbeille",
+        "In den Papierkorb",
+        "Przenieś do kosza",
+        "移到废纸篓",
+    ],
+    [
+        "Search or enter address",
+        "Buscar o escribir dirección",
+        "Rechercher ou saisir une adresse",
+        "Suchen oder Adresse eingeben",
+        "Szukaj lub wpisz adres",
+        "搜索或输入网址",
+    ],
+    [
+        "New tab",
+        "Pestaña nueva",
+        "Nouvel onglet",
+        "Neuer Tab",
+        "Nowa karta",
+        "新建标签页",
+    ],
     ["Back", "Atrás", "Retour", "Zurück", "Wstecz", "返回"],
-    ["Reload", "Recargar", "Actualiser", "Neu laden", "Odśwież", "刷新"],
+    [
+        "Reload",
+        "Recargar",
+        "Actualiser",
+        "Neu laden",
+        "Odśwież",
+        "刷新",
+    ],
     ["Weather", "El tiempo", "Météo", "Wetter", "Pogoda", "天气"],
     ["Sports", "Deportes", "Sports", "Sport", "Sport", "体育"],
     ["Clear", "Borrar", "Effacer", "Leeren", "Wyczyść", "清除"],
@@ -211,10 +365,7 @@ impl World {
                         self.field("To", "ui.draft.to"),
                         self.field("Subject", "ui.draft.subject"),
                         self.field("Message", "ui.draft.body"),
-                        self.button(
-                            "Send",
-                            vec![Op::Commit("sent", &["to", "body"]), show("")],
-                        ),
+                        self.button("Send", vec![Op::Commit("sent", &["to", "body"]), show("")]),
                         self.button("Inbox", vec![show("")]),
                     ];
                 }
@@ -227,10 +378,9 @@ impl World {
                         "Delete",
                         vec![Op::Set(key.clone(), "deleted".into()), show("")],
                     ));
-                    out.push(self.button(
-                        "Archive",
-                        vec![Op::Set(key, "archived".into()), show("")],
-                    ));
+                    out.push(
+                        self.button("Archive", vec![Op::Set(key, "archived".into()), show("")]),
+                    );
                     out.push(self.button("Inbox", vec![show("")]));
                 } else {
                     for (n, subject) in self.with("mail.") {
@@ -309,7 +459,11 @@ impl World {
             "Settings" => {
                 let mut out = vec![
                     self.item(Role::Tab, &label(&self.lang, "General"), vec![show("")]),
-                    self.item(Role::Tab, &label(&self.lang, "Display"), vec![show("display")]),
+                    self.item(
+                        Role::Tab,
+                        &label(&self.lang, "Display"),
+                        vec![show("display")],
+                    ),
                 ];
                 let keys: &[(&str, &str)] = if view == "display" {
                     &[("Dark mode", "set.dark")]
@@ -321,8 +475,11 @@ impl World {
                     ]
                 };
                 for (name, key) in keys {
-                    let mut c =
-                        self.item(Role::Check, &label(&self.lang, name), vec![Op::Flip((*key).into())]);
+                    let mut c = self.item(
+                        Role::Check,
+                        &label(&self.lang, name),
+                        vec![Op::Flip((*key).into())],
+                    );
                     c.value = Some(self.get(key).into());
                     out.push(c);
                 }
@@ -334,9 +491,20 @@ impl World {
                     _ => "Downloads",
                 };
                 let mut out = vec![
-                    self.item(Role::Item, &label(&self.lang, "Downloads"), vec![show("Downloads")]),
-                    self.item(Role::Item, &label(&self.lang, "Documents"), vec![show("Documents")]),
-                    self.button("New folder", vec![Op::Set(format!("folder.{folder}"), "new".into())]),
+                    self.item(
+                        Role::Item,
+                        &label(&self.lang, "Downloads"),
+                        vec![show("Downloads")],
+                    ),
+                    self.item(
+                        Role::Item,
+                        &label(&self.lang, "Documents"),
+                        vec![show("Documents")],
+                    ),
+                    self.button(
+                        "New folder",
+                        vec![Op::Set(format!("folder.{folder}"), "new".into())],
+                    ),
                 ];
                 let selected = self.get("ui.open").to_string();
                 for (n, at) in self.with("file.") {
@@ -356,12 +524,24 @@ impl World {
                 let mut out = vec![
                     self.field("Search or enter address", "ui.address"),
                     self.button("New tab", vec![Op::Set("web.tabs".into(), "2".into())]),
+                    self.item(Role::Tab, "News", vec![]),
                     self.button("Back", vec![Op::Show("ui.view", "".into())]),
                     self.button("Reload", vec![]),
                 ];
+                if self.get("web.tabs") == "2" {
+                    out.push(self.item(Role::Tab, "Untitled", vec![]));
+                }
                 if view.is_empty() {
-                    out.push(self.item(Role::Link, &label(&self.lang, "Weather"), vec![show("weather")]));
-                    out.push(self.item(Role::Link, &label(&self.lang, "Sports"), vec![show("sports")]));
+                    out.push(self.item(
+                        Role::Link,
+                        &label(&self.lang, "Weather"),
+                        vec![show("weather")],
+                    ));
+                    out.push(self.item(
+                        Role::Link,
+                        &label(&self.lang, "Sports"),
+                        vec![show("sports")],
+                    ));
                 }
                 let line = format!("page {view} line {}", self.get("ui.scroll"));
                 out.push(self.item(Role::Text, &line, vec![]));
@@ -418,7 +598,12 @@ impl World {
                 pid: 1001 + i as u32,
                 app: (*app).into(),
                 title: (*app).into(),
-                rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 800,
+                    h: 600,
+                },
                 focused: *app == self.front(),
             })
             .collect();
@@ -489,7 +674,11 @@ impl World {
                 };
                 self.set("ui.calc", &value.to_string());
                 self.set("ui.calc.left", &value.to_string());
-                let next = if key == '=' { String::new() } else { key.to_string() };
+                let next = if key == '=' {
+                    String::new()
+                } else {
+                    key.to_string()
+                };
                 self.set("ui.calc.op", &next);
                 self.set("ui.calc.fresh", "yes");
             }
@@ -524,7 +713,11 @@ impl World {
             return Ok(());
         }
         let key = self.get("ui.focus").to_string();
-        if !self.controls().iter().any(|c| c.field.as_deref() == Some(&key)) {
+        if !self
+            .controls()
+            .iter()
+            .any(|c| c.field.as_deref() == Some(&key))
+        {
             bail!("no field has the keyboard");
         }
         let value = format!("{}{text}", self.get(&key));
@@ -670,12 +863,33 @@ impl Native for Desk {
         lock(&self.0).perform(act)
     }
 
+    /// Each control as a block whose shades follow what it shows, so that what
+    /// changes on the screen changes in its picture.
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
-        let (w, h) = rect.map_or((800, 600), |r| (r.w.max(1) as u32, r.h.max(1) as u32));
+        let at = rect.unwrap_or(Rect {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600,
+        });
+        let (w, h) = (at.w.max(1), at.h.max(1));
+        let mut rgba = vec![255; (w * h * 4) as usize];
+        for e in lock(&self.0).elements() {
+            let mut hasher = DefaultHasher::new();
+            (&e.name, &e.value, e.focused).hash(&mut hasher);
+            let shades = hasher.finish().to_le_bytes();
+            for y in (e.rect.y - at.y).max(0)..(e.rect.y + e.rect.h - at.y).min(h) {
+                for x in (e.rect.x - at.x).max(0)..(e.rect.x + e.rect.w - at.x).min(w) {
+                    let shade = shades[((x + at.x) / 8 % 8) as usize];
+                    let start = ((y * w + x) * 4) as usize;
+                    rgba[start..start + 3].fill(shade);
+                }
+            }
+        }
         Ok(Shot {
-            w,
-            h,
-            rgba: vec![255; (w * h * 4) as usize],
+            w: w as u32,
+            h: h as u32,
+            rgba,
         })
     }
 
@@ -702,7 +916,12 @@ impl Native for Desk {
     fn screens(&mut self) -> Result<Vec<Screen>> {
         Ok(vec![Screen {
             name: "main".into(),
-            rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 800,
+                h: 600,
+            },
             scale: 100,
         }])
     }
@@ -733,18 +952,18 @@ pub struct Run {
     pub ran: Vec<bool>,
     pub replies: Vec<String>,
     pub paused: Vec<String>,
+    /// The goal's own record when it came to rest.
+    pub goal: serde_json::Value,
     pub confirmations: usize,
     pub ms: f64,
     pub timeout: bool,
 }
 
 impl Run {
-    /// The engine reports the request as carried out.
+    /// The engine reports the request as carried out: its goal ended done, by
+    /// acts, with nothing refused.
     pub fn said_done(&self) -> bool {
-        !self.ran.is_empty()
-            && self.ran.iter().all(|ok| *ok)
-            && self.replies.is_empty()
-            && self.paused.is_empty()
+        self.goal["state"] == "done" && self.ran.contains(&true) && self.paused.is_empty()
     }
 }
 
@@ -837,6 +1056,7 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
                 let rest = matches!(state, "done" | "failed" | "stopped" | "held")
                     || !goal["wait"].is_null();
                 if rest && !marked && goal["id"].as_u64() == Some(goal_id) {
+                    run.goal = goal;
                     marked = true;
                     pilot.answer(SENTINEL, false, false);
                 }

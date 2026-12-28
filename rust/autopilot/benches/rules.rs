@@ -2,9 +2,9 @@
 //! a screen already read to the first proposed act (`plan`), and the same with
 //! the guard's verdict on it (`judged`).
 
-mod support;
 #[path = "support/screens.rs"]
 mod screens;
+mod support;
 
 use serde_json::{json, Map};
 

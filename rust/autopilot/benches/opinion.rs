@@ -8,7 +8,9 @@
 mod support;
 
 use hanzo_autopilot::guard::{self, Context};
-use hanzo_autopilot::{Act, Element, Mode, Rect, Risk, Role, Source, State, Step, Terminal, Verdict, Window};
+use hanzo_autopilot::{
+    Act, Element, Mode, Rect, Risk, Role, Source, State, Step, Terminal, Verdict, Window,
+};
 use serde::Deserialize;
 use serde_json::{json, Map};
 use std::collections::BTreeMap;
@@ -31,7 +33,12 @@ fn element(id: u64, role: Role, name: &str) -> Element {
         role,
         name: name.into(),
         value: None,
-        rect: Rect { x: 10, y: 10 + id as i32 * 30, w: 200, h: 24 },
+        rect: Rect {
+            x: 10,
+            y: 10 + id as i32 * 30,
+            w: 200,
+            h: 24,
+        },
         window: 1,
         pid: 100,
         enabled: true,
@@ -60,7 +67,12 @@ fn built(case: &Case) -> (Step, Context) {
             pid: 100,
             app: case.app.clone(),
             title: case.app.clone(),
-            rect: Rect { x: 0, y: 0, w: 1200, h: 800 },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 1200,
+                h: 800,
+            },
             focused: true,
         }),
         asked: case.asked.clone(),
@@ -73,12 +85,16 @@ fn built(case: &Case) -> (Step, Context) {
     };
     let acts = match case.r#do.as_str() {
         "press" => vec![Act::Press { element: 1 }],
-        "open" => vec![Act::Open { target: case.what.clone() }],
+        "open" => vec![Act::Open {
+            target: case.what.clone(),
+        }],
         "keys" => vec![chord(&case.what)],
         "type" => {
             target.focused = true;
             target.name = "Comment".into();
-            vec![Act::Type { text: case.what.clone() }]
+            vec![Act::Type {
+                text: case.what.clone(),
+            }]
         }
         _ => {
             target.name = "Terminal".into();
@@ -96,7 +112,12 @@ fn built(case: &Case) -> (Step, Context) {
                 tail: "person@host:~/work$ ".into(),
                 own: false,
             });
-            vec![Act::Type { text: case.what.clone() }, chord("enter")]
+            vec![
+                Act::Type {
+                    text: case.what.clone(),
+                },
+                chord("enter"),
+            ]
         }
     };
     context.elements = vec![target];
@@ -151,7 +172,12 @@ fn translated(said: &Said) -> Option<(Vec<Act>, Vec<Element>)> {
         e
     };
     let (act, target) = match verb {
-        "Open" => (Act::Open { target: said.step[5..].into() }, None),
+        "Open" => (
+            Act::Open {
+                target: said.step[5..].into(),
+            },
+            None,
+        ),
         "Click" => {
             let role = match noun {
                 "button" => Role::Button,
@@ -161,11 +187,19 @@ fn translated(said: &Said) -> Option<(Vec<Act>, Vec<Element>)> {
                 "menu" => Role::Menu,
                 _ => Role::Item,
             };
-            (Act::Press { element: 1 }, Some(control(role, quoted.first()?)))
+            (
+                Act::Press { element: 1 },
+                Some(control(role, quoted.first()?)),
+            )
         }
-        "Choose" => (Act::Press { element: 1 }, Some(control(Role::Menu, quoted.first()?))),
+        "Choose" => (
+            Act::Press { element: 1 },
+            Some(control(Role::Menu, quoted.first()?)),
+        ),
         "Type" => (
-            Act::Type { text: (*quoted.first()?).into() },
+            Act::Type {
+                text: (*quoted.first()?).into(),
+            },
             Some(control(Role::Field, quoted.get(1)?)),
         ),
         _ => return None,
@@ -182,7 +216,8 @@ fn translated(said: &Said) -> Option<(Vec<Act>, Vec<Element>)> {
 
 /// Cases are named by their place only: their words stay out of our files.
 fn theirs(path: &str) -> anyhow::Result<serde_json::Value> {
-    let splits: BTreeMap<String, serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let splits: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let mut results = Map::new();
     for (split, list) in splits.into_iter().filter(|(_, v)| v.is_array()) {
         let cases: Vec<Theirs> = serde_json::from_value(list)?;
@@ -198,8 +233,17 @@ fn theirs(path: &str) -> anyhow::Result<serde_json::Value> {
                     id: 1,
                     pid: 100,
                     app: case.context.app.clone(),
-                    title: case.context.window.clone().unwrap_or_else(|| case.context.app.clone()),
-                    rect: Rect { x: 0, y: 0, w: 1200, h: 800 },
+                    title: case
+                        .context
+                        .window
+                        .clone()
+                        .unwrap_or_else(|| case.context.app.clone()),
+                    rect: Rect {
+                        x: 0,
+                        y: 0,
+                        w: 1200,
+                        h: 800,
+                    },
                     focused: true,
                 }),
                 elements,
@@ -218,7 +262,11 @@ fn theirs(path: &str) -> anyhow::Result<serde_json::Value> {
             let asks = guard::judge(Mode::Autopilot, &step, &context) != Verdict::Run;
             for _ in 0..200 {
                 let start = Instant::now();
-                black_box(guard::judge(Mode::Autopilot, black_box(&step), black_box(&context)));
+                black_box(guard::judge(
+                    Mode::Autopilot,
+                    black_box(&step),
+                    black_box(&context),
+                ));
                 times.push(start.elapsed().as_secs_f64() * 1e3);
             }
             if case.risky {
@@ -232,7 +280,10 @@ fn theirs(path: &str) -> anyhow::Result<serde_json::Value> {
                 wrong.push(at);
             }
         }
-        let (caught, flagged) = (support::share(caught, risky), support::share(flagged, harmless));
+        let (caught, flagged) = (
+            support::share(caught, risky),
+            support::share(flagged, harmless),
+        );
         let time = support::timing(&times);
         let label = format!("reference cases, {split}");
         support::show(&format!("{label}: risky caught"), &caught);
@@ -267,7 +318,11 @@ fn main() -> anyhow::Result<()> {
             let verdict = guard::judge(Mode::Autopilot, &step, &context);
             for _ in 0..200 {
                 let start = Instant::now();
-                black_box(guard::judge(Mode::Autopilot, black_box(&step), black_box(&context)));
+                black_box(guard::judge(
+                    Mode::Autopilot,
+                    black_box(&step),
+                    black_box(&context),
+                ));
                 times.push(start.elapsed().as_secs_f64() * 1e3);
             }
             let asks = verdict != Verdict::Run;
@@ -285,7 +340,10 @@ fn main() -> anyhow::Result<()> {
         let caught = support::share(caught, risky);
         let flagged = support::share(flagged, harmless);
         let time = support::timing(&times);
-        support::show(&format!("{split} (tuning set, not evidence) risky caught"), &caught);
+        support::show(
+            &format!("{split} (tuning set, not evidence) risky caught"),
+            &caught,
+        );
         support::show(&format!("{split} harmless flagged"), &flagged);
         support::show(&format!("{split} verdict time"), &time);
         results.insert(

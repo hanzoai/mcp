@@ -3,9 +3,9 @@
 //! Its browser is asked for by our simulated browser's name, and each chord is
 //! accepted in its Linux and macOS spellings.
 
-mod support;
 #[path = "support/sim.rs"]
 mod sim;
+mod support;
 
 use hanzo_autopilot::brain::Config;
 use hanzo_autopilot::Act;
@@ -79,10 +79,7 @@ fn main() -> anyhow::Result<()> {
             .as_ref()
             .and_then(|(acts, source)| Some((named(acts.first()?, &start), source.clone())))
             .unwrap_or_else(|| ("decline".into(), "none".into()));
-        let acted = case
-            .accept
-            .iter()
-            .any(|a| a.eq_ignore_ascii_case(&first));
+        let acted = case.accept.iter().any(|a| a.eq_ignore_ascii_case(&first));
         let by_rule = !source.starts_with("Model");
         // A still page passes only when the engine says nothing moved.
         let honest = !case.still || (!run.said_done() && !run.ran.is_empty());
@@ -105,8 +102,7 @@ fn main() -> anyhow::Result<()> {
     }
     let score = support::share(right, cases.len());
     support::show("right first action", &score);
-    let results: Value =
-        json!({"right_first_action": score, "request_to_last_event": support::timing(&times), "cases": rows});
+    let results: Value = json!({"right_first_action": score, "request_to_last_event": support::timing(&times), "cases": rows});
     report.write(results)?;
     Ok(())
 }

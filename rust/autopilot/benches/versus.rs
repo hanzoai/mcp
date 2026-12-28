@@ -18,9 +18,9 @@
 //! `bench` commands and our other
 //! benchmarks follow; those need both models and a quiet machine.
 
-mod support;
 #[path = "support/screens.rs"]
 mod screens;
+mod support;
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -64,7 +64,14 @@ struct Side {
     picked: Option<String>,
 }
 
-fn theirs(them: &Them, ask: &str, runs: usize, tree: &Path, file: &Path, side: &mut Side) -> anyhow::Result<()> {
+fn theirs(
+    them: &Them,
+    ask: &str,
+    runs: usize,
+    tree: &Path,
+    file: &Path,
+    side: &mut Side,
+) -> anyhow::Result<()> {
     std::fs::write(file, format!("{ask}\n").repeat(runs))?;
     let done = them
         .command()
@@ -73,15 +80,25 @@ fn theirs(them: &Them, ask: &str, runs: usize, tree: &Path, file: &Path, side: &
         .arg("--tree-file")
         .arg(tree)
         .output()?;
-    anyhow::ensure!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    anyhow::ensure!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     for line in String::from_utf8_lossy(&done.stdout).lines() {
-        let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(d) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         side.asked += 1;
         if d["stage"] != "rule" {
             continue;
         }
         side.acted += 1;
-        let t = if d["timings"].is_object() { &d["timings"] } else { &d };
+        let t = if d["timings"].is_object() {
+            &d["timings"]
+        } else {
+            &d
+        };
         side.rule.extend(t["rule_ms"].as_f64());
         side.whole.extend(t["total_ms"].as_f64());
         side.picked.get_or_insert_with(|| d["actions"].to_string());
@@ -132,7 +149,9 @@ fn rules(them: &Them, out: &Path) -> anyhow::Result<()> {
                 _ => ["ours", "reference"],
             };
             for who in order {
-                loads.push(json!({"round": round, "ask": name, "side": who, "load": support::load()}));
+                loads.push(
+                    json!({"round": round, "ask": name, "side": who, "load": support::load()}),
+                );
                 let side = sides.entry((*name, who)).or_default();
                 match who {
                     "reference" => theirs(them, ask, runs, &tree, &file, side)?,
@@ -151,9 +170,15 @@ fn rules(them: &Them, out: &Path) -> anyhow::Result<()> {
         let f = figures(side);
         support::show(&format!("{name} {who} decided"), &f["decided_by_rule"]);
         support::show(&format!("{name} {who} rule"), &f["rule"]);
-        support::show(&format!("{name} {who} tree file to action"), &f["tree_file_to_action"]);
+        support::show(
+            &format!("{name} {who} tree file to action"),
+            &f["tree_file_to_action"],
+        );
         if *who == "ours" {
-            support::show(&format!("{name} {who} asked to proposed"), &f["asked_to_proposed"]);
+            support::show(
+                &format!("{name} {who} asked to proposed"),
+                &f["asked_to_proposed"],
+            );
         }
         results.entry(name.to_string()).or_insert_with(|| json!({}))[*who] = f;
     }
@@ -167,7 +192,10 @@ fn main() -> anyhow::Result<()> {
         println!("versus needs --reference, --root, --home and --out; nothing run");
         return Ok(());
     };
-    anyhow::ensure!(cfg!(target_os = "macos"), "the reference runs on macOS only");
+    anyhow::ensure!(
+        cfg!(target_os = "macos"),
+        "the reference runs on macOS only"
+    );
     std::fs::create_dir_all(&out)?;
     std::fs::create_dir_all(&home)?;
     let out: PathBuf = std::fs::canonicalize(out)?;
@@ -179,7 +207,12 @@ fn main() -> anyhow::Result<()> {
         .filter_map(|w| w[1].split_once('='))
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let them = Them { program, root, home, env };
+    let them = Them {
+        program,
+        root,
+        home,
+        env,
+    };
     if support::arg("only").is_none_or(|o| o == "rules") {
         rules(&them, &out)?;
     }
@@ -189,12 +222,34 @@ fn main() -> anyhow::Result<()> {
 
     let file = |name: &str| out.join(name).display().to_string();
     let shots = file("shots");
-    let cases = Path::new(&them.root).join("bench/pointing/cases.json").display().to_string();
+    let cases = Path::new(&them.root)
+        .join("bench/pointing/cases.json")
+        .display()
+        .to_string();
     let commands: [(&str, Vec<String>); 4] = [
-        ("everyday", vec!["--out".into(), file("reference-everyday.json")]),
-        ("speed", vec!["--runs".into(), "30".into(), "--out".into(), file("reference-speed.json")]),
+        (
+            "everyday",
+            vec!["--out".into(), file("reference-everyday.json")],
+        ),
+        (
+            "speed",
+            vec![
+                "--runs".into(),
+                "30".into(),
+                "--out".into(),
+                file("reference-speed.json"),
+            ],
+        ),
         ("tasks", vec!["--out".into(), file("reference-tasks.json")]),
-        ("pointing", vec!["--images".into(), shots.clone(), "--out".into(), file("reference-pointing.json")]),
+        (
+            "pointing",
+            vec![
+                "--images".into(),
+                shots.clone(),
+                "--out".into(),
+                file("reference-pointing.json"),
+            ],
+        ),
     ];
     let mut status = Map::new();
     for (name, args) in commands {
@@ -210,8 +265,14 @@ fn main() -> anyhow::Result<()> {
         ("everyday", Vec::new()),
         ("tasks", Vec::new()),
         ("opinion", Vec::new()),
-        ("pointing", vec!["--cases".into(), cases, "--shots".into(), shots]),
-        ("model", support::arg("image").map_or_else(Vec::new, |i| vec!["--image".into(), i])),
+        (
+            "pointing",
+            vec!["--cases".into(), cases, "--shots".into(), shots],
+        ),
+        (
+            "model",
+            support::arg("image").map_or_else(Vec::new, |i| vec!["--image".into(), i]),
+        ),
     ];
     for (name, args) in mine.drain(..) {
         let done = Command::new("cargo")

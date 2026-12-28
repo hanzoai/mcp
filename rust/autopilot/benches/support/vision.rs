@@ -18,9 +18,15 @@ pub fn png(path: &Path) -> anyhow::Result<Shot> {
     data.truncate(info.buffer_size());
     let rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => data,
-        png::ColorType::Rgb => data.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::Rgb => data
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
         png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::GrayscaleAlpha => data.chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::GrayscaleAlpha => data
+            .chunks(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
         png::ColorType::Indexed => anyhow::bail!("{}: palette was not expanded", path.display()),
     };
     Ok(Shot {
@@ -42,7 +48,9 @@ pub fn stub(x: i64, y: i64) -> anyhow::Result<String> {
             let mut data = Vec::new();
             let mut buffer = [0u8; 65536];
             let request = loop {
-                let Ok(n) = stream.read(&mut buffer) else { break None };
+                let Ok(n) = stream.read(&mut buffer) else {
+                    break None;
+                };
                 data.extend_from_slice(&buffer[..n]);
                 let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
                     if n == 0 {
@@ -53,20 +61,29 @@ pub fn stub(x: i64, y: i64) -> anyhow::Result<String> {
                 let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
                 let length = head
                     .lines()
-                    .find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok())
+                    .find_map(|l| {
+                        l.strip_prefix("content-length:")?
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                    })
                     .unwrap_or(0);
                 if data.len() - end - 4 >= length || n == 0 {
                     break Some((head, data[end + 4..].to_vec()));
                 }
             };
-            let Some((head, body)) = request else { continue };
+            let Some((head, body)) = request else {
+                continue;
+            };
             let reply = if head.contains("/engine/status") {
                 json!({"active_models": [{"id": "stub", "loaded": true}]})
             } else if head.contains("/models ") {
                 json!({"data": [{"id": "stub", "model_type": "vlm"}]})
             } else {
                 let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                let pointing = sent["response_format"]["json_schema"]["schema"]["properties"]["found"].is_object();
+                let pointing = sent["response_format"]["json_schema"]["schema"]["properties"]
+                    ["found"]
+                    .is_object();
                 let said = match pointing {
                     true => json!({"found": true, "x": x, "y": y}),
                     false => json!({"id": "none"}),

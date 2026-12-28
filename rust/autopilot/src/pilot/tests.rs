@@ -17,6 +17,12 @@ const HUNG: Duration = Duration::from_secs(60);
 
 const PROMPT: &str = "z@dgx:~/work$ ";
 
+/// A "Clear" key with nothing to clear.
+const IDLE: u64 = 21;
+/// A button that gives way to another once pressed.
+const OPENS: u64 = 22;
+const MORE: &str = "More";
+
 fn menu(command: &str) -> String {
     format!("Bash command\n  {command}\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No")
 }
@@ -176,7 +182,12 @@ impl Desk {
                     .find(|e| e.id == *element)
                     .map(|e| e.name.clone())
                     .unwrap_or_default();
-                if let Some(display) = self.elements.iter_mut().find(|e| e.id == 20) {
+                if *element == OPENS {
+                    self.elements.retain(|e| e.id != OPENS);
+                    self.elements.push(self::element(23, Role::Button, "Less"));
+                }
+                let display = self.elements.iter_mut().find(|e| e.id == 20);
+                if let Some(display) = display.filter(|_| *element != IDLE) {
                     display.value = Some(display.value.take().unwrap_or_default() + &name);
                 }
             }
@@ -556,6 +567,17 @@ fn an_act_that_changes_nothing_is_not_done() {
         presses(&[3]),
         "nothing after the act that failed"
     );
+}
+
+#[test]
+fn a_clear_with_nothing_to_clear_does_not_stop_the_sum() {
+    let mut d = desk();
+    d.elements.push(element(IDLE, Role::Button, "Clear"));
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("add 2 and 2");
+    assert!(r.ran().1);
+    assert_eq!(r.desk.sent(), presses(&[IDLE, 3, 11, 3, 12]));
 }
 
 #[test]
@@ -1020,8 +1042,8 @@ impl Rig {
     }
 }
 
-/// Zen for long work: `review` answers a plan or a judgement from what it was
-/// told is left to do.
+/// Zen for long work: `review` says what comes next from the acts it was told
+/// are done.
 fn zen(review: impl Fn(&str) -> serde_json::Value + Send + 'static) -> Stub {
     Stub::on("127.0.0.1", move |r| {
         use crate::brain::stub::{chat, ok};
@@ -1033,14 +1055,24 @@ fn zen(review: impl Fn(&str) -> serde_json::Value + Send + 'static) -> Stub {
             let user = r.body["messages"][1]["content"]
                 .as_str()
                 .unwrap_or_default();
-            let left = user.split_once("To do:\n").map_or("", |(_, rest)| rest);
-            chat(review(left))
+            let done = user.split_once("Acts done:\n").map_or("", |(_, rest)| rest);
+            chat(review(done))
         }
     })
 }
 
-fn judged(done: bool, parts: &[&str], wait: &str, name: &str) -> serde_json::Value {
-    json!({"done": done, "parts": parts, "wait": wait, "name": name, "seconds": 0})
+/// Zen's answer: presses of the controls of these names.
+fn press(names: &[&str]) -> serde_json::Value {
+    let steps: Vec<_> = names.iter().map(|name| json!({"press": name})).collect();
+    json!({"at": "not there yet", "next": "act", "steps": steps})
+}
+
+fn wait(kind: &str, name: &str) -> serde_json::Value {
+    json!({"at": "not there yet", "next": "wait", "until": {kind: name}})
+}
+
+fn finished() -> serde_json::Value {
+    json!({"at": "nothing", "next": "done"})
 }
 
 fn parts(goal: &serde_json::Value) -> Vec<(String, String)> {
@@ -1100,14 +1132,14 @@ fn a_goal_survives_a_restart_and_repeats_nothing() {
 }
 
 #[test]
-fn zen_writes_the_parts_and_rewrites_what_is_left() {
-    let stub = zen(|left| {
-        if left.contains("tidy") {
-            judged(false, &["press 7", "press 8"], "nothing", "")
-        } else if left.contains("press 8") {
-            judged(true, &["press 9"], "nothing", "")
+fn zen_writes_the_parts_and_what_comes_after_them() {
+    let stub = zen(|done| {
+        if done.is_empty() {
+            press(&["7", "8"])
+        } else if !done.contains("press 9") {
+            press(&["9"])
         } else {
-            judged(true, &[], "nothing", "")
+            finished()
         }
     });
     let r = rig_with(desk(), &stub.url, &[]);
@@ -1118,39 +1150,142 @@ fn zen_writes_the_parts_and_rewrites_what_is_left() {
         parts(&done),
         [
             ("press 7".into(), "done".into()),
+            ("press 8".into(), "done".into()),
             ("press 9".into(), "done".into())
         ]
     );
-    assert_eq!(r.desk.sent(), presses(&[8, 10]));
-    // One plan and one judgement a part.
+    assert_eq!(r.desk.sent(), presses(&[8, 9, 10]));
+    // Asked at the start, and each time nothing is left to do.
     assert_eq!(stub.chats().len(), 3);
 }
 
 #[test]
-fn a_part_not_shown_done_twice_asks_the_person() {
-    let stub = zen(|left| {
-        if left.contains("tidy") {
-            judged(false, &["press 7"], "nothing", "")
+fn other_controls_on_the_screen_are_planned_for_again() {
+    let stub = zen(|done| {
+        if done.is_empty() {
+            press(&[MORE, "7"])
+        } else if !done.contains("press 9") {
+            press(&["9"])
         } else {
-            judged(false, &[], "nothing", "")
+            finished()
+        }
+    });
+    let mut d = desk();
+    d.elements.push(element(OPENS, Role::Button, MORE));
+    let r = rig_with(d, &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("tidy the desk");
+    r.goal(id, "done");
+    // The 7 was written before what "More" brings up was seen.
+    assert_eq!(r.desk.sent(), presses(&[OPENS, 10]));
+    let second = stub.chats()[1].body.to_string();
+    assert!(
+        second.contains("No longer shown after the last one: More"),
+        "{second}"
+    );
+}
+
+#[test]
+fn an_act_that_changes_nothing_is_told_to_zen() {
+    let stub = zen(|done| {
+        if done.is_empty() {
+            press(&["Clear"])
+        } else if done.contains("nothing changed:\n- press Clear") && !done.contains("press 7") {
+            press(&["7"])
+        } else {
+            finished()
+        }
+    });
+    let mut d = desk();
+    d.elements.push(element(IDLE, Role::Button, "Clear"));
+    let r = rig_with(d, &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("tidy the desk");
+    r.goal(id, "done");
+    assert_eq!(r.desk.sent(), presses(&[IDLE, 8]));
+}
+
+#[test]
+fn what_was_done_is_not_taken_back() {
+    let stub = zen(|done| press(&[if done.is_empty() { "7" } else { "Undo" }]));
+    let mut d = desk();
+    d.elements.push(element(24, Role::Button, "Undo"));
+    let r = rig_with(d, &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("tidy the desk");
+    r.goal(id, "done");
+    assert_eq!(r.desk.sent(), presses(&[8]));
+}
+
+#[test]
+fn a_wait_for_what_is_not_there_is_over() {
+    for (kind, name) in [("window", "control"), ("terminal", "cargo")] {
+        let stub = zen(move |done| {
+            if done.is_empty() {
+                wait(kind, name)
+            } else if !done.contains("press 7") {
+                press(&["7"])
+            } else {
+                finished()
+            }
+        });
+        let r = rig_with(desk(), &stub.url, &[]);
+        r.pilot.set_mode(Mode::Autopilot);
+        let id = r.pilot.ask("tidy the desk");
+        r.goal(id, "done");
+        assert_eq!(r.desk.sent(), presses(&[8]), "{kind}");
+    }
+}
+
+#[test]
+fn the_same_act_from_the_same_screen_asks_the_person() {
+    let stub = zen(|done| {
+        if done.contains("press 8") {
+            wait("window", "desk")
+        } else {
+            press(&["7", "8"])
         }
     });
     let r = rig_with(desk(), &stub.url, &[]);
     r.pilot.set_mode(Mode::Autopilot);
-    let id = r.pilot.ask("tidy the desk");
+    let id = r.pilot.ask("tidy the shelf");
     let held = r.goal(id, "held");
-    assert!(held["ask"].is_string(), "{held}");
-    // Judged not done, the press is not simply sent again.
+    assert!(
+        held["ask"]
+            .as_str()
+            .is_some_and(|ask| ask.contains("not there yet")),
+        "{held}"
+    );
+    assert_eq!(r.desk.sent(), presses(&[8, 9]));
+}
+
+#[test]
+fn what_only_the_person_knows_is_asked() {
+    let stub = zen(|done| {
+        if done.is_empty() {
+            json!({"at": "Which shelf?", "next": "ask"})
+        } else {
+            finished()
+        }
+    });
+    let r = rig_with(desk(), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let id = r.pilot.ask("tidy the shelf");
+    assert_eq!(r.goal(id, "held")["ask"], "Which shelf?");
+    r.pilot.reply(id, "press 7");
+    r.goal(id, "done");
     assert_eq!(r.desk.sent(), presses(&[8]));
 }
 
 #[test]
 fn a_goal_waits_for_a_terminal_without_a_model() {
-    let stub = zen(|left| {
-        if left.contains("tidy") {
-            judged(false, &["press 7"], "terminal", "cargo")
+    let stub = zen(|done| {
+        if done.is_empty() {
+            wait("terminal", "cargo")
+        } else if !done.contains("press 7") {
+            press(&["7"])
         } else {
-            judged(true, &[], "nothing", "")
+            finished()
         }
     });
     let mut tab = Tab::shell(70);
@@ -1177,7 +1312,7 @@ fn a_goal_waits_for_a_terminal_without_a_model() {
     }
     r.goal(id, "done");
     assert_eq!(r.desk.sent(), presses(&[8]));
-    assert_eq!(stub.chats().len(), 2);
+    assert_eq!(stub.chats().len(), 3);
 }
 
 #[test]

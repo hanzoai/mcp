@@ -5,6 +5,7 @@
 
 use super::find::{self, Name};
 use super::lang::{self, say};
+use super::plan::{self, Ahead, Past};
 use super::rules::{self, Out};
 use super::{Brain, Eyes, Plan, Screen, Thought};
 use crate::{Act, Caller, Role, Source, State, Terminal, Window};
@@ -129,10 +130,28 @@ struct Memo {
     flipped: bool,
     tongue: usize,
     stalls: u32,
-    /// Zen wrote the parts, so it judges each one.
+    /// Zen wrote the parts, so it says what comes after them.
     planned: bool,
-    /// The present part is to be judged.
+    /// Zen is to say what comes next.
     over: bool,
+    /// Zen saw the goal reached.
+    proved: bool,
+    /// The present part is a wait.
+    held: bool,
+    /// The controls the parts were written for; 0 for the person's own words.
+    kept: u64,
+    /// What Zen chose on each screen: the same again leads nowhere new.
+    asked: HashSet<u64>,
+    /// Times Zen was asked.
+    rounds: usize,
+    /// Parts that changed nothing, since the last that did.
+    #[serde(skip)]
+    vain: Vec<String>,
+    /// What is on the screen, and what was when the last step was chosen.
+    #[serde(skip)]
+    now: Vec<String>,
+    #[serde(skip)]
+    before: Vec<String>,
     /// The rules said no.
     refused: bool,
     /// What the person added when asked.
@@ -287,6 +306,9 @@ impl Goal {
             self.memo.answers.push(text.to_string());
         }
         self.fresh();
+        self.memo.rounds = 0;
+        self.memo.asked.clear();
+        self.memo.kept = 0;
         self.mark(Status::Waiting);
         self.state = Status::Waiting;
         self.memo.refused = false;
@@ -307,6 +329,8 @@ impl Goal {
         memo.stalls = 0;
         memo.flipped = false;
         memo.over = false;
+        memo.held = false;
+        memo.vain.clear();
         memo.last = None;
         memo.awaited = None;
         if let Some(at) = self.current() {
@@ -323,15 +347,6 @@ impl Goal {
         }
     }
 
-    /// The part looks finished: a planned one is judged first.
-    fn reached(&mut self) {
-        if self.memo.planned {
-            self.memo.over = true;
-        } else {
-            self.finish();
-        }
-    }
-
     /// The chosen step was sent and seen to take.
     pub(crate) fn ran(&mut self) {
         if let Some(last) = &mut self.memo.last {
@@ -340,12 +355,26 @@ impl Goal {
         }
     }
 
-    /// The chosen step did not work.
+    /// Whether the step chosen last only looks for something.
+    pub(crate) fn looking(&self) -> bool {
+        self.memo.last.as_ref().is_some_and(|l| l.looking)
+    }
+
+    /// The chosen step did not work. A look that led nowhere is no setback:
+    /// there may be somewhere else to look. In planned work Zen is told.
     pub(crate) fn missed(&mut self) {
+        let looking = self.looking();
         if let Some(last) = self.memo.last.take() {
             self.memo.failed.insert(last.key);
         }
+        if looking {
+            return;
+        }
         self.memo.stalls += 1;
+        if self.memo.planned {
+            self.memo.vain.extend(self.part());
+            self.memo.over = true;
+        }
     }
 
     /// Counts a look that led nowhere.
@@ -448,6 +477,7 @@ impl Goal {
             self.parts[at].steps += 1;
         }
         self.steps += 1;
+        self.memo.before.clone_from(&self.memo.now);
         self.memo.last = Some(Last {
             key: key(&plan.acts),
             why,
@@ -484,11 +514,7 @@ impl Goal {
         } else if let Some(then) = last.then {
             self.rewrite(then);
         } else if last.finishes {
-            // Judged not done, it is not simply sent again.
-            if self.memo.planned {
-                self.memo.failed.insert(last.key);
-            }
-            self.reached();
+            self.finish();
         }
     }
 
@@ -496,8 +522,7 @@ impl Goal {
     fn replace(&mut self, parts: Vec<String>) {
         let at = self.current().unwrap_or(self.parts.len());
         self.parts.truncate(at);
-        let parts = parts.into_iter().filter(|p| !p.trim().is_empty());
-        self.parts.extend(parts.map(Part::new));
+        self.parts.extend(parts.into_iter().map(Part::new));
     }
 
     fn texts(&self, done: bool) -> Vec<String> {
@@ -508,43 +533,82 @@ impl Goal {
             .collect()
     }
 
-    /// Zen looks at whether the present part is done and writes what is left.
-    fn judge(&mut self, brain: &Brain, screen: &Screen) -> Result<()> {
-        let found = brain.review(&self.text, &self.texts(true), &self.texts(false), screen)?;
-        self.memo.over = false;
-        if found.done {
-            self.finish();
-            self.replace(found.parts);
-        } else {
-            self.memo.stalls += 1;
-            let steps = self.current().map_or(0, |at| self.parts[at].steps);
-            if !found.parts.is_empty() {
-                self.replace(found.parts);
-                if let Some(at) = self.current() {
-                    self.parts[at].steps = steps;
+    /// Whether the screen shows other controls than those the present part was
+    /// written for, and nothing was done for it yet.
+    fn turned(&self, controls: u64) -> bool {
+        let untouched = self.current().is_some_and(|at| self.parts[at].steps == 0);
+        self.memo.planned && untouched && ![0, controls].contains(&self.memo.kept)
+    }
+
+    /// Zen looks at the screen and says what comes next: more parts, a wait, or
+    /// that the goal is reached. What it gives back is for the caller.
+    fn plan(&mut self, brain: &Brain, screen: &Screen, print: u64) -> Result<Option<Next>> {
+        let memo = &self.memo;
+        let gone = |name: &&String| !memo.now.contains(name);
+        let past = Past {
+            done: self.texts(true),
+            gone: memo.before.iter().filter(gone).cloned().collect(),
+            vain: memo.vain.clone(),
+        };
+        let found = brain.review(&self.asked(), &past, screen)?;
+        let mut again = |what: &str| {
+            self.memo.rounds += 1;
+            !self.memo.asked.insert(hash((print, what))) || self.memo.rounds > STEPS
+        };
+        match found.ahead {
+            Ahead::Done => {
+                if self.memo.planned {
+                    // What was still planned turned out not to be needed.
+                    self.replace(Vec::new());
+                }
+                while self.current().is_some() {
+                    self.finish();
+                }
+                self.memo.proved = true;
+            }
+            Ahead::Ask => return Ok(Some(Next::Ask(found.at))),
+            Ahead::Wait(what, wait) => {
+                if again(&what) {
+                    return Ok(Some(self.stuck(found.at)));
+                }
+                self.replace(vec![what]);
+                self.memo.held = true;
+                if let Some(wait) = wait {
+                    self.sleep(wait, screen);
                 }
             }
+            Ahead::Act(parts) => {
+                if parts.first().is_none_or(|first| again(first)) {
+                    return Ok(Some(self.stuck(found.at)));
+                }
+                self.replace(parts);
+                self.memo.kept = plan::controls(screen);
+            }
         }
-        if let Some(wait) = found.wait {
-            self.sleep(wait, screen);
-        }
-        Ok(())
+        self.memo.over = false;
+        self.memo.planned = true;
+        Ok(None)
     }
 
     /// The next step, from the screen as it is now.
     pub fn next(&mut self, brain: &Brain, screen: &Screen, eyes: &mut dyn Eyes) -> Result<Next> {
         let print = fingerprint(screen, eyes);
+        self.memo.now = plan::names(screen);
         self.check(print);
+        let controls = plan::controls(screen);
         let mut asked = false;
         loop {
             if self.wait.is_some() {
                 return Ok(Next::Wait);
             }
-            if self.memo.over {
-                self.judge(brain, screen)?;
-                if self.stalled() {
-                    let part = self.part().unwrap_or_default();
-                    return Ok(self.stuck(say(self.memo.tongue, "m.missing", &[("x", &part)])));
+            // What it slept on has happened.
+            if std::mem::take(&mut self.memo.held) {
+                self.finish();
+            }
+            let over = self.current().is_none() && self.memo.planned && !self.memo.proved;
+            if self.memo.over || over || self.turned(controls) {
+                if let Some(next) = self.plan(brain, screen, print)? {
+                    return Ok(next);
                 }
                 continue;
             }
@@ -571,7 +635,7 @@ impl Goal {
                 }
                 Out::Say(text) => {
                     if self.memo.flipped {
-                        self.reached();
+                        self.finish();
                     } else {
                         self.finish();
                         return Ok(Next::Say(text));
@@ -631,17 +695,10 @@ impl Goal {
                     // on screen ("the other one") is no work to plan.
                     let choice = lang::read(&part).is_some_and(|r| r.kind == "pick");
                     if !self.memo.planned && !choice {
-                        let done = self.texts(true);
-                        let rest = self.texts(false);
-                        if let Ok(found) = brain.review(&self.text, &done, &rest, screen) {
-                            self.memo.planned = true;
-                            if !found.parts.is_empty() {
-                                self.replace(found.parts);
-                            }
-                            if let Some(wait) = found.wait {
-                                self.sleep(wait, screen);
-                            }
-                            continue;
+                        match self.plan(brain, screen, print) {
+                            Ok(Some(next)) => return Ok(next),
+                            Ok(None) => continue,
+                            Err(_) => {}
                         }
                     }
                     asked = true;
@@ -651,7 +708,7 @@ impl Goal {
                                 return Ok(Next::Stuck(say(tongue, "m.same", &[])));
                             }
                             if !self.memo.chosen.insert(key(&plan.acts)) {
-                                self.reached();
+                                self.finish();
                                 asked = false;
                                 continue;
                             }
@@ -659,7 +716,7 @@ impl Goal {
                             return Ok(self.take(plan, print, false, None, false));
                         }
                         // Reached.
-                        Some(None) => self.reached(),
+                        Some(None) => self.finish(),
                         // Nothing to press; whether it is done shows on the screen.
                         None if self.memo.planned => self.memo.over = true,
                         None => return Ok(self.stuck(say(tongue, "m.missing", &[("x", &part)]))),

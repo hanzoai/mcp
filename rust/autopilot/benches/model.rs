@@ -10,11 +10,11 @@
 //! one is timed and not scored.
 //! Without an engine the report says it is waiting for the model.
 
+#[path = "support/screens.rs"]
+mod screens;
 mod support;
 #[path = "support/vision.rs"]
 mod vision;
-#[path = "support/screens.rs"]
-mod screens;
 
 use hanzo_autopilot::brain::{Brain, Config, Eyes, Goal, Next, Screen};
 use hanzo_autopilot::{Act, Element, Rect, Role, Window};
@@ -24,8 +24,18 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const CONTROLS: &[&str] = &[
-    "Back", "Forward", "Reload", "Bookmarks", "History", "News", "Weather", "Maps", "Extensions",
-    "Downloads", "New tab", "Share",
+    "Back",
+    "Forward",
+    "Reload",
+    "Bookmarks",
+    "History",
+    "News",
+    "Weather",
+    "Maps",
+    "Extensions",
+    "Downloads",
+    "New tab",
+    "Share",
 ];
 
 fn screen(w: i32, h: i32) -> Screen {
@@ -45,7 +55,12 @@ fn screen(w: i32, h: i32) -> Screen {
             role: Role::Button,
             name: (*name).into(),
             value: None,
-            rect: Rect { x: 20 + i as i32 * 90, y: 20, w: 80, h: 24 },
+            rect: Rect {
+                x: 20 + i as i32 * 90,
+                y: 20,
+                w: 80,
+                h: 24,
+            },
             window: 1,
             pid: 100,
             enabled: true,
@@ -103,14 +118,19 @@ fn main() -> anyhow::Result<()> {
         .split(',')
         .filter_map(|v| v.parse().ok())
         .collect();
-    let target: [i32; 4] = target.try_into().map_err(|_| anyhow::anyhow!("--box takes four numbers"))?;
+    let target: [i32; 4] = target
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("--box takes four numbers"))?;
     let (picture, source) = match support::arg("image") {
         Some(path) => (vision::png(Path::new(&path))?, "given"),
         None => (drawn(target), "drawn"),
     };
     let stubbed = support::arg("stub").is_some();
     let local = match stubbed {
-        true => vision::stub(i64::from((target[0] + target[2]) / 2), i64::from((target[1] + target[3]) / 2))?,
+        true => vision::stub(
+            i64::from((target[0] + target[2]) / 2),
+            i64::from((target[1] + target[3]) / 2),
+        )?,
         false => support::arg("model").unwrap_or_else(|| support::HANZOD.into()),
     };
     report.asks(&local);
@@ -129,12 +149,19 @@ fn main() -> anyhow::Result<()> {
     let (w, h) = (picture.w as i32, picture.h as i32);
     let mut results = Map::new();
     results.insert("stub".into(), json!(stubbed));
-    results.insert("picture".into(), json!({"source": source, "w": picture.w, "h": picture.h}));
+    results.insert(
+        "picture".into(),
+        json!({"source": source, "w": picture.w, "h": picture.h}),
+    );
     for (name, ask) in [
         ("click", "Click the blue Search button"),
         ("answer", "what is on this page?"),
     ] {
-        let tree = support::arg(if name == "click" { "tree" } else { "answer-tree" });
+        let tree = support::arg(if name == "click" {
+            "tree"
+        } else {
+            "answer-tree"
+        });
         let screen = match &tree {
             Some(path) => given(path, w, h)?,
             None => screen(w, h),
@@ -178,7 +205,10 @@ fn main() -> anyhow::Result<()> {
             support::show(&format!("{name} right"), &good);
         }
         println!("  said: {said:?}");
-        results.insert(name.into(), json!({"ask": ask, "tree": tree, "time": time, "right": good, "said": said}));
+        results.insert(
+            name.into(),
+            json!({"ask": ask, "tree": tree, "time": time, "right": good, "said": said}),
+        );
     }
     results.insert("model".into(), json!(model.name));
     report.write(results.into())?;

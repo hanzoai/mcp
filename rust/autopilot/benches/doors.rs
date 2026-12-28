@@ -45,13 +45,21 @@ impl Server {
             "initialize",
             json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "bench", "version": "1"}}),
         )?;
-        writeln!(server.input, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        writeln!(
+            server.input,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )?;
         Ok(server)
     }
 
     fn call(&mut self, method: &str, params: Value) -> anyhow::Result<Value> {
         self.next += 1;
-        writeln!(self.input, "{}", json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}))?;
+        writeln!(
+            self.input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})
+        )?;
         self.input.flush()?;
         let mut line = String::new();
         loop {
@@ -69,10 +77,15 @@ impl Server {
     }
 
     fn tool(&mut self, action: &str) -> anyhow::Result<()> {
-        let result = self.call("tools/call", json!({"name": "computer", "arguments": {"action": action}}))?;
+        let result = self.call(
+            "tools/call",
+            json!({"name": "computer", "arguments": {"action": action}}),
+        )?;
         let text = result["content"][0]["text"].as_str().unwrap_or_default();
         anyhow::ensure!(
-            !text.starts_with("Error") && !text.contains("\"ok\":false") && !text.contains("\"ok\": false"),
+            !text.starts_with("Error")
+                && !text.contains("\"ok\":false")
+                && !text.contains("\"ok\": false"),
             "{}",
             text.chars().take(200).collect::<String>()
         );
@@ -127,9 +140,14 @@ fn main() -> anyhow::Result<()> {
                 warm.insert((*action).into(), figure);
             }
             // A process for each call: what an agent that starts one pays.
-            let cold = repeated(runs.min(20), || Server::start(&program)?.tool("screen_size"));
+            let cold = repeated(runs.min(20), || {
+                Server::start(&program)?.tool("screen_size")
+            });
             support::show("mcp, new process, screen_size", &cold);
-            results.insert("mcp".into(), json!({"program": program, "running": warm, "new_process": cold}));
+            results.insert(
+                "mcp".into(),
+                json!({"program": program, "running": warm, "new_process": cold}),
+            );
         }
         None => {
             results.insert("mcp".into(), json!("not measured: no --mcp"));
@@ -146,7 +164,10 @@ fn main() -> anyhow::Result<()> {
                     anyhow::ensure!(
                         done.status.success(),
                         "{}",
-                        String::from_utf8_lossy(&done.stderr).lines().next().unwrap_or("failed")
+                        String::from_utf8_lossy(&done.stderr)
+                            .lines()
+                            .next()
+                            .unwrap_or("failed")
                     );
                     Ok(())
                 });
@@ -156,7 +177,10 @@ fn main() -> anyhow::Result<()> {
             results.insert("cli".into(), json!({"program": program, "calls": cli}));
         }
         None => {
-            results.insert("cli".into(), json!("waiting: the command line does not reach the seat yet"));
+            results.insert(
+                "cli".into(),
+                json!("waiting: the command line does not reach the seat yet"),
+            );
         }
     }
     report.write(results.into())?;

@@ -147,16 +147,17 @@ impl Models {
         Ok((value, ran))
     }
 
-    /// The models hanzod has in memory now. Asked before any chat request,
-    /// because naming a model that is not loaded would start a load.
-    fn loaded(&self, base: &str) -> Result<Vec<String>> {
+    /// The models hanzod has in memory now, each as its engine describes it.
+    /// Asked before any chat request, because naming a model that is not loaded
+    /// would start a load.
+    fn loaded(&self, base: &str) -> Result<Vec<Value>> {
         let (status, _) = self.send(base, "/engine/status", None, None)?;
         Ok(status["active_models"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| m["loaded"].as_bool() != Some(false))
-            .filter_map(|m| m["id"].as_str().map(str::to_string))
+            .filter(|m| m["loaded"].as_bool() != Some(false) && m["id"].is_string())
+            .cloned()
             .collect())
     }
 
@@ -191,12 +192,17 @@ impl Models {
         }
         let listed = self.listed(base).unwrap_or_default();
         Ok(loaded
-            .into_iter()
-            .map(|name| {
-                let known = listed
-                    .iter()
-                    .find(|m| m["id"].as_str() == Some(name.as_str()));
-                model(name, known)
+            .iter()
+            .filter_map(|now| {
+                let name = now["id"].as_str()?;
+                let known = listed.iter().find(|m| m["id"].as_str() == Some(name));
+                let mut model = model(name.to_string(), known);
+                // What the engine loaded decides, not what the model is called:
+                // a build without its vision weights sees nothing.
+                if let Some(accepts) = now["accepts"].as_array() {
+                    model.vision = accepts.iter().any(sight);
+                }
+                Some(model)
             })
             .collect())
     }
@@ -265,10 +271,14 @@ impl Models {
         model: &Model,
         system: &str,
         user: Value,
-        schema: Value,
+        mut schema: Value,
         tokens: u32,
         hear: Option<Hear>,
     ) -> Result<Said> {
+        if model.local {
+            // No blanks between the parts of the answer: they only take time.
+            schema["x-guidance"] = json!({"whitespace_flexible": false});
+        }
         let form = json!({"response_format": {"type": "json_schema", "json_schema": {"name": "choice", "strict": true, "schema": schema}}});
         let said = self.complete(model, system, user, form, tokens, hear)?;
         let value = serde_json::from_str(said.content().trim())
@@ -315,7 +325,12 @@ impl Models {
         tokens: u32,
         hear: Option<Hear>,
     ) -> Result<Answer> {
-        if model.local && !self.loaded(&model.base)?.contains(&model.name) {
+        if model.local
+            && !self
+                .loaded(&model.base)?
+                .iter()
+                .any(|m| m["id"] == model.name.as_str())
+        {
             bail!("{} is no longer loaded", model.name);
         }
         let mut body = json!({
@@ -424,17 +439,17 @@ impl Answer {
     }
 }
 
+/// Whether a modality is one of pictures.
+fn sight(modality: &Value) -> bool {
+    matches!(modality.as_str(), Some("vision" | "image"))
+}
+
 fn sees(model: &Value) -> bool {
     model["vision"].as_bool() == Some(true)
         || model["model_type"].as_str() == Some("vlm")
         || ["capabilities", "modalities", "input_modalities"]
             .iter()
-            .any(|k| {
-                model[*k].as_array().is_some_and(|a| {
-                    a.iter()
-                        .any(|v| matches!(v.as_str(), Some("vision" | "image")))
-                })
-            })
+            .any(|k| model[*k].as_array().is_some_and(|a| a.iter().any(sight)))
 }
 
 fn points(model: &Value) -> bool {

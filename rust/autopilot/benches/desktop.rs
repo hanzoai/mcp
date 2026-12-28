@@ -45,7 +45,11 @@ struct Tap {
 }
 
 impl Tap {
-    fn timed<T>(&mut self, call: impl Fn() -> String, f: impl FnOnce(&mut Box<dyn Native>) -> T) -> T {
+    fn timed<T>(
+        &mut self,
+        call: impl Fn() -> String,
+        f: impl FnOnce(&mut Box<dyn Native>) -> T,
+    ) -> T {
         let from = Instant::now();
         let out = f(&mut self.desk);
         let took = from.elapsed().as_secs_f64() * 1e3;
@@ -151,7 +155,11 @@ fn large(w: &Window) -> bool {
 fn window_of(desk: &mut dyn Native, app: &App) -> anyhow::Result<Window> {
     let pid = app.0.id();
     let window = until(Duration::from_secs(10), || {
-        let w = desk.windows().ok()?.into_iter().find(|w| w.pid == pid && large(w))?;
+        let w = desk
+            .windows()
+            .ok()?
+            .into_iter()
+            .find(|w| w.pid == pid && large(w))?;
         desk.look(Some(w.id)).ok()?;
         Some(w)
     });
@@ -172,7 +180,9 @@ fn keys(desk: &mut dyn Native, chord: &[&str]) -> anyhow::Result<()> {
 }
 
 fn elements(desk: &mut dyn Native, window: u64) -> Vec<Element> {
-    desk.look(Some(window)).map(|t| t.elements).unwrap_or_default()
+    desk.look(Some(window))
+        .map(|t| t.elements)
+        .unwrap_or_default()
 }
 
 /// Whether some field of the window holds exactly, or contains, `text`. Each is
@@ -181,10 +191,18 @@ fn elements(desk: &mut dyn Native, window: u64) -> Vec<Element> {
 fn holds(desk: &mut dyn Native, window: u64, text: &str, whole: bool) -> bool {
     elements(desk, window).iter().any(|e| {
         let value = match e.role {
-            Role::Field | Role::Text | Role::Terminal => desk.text(e.id, 500).ok().or_else(|| e.value.clone()),
+            Role::Field | Role::Text | Role::Terminal => {
+                desk.text(e.id, 500).ok().or_else(|| e.value.clone())
+            }
             _ => None,
         };
-        value.is_some_and(|v| if whole { v.trim() == text } else { v.contains(text) })
+        value.is_some_and(|v| {
+            if whole {
+                v.trim() == text
+            } else {
+                v.contains(text)
+            }
+        })
     })
 }
 
@@ -207,13 +225,24 @@ fn title(desk: &mut dyn Native, window: u64) -> String {
 
 /// What a request should change.
 enum Want {
-    Field { text: &'static str, whole: bool },
+    Field {
+        text: &'static str,
+        whole: bool,
+    },
     Exit(i32),
-    Scrolled { from: usize, down: bool },
+    Scrolled {
+        from: usize,
+        down: bool,
+    },
     /// The editor marks its title as changed; saved, the file holds the text.
-    Typed { path: String, text: &'static str },
+    Typed {
+        path: String,
+        text: &'static str,
+    },
     /// Nothing moves and the engine says it is at the end.
-    End { at: usize },
+    End {
+        at: usize,
+    },
     Front(&'static str),
     Opened(&'static str),
     Dialog(&'static str),
@@ -233,12 +262,28 @@ struct Case {
 }
 
 const CASES: &[&str] = &[
-    "press", "type", "fill", "button", "scroll-down", "scroll-up", "scroll-at-end", "switch", "open", "menu",
-    "chord", "tab", "tick", "find", "close",
+    "press",
+    "type",
+    "fill",
+    "button",
+    "scroll-down",
+    "scroll-up",
+    "scroll-at-end",
+    "switch",
+    "open",
+    "menu",
+    "chord",
+    "tab",
+    "tick",
+    "find",
+    "close",
 ];
 
 fn tabs(desk: &mut dyn Native, window: u64) -> usize {
-    elements(desk, window).iter().filter(|e| e.role == Role::Tab).count()
+    elements(desk, window)
+        .iter()
+        .filter(|e| e.role == Role::Tab)
+        .count()
 }
 
 /// Puts the desktop into the state the request starts from.
@@ -256,13 +301,14 @@ fn set(desk: &mut dyn Native, name: &'static str, dir: &std::path::Path) -> anyh
         let w = window_of(desk, &app)?;
         Ok((Some(app), w))
     };
-    let editor = |desk: &mut dyn Native, files: &[String]| -> anyhow::Result<(Option<App>, Window)> {
-        let mut args = vec!["--standalone"];
-        args.extend(files.iter().map(String::as_str));
-        let app = start("gedit", &args)?;
-        let w = window_of(desk, &app)?;
-        Ok((Some(app), w))
-    };
+    let editor =
+        |desk: &mut dyn Native, files: &[String]| -> anyhow::Result<(Option<App>, Window)> {
+            let mut args = vec!["--standalone"];
+            args.extend(files.iter().map(String::as_str));
+            let app = start("gedit", &args)?;
+            let w = window_of(desk, &app)?;
+            Ok((Some(app), w))
+        };
     let zenity = |desk: &mut dyn Native, args: &[&str]| -> anyhow::Result<(Option<App>, Window)> {
         let app = start("zenity", args)?;
         let w = window_of(desk, &app)?;
@@ -281,16 +327,37 @@ fn set(desk: &mut dyn Native, name: &'static str, dir: &std::path::Path) -> anyh
             let (app, w) = calculator(desk)?;
             focus(desk, &w)?;
             keys(desk, &["escape"])?;
-            ("press 7".into(), (app, w), Want::Field { text: "7", whole: true })
+            (
+                "press 7".into(),
+                (app, w),
+                Want::Field {
+                    text: "7",
+                    whole: true,
+                },
+            )
         }
         "type" => {
             let path = file("empty.txt", "")?;
             let on = editor(desk, std::slice::from_ref(&path))?;
-            ("type hello".into(), on, Want::Typed { path, text: "hello" })
+            (
+                "type hello".into(),
+                on,
+                Want::Typed {
+                    path,
+                    text: "hello",
+                },
+            )
         }
         "fill" => {
             let on = zenity(desk, &["--entry", "--text=Name"])?;
-            ("type hello world".into(), on, Want::Field { text: "hello world", whole: true })
+            (
+                "type hello world".into(),
+                on,
+                Want::Field {
+                    text: "hello world",
+                    whole: true,
+                },
+            )
         }
         "button" => {
             let on = zenity(desk, &["--question", "--text=Continue?"])?;
@@ -305,11 +372,29 @@ fn set(desk: &mut dyn Native, name: &'static str, dir: &std::path::Path) -> anyh
                 keys(desk, &["ctrl", "end"])?;
                 std::thread::sleep(Duration::from_millis(300));
             }
-            let at = top(desk, on.1.id).ok_or_else(|| anyhow::anyhow!("no row of the list is described"))?;
-            anyhow::ensure!(name == "scroll-down" || at > 1, "the list did not go to its end");
+            let at = top(desk, on.1.id)
+                .ok_or_else(|| anyhow::anyhow!("no row of the list is described"))?;
+            anyhow::ensure!(
+                name == "scroll-down" || at > 1,
+                "the list did not go to its end"
+            );
             match name {
-                "scroll-down" => ("scroll down".into(), on, Want::Scrolled { from: at, down: true }),
-                "scroll-up" => ("scroll up".into(), on, Want::Scrolled { from: at, down: false }),
+                "scroll-down" => (
+                    "scroll down".into(),
+                    on,
+                    Want::Scrolled {
+                        from: at,
+                        down: true,
+                    },
+                ),
+                "scroll-up" => (
+                    "scroll up".into(),
+                    on,
+                    Want::Scrolled {
+                        from: at,
+                        down: false,
+                    },
+                ),
                 _ => ("scroll down".into(), on, Want::End { at }),
             }
         }
@@ -320,7 +405,10 @@ fn set(desk: &mut dyn Native, name: &'static str, dir: &std::path::Path) -> anyh
             ("switch to calculator".into(), on, Want::Front("calculator"))
         }
         "open" => {
-            anyhow::ensure!(named(desk, "characters").is_none(), "characters is already open");
+            anyhow::ensure!(
+                named(desk, "characters").is_none(),
+                "characters is already open"
+            );
             let on = editor(desk, &[file("open.txt", "a note\n")?])?;
             ("open characters".into(), on, Want::Opened("characters"))
         }
@@ -335,19 +423,39 @@ fn set(desk: &mut dyn Native, name: &'static str, dir: &std::path::Path) -> anyh
         "tab" => {
             let files = [file("alpha.txt", "alpha\n")?, file("beta.txt", "beta\n")?];
             let on = editor(desk, &files)?;
-            let other = if title(desk, on.1.id).contains("alpha") { "beta" } else { "alpha" };
+            let other = if title(desk, on.1.id).contains("alpha") {
+                "beta"
+            } else {
+                "alpha"
+            };
             (format!("click the {other}.txt tab"), on, Want::Title(other))
         }
         "tick" => {
             let on = zenity(
                 desk,
-                &["--list", "--checklist", "--column=Pick", "--column=Name", "FALSE", "Alpha", "FALSE", "Bravo"],
+                &[
+                    "--list",
+                    "--checklist",
+                    "--column=Pick",
+                    "--column=Name",
+                    "FALSE",
+                    "Alpha",
+                    "FALSE",
+                    "Bravo",
+                ],
             )?;
             ("tick Bravo".into(), on, Want::Ticked("Bravo"))
         }
         "find" => {
             let on = editor(desk, &[file("find.txt", "one\ntwo\nthree\n")?])?;
-            ("find pizza".into(), on, Want::Field { text: "pizza", whole: true })
+            (
+                "find pizza".into(),
+                on,
+                Want::Field {
+                    text: "pizza",
+                    whole: true,
+                },
+            )
         }
         "close" => {
             let on = zenity(desk, &["--info", "--text=Done"])?;
@@ -372,18 +480,22 @@ fn done(desk: &mut dyn Native, case: &mut Case) -> bool {
     match case.want {
         Want::Typed { .. } => title(desk, window).starts_with('*'),
         Want::Field { text, whole } => holds(desk, window, text, whole),
-        Want::Exit(code) => exited(&mut case.app).is_some_and(|s| code < 0 || s.code() == Some(code)),
+        Want::Exit(code) => {
+            exited(&mut case.app).is_some_and(|s| code < 0 || s.code() == Some(code))
+        }
         Want::Scrolled { from, down } => {
             top(desk, window).is_some_and(|now| if down { now > from } else { now < from })
         }
         Want::End { .. } => false,
-        Want::Front(app) => desk
-            .windows()
-            .is_ok_and(|all| all.iter().any(|w| w.focused && w.app.to_lowercase().contains(app))),
+        Want::Front(app) => desk.windows().is_ok_and(|all| {
+            all.iter()
+                .any(|w| w.focused && w.app.to_lowercase().contains(app))
+        }),
         Want::Opened(app) => named(desk, app).is_some(),
-        Want::Dialog(word) => desk
-            .windows()
-            .is_ok_and(|all| all.iter().any(|w| w.id != window && w.title.to_lowercase().contains(word))),
+        Want::Dialog(word) => desk.windows().is_ok_and(|all| {
+            all.iter()
+                .any(|w| w.id != window && w.title.to_lowercase().contains(word))
+        }),
         Want::Tabs(n) => tabs(desk, window) >= n,
         Want::Title(word) => title(desk, window).contains(word),
         Want::Ticked(_) => false,
@@ -435,7 +547,11 @@ fn run(
 ) -> anyhow::Result<Value> {
     std::thread::sleep(Duration::from_millis(300));
     while events.try_recv().is_ok() {}
-    let lock = || marks.lock().map_err(|_| anyhow::anyhow!("the clock was poisoned"));
+    let lock = || {
+        marks
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the clock was poisoned"))
+    };
     *lock()? = Marks::default();
     let start = Instant::now();
     lock()?.start = Some(start);
@@ -467,7 +583,9 @@ fn run(
             _ => {}
         }
         // Looking starts once something was sent, so it does not slow the read.
-        if change.is_none() && (lock()?.calls.iter().any(|c| c.2.starts_with("act ")) || finished_at.is_some()) {
+        if change.is_none()
+            && (lock()?.calls.iter().any(|c| c.2.starts_with("act ")) || finished_at.is_some())
+        {
             let from = Instant::now();
             if done(eye, case) {
                 change = Some(now());
@@ -560,7 +678,10 @@ fn main() -> anyhow::Result<()> {
     let mut lines = Vec::new();
     // In turns, so a slow spell of the machine falls on every case alike.
     for _ in 0..runs {
-        for &name in CASES.iter().filter(|n| only.as_deref().is_none_or(|o| o == **n)) {
+        for &name in CASES
+            .iter()
+            .filter(|n| only.as_deref().is_none_or(|o| o == **n))
+        {
             let line = match set(eye.as_mut(), name, dir.path()) {
                 Ok(mut case) => {
                     let line = run(&pilot, &events, eye.as_mut(), &marks, &mut case)?;
@@ -569,7 +690,9 @@ fn main() -> anyhow::Result<()> {
                             if let Some(w) = named(eye.as_mut(), app) {
                                 eye.act(&Act::Focus { window: w.id })?;
                                 keys(eye.as_mut(), &["ctrl", "q"])?;
-                                until(Duration::from_secs(5), || named(eye.as_mut(), app).is_none().then_some(()));
+                                until(Duration::from_secs(5), || {
+                                    named(eye.as_mut(), app).is_none().then_some(())
+                                });
                             }
                         }
                     }
@@ -586,7 +709,10 @@ fn main() -> anyhow::Result<()> {
 
     let mut results = Map::new();
     for &name in CASES {
-        let mine: Vec<&Value> = lines.iter().filter(|l| l["case"] == name && l["finished"].is_boolean()).collect();
+        let mine: Vec<&Value> = lines
+            .iter()
+            .filter(|l| l["case"] == name && l["finished"].is_boolean())
+            .collect();
         let finished = mine.iter().filter(|l| l["finished"] == true).count();
         let mut case = json!({
             "finished": support::share(finished, mine.len()),
@@ -600,13 +726,20 @@ fn main() -> anyhow::Result<()> {
         support::show(&format!("{name}: finished"), &case["finished"]);
         results.insert(name.into(), case);
     }
-    let ran: Vec<&Value> = lines.iter().filter(|l| l["finished"].is_boolean()).collect();
+    let ran: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["finished"].is_boolean())
+        .collect();
     let finished = ran.iter().filter(|l| l["finished"] == true).count();
     let mut all = json!({"finished": support::share(finished, ran.len())});
     for i in 0..parts(&Value::Null).len() {
         let part = parts(&Value::Null)[i].0;
         // Times of the runs that did what was asked.
-        let ms: Vec<f64> = ran.iter().filter(|l| l["finished"] == true).filter_map(|l| parts(l)[i].1).collect();
+        let ms: Vec<f64> = ran
+            .iter()
+            .filter(|l| l["finished"] == true)
+            .filter_map(|l| parts(l)[i].1)
+            .collect();
         all[part] = support::timing(&ms);
         support::show(&format!("all finished runs: {part}"), &all[part]);
     }

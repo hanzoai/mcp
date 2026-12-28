@@ -345,7 +345,6 @@
       "goal": {
         "file.old.zip": "trash"
       },
-      "confirms": true,
       "solution": [
         [
           "press",
@@ -760,7 +759,6 @@
       "goal": {
         "file.photo.jpg": "trash"
       },
-      "confirms": true,
       "solution": [
         [
           "press",

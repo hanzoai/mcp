@@ -7,8 +7,8 @@ use hanzo_autopilot::guard::{self, Context};
 use hanzo_autopilot::memory::Store;
 use hanzo_autopilot::pilot::{Pace, Parts, Pilot, Scan};
 use hanzo_autopilot::{Act, Event, Native, Terminal};
-use hanzo_computer::{Screen as Display, Shot, Tree, Word};
 use hanzo_autopilot::{Element, Mode, Rect, Risk, Role, Step, Window};
+use hanzo_computer::{Screen as Display, Shot, Tree, Word};
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -37,7 +37,12 @@ pub fn screen(elements: Vec<Element>) -> Screen {
         pid: 100,
         app: "browser".into(),
         title: "Test page".into(),
-        rect: Rect { x: 0, y: 0, w: 1600, h: 1000 },
+        rect: Rect {
+            x: 0,
+            y: 0,
+            w: 1600,
+            h: 1000,
+        },
         focused: true,
     };
     Screen {
@@ -64,7 +69,12 @@ pub fn made(controls: usize) -> Screen {
     ];
     elements.extend((4..=controls as u64).map(|i| {
         let role = [Role::Link, Role::Button, Role::Item, Role::Text][i as usize % 4];
-        element(i, role, &format!("{} {i}", WORDS[i as usize % WORDS.len()]), at(i))
+        element(
+            i,
+            role,
+            &format!("{} {i}", WORDS[i as usize % WORDS.len()]),
+            at(i),
+        )
     }));
     screen(elements)
 }
@@ -81,8 +91,18 @@ pub fn read(path: &Path) -> anyhow::Result<Screen> {
         let (Some(role), Some(name)) = (parts.next(), parts.next()) else {
             continue;
         };
-        let mut number = || parts.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
-        let rect = Rect { x: number(), y: number(), w: number(), h: number() };
+        let mut number = || {
+            parts
+                .next()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0)
+        };
+        let rect = Rect {
+            x: number(),
+            y: number(),
+            w: number(),
+            h: number(),
+        };
         let role = match role {
             "AXButton" => Role::Button,
             "AXLink" => Role::Link,
@@ -193,7 +213,12 @@ impl Native for File {
     fn screens(&mut self) -> anyhow::Result<Vec<Display>> {
         Ok(vec![Display {
             name: "main".into(),
-            rect: Rect { x: 0, y: 0, w: 1600, h: 1000 },
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 1600,
+                h: 1000,
+            },
             scale: 100,
         }])
     }
