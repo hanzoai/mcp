@@ -40,3 +40,41 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+flate2 = "1"
+sha2 = "0.10"
+
+[[bench]]
+name = "rules"
+harness = false
+
+[[bench]]
+name = "everyday"
+harness = false
+
+[[bench]]
+name = "tasks"
+harness = false
+
+[[bench]]
+name = "opinion"
+harness = false
+
+[[bench]]
+name = "model"
+harness = false
+
+[[bench]]
+name = "pointing"
+harness = false
+
+[[bench]]
+name = "desktop"
+harness = false
+
+[[bench]]
+name = "doors"
+harness = false
+
+[[bench]]
+name = "versus"
+harness = false

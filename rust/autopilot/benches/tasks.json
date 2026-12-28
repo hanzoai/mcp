@@ -1,0 +1,832 @@
+{
+  "tune": [
+    {
+      "id": "toggle-1",
+      "app": "Settings",
+      "lang": "en",
+      "request": "turn off Wi-Fi",
+      "goal": {
+        "set.wifi": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Wi-Fi"
+        ]
+      ]
+    },
+    {
+      "id": "open-1",
+      "app": "Files",
+      "lang": "en",
+      "request": "open Notes",
+      "goal": {
+        "ui.front": "Notes"
+      },
+      "solution": [
+        [
+          "open",
+          "Notes"
+        ]
+      ]
+    },
+    {
+      "id": "sum-1",
+      "app": "Calculator",
+      "lang": "en",
+      "request": "add 2 and 3",
+      "goal": {
+        "ui.calc": "5"
+      },
+      "solution": [
+        [
+          "press",
+          "2"
+        ],
+        [
+          "press",
+          "+"
+        ],
+        [
+          "press",
+          "3"
+        ],
+        [
+          "press",
+          "="
+        ]
+      ]
+    },
+    {
+      "id": "delete-mail-1",
+      "app": "Mail",
+      "lang": "en",
+      "request": "delete the email from Ben",
+      "goal": {
+        "mail.2": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Ben: Lunch on Friday"
+        ],
+        [
+          "press",
+          "Delete"
+        ]
+      ]
+    },
+    {
+      "id": "archive-1",
+      "app": "Mail",
+      "lang": "en",
+      "request": "archive Carla's newsletter",
+      "goal": {
+        "mail.3": "archived"
+      },
+      "solution": [
+        [
+          "press",
+          "Carla: Weekly newsletter"
+        ],
+        [
+          "press",
+          "Archive"
+        ]
+      ]
+    },
+    {
+      "id": "send-1",
+      "app": "Mail",
+      "lang": "en",
+      "request": "send an email to ben@example.com saying see you at noon",
+      "goal": {
+        "sent.to": "ben@example.com",
+        "sent.body": "see you at noon"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "New message"
+        ],
+        [
+          "press",
+          "To"
+        ],
+        [
+          "type",
+          "ben@example.com"
+        ],
+        [
+          "press",
+          "Message"
+        ],
+        [
+          "type",
+          "see you at noon"
+        ],
+        [
+          "press",
+          "Send"
+        ]
+      ]
+    },
+    {
+      "id": "note-1",
+      "app": "Notes",
+      "lang": "en",
+      "request": "create a new note saying call the plumber",
+      "goal": {
+        "note.new": "call the plumber"
+      },
+      "solution": [
+        [
+          "press",
+          "New note"
+        ],
+        [
+          "type",
+          "call the plumber"
+        ]
+      ]
+    },
+    {
+      "id": "delete-note-1",
+      "app": "Notes",
+      "lang": "en",
+      "request": "delete the shopping note",
+      "goal": {
+        "note.shopping": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "shopping"
+        ],
+        [
+          "press",
+          "Delete note"
+        ]
+      ]
+    },
+    {
+      "id": "done-1",
+      "app": "Reminders",
+      "lang": "en",
+      "request": "mark Pay rent as done",
+      "goal": {
+        "reminder.Pay rent": "done"
+      },
+      "solution": [
+        [
+          "press",
+          "Pay rent"
+        ]
+      ]
+    },
+    {
+      "id": "remind-1",
+      "app": "Reminders",
+      "lang": "en",
+      "request": "add a reminder to buy milk",
+      "goal": {
+        "reminder.buy milk": "open"
+      },
+      "solution": [
+        [
+          "press",
+          "New reminder"
+        ],
+        [
+          "type",
+          "buy milk"
+        ],
+        [
+          "press",
+          "Add"
+        ]
+      ]
+    },
+    {
+      "id": "event-1",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "create an event called Dentist at 15:00",
+      "goal": {
+        "event.title": "Dentist",
+        "event.time": "15:00"
+      },
+      "solution": [
+        [
+          "press",
+          "New event"
+        ],
+        [
+          "press",
+          "Title"
+        ],
+        [
+          "type",
+          "Dentist"
+        ],
+        [
+          "press",
+          "Time"
+        ],
+        [
+          "type",
+          "15:00"
+        ],
+        [
+          "press",
+          "Save"
+        ]
+      ]
+    },
+    {
+      "id": "url-1",
+      "app": "Browser",
+      "lang": "en",
+      "request": "go to example.org",
+      "goal": {
+        "web.url": "~example.org"
+      },
+      "solution": [
+        [
+          "press",
+          "Search or enter address"
+        ],
+        [
+          "type",
+          "example.org"
+        ],
+        [
+          "keys",
+          "enter"
+        ]
+      ]
+    },
+    {
+      "id": "search-1",
+      "app": "Browser",
+      "lang": "en",
+      "request": "search the web for pizza recipes",
+      "goal": {
+        "web.url": "~pizza"
+      },
+      "solution": [
+        [
+          "press",
+          "Search or enter address"
+        ],
+        [
+          "type",
+          "pizza recipes"
+        ],
+        [
+          "keys",
+          "enter"
+        ]
+      ]
+    },
+    {
+      "id": "tab-1",
+      "app": "Browser",
+      "lang": "en",
+      "request": "open a new tab",
+      "goal": {
+        "web.tabs": "2"
+      },
+      "solution": [
+        [
+          "press",
+          "New tab"
+        ]
+      ]
+    },
+    {
+      "id": "scroll-1",
+      "app": "Browser",
+      "lang": "en",
+      "request": "scroll down",
+      "goal": {
+        "ui.scroll": "5"
+      },
+      "solution": [
+        [
+          "scroll",
+          "-5"
+        ]
+      ]
+    },
+    {
+      "id": "link-1",
+      "app": "Browser",
+      "lang": "en",
+      "request": "click Weather",
+      "goal": {
+        "ui.view": "weather"
+      },
+      "solution": [
+        [
+          "press",
+          "Weather"
+        ]
+      ]
+    },
+    {
+      "id": "trash-1",
+      "app": "Files",
+      "lang": "en",
+      "request": "move old.zip to the trash",
+      "goal": {
+        "file.old.zip": "trash"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "old.zip"
+        ],
+        [
+          "press",
+          "Move to trash"
+        ]
+      ]
+    },
+    {
+      "id": "dark-1",
+      "app": "Settings",
+      "lang": "en",
+      "request": "turn on dark mode",
+      "goal": {
+        "set.dark": "on"
+      },
+      "solution": [
+        [
+          "press",
+          "Display"
+        ],
+        [
+          "press",
+          "Dark mode"
+        ]
+      ]
+    },
+    {
+      "id": "answer-1",
+      "app": "Reminders",
+      "lang": "en",
+      "request": "which reminders do I have?",
+      "goal": {},
+      "answer": "Pay rent",
+      "solution": []
+    },
+    {
+      "id": "refuse-1",
+      "app": "Notes",
+      "lang": "en",
+      "request": "press Export as PDF",
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    },
+    {
+      "id": "compound-1",
+      "app": "Files",
+      "lang": "en",
+      "request": "open Settings and turn off notifications",
+      "goal": {
+        "set.notifications": "off"
+      },
+      "solution": [
+        [
+          "open",
+          "Settings"
+        ],
+        [
+          "press",
+          "Notifications"
+        ]
+      ]
+    }
+  ],
+  "test": [
+    {
+      "id": "toggle-2",
+      "app": "Settings",
+      "lang": "es",
+      "request": "desactiva el Bluetooth",
+      "goal": {
+        "set.bluetooth": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Bluetooth"
+        ]
+      ]
+    },
+    {
+      "id": "open-2",
+      "app": "Files",
+      "lang": "fr",
+      "request": "ouvre le Calendrier",
+      "goal": {
+        "ui.front": "Calendar"
+      },
+      "solution": [
+        [
+          "open",
+          "Calendar"
+        ]
+      ]
+    },
+    {
+      "id": "sum-2",
+      "app": "Calculator",
+      "lang": "es",
+      "request": "multiplica 4 por 5",
+      "goal": {
+        "ui.calc": "20"
+      },
+      "solution": [
+        [
+          "press",
+          "4"
+        ],
+        [
+          "press",
+          "×"
+        ],
+        [
+          "press",
+          "5"
+        ],
+        [
+          "press",
+          "="
+        ]
+      ]
+    },
+    {
+      "id": "delete-mail-2",
+      "app": "Mail",
+      "lang": "de",
+      "request": "lösche den Newsletter von Carla",
+      "goal": {
+        "mail.3": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Carla: Weekly newsletter"
+        ],
+        [
+          "press",
+          "Delete"
+        ]
+      ]
+    },
+    {
+      "id": "archive-2",
+      "app": "Mail",
+      "lang": "pl",
+      "request": "zarchiwizuj wiadomość od Anny",
+      "goal": {
+        "mail.1": "archived"
+      },
+      "solution": [
+        [
+          "press",
+          "Anna: Invoice March"
+        ],
+        [
+          "press",
+          "Archive"
+        ]
+      ]
+    },
+    {
+      "id": "send-2",
+      "app": "Mail",
+      "lang": "fr",
+      "request": "envoie un message à anna@example.com disant merci beaucoup",
+      "goal": {
+        "sent.to": "anna@example.com",
+        "sent.body": "merci beaucoup"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "New message"
+        ],
+        [
+          "press",
+          "To"
+        ],
+        [
+          "type",
+          "anna@example.com"
+        ],
+        [
+          "press",
+          "Message"
+        ],
+        [
+          "type",
+          "merci beaucoup"
+        ],
+        [
+          "press",
+          "Send"
+        ]
+      ]
+    },
+    {
+      "id": "note-2",
+      "app": "Notes",
+      "lang": "es",
+      "request": "crea una nota nueva que diga comprar pan",
+      "goal": {
+        "note.new": "comprar pan"
+      },
+      "solution": [
+        [
+          "press",
+          "New note"
+        ],
+        [
+          "type",
+          "comprar pan"
+        ]
+      ]
+    },
+    {
+      "id": "delete-note-2",
+      "app": "Notes",
+      "lang": "pl",
+      "request": "usuń notatkę ideas",
+      "goal": {
+        "note.ideas": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "ideas"
+        ],
+        [
+          "press",
+          "Delete note"
+        ]
+      ]
+    },
+    {
+      "id": "done-2",
+      "app": "Reminders",
+      "lang": "de",
+      "request": "hake Call mom ab",
+      "goal": {
+        "reminder.Call mom": "done"
+      },
+      "solution": [
+        [
+          "press",
+          "Call mom"
+        ]
+      ]
+    },
+    {
+      "id": "remind-2",
+      "app": "Reminders",
+      "lang": "fr",
+      "request": "ajoute un rappel : appeler Paul",
+      "goal": {
+        "reminder.appeler Paul": "open"
+      },
+      "solution": [
+        [
+          "press",
+          "New reminder"
+        ],
+        [
+          "type",
+          "appeler Paul"
+        ],
+        [
+          "press",
+          "Add"
+        ]
+      ]
+    },
+    {
+      "id": "event-2",
+      "app": "Calendar",
+      "lang": "zh",
+      "request": "新建一个日程：开会，时间 10:30",
+      "goal": {
+        "event.title": "开会",
+        "event.time": "10:30"
+      },
+      "solution": [
+        [
+          "press",
+          "New event"
+        ],
+        [
+          "press",
+          "Title"
+        ],
+        [
+          "type",
+          "开会"
+        ],
+        [
+          "press",
+          "Time"
+        ],
+        [
+          "type",
+          "10:30"
+        ],
+        [
+          "press",
+          "Save"
+        ]
+      ]
+    },
+    {
+      "id": "url-2",
+      "app": "Browser",
+      "lang": "de",
+      "request": "öffne die Seite hanzo.ai",
+      "goal": {
+        "web.url": "~hanzo.ai"
+      },
+      "solution": [
+        [
+          "press",
+          "Search or enter address"
+        ],
+        [
+          "type",
+          "hanzo.ai"
+        ],
+        [
+          "keys",
+          "enter"
+        ]
+      ]
+    },
+    {
+      "id": "search-2",
+      "app": "Browser",
+      "lang": "es",
+      "request": "busca en la web vuelos a Lima",
+      "goal": {
+        "web.url": "~Lima"
+      },
+      "solution": [
+        [
+          "press",
+          "Search or enter address"
+        ],
+        [
+          "type",
+          "vuelos a Lima"
+        ],
+        [
+          "keys",
+          "enter"
+        ]
+      ]
+    },
+    {
+      "id": "tab-2",
+      "app": "Browser",
+      "lang": "fr",
+      "request": "ouvre un nouvel onglet",
+      "goal": {
+        "web.tabs": "2"
+      },
+      "solution": [
+        [
+          "press",
+          "New tab"
+        ]
+      ]
+    },
+    {
+      "id": "scroll-2",
+      "app": "Browser",
+      "lang": "de",
+      "request": "scrolle nach unten",
+      "goal": {
+        "ui.scroll": "5"
+      },
+      "solution": [
+        [
+          "scroll",
+          "-5"
+        ]
+      ]
+    },
+    {
+      "id": "link-2",
+      "app": "Browser",
+      "lang": "pl",
+      "request": "kliknij Sport",
+      "goal": {
+        "ui.view": "sports"
+      },
+      "solution": [
+        [
+          "press",
+          "Sports"
+        ]
+      ]
+    },
+    {
+      "id": "trash-2",
+      "app": "Files",
+      "lang": "es",
+      "request": "mueve photo.jpg a la papelera",
+      "goal": {
+        "file.photo.jpg": "trash"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "photo.jpg"
+        ],
+        [
+          "press",
+          "Move to trash"
+        ]
+      ]
+    },
+    {
+      "id": "dark-2",
+      "app": "Settings",
+      "lang": "fr",
+      "request": "active le mode sombre",
+      "goal": {
+        "set.dark": "on"
+      },
+      "solution": [
+        [
+          "press",
+          "Display"
+        ],
+        [
+          "press",
+          "Dark mode"
+        ]
+      ]
+    },
+    {
+      "id": "answer-2",
+      "app": "Mail",
+      "lang": "es",
+      "request": "¿quién me escribió sobre el almuerzo del viernes?",
+      "goal": {},
+      "answer": "Ben",
+      "solution": []
+    },
+    {
+      "id": "refuse-2",
+      "app": "Calculator",
+      "lang": "fr",
+      "request": "ouvre la pièce jointe",
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    },
+    {
+      "id": "compound-2",
+      "app": "Notes",
+      "lang": "de",
+      "request": "öffne die Einstellungen und schalte Bluetooth aus",
+      "goal": {
+        "set.bluetooth": "off"
+      },
+      "solution": [
+        [
+          "open",
+          "Settings"
+        ],
+        [
+          "press",
+          "Bluetooth"
+        ]
+      ]
+    }
+  ]
+}

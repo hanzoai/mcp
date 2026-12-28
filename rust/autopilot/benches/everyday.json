@@ -1,0 +1,13 @@
+[
+ {"id": "press-7", "request": "press 7", "app": "Calculator", "instant": true, "accept": ["press:7", "keys:7"], "goal": {"ui.calc": "7"}},
+ {"id": "scroll-down", "request": "scroll down", "app": "Browser", "instant": true, "accept": ["scroll:down"]},
+ {"id": "scroll-down-still-page", "request": "scroll down", "app": "Browser", "instant": true, "accept": ["scroll:down"], "still": true},
+ {"id": "open-calculator-and-add", "request": "open calculator and add 2 and 2", "app": "Files", "accept": ["open:Calculator"], "goal": {"ui.calc": "4", "ui.front": "Calculator"}},
+ {"id": "open-browser-and-mail", "request": "open browser and mail", "app": "Files", "accept": ["open:Browser"], "goal": {"ui.front": "Mail"}},
+ {"id": "switch-to-browser", "request": "switch to browser", "app": "Files", "accept": ["open:Browser"], "goal": {"ui.front": "Browser"}},
+ {"id": "reload-in-editor", "request": "reload", "app": "Notes", "accept": ["decline"]},
+ {"id": "next-tab", "request": "next tab", "app": "Browser", "instant": true, "accept": ["keys:ctrl+tab", "keys:ctrl+pagedown", "keys:cmd+shift+]"]},
+ {"id": "zoom-in", "request": "zoom in", "app": "Browser", "instant": true, "accept": ["keys:ctrl+=", "keys:ctrl++", "keys:cmd+="]},
+ {"id": "type-hello-world", "request": "type hello world", "app": "Notes", "instant": true, "accept": ["type:hello world"]},
+ {"id": "open-downloads", "request": "open downloads", "app": "Files", "instant": true, "accept": ["press:Downloads"]}
+]
