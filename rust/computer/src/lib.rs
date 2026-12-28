@@ -203,6 +203,13 @@ pub trait Native: Send {
     fn wait(&mut self, within: Duration) -> Result<bool>;
 }
 
+/// Gets the word reader ready, which on macOS takes tens of seconds the first
+/// time a program uses it. Call it where nothing waits.
+pub fn warm() {
+    #[cfg(target_os = "macos")]
+    objc2::rc::autoreleasepool(|_| macos::text::warm());
+}
+
 /// This platform's implementation, connected. Fails with the permission or
 /// service that is missing, by name.
 pub fn native() -> Result<Box<dyn Native>> {

@@ -5,13 +5,16 @@
 use super::lock;
 use super::run::{Core, Job, Sight};
 use super::Parts;
-use crate::brain::{Goal, Next, Status, Wait, STEPS};
-use crate::{Caller, Event};
+use crate::brain::{self, Goal, Next, Said, Status, Wait, STEPS};
+use crate::{Caller, Event, Risk};
 use crate::{Terminal, Window};
 use anyhow::Result;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How long a named control may take to appear.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 /// An unfinished goal in hand.
 pub(super) struct Run {
@@ -19,6 +22,8 @@ pub(super) struct Run {
     /// Input newer than this is the person taking over.
     since: Instant,
     epoch: u64,
+    /// The person's request it was, to tell when a newer one replaced it.
+    turn: u64,
     screen: bool,
     terminals: HashSet<u64>,
     /// What it needs is another's until that one lets go.
@@ -35,6 +40,7 @@ impl Run {
             goal,
             since,
             epoch,
+            turn: 0,
             screen: false,
             terminals: HashSet::new(),
             blocked: false,
@@ -144,6 +150,9 @@ impl Core {
             run.goal.step = None;
             run.goal.wait = None;
         });
+        if self.open == Some(id) {
+            self.open = None;
+        }
         if self.goals.remove(&id).is_some() {
             self.free(id);
         }
@@ -260,18 +269,133 @@ impl Core {
         self.goals.values().any(|r| r.terminals.contains(&terminal))
     }
 
-    pub(super) fn ask(&mut self, id: u64, by: Caller, text: &str, at: Instant, epoch: u64) {
-        let mut goal = Goal::new(text);
-        goal.id = id;
-        goal.by = by;
-        goal.created = now();
-        self.goals.insert(id, Run::new(goal, at, epoch));
-        // A stop that came after it was sent stops it too.
+    /// A quick request of the person that a newer one replaced.
+    fn replaced(&self, run: &Run, turn: u64) -> bool {
+        run.goal.by == Caller::Person && !run.goal.long() && run.turn != turn
+    }
+
+    /// Whether the person has asked for something else since.
+    pub(super) fn superseded(&self, id: u64) -> bool {
+        let turn = self.shared.turn.load(Ordering::SeqCst);
+        self.goals.get(&id).is_some_and(|r| self.replaced(r, turn))
+    }
+
+    /// The person took up this goal again with a yes.
+    pub(super) fn keep_on(&mut self, id: u64) {
+        let turn = self.heard;
+        if let Some(run) = self.goals.get_mut(&id) {
+            run.turn = turn;
+        }
+    }
+
+    /// Ends the person's quick requests under way.
+    pub(super) fn end_quick(&mut self, why: &str) {
+        let ids: Vec<u64> = self
+            .goals
+            .iter()
+            .filter(|(_, r)| r.goal.by == Caller::Person && !r.goal.long())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.end_held(why, |job| job.goal == id);
+            self.waiting.retain(|job| job.goal != id);
+            self.end(id, Status::Stopped, why);
+        }
+    }
+
+    /// A request. From the person it may instead be a yes or a no to a held
+    /// step, or the answer to a question.
+    pub(super) fn ask(
+        &mut self,
+        id: u64,
+        by: Caller,
+        text: &str,
+        at: Instant,
+        epoch: u64,
+        turn: u64,
+    ) {
         if !self.live(epoch) {
-            return self.end(id, Status::Stopped, "stopped");
+            return;
         }
         lock(&self.shared.state).paused = None;
         self.failed.clear();
+        let mut text = text.to_string();
+        if by == Caller::Person {
+            self.heard = turn;
+            let last = self.last_held();
+            match brain::heard(&text) {
+                Said::Nothing | Said::Stop => return,
+                Said::Yes => {
+                    let Some((step, risk)) = last else {
+                        return;
+                    };
+                    // A word is never enough for what cannot be undone.
+                    if risk == Risk::Final {
+                        return self.reply("That one needs a click or a key press.");
+                    }
+                    return self.answer(step, true, false, at, epoch);
+                }
+                Said::No => {
+                    if let Some(open) = self.open {
+                        self.end(open, Status::Stopped, "you turned it down");
+                    }
+                    self.unask();
+                    if let Some((step, _)) = last {
+                        self.answer(step, false, false, at, epoch);
+                    }
+                    return;
+                }
+                Said::Instead(rest) => {
+                    if let Some(open) = self.open {
+                        self.end(open, Status::Stopped, "you turned it down");
+                    }
+                    self.unask();
+                    if let Some((step, _)) = last {
+                        let goal = self.goal_of(step);
+                        self.end_held("you turned it down", |job| job.step.id == step);
+                        self.end(goal.unwrap_or(0), Status::Stopped, "you turned it down");
+                    }
+                    text = rest;
+                }
+                Said::Question => {}
+                Said::Request => {
+                    let open = self.open.and_then(|open| {
+                        let run = self.goals.get(&open)?;
+                        Some((open, run.goal.ask.clone()?))
+                    });
+                    if let Some((open, question)) = open {
+                        let picks = self
+                            .look()
+                            .is_ok_and(|screen| self.parts.brain.picks(&text, &screen));
+                        if picks {
+                            return self.said(open, by, &text, at, epoch);
+                        }
+                        // A few words that name no act are an answer that fits
+                        // nothing: the question stands.
+                        if !brain::commands(&text) && text.split_whitespace().count() <= 6 {
+                            return self.say(open, question);
+                        }
+                        self.unask();
+                    }
+                }
+            }
+            if brain::heard(&text) != Said::Question {
+                self.lent.clear();
+                self.waiting.retain(|job| job.goal != 0);
+                self.end_held("you asked for something else", |job| {
+                    !job.asked.is_empty() && job.goal == 0
+                });
+                self.end_quick("you asked for something else");
+                self.unpark();
+            }
+        }
+        let mut goal = Goal::new(&text);
+        goal.id = id;
+        goal.by = by;
+        goal.created = now();
+        let mut run = Run::new(goal, at, epoch);
+        run.turn = turn;
+        self.goals.insert(id, run);
         self.save(id);
     }
 
@@ -381,8 +505,9 @@ impl Core {
         }
     }
 
-    /// One step of the goal whose turn it is.
-    pub(super) fn advance(&mut self) {
+    /// The oldest that can go, so requests are carried out in order; while it
+    /// is one working in terminals, the others take turns beside it.
+    fn whose(&self) -> Option<u64> {
         let next = |after: u64| {
             self.goals
                 .iter()
@@ -390,10 +515,19 @@ impl Core {
                 .map(|(id, _)| *id)
                 .find(|id| *id > after)
         };
-        let Some(id) = next(self.turn).or_else(|| next(0)) else {
+        let first = next(0)?;
+        if self.goals.get(&first)?.terminals.is_empty() {
+            return Some(first);
+        }
+        next(self.last).or(Some(first))
+    }
+
+    /// One step of the goal whose turn it is.
+    pub(super) fn advance(&mut self) {
+        let Some(id) = self.whose() else {
             return;
         };
-        self.turn = id;
+        self.last = id;
         let Some((since, epoch)) = self.goals.get(&id).map(|r| (r.since, r.epoch)) else {
             return;
         };
@@ -401,6 +535,7 @@ impl Core {
         if !self.live(epoch) || lock(&self.shared.halted).contains(&id) {
             return self.end(id, Status::Stopped, "stopped");
         }
+        self.calm();
         let screen = match self.look() {
             Ok(screen) => screen,
             Err(e) => {
@@ -412,6 +547,7 @@ impl Core {
         let Some(mut goal) = self.goals.get(&id).map(|r| r.goal.clone()) else {
             return;
         };
+        goal.patience = PATIENCE;
         let next: Result<Next> = {
             let Parts { brain, native, .. } = &mut self.parts;
             let rect = screen.window.as_ref().map(|w| w.rect);
@@ -423,6 +559,9 @@ impl Core {
         };
         if !self.live(epoch) || lock(&self.shared.halted).contains(&id) {
             return self.end(id, Status::Stopped, "stopped");
+        }
+        if self.superseded(id) {
+            return;
         }
         match next {
             Ok(Next::Act(plan)) => {
@@ -484,6 +623,16 @@ impl Core {
                     self.say(id, why);
                 }
             }
+            Ok(Next::Await(limit)) => {
+                if let Some(run) = self.goals.get_mut(&id) {
+                    run.goal = goal;
+                }
+                if let Err(e) = self.parts.native.wait(limit) {
+                    let why = format!("The screen could not be watched: {e}");
+                    self.ask_person(id, why.clone());
+                    self.say(id, why);
+                }
+            }
             Ok(Next::Done(text)) => {
                 self.change(id, |run| run.goal = goal);
                 self.end(id, Status::Done, &text);
@@ -500,6 +649,9 @@ impl Core {
                 self.rouse(&screen.terminals, &screen.windows, false);
             }
             Ok(Next::Ask(text)) => {
+                if goal.by == Caller::Person {
+                    self.open = Some(id);
+                }
                 self.change(id, |run| run.goal = goal);
                 self.ask_person(id, text.clone());
                 self.say(id, text);

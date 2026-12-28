@@ -121,10 +121,16 @@ fn assess(step: &Step, context: &Context) -> Result<Found, &'static str> {
         Some(element) => in_terminal(element, step, context),
         None => {
             let risk = on_screen(step, context)?;
-            let grant = (risk == Risk::Undo)
-                .then(|| context.window.as_ref())
-                .flatten()
-                .map(|w| Grant::App { app: w.app.clone() });
+            // "Always" belongs to the application named: the one opened, else
+            // the one in front.
+            let opened = step.acts.iter().find_map(|a| match a {
+                Act::Open { target } if !target.contains("://") => Some(target.clone()),
+                _ => None,
+            });
+            let grant = opened
+                .or_else(|| context.window.as_ref().map(|w| w.app.clone()))
+                .filter(|app| risk == Risk::Undo && !app.is_empty())
+                .map(|app| Grant::App { app });
             Ok((risk, grant))
         }
     }
@@ -342,7 +348,10 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         .is_some_and(|w| w.pid == context.own);
     // Enter in a page's search or address field only looks something up.
     let search = context.elements.iter().any(|e| {
-        e.focused && screen::words(&e.name).iter().any(|w| w == "search" || w == "address")
+        e.focused
+            && screen::words(&e.name)
+                .iter()
+                .any(|w| w == "search" || w == "address")
     });
     let sends = !search && context.window.as_ref().is_some_and(screen::sends);
     // What the window says it is for, which an agreeing button agrees to.
@@ -417,7 +426,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 match act {
                     Act::Type { text } => {
                         // A line break is Enter.
-                        if text.chars().any(|c| (c.is_control() && c != '\n') || hidden(c))
+                        if text
+                            .chars()
+                            .any(|c| (c.is_control() && c != '\n') || hidden(c))
                             || (text.contains('\n') && (terminal || sends))
                         {
                             Risk::Final

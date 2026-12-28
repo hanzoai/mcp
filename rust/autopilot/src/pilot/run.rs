@@ -42,6 +42,8 @@ pub(super) struct Job {
     /// Input newer than this is the person taking over.
     pub(super) since: Instant,
     pub(super) seen: Seen,
+    /// The screen when the person took over.
+    pub(super) left: Option<String>,
 }
 
 /// What was there when the step was chosen.
@@ -78,6 +80,10 @@ impl Eyes for Sight<'_> {
     fn pointer(&mut self) -> Option<(i32, i32)> {
         self.native.pointer().ok()
     }
+
+    fn menu(&mut self) -> Result<Vec<Element>> {
+        self.native.menu(None)
+    }
 }
 
 pub(super) struct Core {
@@ -105,7 +111,17 @@ pub(super) struct Core {
     /// Unfinished goals, by id.
     pub(super) goals: BTreeMap<u64, super::goals::Run>,
     /// The goal that had the last turn.
-    pub(super) turn: u64,
+    pub(super) last: u64,
+    /// The person's request under way; a newer one ends a quick one.
+    pub(super) heard: u64,
+    /// What a yes allowed until the next request.
+    pub(super) lent: Vec<Grant>,
+    /// The goal whose question the person's next words may answer.
+    pub(super) open: Option<u64>,
+    /// The mode last seen, so only a change of it counts.
+    was: Mode,
+    /// When an act was last sent and the screen not yet waited for.
+    pub(super) stirred: Option<Instant>,
 }
 
 /// The question without the cursor, so moving it does not look like a new one.
@@ -215,7 +231,12 @@ impl Core {
             complaint: None,
             retry: Instant::now(),
             goals: BTreeMap::new(),
-            turn: 0,
+            last: 0,
+            heard: 0,
+            lent: Vec::new(),
+            open: None,
+            was: Mode::default(),
+            stirred: None,
         };
         match core.parts.store.get("mode") {
             Ok(Some(mode)) => {
@@ -225,6 +246,7 @@ impl Core {
             Ok(None) => {}
             Err(e) => core.pause(format!("the settings could not be read: {e}")),
         }
+        core.was = core.mode();
         core.resume();
         core
     }
@@ -295,6 +317,13 @@ impl Core {
         if let Err(e) = kept {
             self.pause(format!("the mode could not be saved: {e}"));
         }
+        // A step held under one mode is not the other's to run.
+        if std::mem::replace(&mut self.was, mode) != mode {
+            // A quick request ends with it; a terminal's question and long work
+            // are judged afresh under the new one.
+            self.end_quick("the mode changed");
+            self.end_held("the mode changed", |job| job.step.terminal.is_none());
+        }
         // What waited on Autopilot waits on the person now, and the other way
         // round a question is looked at afresh.
         self.waiting.clear();
@@ -305,9 +334,57 @@ impl Core {
     pub(super) fn stopped(&mut self) {
         self.held.clear();
         self.waiting.clear();
-        self.handled.clear();
+        self.lent.clear();
+        self.unask();
         self.end_all();
-        self.moded(Mode::Manual);
+    }
+
+    /// Nothing is being asked in words any more.
+    pub(super) fn unask(&mut self) {
+        self.open = None;
+        self.parts.brain.forget_choice();
+    }
+
+    /// Lets go of held steps, saying why each one will not run.
+    pub(super) fn end_held(&mut self, why: &str, gone: impl Fn(&Job) -> bool) {
+        let mut ids: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, job)| gone(job))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        for step in ids {
+            let goal = self.goal_of(step);
+            self.drop_held(|job| job.step.id == step);
+            self.emit(Event::Ran {
+                step,
+                ok: false,
+                detail: why.into(),
+                ms: 0,
+                goal,
+            });
+        }
+    }
+
+    /// The step the person was asked about last.
+    pub(super) fn last_held(&self) -> Option<(u64, Risk)> {
+        self.held
+            .iter()
+            .max_by_key(|(id, _)| **id)
+            .map(|(id, job)| (*id, job.step.risk))
+    }
+
+    /// Waits for the screen to come to rest after what was sent.
+    pub(super) fn calm(&mut self) {
+        /// The screen rests once nothing is reported for this long.
+        const QUIET: Duration = Duration::from_millis(80);
+        /// And no longer than this, for what never rests.
+        const NOISY: Duration = Duration::from_millis(600);
+        if let Some(at) = self.stirred.take() {
+            // A platform that cannot tell is not waited on.
+            while at.elapsed() < NOISY && self.parts.native.wait(QUIET).unwrap_or(false) {}
+        }
     }
 
     pub(super) fn forget(&mut self, grant: &Grant) {
@@ -360,6 +437,7 @@ impl Core {
     /// What `guard` needs to judge `step` as things are now.
     pub(super) fn context(
         &mut self,
+        acts: &[Act],
         terminal: Option<&Terminal>,
         asked: &str,
         once: bool,
@@ -376,7 +454,7 @@ impl Core {
             },
             by: by.clone(),
             refused: self.refused.clone(),
-            grants: self.grants.clone(),
+            grants: self.grants.iter().chain(&self.lent).cloned().collect(),
             apps: self.parts.apps.iter().map(|a| a.id.clone()).collect(),
             own: std::process::id(),
             once,
@@ -401,6 +479,7 @@ impl Core {
                 }
                 Err(_) => context.window = windows.into_iter().find(|w| w.focused),
             }
+            self.reveal(&mut context.elements, acts);
         }
         Ok(context)
     }
@@ -457,11 +536,13 @@ impl Core {
             .or(screen.window.as_ref())
             .map(|w| w.app.clone())
             .unwrap_or_default();
+        let mut elements = screen.elements.clone();
+        self.reveal(&mut elements, &step.acts);
         let seen = Seen {
             app,
             terminal,
             window: screen.window.as_ref().map(|w| w.id),
-            elements: screen.elements.clone(),
+            elements,
         };
         Job {
             step,
@@ -476,12 +557,34 @@ impl Core {
             epoch,
             since,
             seen,
+            left: None,
+        }
+    }
+
+    /// Adds the closed menu commands `acts` press, which no look lists.
+    fn reveal(&mut self, elements: &mut Vec<Element>, acts: &[Act]) {
+        for act in acts {
+            let Act::Press { element } = act else {
+                continue;
+            };
+            if elements.iter().any(|e| e.id == *element) {
+                continue;
+            }
+            // A command that cannot be listed stays unknown, and is asked about.
+            let menu = self.parts.native.menu(None).unwrap_or_default();
+            elements.extend(menu.into_iter().find(|e| e.id == *element));
         }
     }
 
     /// Judges a new step, then runs, holds or refuses it.
     pub(super) fn put(&mut self, mut job: Job) {
-        let context = match self.context(job.seen.terminal.as_ref(), &job.asked, false, &job.by) {
+        let context = match self.context(
+            &job.step.acts,
+            job.seen.terminal.as_ref(),
+            &job.asked,
+            false,
+            &job.by,
+        ) {
             Ok(context) => context,
             Err(e) => {
                 let why = format!("The screen could not be read: {e}");
@@ -526,7 +629,7 @@ impl Core {
         }
     }
 
-    fn hold(&mut self, job: Job, reason: String) {
+    pub(super) fn hold(&mut self, job: Job, reason: String) {
         let pending = Pending {
             step: job.step.clone(),
             reason,
@@ -708,6 +811,12 @@ impl Core {
             self.grants.push(grant);
             lock(&self.shared.state).grants.clone_from(&self.grants);
         }
+        // Without "always", the application stays allowed until the next request.
+        if let Some(grant @ Grant::App { .. }) = job.grant.clone() {
+            self.lent.push(grant);
+        }
+        self.heard = self.shared.turn.load(Ordering::SeqCst);
+        self.keep_on(job.goal);
         job.once = true;
         job.mode = self.mode();
         job.since = at;
@@ -776,8 +885,15 @@ impl Core {
         }
     }
 
-    fn yielded(&mut self, job: Job) {
+    /// What the front window holds, to tell whether the person changed it.
+    pub(super) fn front(&mut self) -> Option<String> {
+        let tree = self.parts.native.look(None).ok()?;
+        Some(format!("{:?}{:?}", tree.window.id, tree.elements))
+    }
+
+    fn yielded(&mut self, mut job: Job) {
         if self.mode() == Mode::Autopilot {
+            job.left = job.seen.terminal.is_none().then(|| self.front()).flatten();
             self.pause("you are using the computer; going on when you are done");
             self.park(job.goal);
             self.waiting.push_back(job);

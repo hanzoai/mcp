@@ -515,11 +515,11 @@ fn starts_in_manual_and_only_proposes() {
 fn a_compound_request_is_planned_part_by_part() {
     let r = rig(desk());
     r.pilot.set_mode(Mode::Autopilot);
-    r.pilot.ask("open notes and add 2 and 2");
+    r.pilot.ask("open hanzo.ai and add 2 and 2");
     assert!(r.ran().1);
     assert!(r.ran().1);
     let mut want = vec![Act::Open {
-        target: "notes".into(),
+        target: "https://hanzo.ai".into(),
     }];
     want.extend(presses(&[3, 11, 3, 12]));
     assert_eq!(r.desk.sent(), want);
@@ -571,7 +571,7 @@ fn stop_takes_effect_before_the_next_act() {
     }
     r.pilot.stop();
     let count = r.desk.sent().len();
-    assert_eq!(r.pilot.mode(), Mode::Manual);
+    assert_eq!(r.pilot.mode(), Mode::Autopilot);
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(r.desk.sent().len(), count);
     assert!((1..10).contains(&count), "{count}");

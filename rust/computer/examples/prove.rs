@@ -10,6 +10,9 @@
 //! window it did not open, or that follows the person touching the mouse or
 //! keyboard, ends the run with status 99. Otherwise the exit status is the
 //! number of checks that failed.
+//!
+//! The times of reads are `latency`'s: `latency 30 Calculator`, and `latency 30
+//! Safari` with a page holding links, a switch, a field and a button.
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {
@@ -390,6 +393,16 @@ mod prove {
         let id = opened.id;
         desktop.ours.insert(id);
         focus(desktop, id)?;
+        // The editor remembers its last size, which may be a sliver.
+        desktop.act(&Act::Place {
+            window: id,
+            rect: Rect {
+                x: 80,
+                y: 80,
+                w: 700,
+                h: 500,
+            },
+        })?;
         let field = element(desktop, id, |e| e.role == Role::Field)?;
         let at = field.rect.center();
 
@@ -432,9 +445,10 @@ mod prove {
             })?;
             focus(desktop, id)?;
             let line = field.rect.y + 10;
+            // Right to left, and clear of the edges, which resize the window.
             desktop.act(&Act::Drag {
-                from: (field.rect.x + 2, line),
-                to: (field.rect.x + field.rect.w - 30, line),
+                from: (field.rect.x + field.rect.w - 60, line),
+                to: (field.rect.x + 8, line),
                 button: Button::Left,
             })?;
             desktop.act(&Act::Type { text: "x".into() })?;

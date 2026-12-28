@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::time::{Duration, Instant};
 
 /// Steps one part may take.
 pub const STEPS: usize = 20;
@@ -34,6 +35,9 @@ pub enum Next {
     Wait,
     /// Nothing to do on this look; look again.
     Look,
+    /// What is named is not there yet; look again when the screen changes,
+    /// at the latest after this long.
+    Await(Duration),
     Done(String),
     Stuck(String),
 }
@@ -133,6 +137,9 @@ struct Memo {
     /// For a terminal wait: its text when the wait began, and whether it worked.
     tail: u64,
     worked: bool,
+    /// When the wait for the present part's control ends.
+    #[serde(skip)]
+    awaited: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +162,9 @@ pub struct Goal {
     /// Unix seconds.
     pub created: u64,
     pub updated: u64,
+    /// How long a named control may take to appear.
+    #[serde(skip)]
+    pub patience: Duration,
     #[serde(default)]
     memo: Memo,
 }
@@ -213,6 +223,7 @@ impl Goal {
             wait: None,
             created: 0,
             updated: 0,
+            patience: Duration::ZERO,
             memo: Memo {
                 tongue: lang::guess(request),
                 ..Memo::default()
@@ -293,6 +304,7 @@ impl Goal {
         memo.flipped = false;
         memo.over = false;
         memo.last = None;
+        memo.awaited = None;
         if let Some(at) = self.current() {
             self.parts[at].steps = 0;
         }
@@ -340,6 +352,11 @@ impl Goal {
     /// No progress twice: the person's turn.
     pub(crate) fn stalled(&self) -> bool {
         self.memo.stalls >= STALLS
+    }
+
+    /// Long work: kept when the person asks for something else.
+    pub(crate) fn long(&self) -> bool {
+        self.memo.planned || self.parts.len() > 1
     }
 
     pub(crate) fn refused(&self) -> bool {
@@ -555,6 +572,11 @@ impl Goal {
                 }
                 Out::Ask(text) => return Ok(Next::Ask(text)),
                 Out::Missing(want) => {
+                    let now = Instant::now();
+                    let until = *self.memo.awaited.get_or_insert(now + self.patience);
+                    if now < until {
+                        return Ok(Next::Await(until - now));
+                    }
                     if let Some(next) = self.seek(&want, screen, eyes, print) {
                         return Ok(next);
                     }
