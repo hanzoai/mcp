@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 pub(super) const ACTS: usize = 20;
 /// How long a named control may take to appear.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// The longest a screen is waited on to come to rest.
+pub(super) const NOISY: Duration = Duration::from_millis(600);
 /// Steps one terminal may be given in a minute.
 const PER_MINUTE: usize = 6;
 /// Refusals remembered.
@@ -380,12 +382,11 @@ impl Core {
         *by == Caller::Person && self.shared.turn.load(Ordering::SeqCst) != self.turn
     }
 
-    /// Waits for the screen to come to rest after what was sent.
+    /// Before the next step is chosen from the screen: an act that nothing
+    /// proved to have landed is given until the screen rests.
     pub(super) fn calm(&mut self) {
         /// The screen rests once nothing is reported for this long.
         const QUIET: Duration = Duration::from_millis(80);
-        /// And no longer than this, for what never rests.
-        const NOISY: Duration = Duration::from_millis(600);
         if let Some(at) = self.stirred.take() {
             // A platform that cannot tell is not waited on.
             while at.elapsed() < NOISY && self.parts.native.wait(QUIET).unwrap_or(false) {}

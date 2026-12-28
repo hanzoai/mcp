@@ -56,6 +56,9 @@ pub struct Goal {
     scrolls: usize,
     steps: usize,
     last: Option<Last>,
+    /// What a model has had done for the present part. Its result is on the
+    /// screen, so the same again adds nothing.
+    chosen: HashSet<String>,
     /// A switch was just flipped for the present part.
     flipped: bool,
     tongue: usize,
@@ -111,6 +114,7 @@ impl Goal {
             self.done.push(part);
         }
         self.looked.clear();
+        self.chosen.clear();
         self.scrolls = 0;
         self.flipped = false;
         self.awaited = None;
@@ -237,6 +241,11 @@ impl Goal {
                         Some(Some(plan)) => {
                             if self.failed.contains(&key(&plan.acts)) {
                                 return Ok(Next::Stuck(say(tongue, "m.same", &[])));
+                            }
+                            if !self.chosen.insert(key(&plan.acts)) {
+                                self.finish();
+                                asked = false;
+                                continue;
                             }
                             self.looked.insert(plan.why.clone());
                             return Ok(self.take(plan, print, false, None, false));
