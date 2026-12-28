@@ -5,7 +5,7 @@
 
 mod screen;
 
-pub use screen::Desk;
+pub use screen::{jpeg, Desk};
 
 use crate::ask::{self, Ask};
 use crate::pilot::{Parts, Pending, Pilot};
