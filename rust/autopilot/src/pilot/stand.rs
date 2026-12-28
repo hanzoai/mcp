@@ -52,9 +52,12 @@ impl Core {
             if let Some(mut job) = self.waiting.pop_front() {
                 lock(&self.shared.state).paused = None;
                 job.since = Instant::now();
-                let (asked, used, epoch) = (job.asked.clone(), job.used, job.epoch);
-                if let Some(rest) = self.go(job) {
-                    self.request(rest, asked, used, Instant::now(), epoch);
+                let (asked, used, by, epoch) =
+                    (job.asked.clone(), job.used, job.by.clone(), job.epoch);
+                if let Some(goal) = self.go(job) {
+                    if !asked.is_empty() {
+                        self.request(goal, asked, by, used, Instant::now(), epoch);
+                    }
                 }
                 return;
             }

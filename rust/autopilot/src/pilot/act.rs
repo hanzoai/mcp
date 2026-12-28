@@ -131,6 +131,9 @@ impl Core {
         if !self.live(job.epoch) {
             return Ok(Sent::Stopped);
         }
+        if self.mode() < job.mode {
+            bail!("no longer allowed: the mode was lowered");
+        }
         match guard::judge(self.mode(), &job.step, context) {
             Verdict::Run => {}
             Verdict::Hold { reason } | Verdict::Refuse { reason } => {
@@ -172,9 +175,9 @@ impl Core {
                     bail!("the cursor is not where it was put; nothing was chosen");
                 }
             }
-            return self.context(Some(seen), &job.asked, job.once);
+            return self.context(Some(seen), &job.asked, job.once, &job.by);
         }
-        let context = self.context(None, &job.asked, job.once)?;
+        let context = self.context(None, &job.asked, job.once, &job.by)?;
         let window = context.window.as_ref().map(|w| w.id);
         let opens = job
             .step
@@ -251,7 +254,7 @@ impl Core {
 
     pub(super) fn run(&mut self, mut job: Job) -> End {
         match self.steps(&mut job) {
-            Ok(Sent::Yes) => End::Done("done".into()),
+            Ok(Sent::Yes) => End::Done(std::mem::take(&mut job.goal)),
             Ok(Sent::Stopped) => End::Stopped,
             Ok(Sent::Person) => {
                 // Half-typed text is left as it is: clearing it would fight the person.

@@ -13,7 +13,7 @@ use crate::brain::Brain;
 use crate::guard::Grant;
 use crate::memory::Store;
 use crate::terminals::Watch;
-use crate::{Event, Mode, Native, Step, Terminal};
+use crate::{Caller, Event, Mode, Native, Step, Terminal};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -113,6 +113,7 @@ impl Shared {
 
 enum Command {
     Ask {
+        by: Caller,
         text: String,
         at: Instant,
         epoch: u64,
@@ -196,8 +197,14 @@ impl Pilot {
     }
 
     pub fn ask(&self, text: impl Into<String>) {
+        self.ask_by(Caller::Person, text);
+    }
+
+    /// A request on behalf of `by`, which is held to what `by` may do.
+    pub fn ask_by(&self, by: Caller, text: impl Into<String>) {
         let epoch = self.shared.epoch.load(Ordering::SeqCst);
         self.send(Command::Ask {
+            by,
             text: text.into(),
             at: Instant::now(),
             epoch,
@@ -276,7 +283,12 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
     loop {
         match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(Command::Ask { text, at, epoch }) => core.ask(&text, at, epoch),
+            Ok(Command::Ask {
+                by,
+                text,
+                at,
+                epoch,
+            }) => core.ask(by, &text, at, epoch),
             Ok(Command::Answer {
                 step,
                 allow,

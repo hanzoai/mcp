@@ -692,10 +692,7 @@ fn a_person_allows_once_or_always() {
     assert!(matches!(judge(Mode::Autopilot, &s, &c), Verdict::Hold { .. }));
     c.once = true;
     assert_eq!(judge(Mode::Cowork, &s, &c), Verdict::Run);
-    assert!(
-        matches!(judge(Mode::Manual, &s, &c), Verdict::Hold { .. }),
-        "Manual never runs"
-    );
+    assert_eq!(judge(Mode::Manual, &s, &c), Verdict::Run, "the person allowed it");
     let (s, mut c) = approve(&claude("cargo test"));
     assert_eq!(grant(&s, &c), Some(command("cargo test")));
     c.grants.push(command("cargo build"));
@@ -749,4 +746,20 @@ fn only_what_is_installed_is_opened() {
         let open = step(None, vec![Act::Open { target: target.into() }]);
         assert_eq!(verdicts(&open, &context), REFUSE, "{target}");
     }
+}
+
+#[test]
+fn another_program_needs_permission_in_every_mode() {
+    let (step, mut context) = on(
+        terminal("zsh", false, None),
+        vec![
+            Act::Reach { element: 7 },
+            Act::Type { text: "mkdir out".into() },
+            keys("enter"),
+        ],
+    );
+    context.by = crate::Caller::Agent { name: "cli/box/p1".into() };
+    assert_eq!(verdicts(&step, &context), ('H', 'H', 'H'));
+    context.grants = grant(&step, &context).into_iter().collect();
+    assert_eq!(verdicts(&step, &context), ('R', 'R', 'R'));
 }

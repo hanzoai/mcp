@@ -89,14 +89,23 @@ fn brain(local: &str, remote: &str, cloud: bool) -> Brain {
 /// Nothing listens here.
 const NONE: &str = "http://127.0.0.1:1/v1";
 
+/// Eyes that only take pictures.
+struct Pictures<F>(F);
+
+impl<F: FnMut() -> Result<Shot>> Eyes for Pictures<F> {
+    fn shot(&mut self) -> Result<Shot> {
+        (self.0)()
+    }
+}
+
 fn plan(brain: &Brain, request: &str) -> Result<Thought> {
-    brain.plan(request, &screen(), &mut || {
+    brain.think(request, &screen(), &mut Pictures(|| {
         Ok(Shot {
             w: 100,
             h: 100,
             rgba: vec![255; 40_000],
         })
-    })
+    }))
 }
 
 fn acts(thought: Thought) -> Vec<Act> {
@@ -167,10 +176,10 @@ fn rules_need_no_model() {
             target: "Safari".into()
         }]
     );
-    assert_eq!(
-        acts(plan(&brain, "open the calculator").expect("plan")),
-        vec![Act::Focus { window: 1 }]
-    );
+    assert!(matches!(
+        plan(&brain, "open the calculator").expect("plan"),
+        Thought::Say(_)
+    ));
     assert_eq!(
         acts(plan(&brain, "switch to terminal 2").expect("plan")),
         vec![Act::Reach { element: 51 }]
@@ -240,7 +249,7 @@ fn the_rule_path_takes_under_a_millisecond() {
         let start = Instant::now();
         for _ in 0..200 {
             brain
-                .plan(request, &screen, &mut || unreachable!())
+                .think(request, &screen, &mut Pictures(|| unreachable!()))
                 .expect("plan");
         }
         let each = start.elapsed() / 200;
@@ -292,6 +301,17 @@ fn an_id_outside_the_set_is_never_a_click() {
     assert!(error.to_string().contains("not on the screen"), "{error}");
 }
 
+/// With no model, the nearest controls are offered and the reason given.
+fn offered(thought: Result<Thought>) -> String {
+    match thought {
+        Ok(Thought::Ask(text)) => {
+            assert!(text.starts_with("Which one: "), "{text}");
+            text
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn zen7_is_preferred() {
     let stub = Stub::on("127.0.0.1", |r| {
@@ -310,9 +330,7 @@ fn zen7_is_preferred() {
 #[test]
 fn nothing_is_loaded_by_asking() {
     let idle = Stub::on("127.0.0.1", |_| ok(json!({"active_models": []})));
-    let error = plan(&brain(&idle.url, NONE, false), "do the thing")
-        .expect_err("no model")
-        .to_string();
+    let error = offered(plan(&brain(&idle.url, NONE, false), "do the thing"));
     assert!(
         error.contains("no engine is loaded") && error.contains("cloud: off"),
         "{error}"
@@ -324,9 +342,7 @@ fn nothing_is_loaded_by_asking() {
         header: None,
         body: json!({"error": {"message": "not enough memory to load zen7: need 24 GiB, 12 free"}}),
     });
-    let error = plan(&brain(&full.url, NONE, false), "do the thing")
-        .expect_err("no model")
-        .to_string();
+    let error = offered(plan(&brain(&full.url, NONE, false), "do the thing"));
     assert!(
         error.contains("503 not enough memory to load zen7: need 24 GiB, 12 free"),
         "{error}"
@@ -354,13 +370,13 @@ fn with_the_cloud_off_nothing_is_sent() {
     let idle = Stub::on("127.0.0.1", |_| ok(json!({"active_models": []})));
     for local in [NONE, idle.url.as_str()] {
         let brain = brain(local, &cloud.url, false);
-        assert!(plan(&brain, "do the secret thing").is_err());
-        assert!(plan(&brain, "click the red icon").is_err());
+        offered(plan(&brain, "do the secret thing"));
+        offered(plan(&brain, "click the red icon"));
         assert!(brain.answer(&terminal(50, "codex", Some(ASKS))).is_err());
         assert!(brain.model().is_err());
     }
     // A local address that is really elsewhere is the cloud too.
-    assert!(plan(&brain(&cloud.url, NONE, false), "do the thing").is_err());
+    offered(plan(&brain(&cloud.url, NONE, false), "do the thing"));
     // A redirect from this computer is not followed.
     let away = cloud.url.clone();
     let redirect = Stub::on("127.0.0.1", move |_| Reply {
@@ -368,7 +384,10 @@ fn with_the_cloud_off_nothing_is_sent() {
         header: Some(("location", format!("{away}/chat/completions"))),
         body: Value::Null,
     });
-    assert!(plan(&brain(&redirect.url, &cloud.url, false), "do the thing").is_err());
+    offered(plan(
+        &brain(&redirect.url, &cloud.url, false),
+        "do the thing",
+    ));
     assert_eq!(cloud.lines(), Vec::<String>::new());
 }
 
@@ -409,13 +428,13 @@ fn a_picture_goes_to_the_vision_model_with_passwords_painted_out() {
     };
     screen.elements = vec![secret];
     let thought = brain
-        .plan("click the red icon", &screen, &mut || {
+        .think("click the red icon", &screen, &mut Pictures(|| {
             Ok(Shot {
                 w: 100,
                 h: 100,
                 rgba: vec![255; 40_000],
             })
-        })
+        }))
         .expect("plan");
     assert_eq!(
         acts(thought),

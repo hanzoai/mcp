@@ -11,7 +11,7 @@ pub use screen::terminal as terminal_window;
 pub use screen::web as web_window;
 pub(crate) use screen::words;
 
-use crate::{Act, Element, Mode, Risk, Role, Step, Terminal, Verdict, Window};
+use crate::{Act, Caller, Element, Mode, Risk, Role, Step, Terminal, Verdict, Window};
 use hanzo_computer::Button;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +55,8 @@ pub struct Context {
     pub apps: Vec<String>,
     /// The person's home directory.
     pub home: Option<String>,
+    /// Who wants the step.
+    pub by: Caller,
 }
 
 /// The one decision. Refusals hold in every mode.
@@ -71,9 +73,21 @@ pub fn judge(mode: Mode, step: &Step, context: &Context) -> Verdict {
         reason: reason.into(),
     };
     let granted = grant.is_some_and(|g| context.grants.contains(&g));
+    if context.once {
+        return Verdict::Run;
+    }
+    // Mode is about what Hanzo does on its own and for the person. Another
+    // program's changing act needs the person's permission in every mode.
+    if context.by != Caller::Person {
+        return if risk == Risk::Read || granted {
+            Verdict::Run
+        } else {
+            hold("this needs your permission")
+        };
+    }
     match (mode, risk) {
         (Mode::Manual, _) => hold("Manual only proposes"),
-        _ if context.once || granted => Verdict::Run,
+        _ if granted => Verdict::Run,
         (_, Risk::Read) => Verdict::Run,
         (Mode::Autopilot, Risk::Undo) => Verdict::Run,
         (_, Risk::Final) => hold("this cannot be undone, or what it does is not known"),

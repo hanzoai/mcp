@@ -1,0 +1,874 @@
+//! The words the rules know, read once from `words.txt`, and how a request is
+//! matched against them. Nothing here reads the screen: what kind a request is
+//! depends on the request alone.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+const WORDS: &str = include_str!("words.txt");
+
+/// One character as it is compared: lower case, without a Latin accent, and
+/// with the punctuation of other scripts made plain. One in, one out, so a
+/// position in the folded text is the same position in the original.
+pub(super) fn fold(c: char) -> char {
+    if c.is_ascii() {
+        return match c {
+            '\t' | '\n' => ' ',
+            c => c.to_ascii_lowercase(),
+        };
+    }
+    let c = c.to_lowercase().next().unwrap_or(c);
+    match c {
+        'à' | 'á' | 'â' | 'ä' | 'ã' | 'ą' => 'a',
+        'è' | 'é' | 'ê' | 'ë' | 'ę' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ò' | 'ó' | 'ô' | 'ö' | 'õ' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ç' | 'ć' => 'c',
+        'ñ' | 'ń' => 'n',
+        'ł' => 'l',
+        'ś' => 's',
+        'ź' | 'ż' => 'z',
+        '’' | '‘' => '\'',
+        '“' | '”' | '«' | '»' | '「' | '」' | '『' | '』' => '"',
+        '，' | '、' => ',',
+        '？' => '?',
+        '！' => '!',
+        '。' => '.',
+        '；' => ';',
+        '：' => ':',
+        '\u{a0}' => ' ',
+        c => c,
+    }
+}
+
+pub(super) fn folded(text: &str) -> String {
+    text.chars().map(fold).collect()
+}
+
+/// Folded, trimmed of the punctuation around it, spaces single.
+pub(super) fn plain(text: &str) -> String {
+    let around = |c: char| {
+        matches!(
+            c,
+            ' ' | '.' | ',' | ':' | ';' | '!' | '?' | '¿' | '¡' | '…' | '"' | '\''
+        )
+    };
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().map(fold) {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    let trimmed = out.trim_matches(around);
+    if trimmed.len() == out.len() {
+        out
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[derive(Debug)]
+enum Seg {
+    Lit(Vec<char>),
+    Slot(char),
+}
+
+#[derive(Debug)]
+struct Pattern {
+    key: &'static str,
+    lang: usize,
+    segs: Vec<Seg>,
+    /// Characters of fixed text: the more, the surer the match.
+    weight: usize,
+}
+
+struct Lang {
+    code: &'static str,
+    lists: HashMap<&'static str, Vec<String>>,
+    says: HashMap<&'static str, &'static str>,
+}
+
+struct Book {
+    langs: Vec<Lang>,
+    /// Surest first.
+    patterns: Vec<Pattern>,
+    /// A folded name to the things it can mean.
+    meanings: HashMap<String, Vec<&'static str>>,
+    chords: HashMap<&'static str, Vec<&'static str>>,
+}
+
+fn pattern(text: &str, key: &'static str, lang: usize) -> Pattern {
+    let mut segs = Vec::new();
+    let mut lit = Vec::new();
+    let mut chars = text.chars().map(fold);
+    while let Some(c) = chars.next() {
+        if c == '{' {
+            if let Some(slot) = chars.next() {
+                chars.next();
+                if !lit.is_empty() {
+                    segs.push(Seg::Lit(std::mem::take(&mut lit)));
+                }
+                segs.push(Seg::Slot(slot));
+            }
+        } else {
+            lit.push(c);
+        }
+    }
+    if !lit.is_empty() {
+        segs.push(Seg::Lit(lit));
+    }
+    let weight = segs
+        .iter()
+        .map(|s| match s {
+            // A character of an unspaced script says as much as a short word.
+            Seg::Lit(l) => l.iter().map(|c| if wide(*c) { 3 } else { 1 }).sum(),
+            Seg::Slot(_) => 0,
+        })
+        .sum();
+    Pattern {
+        key,
+        lang,
+        segs,
+        weight,
+    }
+}
+
+/// Hangul and Han.
+fn wide(c: char) -> bool {
+    matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' | '\u{3400}'..='\u{4dbf}')
+}
+
+fn book() -> &'static Book {
+    static BOOK: OnceLock<Book> = OnceLock::new();
+    BOOK.get_or_init(|| load(WORDS))
+}
+
+fn load(text: &'static str) -> Book {
+    let mut book = Book {
+        langs: Vec::new(),
+        patterns: Vec::new(),
+        meanings: HashMap::new(),
+        chords: HashMap::new(),
+    };
+    let mut chords = false;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(code) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            chords = code == "chords";
+            if !chords {
+                book.langs.push(Lang {
+                    code,
+                    lists: HashMap::new(),
+                    says: HashMap::new(),
+                });
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once(" = ") else {
+            continue;
+        };
+        if chords {
+            book.chords
+                .insert(key, value.split(" | ").map(str::trim).collect());
+            continue;
+        }
+        let at = book.langs.len().saturating_sub(1);
+        let Some(lang) = book.langs.get_mut(at) else {
+            continue;
+        };
+        if let Some(kind) = key.strip_prefix("t.") {
+            book.patterns
+                .extend(value.split(" | ").map(|p| pattern(p.trim(), kind, at)));
+        } else if key.starts_with("m.") {
+            lang.says.insert(key, value);
+        } else {
+            let list: Vec<String> = value.split(" | ").map(folded).collect();
+            if let Some(thing) = key.strip_prefix("c.") {
+                for name in &list {
+                    let known = book.meanings.entry(name.trim().to_string()).or_default();
+                    if !known.contains(&thing) {
+                        known.push(thing);
+                    }
+                }
+            }
+            lang.lists.insert(key, list);
+        }
+    }
+    // Stable, so the language written first wins a tie.
+    book.patterns.sort_by_key(|p| std::cmp::Reverse(p.weight));
+    book
+}
+
+/// Every language's words under `key`.
+pub(super) fn all(key: &str) -> impl Iterator<Item = &'static str> + '_ {
+    book()
+        .langs
+        .iter()
+        .filter_map(move |l| l.lists.get(key))
+        .flatten()
+        .map(String::as_str)
+}
+
+/// One language's words under `key`.
+pub(super) fn list(lang: usize, key: &str) -> &'static [String] {
+    book()
+        .langs
+        .get(lang)
+        .and_then(|l| l.lists.get(key))
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// Whether `word`, folded, is under `key` in any language.
+pub(super) fn is(key: &str, word: &str) -> bool {
+    all(key).any(|w| w.trim() == word)
+}
+
+#[cfg(test)]
+pub(super) fn codes() -> Vec<&'static str> {
+    book().langs.iter().map(|l| l.code).collect()
+}
+
+#[cfg(test)]
+pub(super) fn keys(lang: usize) -> Vec<&'static str> {
+    let book = book();
+    let mut keys: Vec<&str> = book.langs[lang]
+        .lists
+        .keys()
+        .chain(book.langs[lang].says.keys())
+        .copied()
+        .collect();
+    keys.extend(
+        book.patterns
+            .iter()
+            .filter(|p| p.lang == lang)
+            .map(|p| p.key),
+    );
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// What this name can mean, whatever language it is in.
+pub(super) fn meanings(name: &str) -> &'static [&'static str] {
+    book()
+        .meanings
+        .get(name)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The keys of a shortcut on this system; `None` when it has none.
+pub(super) fn chord(shortcut: &str, terminal: bool) -> Option<Vec<String>> {
+    let chords = &book().chords;
+    let row = terminal
+        .then(|| chords.get(format!("term.{shortcut}").as_str()))
+        .flatten()
+        .or_else(|| chords.get(shortcut))?;
+    let at = if cfg!(target_os = "macos") {
+        1
+    } else if cfg!(windows) {
+        2
+    } else {
+        0
+    };
+    let chord = *row.get(at)?;
+    if chord == "-" {
+        return None;
+    }
+    // A plus at the end is the key itself.
+    let mut keys: Vec<String> = chord
+        .split('+')
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+        .collect();
+    if chord.ends_with('+') {
+        keys.push("+".into());
+    }
+    Some(keys)
+}
+
+/// The address of the results page for `query`.
+pub(super) fn search(query: &str) -> String {
+    let page = book()
+        .chords
+        .get("web")
+        .and_then(|row| row.first())
+        .copied()
+        .unwrap_or_default();
+    let mut escaped = String::new();
+    for b in query.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            escaped.push(char::from(b));
+        } else if b == b' ' {
+            escaped.push('+');
+        } else {
+            escaped.push_str(&format!("%{b:02X}"));
+        }
+    }
+    page.replace("{q}", &escaped)
+}
+
+/// The language a text is written in, when its script or its words say.
+pub(super) fn guess(text: &str) -> usize {
+    let code = if text.chars().any(|c| matches!(c, '\u{ac00}'..='\u{d7a3}')) {
+        "ko"
+    } else if text.chars().any(wide) {
+        "zh"
+    } else {
+        "en"
+    };
+    book()
+        .langs
+        .iter()
+        .position(|l| l.code == code)
+        .unwrap_or(0)
+}
+
+/// What is said back, in the language of the request.
+pub(super) fn say(lang: usize, key: &str, fill: &[(&str, &str)]) -> String {
+    let book = book();
+    let text = book
+        .langs
+        .get(lang)
+        .and_then(|l| l.says.get(key))
+        .or_else(|| book.langs.first().and_then(|l| l.says.get(key)))
+        .copied()
+        .unwrap_or_default();
+    // One pass, so what is filled in is never read as a place to fill.
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        match fill.iter().find(|(k, _)| {
+            tail[1..]
+                .strip_prefix(k)
+                .is_some_and(|t| t.starts_with('}'))
+        }) {
+            Some((k, v)) => {
+                out.push_str(v);
+                rest = &tail[k.len() + 2..];
+            }
+            None => {
+                out.push('{');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A request that matched a pattern.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Request {
+    pub kind: &'static str,
+    pub lang: usize,
+    pub slots: Vec<(char, String)>,
+}
+
+impl Request {
+    pub fn slot(&self, slot: char) -> &str {
+        self.slots
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    }
+}
+
+/// Where each slot lies, when `segs` covers all of `text`.
+fn fit(segs: &[Seg], text: &[char], from: usize, out: &mut Vec<(char, usize, usize)>) -> bool {
+    let Some(seg) = segs.first() else {
+        return from == text.len();
+    };
+    match seg {
+        Seg::Lit(lit) => {
+            text[from..].starts_with(lit) && fit(&segs[1..], text, from + lit.len(), out)
+        }
+        Seg::Slot(slot) => {
+            let held = |end: usize, out: &mut Vec<(char, usize, usize)>| {
+                if text[from..end].iter().all(|c| c.is_whitespace()) {
+                    return false;
+                }
+                // Quoted text is never cut apart.
+                if text[from..end].iter().filter(|&&c| c == '"').count() % 2 == 1 {
+                    return false;
+                }
+                if *slot == 'n' {
+                    let said: String = text[from..end].iter().collect();
+                    if number(said.trim()).is_none() {
+                        return false;
+                    }
+                }
+                out.push((*slot, from, end));
+                if fit(&segs[1..], text, end, out) {
+                    return true;
+                }
+                out.pop();
+                false
+            };
+            match segs.get(1) {
+                None => held(text.len(), out),
+                Some(Seg::Slot(_)) => false,
+                Some(Seg::Lit(next)) => {
+                    let mut ends: Vec<usize> = (from + 1..=text.len().saturating_sub(next.len()))
+                        .filter(|&i| text[i..].starts_with(next))
+                        .collect();
+                    // Text to be typed keeps what looks like the separator.
+                    if *slot == 't' {
+                        ends.reverse();
+                    }
+                    ends.into_iter().any(|end| held(end, out))
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn number(word: &str) -> Option<i32> {
+    word.parse().ok().or_else(|| {
+        book().langs.iter().find_map(|l| {
+            l.lists
+                .get("w.num")?
+                .iter()
+                .position(|n| n == word)
+                .and_then(|i| i32::try_from(i).ok())
+        })
+    })
+}
+
+/// The kinds whose text is kept exactly as said.
+fn literal(kind: &str) -> bool {
+    matches!(
+        kind,
+        "write" | "write_in" | "enter" | "run" | "tell" | "answer" | "set"
+    )
+}
+
+/// `text` without the polite words around it.
+fn trimmed(text: &str) -> String {
+    let mut out = text.to_string();
+    loop {
+        let fold = folded(&out);
+        let chars = out.chars().count();
+        // An unspaced script needs no space after the word.
+        let lead = all("w.lead").find(|w| {
+            fold.strip_prefix(*w).is_some_and(|r| {
+                let joined = w.chars().any(|c| matches!(c, '\u{4e00}'..='\u{9fff}'));
+                !r.trim().is_empty() && (r.starts_with([' ', ',']) || joined)
+            })
+        });
+        if let Some(lead) = lead {
+            out = out
+                .chars()
+                .skip(lead.chars().count())
+                .collect::<String>()
+                .trim_start_matches([' ', ','])
+                .to_string();
+            continue;
+        }
+        let tail = all("w.tail").find(|w| {
+            fold.strip_suffix(*w).is_some_and(|r| {
+                !r.trim().is_empty() && (r.ends_with([' ', ',']) || r.chars().any(wide))
+            })
+        });
+        if let Some(tail) = tail {
+            out = out
+                .chars()
+                .take(chars - tail.chars().count())
+                .collect::<String>()
+                .trim_end_matches([' ', ','])
+                .to_string();
+            continue;
+        }
+        return out;
+    }
+}
+
+fn exact(text: &str) -> Option<Request> {
+    let original: Vec<char> = text.chars().collect();
+    let low: Vec<char> = original.iter().map(|&c| fold(c)).collect();
+    let home = guess(text);
+    let mut best: Option<(&Pattern, Vec<(char, usize, usize)>)> = None;
+    for pattern in &book().patterns {
+        if let Some((found, _)) = &best {
+            if pattern.weight < found.weight || found.lang == home {
+                break;
+            }
+            if pattern.lang != home {
+                continue;
+            }
+        }
+        let mut spans = Vec::new();
+        if fit(&pattern.segs, &low, 0, &mut spans) {
+            best = Some((pattern, spans));
+        }
+    }
+    best.map(|(pattern, spans)| Request {
+        kind: pattern.key,
+        lang: pattern.lang,
+        slots: spans
+            .into_iter()
+            .map(|(slot, a, b)| {
+                let said: String = original[a..b].iter().collect();
+                (slot, said.trim().to_string())
+            })
+            .collect(),
+    })
+}
+
+/// The end of the request, without the full stop a transcript adds. Quoted
+/// text keeps its own.
+fn stopped(text: &str) -> &str {
+    let t = text.trim().trim_start_matches(['¿', '¡']);
+    t.trim_end_matches(['.', '!', '?', '。', '！', '？'])
+        .trim_end()
+}
+
+/// What kind of request this is, or `None` when no pattern covers it.
+pub(super) fn read(text: &str) -> Option<Request> {
+    let text = stopped(text);
+    let raw = exact(text);
+    if raw.as_ref().is_some_and(|r| literal(r.kind)) {
+        return raw;
+    }
+    let short = trimmed(text);
+    if short != text {
+        if let Some(found) = exact(&short) {
+            return Some(found);
+        }
+    }
+    if raw.is_some() {
+        return raw;
+    }
+    // A verb heard one letter wrong.
+    let (first, rest) = short.split_once(' ')?;
+    let said = folded(first);
+    if said.chars().count() < 4 {
+        return None;
+    }
+    let verb = book().patterns.iter().find_map(|p| match p.segs.first() {
+        Some(Seg::Lit(lit)) if lit.last() == Some(&' ') => {
+            let verb: String = lit[..lit.len() - 1].iter().collect();
+            (!verb.contains(' ') && verb.chars().count() >= 4 && edits(&said, &verb) == 1)
+                .then_some(verb)
+        }
+        _ => None,
+    })?;
+    exact(&format!("{verb} {rest}"))
+}
+
+/// Changes of one letter, or two letters swapped, from `a` to `b`.
+pub(super) fn edits(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 2 {
+        return 3;
+    }
+    let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in rows.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in rows[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let swap = usize::from(a[i - 1] != b[j - 1]);
+            let mut cost = (rows[i - 1][j] + 1)
+                .min(rows[i][j - 1] + 1)
+                .min(rows[i - 1][j - 1] + swap);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                cost = cost.min(rows[i - 2][j - 2] + 1);
+            }
+            rows[i][j] = cost;
+        }
+    }
+    rows[a.len()][b.len()]
+}
+
+/// Whether the request asks something: it opens with a word that asks, holds
+/// one where a language puts it elsewhere, or ends in a question mark without
+/// being worded as a command ("can you press save?" is one, and acts). A
+/// request that asks is answered in words; no model is given anything to press
+/// for it.
+pub(super) fn asks(text: &str) -> bool {
+    let text = text.trim();
+    let request = read(text);
+    let worded = request.as_ref().map(|r| r.kind);
+    // Text to type, send or look for may itself be a question.
+    if request
+        .as_ref()
+        .is_some_and(|r| literal(r.kind) || matches!(r.kind, "find_text" | "web"))
+    {
+        return false;
+    }
+    let low = folded(&trimmed(text));
+    let opens = all("w.asks").any(|w| {
+        low.strip_prefix(w)
+            .is_some_and(|r| r.is_empty() || r.starts_with([' ', '?', '\'']))
+    });
+    if opens || all("w.asking").any(|w| low.contains(w)) || low.starts_with('¿') {
+        return true;
+    }
+    let marked = text.ends_with(['?', '？']);
+    marked
+        && matches!(
+            worded,
+            None | Some(
+                "ask"
+                    | "sum"
+                    | "screen"
+                    | "state"
+                    | "reads"
+                    | "where"
+                    | "pointwhat"
+                    | "status"
+                    | "doing"
+                    | "pick"
+            )
+        )
+}
+
+/// Whether a model may only answer in words: the request asks, or it ends in a
+/// question mark and no rule could act on it.
+pub(super) fn answer_only(text: &str) -> bool {
+    asks(text) || text.trim().ends_with(['?', '？'])
+}
+
+/// Whether what follows could begin a request of its own.
+fn begins(text: &str) -> bool {
+    let low = folded(text);
+    let verb_first = book().patterns.iter().any(|p| match p.segs.first() {
+        Some(Seg::Lit(lit)) => {
+            let lit: String = lit.iter().collect();
+            if p.segs.len() == 1 {
+                // A whole command of its own: "paste".
+                low.strip_prefix(&lit).is_some_and(|r| {
+                    r.is_empty() || r.starts_with([' ', ',', ';']) || lit.chars().any(wide)
+                })
+            } else {
+                low.starts_with(&lit)
+            }
+        }
+        _ => false,
+    });
+    // Where the verb comes last, the whole part has to be read.
+    verb_first || (text.chars().any(wide) && read(text).is_some_and(|r| r.kind != "pick"))
+}
+
+/// Drops what the speaker took back: "click Next, no, Back" is "click Back".
+pub(super) fn corrected(request: &str) -> String {
+    let low: Vec<char> = request.chars().map(fold).collect();
+    if read(request).is_some_and(|r| matches!(r.kind, "actually" | "other" | "tell" | "answer")) {
+        return request.to_string();
+    }
+    let chars: Vec<char> = request.chars().collect();
+    let cut = all("w.correct")
+        .filter_map(|marker| {
+            let marker: Vec<char> = marker.chars().collect();
+            let at = (1..low.len().saturating_sub(marker.len()))
+                .rev()
+                .find(|&i| low[i..].starts_with(&marker))?;
+            Some((at, at + marker.len()))
+        })
+        .max_by_key(|(a, b)| (b - a, *a));
+    let Some((end, next)) = cut else {
+        return request.to_string();
+    };
+    let before: String = chars[..end].iter().collect();
+    let after: String = chars[next..].iter().collect();
+    let after = after.trim_matches([' ', ',', '，']);
+    let quotes = before.chars().map(fold).filter(|&c| c == '"').count();
+    if after.is_empty() || quotes % 2 == 1 {
+        return request.to_string();
+    }
+    let Some(earlier) = read(&before) else {
+        return request.to_string();
+    };
+    if literal(earlier.kind) && earlier.kind != "set" {
+        return request.to_string();
+    }
+    if read(after).is_some_and(|r| r.kind != "pick") {
+        return after.to_string();
+    }
+    // The verb carries over to the new name.
+    let name = earlier.slot('x');
+    match before.rfind(name) {
+        Some(at) if !name.is_empty() => {
+            format!("{}{after}{}", &before[..at], &before[at + name.len()..])
+        }
+        _ => after.to_string(),
+    }
+}
+
+/// Kinds of application a request can be made in without it being in front.
+const APPS: &[&str] = &[
+    "calculator",
+    "browser",
+    "files",
+    "mail",
+    "music",
+    "photos",
+    "calendar",
+    "notes",
+    "editor",
+];
+
+/// Every name of those applications, in every language.
+fn applications() -> impl Iterator<Item = &'static str> {
+    book()
+        .meanings
+        .iter()
+        .filter(|(_, things)| things.iter().any(|t| APPS.contains(t)))
+        .map(|(name, _)| name.as_str())
+}
+
+/// "press 7 in the calculator": which of `names` the request is to be done in,
+/// and the request without it.
+pub(super) fn inside<'a>(
+    text: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Option<(String, String, usize)> {
+    let text = stopped(text);
+    // "type hello in notes" names a field, not where to go.
+    if read(text).is_some_and(|r| matches!(r.kind, "write_in" | "run" | "set")) {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let low: String = chars.iter().map(|&c| fold(c)).collect();
+    let len = chars.len();
+    let take = |a: usize, b: usize| -> String { chars[a..b].iter().collect() };
+    let mut best: Option<(usize, String, String, usize)> = None;
+    for name in names.filter(|n| !n.is_empty() && low.contains(*n)) {
+        for (tongue, lang) in book().langs.iter().enumerate() {
+            for form in lang.lists.get("w.inside").into_iter().flatten() {
+                let whole = form.replace("{x}", name);
+                let size = whole.chars().count();
+                if size >= len || best.as_ref().is_some_and(|b| b.0 >= size) {
+                    continue;
+                }
+                let wide_end = |c: Option<char>| c.is_some_and(wide);
+                let rest = if low.starts_with(&whole)
+                    && low[whole.len()..].starts_with(|c: char| c == ' ' || c == ',' || wide(c))
+                {
+                    take(size, len)
+                } else if low.ends_with(&whole)
+                    && (low[..low.len() - whole.len()].ends_with([' ', ','])
+                        || wide_end(whole.chars().next()))
+                {
+                    take(0, len - size)
+                } else {
+                    continue;
+                };
+                let rest = rest.trim_matches([' ', ',', '，']).to_string();
+                if !rest.is_empty() {
+                    best = Some((size, name.to_string(), rest, tongue));
+                }
+            }
+        }
+    }
+    best.map(|(_, name, rest, tongue)| (name, rest, tongue))
+}
+
+/// A request made of kind `kind` about `name`, as one language says it.
+fn phrase(tongue: usize, kind: &str, name: &str) -> String {
+    let found = book()
+        .patterns
+        .iter()
+        .filter(|p| p.lang == tongue && p.key == kind)
+        .min_by_key(|p| p.weight);
+    let Some(pattern) = found else {
+        return format!("open {name}");
+    };
+    pattern
+        .segs
+        .iter()
+        .map(|s| match s {
+            Seg::Lit(l) => l.iter().collect(),
+            Seg::Slot(_) => name.to_string(),
+        })
+        .collect()
+}
+
+/// An application named beside a request is opened, or brought to the front,
+/// before the request is done in it.
+fn placed(part: String) -> Vec<String> {
+    match inside(&part, applications()) {
+        Some((name, rest, tongue)) if read(&rest).is_some() => {
+            vec![phrase(tongue, "open", &name), rest]
+        }
+        _ => vec![part],
+    }
+}
+
+/// Splits a compound request into its parts. Quoted text is never split, and a
+/// message for an agent is taken whole.
+pub fn split(request: &str) -> Vec<String> {
+    let mut rest = corrected(request.trim());
+    let mut parts = Vec::new();
+    // Verb-linking forms become two imperatives.
+    for pair in all("w.chain") {
+        if let Some((linked, plain)) = pair.split_once(" > ") {
+            rest = rest.replace(&format!("{linked} "), &format!("{plain}; "));
+        }
+    }
+    loop {
+        if read(&rest).is_some_and(|r| matches!(r.kind, "tell" | "answer" | "actually" | "other")) {
+            break;
+        }
+        let chars: Vec<char> = rest.chars().collect();
+        let low: Vec<char> = chars.iter().map(|&c| fold(c)).collect();
+        let mut quoted = false;
+        let mut cut = None;
+        'scan: for i in 1..low.len() {
+            if low[i - 1] == '"' {
+                quoted = !quoted;
+            }
+            if quoted {
+                continue;
+            }
+            for (key, sure) in [("w.then", true), ("w.and", false)] {
+                for joint in all(key) {
+                    // Spaced words are joined with spaces around them.
+                    let mut with: Vec<char> = Vec::new();
+                    let bare = joint.trim();
+                    if bare.chars().all(|c| c.is_ascii_alphabetic() || c == ' ') {
+                        with.push(' ');
+                    }
+                    with.extend(bare.chars());
+                    if bare.chars().any(|c| c.is_alphabetic() && !wide(c)) {
+                        with.push(' ');
+                    }
+                    if !low[i..].starts_with(&with) {
+                        continue;
+                    }
+                    let after: String = chars[i + with.len()..].iter().collect();
+                    let after = after.trim();
+                    if !after.is_empty() && (sure || begins(after)) {
+                        cut = Some((i, i + with.len()));
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        let Some((end, next)) = cut else {
+            break;
+        };
+        parts.push(chars[..end].iter().collect::<String>());
+        rest = chars[next..].iter().collect::<String>().trim().to_string();
+    }
+    parts.push(rest);
+    parts
+        .into_iter()
+        .map(|p| p.trim().trim_end_matches([',', '，', ';']).to_string())
+        .filter(|p| !p.is_empty())
+        .flat_map(placed)
+        .collect()
+}
