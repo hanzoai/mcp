@@ -1731,6 +1731,7 @@ impl Cx<'_> {
             "up" => self.scroll(true, lines),
             "down" => self.scroll(false, lines),
             "more" => self.scroll(false, 15),
+            "rise" => self.scroll(true, 15),
             "show" => self.show(x),
             "caret" => self.caret(x),
             "compose" => self.named_press("compose"),

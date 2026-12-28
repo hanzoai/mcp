@@ -713,7 +713,12 @@ impl Goal {
                     across: 0,
                 }]
             };
-            let acts = scroll(-5);
+            // Down; and where there is nowhere else to look, once that is
+            // done, back up.
+            let mut acts = scroll(-5);
+            if self.tried(&acts) && !usable().any(place) {
+                acts = scroll(5);
+            }
             if self.memo.scrolls < SCROLLS && !self.tried(&acts) {
                 self.memo.scrolls += 1;
                 let plan = self.look_plan(screen, acts, "scroll");
@@ -722,9 +727,7 @@ impl Goal {
         }
         let places = usable()
             .filter(|e| e.role == Role::Tab && !e.focused)
-            .chain(usable().filter(|e| {
-                e.role == Role::Menu || lang::meanings(&find::label(&e.name)).contains(&"menu")
-            }));
+            .chain(usable().filter(|e| menu(e)));
         for e in places {
             let acts = vec![Act::Press { element: e.id }];
             if self.memo.looked.contains(&e.name) || self.tried(&acts) {
@@ -746,4 +749,14 @@ impl Goal {
             source: Source::Rule,
         }
     }
+}
+
+/// A menu, or what opens one.
+fn menu(e: &crate::Element) -> bool {
+    e.role == Role::Menu || lang::meanings(&find::label(&e.name)).contains(&"menu")
+}
+
+/// Somewhere else to look: a tab or a menu.
+fn place(e: &crate::Element) -> bool {
+    e.role == Role::Tab && !e.focused || menu(e)
 }
