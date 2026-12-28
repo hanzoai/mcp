@@ -156,6 +156,12 @@ impl Linux {
             let bus = self.bus().await?;
             let apps = bus.apps().await?;
             self.ears.watch.shells.list(bus, &apps, self.ears.watch.deaf(), false);
+            // Chromium builds its pages' trees once asked, so ask now: the
+            // first look then finds them built.
+            for app in apps {
+                let (bus, executor) = (bus.clone(), bus.0.executor().clone());
+                executor.spawn(async move { announce(&bus, &app).await }, "announce").detach();
+            }
             anyhow::Ok(())
         });
     }
@@ -311,14 +317,10 @@ impl Linux {
         if !self.told.insert(app.bus.clone()) {
             return;
         }
-        let toolkit: Result<String> = bus.read(app, APPLICATION, "ToolkitName").await;
-        if !toolkit.is_ok_and(|t| t == "Chromium") {
-            return;
+        // Waited for only while there is nothing under a window yet.
+        if announce(bus, app).await {
+            self.ears.watch.settle(&app.bus, Duration::from_millis(200), Duration::from_millis(1500));
         }
-        for frame in bus.children(app).await.unwrap_or_default() {
-            let _: Result<HashMap<String, String>> = bus.call(&frame, ACCESSIBLE, "GetAttributes", &()).await;
-        }
-        self.ears.watch.settle(&app.bus, Duration::from_millis(200), Duration::from_millis(1500));
     }
 
     fn reach(&mut self, id: u64) -> Result<()> {
@@ -742,6 +744,23 @@ impl Native for Linux {
         let _ = block_on(self.bus());
         self.ears.watch.wait(within)
     }
+}
+
+/// Asks a Chromium application's windows for their attributes. Whether it has
+/// yet to build what is in them.
+async fn announce(bus: &Bus, app: &Node) -> bool {
+    let toolkit: Result<String> = bus.read(app, APPLICATION, "ToolkitName").await;
+    if !toolkit.is_ok_and(|t| t == "Chromium") {
+        return false;
+    }
+    let mut built = false;
+    for frame in bus.children(app).await.unwrap_or_default() {
+        for child in bus.children(&frame).await.unwrap_or_default() {
+            built |= bus.children(&child).await.is_ok_and(|c| !c.is_empty());
+        }
+        let _: Result<HashMap<String, String>> = bus.call(&frame, ACCESSIBLE, "GetAttributes", &()).await;
+    }
+    !built
 }
 
 /// The one X window a frame is drawn in, or 0 when several fit equally.

@@ -6,6 +6,7 @@ use futures_util::future::{join, join4, join_all};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue};
 
@@ -126,14 +127,18 @@ pub(super) struct Found {
 
 /// The accessibility bus.
 #[derive(Clone)]
-pub(super) struct Bus(pub zbus::Connection);
+pub(super) struct Bus(
+    pub zbus::Connection,
+    /// The applications that know only where things are in their windows.
+    Arc<Mutex<HashSet<String>>>,
+);
 
 impl Bus {
     pub async fn open() -> Result<Self> {
         let session = zbus::Connection::session().await?;
         let address: String =
             call(&session, ("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus", "GetAddress", &()).await?;
-        Ok(Self(zbus::connection::Builder::address(address.as_str())?.build().await?))
+        Ok(Self(zbus::connection::Builder::address(address.as_str())?.build().await?, Arc::default()))
     }
 
     pub async fn call<B, R>(&self, n: &Node, interface: &str, method: &str, body: &B) -> Result<R>
@@ -184,9 +189,27 @@ impl Bus {
         Ok(self.read::<Ref>(n, ACCESSIBLE, "Parent").await?.node())
     }
 
-    /// Where a control is, on the screen (0) or in its window (1).
-    async fn extents(&self, n: &Node, coordinates: u32) -> Result<(i32, i32, i32, i32)> {
-        self.call(n, COMPONENT, "GetExtents", &(coordinates,)).await
+    /// Where a control is: on the screen, or in its window for an application
+    /// that knows no better. GTK 4 puts everything at the screen's corner;
+    /// `tree::origin` adds where its window is. Once an application has shown
+    /// which it is, each control costs one call.
+    async fn extents(&self, n: &Node) -> Result<(i32, i32, i32, i32)> {
+        let ask = |coordinates: u32| async move {
+            self.call::<_, (i32, i32, i32, i32)>(n, COMPONENT, "GetExtents", &(coordinates,)).await
+        };
+        let local = || self.1.lock().unwrap_or_else(|e| e.into_inner());
+        if local().contains(&n.bus) {
+            return ask(1).await;
+        }
+        let place = ask(0).await?;
+        if (place.0, place.1) != (0, 0) {
+            return Ok(place);
+        }
+        let inside = ask(1).await?;
+        if (inside.0, inside.1) != (0, 0) {
+            local().insert(n.bus.clone());
+        }
+        Ok(inside)
     }
 
     /// One control: its role, whether the application says it is on the screen,
@@ -195,13 +218,8 @@ impl Bus {
         let role = self.role(n);
         let name = self.read::<String>(n, ACCESSIBLE, "Name");
         let state = self.state(n);
-        let place = self.extents(n, 0);
-        let (role, name, state, mut place) = join4(role, name, state, place).await;
-        // GTK 4 puts everything at the screen's corner, and knows only where
-        // it is in its window; `tree::origin` adds where the window is.
-        if let Ok((0, 0, _, _)) = place {
-            place = self.extents(n, 1).await;
-        }
+        let place = self.extents(n);
+        let (role, name, state, place) = join4(role, name, state, place).await;
         let role = role?;
         let state = state.unwrap_or(State(Vec::new()));
         let (x, y, w, h) = place.unwrap_or_default();
