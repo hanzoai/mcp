@@ -14,13 +14,14 @@ mod input;
 mod menu;
 mod ocr;
 mod shells;
+mod tree;
 mod watch;
 
 use crate::{Act, Element, Native, Rect, Role, Screen, Shot, Tree, Window, Word};
 use a11y::FOCUSED;
 use a11y::{
-    Bus, Node, ACCESSIBLE, ACTION, APPLICATION, COMPONENT, EDITABLE, FRAME, PASSWORD, SELECTION, SLIDER, SPIN, TABS,
-    TEXT, VALUE,
+    Bus, Node, ACCESSIBLE, ACTION, APPLICATION, COMPONENT, DIALOG, EDITABLE, FRAME, PASSWORD, SELECTION, SLIDER, SPIN,
+    TABS, TEXT, VALUE, WINDOW,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use async_io::block_on;
@@ -29,8 +30,10 @@ use menu::{Exports, Handle};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use tree::Snapshot;
 use watch::Ears;
 use x11rb::connection::Connection as _;
+use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, ImageFormat, InputFocus,
     StackMode,
@@ -40,9 +43,6 @@ use x11rb::rust_connection::RustConnection;
 use zbus::zvariant::Value;
 
 const DEPTH: usize = 40;
-/// How long a read of a window is served again when nothing was heard to
-/// change, for applications that do not tell of everything.
-const FRESH: Duration = Duration::from_secs(2);
 
 struct Atoms {
     stacking: u32,
@@ -65,11 +65,19 @@ struct Atoms {
 
 /// A window's controls as last read.
 struct Cached {
+    snapshot: Snapshot,
     tree: Tree,
-    bus: String,
-    mark: (u64, u64),
-    at: Instant,
+    /// How many changes the application had told of when the read began, and
+    /// when that was. `None` for one that is read afresh every time.
+    mark: Option<(u64, Instant)>,
 }
+
+/// A read this soon after input may catch an application that has not yet taken
+/// it in, so it is not kept.
+const SETTLED: Duration = Duration::from_millis(500);
+/// An application may tell of some changes and not others: nothing is served
+/// from memory longer than this.
+const KEPT: Duration = Duration::from_secs(10);
 
 pub struct Linux {
     /// Opened by the first read of a control: input and capture work without it.
@@ -82,6 +90,8 @@ pub struct Linux {
     handles: HashMap<u64, Handle>,
     ears: Ears,
     cache: HashMap<u64, Cached>,
+    /// The windows as last listed, and the watcher's count then.
+    listed: Option<(u64, Vec<Window>)>,
     /// Keycodes down until `Release`.
     held: Vec<u8>,
     /// Applications already told that an accessibility client is here.
@@ -118,7 +128,7 @@ impl Linux {
             protocols: atom("WM_PROTOCOLS")?,
             delete: atom("WM_DELETE_WINDOW")?,
         };
-        Ok(Self {
+        let desk = Self {
             bus: OnceLock::new(),
             session: OnceLock::new(),
             x,
@@ -128,11 +138,26 @@ impl Linux {
             handles: HashMap::new(),
             ears: Ears::open()?,
             cache: HashMap::new(),
+            listed: None,
             held: Vec::new(),
             told: HashSet::new(),
             reader: None,
             wayland: std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        })
+        };
+        desk.warm();
+        Ok(desk)
+    }
+
+    /// Connects to accessibility now and starts finding the terminals, so no
+    /// request pays for either. Without an accessibility bus it connects when
+    /// one is first needed.
+    fn warm(&self) {
+        let _ = block_on(async {
+            let bus = self.bus().await?;
+            let apps = bus.apps().await?;
+            self.ears.watch.shells.list(bus, &apps, self.ears.watch.deaf(), false);
+            anyhow::Ok(())
+        });
     }
 
     /// Refused where X is only a guest of the compositor.
@@ -145,7 +170,7 @@ impl Linux {
 
     fn node(&self, id: u64) -> Result<Node> {
         match self.handles.get(&id) {
-            Some(Handle::Node(n)) => Ok(n.clone()),
+            Some(Handle::Node(n, _)) => Ok(n.clone()),
             Some(_) => bail!("a menu command can only be pressed"),
             None => bail!("that control is not known; look again"),
         }
@@ -195,7 +220,7 @@ impl Linux {
         let at = self.x.translate_coordinates(window, self.root, 0, 0).ok()?.reply().ok()?;
         let class =
             self.x.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256).ok()?.reply().ok()?;
-        let app = class.value.split(|b| *b == 0).filter(|s| !s.is_empty()).last().unwrap_or_default();
+        let app = class.value.split(|b| *b == 0).rfind(|s| !s.is_empty()).unwrap_or_default();
         Some(Window {
             id: u64::from(window),
             pid: self.words(window, self.atoms.pid).first().copied().unwrap_or(0),
@@ -262,7 +287,7 @@ impl Linux {
         let mut frames = Vec::new();
         for app in &own {
             for f in bus.children(app).await.unwrap_or_default() {
-                if let Ok((_, e)) = bus.element(&f, window.id, window.pid).await {
+                if let Ok((_, _, e)) = bus.element(&f, window.id, window.pid).await {
                     frames.push((f, e));
                 }
             }
@@ -290,11 +315,10 @@ impl Linux {
         if !toolkit.is_ok_and(|t| t == "Chromium") {
             return;
         }
-        let before = self.ears.watch.mark(&app.bus).map_or(0, |m| m.1);
         for frame in bus.children(app).await.unwrap_or_default() {
             let _: Result<HashMap<String, String>> = bus.call(&frame, ACCESSIBLE, "GetAttributes", &()).await;
         }
-        self.ears.watch.settle(&app.bus, before, Duration::from_millis(200), Duration::from_millis(1500));
+        self.ears.watch.settle(&app.bus, Duration::from_millis(200), Duration::from_millis(1500));
     }
 
     fn reach(&mut self, id: u64) -> Result<()> {
@@ -310,9 +334,9 @@ impl Linux {
                         let index: i32 = bus.call(&at, ACCESSIBLE, "GetIndexInParent", &()).await?;
                         let _: bool = bus.call(&up, SELECTION, "SelectChild", &(index,)).await?;
                     }
-                    Ok(FRAME) => {
+                    // The outermost names the X window; GTK 4 calls some dialogs.
+                    Ok(FRAME | DIALOG | WINDOW) => {
                         title = bus.read(&up, ACCESSIBLE, "Name").await.unwrap_or_default();
-                        break;
                     }
                     Ok(_) => {}
                     Err(_) => break,
@@ -322,7 +346,7 @@ impl Linux {
             Ok::<_, anyhow::Error>((bus.pid(&node.bus).await, title))
         })?;
         // The frame's name may have changed with its page, so read it after the switch.
-        let place = block_on(bus.element(&node, 0, pid))?.1.rect;
+        let place = block_on(bus.element(&node, 0, pid))?.2.rect;
         let (cx, cy) = place.center();
         let own: Vec<Window> = self.windows()?.into_iter().filter(|w| w.pid == pid || w.pid == 0).collect();
         let window = own
@@ -344,7 +368,7 @@ impl Linux {
         }
         let node = self.node(id)?;
         let bus = block_on(self.bus())?.clone();
-        let (_, e) = block_on(bus.element(&node, 0, 0)).context("that control is gone")?;
+        let (_, _, e) = block_on(bus.element(&node, 0, 0)).context("that control is gone")?;
         if !e.enabled {
             bail!("{:?} is disabled", e.name);
         }
@@ -363,13 +387,17 @@ impl Linux {
         }
         self.seat("clicking")?;
         let (x, y) = e.rect.center();
-        self.click(x, y, crate::Button::Left, 1)
+        let (dx, dy) = match self.handles.get(&id) {
+            Some(Handle::Node(_, offset)) => *offset,
+            _ => (0, 0),
+        };
+        self.click(x + dx, y + dy, crate::Button::Left, 1)
     }
 
     fn set(&mut self, id: u64, value: &str) -> Result<()> {
         let node = self.node(id)?;
         let bus = block_on(self.bus())?.clone();
-        let (role, e) = block_on(bus.element(&node, 0, 0)).context("that control is gone")?;
+        let (role, _, e) = block_on(bus.element(&node, 0, 0)).context("that control is gone")?;
         if !e.enabled {
             bail!("{:?} is disabled", e.name);
         }
@@ -443,6 +471,24 @@ impl Linux {
         }
     }
 
+    /// Time since the last input of any kind, where the server can say.
+    fn quiet(&self) -> Option<Duration> {
+        let info = self.x.screensaver_query_info(self.root).ok()?.reply().ok()?;
+        Some(Duration::from_millis(info.ms_since_user_input.into()))
+    }
+
+    /// The tree a snapshot shows now, kept for the next read.
+    fn serve(&mut self, window: Window, mut kept: Cached) -> Tree {
+        let shown = kept.snapshot.elements();
+        for (node, e) in &shown {
+            self.handles.insert(e.id, Handle::Node((*node).clone(), kept.snapshot.offset));
+        }
+        kept.tree = Tree { window, elements: shown.into_iter().map(|(_, e)| e).collect() };
+        let tree = kept.tree.clone();
+        self.cache.insert(tree.window.id, kept);
+        tree
+    }
+
     /// The part of the screen meant.
     fn area(&mut self, rect: Option<Rect>) -> Result<Rect> {
         let (sw, sh) = self.screen()?;
@@ -466,6 +512,15 @@ impl Drop for Linux {
 
 impl Native for Linux {
     fn windows(&mut self) -> Result<Vec<Window>> {
+        // Served from memory until X says a window changed. Without a window
+        // manager not every change is told, so it is asked each time.
+        let mark = self.ears.watch.windows();
+        if let Some((at, list)) = &self.listed {
+            if mark == Some(*at) {
+                return Ok(list.clone());
+            }
+        }
+        let managed = self.managed();
         let active = self.active();
         let mut ids = self.words(self.root, self.atoms.stacking);
         if ids.is_empty() {
@@ -483,55 +538,63 @@ impl Native for Linux {
                 .collect();
         }
         // Front first.
-        Ok(ids.into_iter().rev().filter_map(|w| self.describe(w, active)).collect())
+        let list: Vec<Window> = ids.into_iter().rev().filter_map(|w| self.describe(w, active)).collect();
+        self.listed = mark.filter(|_| managed).map(|at| (at, list.clone()));
+        Ok(list)
     }
 
     fn look(&mut self, window: Option<u64>) -> Result<Tree> {
         let window = self.pick(window)?;
-        if let Some(c) = self.cache.get(&window.id) {
-            if c.tree.window == window && c.at.elapsed() < FRESH && self.ears.watch.mark(&c.bus) == Some(c.mark) {
-                return Ok(c.tree.clone());
-            }
-        }
-        let (at, app, mark, found) = block_on(async {
-            let top = self.frame(&window).await?;
-            let app = top.bus.clone();
-            let bus = self.bus().await?;
-            // Taken before the walk: what changes during it is not kept.
-            let mark = self.ears.watch.mark(&app);
-            let at = Instant::now();
-            let mut found = bus.walk(top, window.id, window.pid, false).await;
-            found.retain(|(_, _, e)| e.showing && (e.role != Role::Other || !e.name.is_empty()));
-            let values = join_all(found.iter().map(|(n, _, e)| async move {
-                match e.role {
-                    Role::Field if !e.secret => bus.string(n, 500).await.ok(),
-                    _ => None,
+        if let Some(mut kept) = self.cache.remove(&window.id) {
+            let bus = kept.snapshot.top.bus.clone();
+            let (old, size) = (kept.tree.window.rect, (window.rect.w, window.rect.h));
+            // Asked of the server, so input by any program or the person counts
+            // the moment it happens, whoever is reading.
+            let quiet = self.quiet();
+            let heard = self.ears.watch.mark(&bus);
+            let still = kept.mark.filter(|(_, at)| {
+                size == (old.w, old.h) && at.elapsed() < KEPT && quiet.is_some_and(|q| q > at.elapsed())
+            });
+            let changes = still.and_then(|(was, _)| self.ears.watch.since(&bus, was));
+            if let Some(changes) = changes {
+                if changes.is_empty() && kept.tree.window == window {
+                    let tree = kept.tree.clone();
+                    self.cache.insert(window.id, kept);
+                    return Ok(tree);
                 }
-            }))
-            .await;
-            for ((_, _, e), v) in found.iter_mut().zip(values) {
-                e.value = v;
+                let bus = block_on(self.bus())?;
+                kept.snapshot.shift(old, window.rect);
+                block_on(kept.snapshot.update(bus, changes));
+                kept.mark = heard.zip(still).map(|(count, (_, at))| (count, at));
+                return Ok(self.serve(window, kept));
             }
-            anyhow::Ok((at, app, mark, found))
-        })?;
-        self.keep(found.iter().map(|(n, _, e)| (Handle::Node(n.clone()), e.id)));
-        let tree = Tree { window, elements: found.into_iter().map(|(_, _, e)| e).collect() };
-        if let Some(mark) = mark {
-            self.cache.insert(tree.window.id, Cached { tree: tree.clone(), bus: app, mark, at });
         }
-        Ok(tree)
+        let settled = self.quiet().is_some_and(|q| q >= SETTLED);
+        let (snapshot, mark) = block_on(async {
+            let top = self.frame(&window).await?;
+            // Taken before the walk: what changes during it is read again.
+            let mark = self.ears.watch.mark(&top.bus).filter(|_| settled).map(|count| (count, Instant::now()));
+            let bus = self.bus().await?;
+            anyhow::Ok((Snapshot::read(bus, top, &window).await, mark))
+        })?;
+        let tree = Tree { window: window.clone(), elements: Vec::new() };
+        Ok(self.serve(window, Cached { snapshot, tree, mark }))
     }
 
     fn terminals(&mut self) -> Result<Vec<Element>> {
         let bus = block_on(self.bus())?.clone();
         let apps = block_on(bus.apps())?;
-        let found = self.ears.watch.shells.list(&bus, &apps, self.ears.watch.deaf());
+        let found = self.ears.watch.shells.list(&bus, &apps, self.ears.watch.deaf(), true);
         let windows = self.windows()?;
         let mut out = Vec::with_capacity(found.len());
         for shell in found {
             let mut element = shell.element;
             element.window = belongs(&shell.frame_element, &windows);
-            self.handles.insert(element.id, Handle::Node(shell.node));
+            let place = windows.iter().find(|w| w.id == element.window);
+            let offset = place.map_or((0, 0), |w| tree::origin(shell.frame_element.rect, w.rect));
+            element.rect.x += offset.0;
+            element.rect.y += offset.1;
+            self.handles.insert(element.id, Handle::Node(shell.node, offset));
             out.push(element);
         }
         out.sort_by_key(|e| e.id);
@@ -558,6 +621,7 @@ impl Native for Linux {
         }
         // Whatever it does, what was read before may no longer hold.
         self.cache.clear();
+        self.listed = None;
         match act {
             Act::Press { element } => self.press(*element),
             Act::Reach { element } => self.reach(*element),
@@ -598,11 +662,11 @@ impl Native for Linux {
             let walked = async {
                 let top = self.frame(&window).await?;
                 let bus = self.bus().await?;
-                let found = bus.walk(top, window.id, window.pid, true).await;
+                let found = bus.walk(top, Vec::new(), 0, window.id, window.pid, true).await;
                 // Menu items, check menu items and radio menu items.
                 let commands =
-                    found.into_iter().filter(|(_, role, e)| matches!(role, 8 | 35 | 45) && !e.name.is_empty());
-                anyhow::Ok(commands.map(|(n, _, e)| (Handle::Node(n), e)).collect::<Vec<_>>())
+                    found.into_iter().filter(|f| matches!(f.role, 8 | 35 | 45) && !f.element.name.is_empty());
+                anyhow::Ok(commands.map(|f| (Handle::Node(f.node, (0, 0)), f.element)).collect::<Vec<_>>())
             }
             .await;
             match (walked, exported) {
@@ -624,7 +688,7 @@ impl Native for Linux {
         if rgba.len() != (w * h * 4) as usize {
             bail!("the display is not 32 bits per pixel");
         }
-        for p in rgba.chunks_exact_mut(4) {
+        for p in rgba.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
             p[3] = 255;
         }

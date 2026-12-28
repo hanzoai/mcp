@@ -38,17 +38,48 @@ struct State {
     /// Counts everything `wait` wakes for; `seen` is where it last returned.
     seq: u64,
     seen: u64,
-    /// Changes of the screen as a whole: input and windows.
-    screen: u64,
-    /// Changes inside one application, by its bus name.
-    apps: HashMap<String, u64>,
+    /// Windows made, moved, raised or renamed.
+    windows: u64,
+    /// What each application that has been heard from says changed.
+    apps: HashMap<String, Heard>,
     person: Instant,
+    /// Where the pointer rested, where it was last seen, and when it moved.
+    rest: (i32, i32),
+    last: (i32, i32),
+    moved: Instant,
     sent: VecDeque<(Sent, Instant)>,
     /// Why the person's input can no longer be seen.
     dead: Option<String>,
     /// Why applications' changes can no longer be heard.
     deaf: bool,
 }
+
+/// One control that changed, or one under which things did.
+#[derive(Clone, Debug)]
+pub(super) struct Change {
+    pub path: String,
+    pub below: bool,
+}
+
+#[derive(Default)]
+struct Heard {
+    count: u64,
+    log: VecDeque<(u64, Change)>,
+}
+
+/// A hand resting on a mouse or pad drifts: motion is the person's only once the
+/// pointer is this far, in pixels, from where it rested before moving.
+const DRIFT: f64 = 24.0;
+/// The pointer rests once it has not moved for this long.
+const STILL: Duration = Duration::from_secs(2);
+
+fn pointer(x: &RustConnection, root: u32) -> Result<(i32, i32)> {
+    let at = x.query_pointer(root)?.reply()?;
+    Ok((at.root_x.into(), at.root_y.into()))
+}
+
+/// Changes kept for one application; a reader further behind reads all again.
+const LOG: usize = 512;
 
 pub(super) struct Watch {
     state: Mutex<State>,
@@ -70,16 +101,27 @@ impl Watch {
         s.sent.push_back((sent, now));
     }
 
-    fn input(&self, from_xtest: bool, got: Sent) {
+    /// One key, button or motion. `place` is where a motion left the pointer.
+    fn input(&self, from_xtest: bool, got: Sent, place: Option<(i32, i32)>) {
         let now = Instant::now();
         let mut s = self.lock();
-        s.screen += 1;
         let mine = from_xtest
             && s.sent
                 .iter()
                 .position(|(sent, at)| *sent == got && now - *at <= ECHO)
                 .map(|i| s.sent.remove(i))
                 .is_some();
+        if let Some(at) = place {
+            if now - s.moved > STILL {
+                s.rest = s.last;
+            }
+            (s.last, s.moved) = (at, now);
+            if mine {
+                s.rest = at;
+            } else if f64::from(at.0 - s.rest.0).hypot(f64::from(at.1 - s.rest.1)) <= DRIFT {
+                return;
+            }
+        }
         if !mine {
             s.person = now;
             s.seq += 1;
@@ -89,23 +131,46 @@ impl Watch {
 
     fn windows_changed(&self) {
         let mut s = self.lock();
-        s.screen += 1;
+        s.windows += 1;
         s.seq += 1;
         self.bell.notify_all();
     }
 
-    fn app_changed(&self, bus: &str) {
+    fn app_changed(&self, bus: &str, change: Change) {
         let mut s = self.lock();
-        *s.apps.entry(bus.to_owned()).or_default() += 1;
+        let app = s.apps.entry(bus.to_owned()).or_default();
+        app.count += 1;
+        let at = app.count;
+        app.log.push_back((at, change));
+        if app.log.len() > LOG {
+            app.log.pop_front();
+        }
         s.seq += 1;
         self.bell.notify_all();
     }
 
-    /// Where the screen and one application stand, to tell later whether
-    /// something read now still holds. `None` when changes cannot be heard.
-    pub fn mark(&self, bus: &str) -> Option<(u64, u64)> {
+    /// Where one application stands, to tell later whether something read now
+    /// still holds. `None` when changes cannot be heard, or this application has
+    /// never said anything: one that may tell of nothing is read afresh every
+    /// time.
+    pub fn mark(&self, bus: &str) -> Option<u64> {
         let s = self.lock();
-        (!s.deaf && s.dead.is_none()).then(|| (s.screen, s.apps.get(bus).copied().unwrap_or(0)))
+        let heard = s.apps.get(bus)?.count;
+        (!s.deaf && s.dead.is_none()).then_some(heard)
+    }
+
+    /// What one application said changed after `from`, if all of it is kept.
+    pub fn since(&self, bus: &str, from: u64) -> Option<Vec<Change>> {
+        let s = self.lock();
+        let app = s.apps.get(bus)?;
+        let kept = app.log.front().is_some_and(|(at, _)| *at <= from + 1);
+        (app.count == from || kept).then(|| app.log.iter().filter(|(at, _)| *at > from).map(|c| c.1.clone()).collect())
+    }
+
+    /// Where the windows stand, to tell later whether a list of them holds.
+    pub fn windows(&self) -> Option<u64> {
+        let s = self.lock();
+        s.dead.is_none().then_some(s.windows)
     }
 
     pub fn deafen(&self) {
@@ -145,12 +210,13 @@ impl Watch {
         }
     }
 
-    /// Until one application has been quiet for `quiet` after changing from
-    /// `from`, or `limit` has passed.
-    pub fn settle(&self, bus: &str, from: u64, quiet: Duration, limit: Duration) {
+    /// Until one application has said something and then been quiet for
+    /// `quiet`, or `limit` has passed.
+    pub fn settle(&self, bus: &str, quiet: Duration, limit: Duration) {
         let end = Instant::now() + limit;
+        let count = |s: &State| s.apps.get(bus).map_or(0, |a| a.count);
         let mut s = self.lock();
-        let mut last = from;
+        let (from, mut last) = (count(&s), count(&s));
         loop {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -158,7 +224,7 @@ impl Watch {
             }
             let (next, timed) = self.bell.wait_timeout(s, left.min(quiet)).unwrap_or_else(|e| e.into_inner());
             s = next;
-            let now = s.apps.get(bus).copied().unwrap_or(0);
+            let now = count(&s);
             if timed.timed_out() && now == last && now != from {
                 return;
             }
@@ -213,23 +279,29 @@ impl Watch {
             return;
         }
         let bus = sender.as_str();
-        self.app_changed(bus);
         let body = message.body();
-        let Ok((what, _, _, any)) = body
-            .deserialize::<(String, i32, i32, Value<'_>, HashMap<String, OwnedValue>)>()
-            .map(|b| (b.0, b.1, b.2, b.3))
-        else {
-            return;
+        let decoded = body.deserialize::<(String, i32, i32, Value<'_>, HashMap<String, OwnedValue>)>().ok();
+        let what = decoded.as_ref().map_or("", |d| d.0.as_str()).to_owned();
+        // Whether what is under it changed too, or only the control itself.
+        let below = match member.as_str() {
+            "ChildrenChanged"
+            | "BoundsChanged"
+            | "VisibleDataChanged"
+            | "SelectionChanged"
+            | "ActiveDescendantChanged" => true,
+            "StateChanged" => matches!(what.as_str(), "showing" | "visible" | "expanded" | "defunct"),
+            _ => false,
         };
+        self.app_changed(bus, Change { path: path.as_str().to_owned(), below });
         let source = Node { bus: bus.to_owned(), path: path.as_str().to_owned() };
-        match (member.as_str(), what.as_str()) {
-            ("ChildrenChanged", w) if w.starts_with("add") => {
-                let child = <(String, zbus::zvariant::OwnedObjectPath)>::try_from(any)
-                    .ok()
+        match member.as_str() {
+            "ChildrenChanged" if what.starts_with("add") => {
+                let child = decoded
+                    .and_then(|d| <(String, zbus::zvariant::OwnedObjectPath)>::try_from(d.3).ok())
                     .map(|(bus, path)| Node { bus, path: path.to_string() });
                 self.shells.added(bus, child.unwrap_or(source));
             }
-            ("TextChanged" | "TextCaretMoved" | "VisibleDataChanged", _) => {}
+            "TextChanged" | "VisibleDataChanged" => {}
             _ => self.shells.stale(bus),
         }
     }
@@ -250,9 +322,12 @@ impl Ears {
             state: Mutex::new(State {
                 seq: 0,
                 seen: 0,
-                screen: 0,
+                windows: 0,
                 apps: HashMap::new(),
                 person: now,
+                rest: (0, 0),
+                last: (0, 0),
+                moved: now,
                 sent: VecDeque::new(),
                 dead: None,
                 deaf: false,
@@ -260,15 +335,21 @@ impl Ears {
             bell: Condvar::new(),
             shells: Arc::new(Shells::default()),
         });
-        let mut line = Line::open()?;
-        watch.lock().person = now.checked_sub(line.quiet).unwrap_or(now);
+        // Kept, so a lost connection is made again to the same server.
+        let display = std::env::var("DISPLAY").context("no DISPLAY")?;
+        let mut line = Line::open(&display)?;
+        {
+            let mut s = watch.lock();
+            s.person = now.checked_sub(line.quiet).unwrap_or(now);
+            (s.rest, s.last) = (line.pointer, line.pointer);
+        }
         let door = Arc::new(AtomicU32::new(line.door));
         let (heard, at) = (watch.clone(), door.clone());
         std::thread::Builder::new().name("watch".into()).spawn(move || {
             let why = loop {
                 let Some(lost) = line.listen(&heard) else { return };
                 // Once, not again and again: a server that is gone stays gone.
-                match Line::open() {
+                match Line::open(&display) {
                     Ok(next) => line = next,
                     Err(e) => break format!("{lost}, and no new connection: {e}"),
                 }
@@ -286,8 +367,8 @@ impl Ears {
     pub fn close(&self, x: &RustConnection) {
         let door = self.door.load(Ordering::Acquire);
         let bye = ClientMessageEvent::new(32, door, AtomEnum::WM_NAME, [0u32; 5]);
-        let _ = x.send_event(false, door, EventMask::NO_EVENT, bye);
-        let _ = x.flush();
+        // Waited for: a server may drop what a closing connection left unread.
+        let _ = x.send_event(false, door, EventMask::NO_EVENT, bye).map(|sent| sent.check());
     }
 }
 
@@ -300,14 +381,17 @@ struct Line {
     xtest: HashSet<u16>,
     list: u32,
     active: u32,
+    stacking: u32,
     titles: [u32; 2],
     /// Time since the last input, as the server has it.
     quiet: Duration,
+    /// Where the pointer was when the connection was made.
+    pointer: (i32, i32),
 }
 
 impl Line {
-    fn open() -> Result<Self> {
-        let (x, screen) = x11rb::connect(None)?;
+    fn open(display: &str) -> Result<Self> {
+        let (x, screen) = x11rb::connect(Some(display))?;
         let root = x.setup().roots[screen].root;
         x.xinput_xi_query_version(2, 2)?.reply().context("the X server has no XInput 2")?;
         let xtest: HashSet<u16> = x
@@ -330,6 +414,7 @@ impl Line {
         let atom = |n: &str| -> Result<u32> { Ok(x.intern_atom(false, n.as_bytes())?.reply()?.atom) };
         let list = atom("_NET_CLIENT_LIST")?;
         let active = atom("_NET_ACTIVE_WINDOW")?;
+        let stacking = atom("_NET_CLIENT_LIST_STACKING")?;
         let titles = [atom("_NET_WM_NAME")?, AtomEnum::WM_NAME.into()];
         let quiet = x
             .screensaver_query_info(root)
@@ -340,13 +425,14 @@ impl Line {
         follow(&x, root, list)?;
         x.flush()?;
         let quiet = Duration::from_millis(quiet);
-        Ok(Self { x, root, door, xtest, list, active, titles, quiet })
+        let pointer = pointer(&x, root)?;
+        Ok(Self { x, root, door, xtest, list, active, stacking, titles, quiet, pointer })
     }
 
     /// Passes on what is heard. `None` when told to end, else why the
     /// connection was lost.
     fn listen(&self, heard: &Watch) -> Option<String> {
-        let Self { x, root, door, xtest, list, active, titles, .. } = self;
+        let Self { x, root, door, xtest, list, active, stacking, titles, .. } = self;
         let (root, door, list, active) = (*root, *door, *list, *active);
         loop {
             let event = match x.wait_for_event() {
@@ -357,10 +443,12 @@ impl Line {
                 Event::XinputRawKeyPress(e) => heard.input(
                     xtest.contains(&e.sourceid),
                     Sent { kind: xproto::KEY_PRESS_EVENT, detail: e.detail as u8, at: (0, 0) },
+                    None,
                 ),
                 Event::XinputRawButtonPress(e) => heard.input(
                     xtest.contains(&e.sourceid),
                     Sent { kind: xproto::BUTTON_PRESS_EVENT, detail: e.detail as u8, at: (0, 0) },
+                    None,
                 ),
                 Event::XinputRawMotion(e) => {
                     let mut values = e.axisvalues_raw.iter().map(|v| v.integral);
@@ -369,10 +457,14 @@ impl Line {
                         set.then(|| values.next()).flatten().unwrap_or(-1)
                     };
                     let at = (axis(0), axis(1));
-                    heard.input(xtest.contains(&e.sourceid), Sent { kind: xproto::MOTION_NOTIFY_EVENT, detail: 0, at });
+                    let sent = Sent { kind: xproto::MOTION_NOTIFY_EVENT, detail: 0, at };
+                    match pointer(x, root) {
+                        Ok(place) => heard.input(xtest.contains(&e.sourceid), sent, Some(place)),
+                        Err(e) => return Some(e.to_string()),
+                    }
                 }
                 Event::ClientMessage(e) if e.window == door => return None,
-                Event::PropertyNotify(e) if e.window == root && (e.atom == list || e.atom == active) => {
+                Event::PropertyNotify(e) if e.window == root && [list, active, *stacking].contains(&e.atom) => {
                     if let Err(e) = follow(x, root, list) {
                         return Some(e.to_string());
                     }
@@ -382,8 +474,7 @@ impl Line {
                 Event::MapNotify(e) => {
                     // Without a window manager there is no client list to follow.
                     let mask = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
-                    if x.change_window_attributes(e.window, &mask).and_then(|_| x.flush().map_err(Into::into)).is_err()
-                    {
+                    if x.change_window_attributes(e.window, &mask).and_then(|_| x.flush()).is_err() {
                         return Some("the X connection is gone".into());
                     }
                     heard.windows_changed();

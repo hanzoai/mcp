@@ -25,7 +25,9 @@ pub(super) const SELECTION: &str = "org.a11y.atspi.Selection";
 pub(super) const APPLICATION: &str = "org.a11y.atspi.Application";
 
 /// AtspiRole numbers this backend tells apart.
+pub(super) const DIALOG: u32 = 16;
 pub(super) const FRAME: u32 = 23;
+pub(super) const WINDOW: u32 = 69;
 pub(super) const TABS: u32 = 38;
 pub(super) const PASSWORD: u32 = 40;
 pub(super) const SLIDER: u32 = 51;
@@ -113,6 +115,15 @@ where
     Ok(m.body().deserialize::<R>()?)
 }
 
+/// A control as a walk met it.
+pub(super) struct Found {
+    pub node: Node,
+    pub role: u32,
+    pub shown: bool,
+    pub element: Element,
+    pub children: Vec<Node>,
+}
+
 /// The accessibility bus.
 #[derive(Clone)]
 pub(super) struct Bus(pub zbus::Connection);
@@ -173,17 +184,30 @@ impl Bus {
         Ok(self.read::<Ref>(n, ACCESSIBLE, "Parent").await?.node())
     }
 
-    pub async fn element(&self, n: &Node, window: u64, pid: u32) -> Result<(u32, Element)> {
+    /// Where a control is, on the screen (0) or in its window (1).
+    async fn extents(&self, n: &Node, coordinates: u32) -> Result<(i32, i32, i32, i32)> {
+        self.call(n, COMPONENT, "GetExtents", &(coordinates,)).await
+    }
+
+    /// One control: its role, whether the application says it is on the screen,
+    /// and what it is.
+    pub async fn element(&self, n: &Node, window: u64, pid: u32) -> Result<(u32, bool, Element)> {
         let role = self.role(n);
         let name = self.read::<String>(n, ACCESSIBLE, "Name");
         let state = self.state(n);
-        let place = self.call::<_, (i32, i32, i32, i32)>(n, COMPONENT, "GetExtents", &(0u32,));
-        let (role, name, state, place) = join4(role, name, state, place).await;
+        let place = self.extents(n, 0);
+        let (role, name, state, mut place) = join4(role, name, state, place).await;
+        // GTK 4 puts everything at the screen's corner, and knows only where
+        // it is in its window; `tree::origin` adds where the window is.
+        if let Ok((0, 0, _, _)) = place {
+            place = self.extents(n, 1).await;
+        }
         let role = role?;
         let state = state.unwrap_or(State(Vec::new()));
         let (x, y, w, h) = place.unwrap_or_default();
         Ok((
             role,
+            state.has(SHOWING),
             Element {
                 id: n.id(),
                 role: kind(role),
@@ -204,11 +228,20 @@ impl Bus {
 
     /// Breadth first, each level asked at once, so a walk costs its depth in
     /// round trips and not its size. Each control carries the names of what
-    /// holds it. `all` goes into branches that are not on the screen.
-    pub async fn walk(&self, top: Node, window: u64, pid: u32, all: bool) -> Vec<(Node, u32, Element)> {
+    /// holds it. Only what is on the screen is gone into, unless `all`; `depth`
+    /// is how far `top` is under its frame, whose first levels are always read.
+    pub async fn walk(
+        &self,
+        top: Node,
+        within: Vec<String>,
+        depth: usize,
+        window: u64,
+        pid: u32,
+        all: bool,
+    ) -> Vec<Found> {
         let (mut out, mut seen) = (Vec::new(), HashSet::new());
-        let mut level: Vec<(Node, Vec<String>)> = vec![(top, Vec::new())];
-        for _ in 0..DEPTH {
+        let mut level: Vec<(Node, Vec<String>)> = vec![(top, within)];
+        for depth in depth..DEPTH {
             level.retain(|(n, _)| seen.insert(n.clone()));
             level.truncate(NODES.saturating_sub(out.len()));
             if level.is_empty() {
@@ -220,20 +253,19 @@ impl Bus {
             }))
             .await;
             level = Vec::new();
-            for (n, within, e, children) in read {
-                let Ok((role, mut e)) = e else { continue };
-                e.within = within;
-                // A hidden branch holds nothing a person can see, but a
-                // background tab still holds a terminal.
-                let open = all || e.showing || out.len() < 3 || e.role == Role::Other;
-                if open && e.role != Role::Terminal {
-                    let mut inner = e.within.clone();
-                    if holds(role) && !e.name.is_empty() {
-                        inner.push(e.name.clone());
+            for (node, within, e, children) in read {
+                let Ok((role, shown, mut element)) = e else { continue };
+                element.within = within;
+                let open = all || shown || depth < 2;
+                if open && element.role != Role::Terminal {
+                    let mut inner = element.within.clone();
+                    if holds(role) && !element.name.is_empty() {
+                        inner.push(element.name.clone());
                     }
-                    level.extend(children.into_iter().map(|c| (c, inner.clone())));
+                    level.extend(children.iter().map(|c| (c.clone(), inner.clone())));
                 }
-                out.push((n, role, e));
+                let children = if open { children } else { Vec::new() };
+                out.push(Found { node, role, shown, element, children });
             }
         }
         out
@@ -248,7 +280,7 @@ impl Bus {
 
 /// Roles whose name says where the controls inside them are: groups, rows,
 /// lists, tables, forms, dialogs, tool bars, menus.
-fn holds(role: u32) -> bool {
+pub(super) fn holds(role: u32) -> bool {
     matches!(role, 16 | 20 | 31 | 32 | 33 | 37 | 39 | 41 | 55 | 63 | 65 | 85 | 87 | 90 | 91 | 99 | 109 | 110)
 }
 
