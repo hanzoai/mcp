@@ -102,6 +102,8 @@ struct Book {
     /// A folded name to the things it can mean.
     meanings: HashMap<String, Vec<&'static str>>,
     chords: HashMap<&'static str, Vec<&'static str>>,
+    /// A folded word to the languages that use it, a bit for each.
+    tongues: HashMap<String, u32>,
 }
 
 fn pattern(text: &str, key: &'static str, lang: usize) -> Pattern {
@@ -156,6 +158,7 @@ fn load(text: &'static str) -> Book {
         patterns: Vec::new(),
         meanings: HashMap::new(),
         chords: HashMap::new(),
+        tongues: HashMap::new(),
     };
     let mut chords = false;
     for line in text.lines().map(str::trim) {
@@ -185,6 +188,11 @@ fn load(text: &'static str) -> Book {
         let Some(lang) = book.langs.get_mut(at) else {
             continue;
         };
+        if !key.starts_with("m.") {
+            for word in words(&folded(value)).filter(|w| w.len() > 1) {
+                *book.tongues.entry(word.to_string()).or_default() |= 1 << at;
+            }
+        }
         if let Some(kind) = key.strip_prefix("t.") {
             book.patterns
                 .extend(value.split(" | ").map(|p| pattern(p.trim(), kind, at)));
@@ -393,20 +401,32 @@ fn site(query: &str) -> (&str, &str) {
     ("web", query)
 }
 
-/// The language a text is written in, when its script or its words say.
+/// The words of a folded text.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+}
+
+/// The language a text is written in, by its script, else the one that knows
+/// the most of its words; the language written first wins a tie.
 pub(super) fn guess(text: &str) -> usize {
-    let code = if text.chars().any(|c| matches!(c, '\u{ac00}'..='\u{d7a3}')) {
-        "ko"
-    } else if text.chars().any(wide) {
-        "zh"
-    } else {
-        "en"
-    };
-    book()
-        .langs
-        .iter()
-        .position(|l| l.code == code)
-        .unwrap_or(0)
+    let book = book();
+    let of = |code: &str| book.langs.iter().position(|l| l.code == code).unwrap_or(0);
+    if text.chars().any(|c| matches!(c, '\u{ac00}'..='\u{d7a3}')) {
+        return of("ko");
+    }
+    if text.chars().any(wide) {
+        return of("zh");
+    }
+    let mut known = vec![0; book.langs.len()];
+    for word in words(&folded(text)) {
+        let tongues = book.tongues.get(word).copied().unwrap_or_default();
+        for (at, n) in known.iter_mut().enumerate() {
+            *n += tongues >> at & 1;
+        }
+    }
+    let most = known.iter().max().copied().unwrap_or_default();
+    known.iter().position(|n| *n == most).unwrap_or(0)
 }
 
 /// What is said back, in the language of the request.

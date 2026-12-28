@@ -32,9 +32,8 @@ fn change(a: &Shot, b: &Shot, side: usize, top: usize) -> (usize, usize) {
     let (mut count, mut left, mut right) = (0, w, 0);
     for row in top..a.h as usize - top {
         let across = (row * w + side) * 4..(row * w + w - side) * 4;
-        let pairs = a.rgba[across.clone()]
-            .chunks_exact(4)
-            .zip(b.rgba[across].chunks_exact(4));
+        let (ours, theirs) = (&a.rgba[across.clone()], &b.rgba[across]);
+        let pairs = ours.as_chunks::<4>().0.iter().zip(theirs.as_chunks().0);
         for (at, _) in pairs.enumerate().filter(|(_, (x, y))| x != y) {
             count += 1;
             left = left.min(at);
@@ -356,12 +355,12 @@ impl Core {
         }
     }
 
-    /// Whether no control is named as holding the keyboard.
+    /// Whether no control that holds the keyboard says what is in it.
     fn blind(&mut self) -> bool {
         self.parts
             .native
             .look(None)
-            .is_ok_and(|t| !t.elements.iter().any(|e| e.focused))
+            .is_ok_and(|t| !t.elements.iter().any(|e| e.focused && e.value.is_some()))
     }
 
     /// Whether another window lies over the middle of `rect`, where its picture
@@ -588,8 +587,8 @@ impl Core {
             }
             let scrolls = matches!(act, Act::Scroll { .. });
             let window = context.window.as_ref().map(|w| w.rect);
-            // Where no control is named as holding the keyboard, nothing reads
-            // typing back and the window's picture has to show it.
+            // Where no control that holds the keyboard says what is in it, nothing
+            // reads typing back and the window's picture has to show it.
             let unread = terminal.is_none() && matches!(act, Act::Type { .. }) && self.blind();
             let picture = if scrolls || unread {
                 Some(self.parts.native.shot(window)?)

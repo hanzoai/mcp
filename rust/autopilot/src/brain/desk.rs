@@ -224,11 +224,15 @@ impl Desk {
                 let acts: Vec<String> = plan.acts.iter().map(|a| self.act(a)).collect();
                 let acts = acts.join(", ");
                 match then {
+                    // The same request, read again where it can be done.
+                    Some(then) if then == part => acts,
                     Some(then) => format!("{acts}; then {then}"),
                     None => acts,
                 }
             }
-            rules::Out::Say(text) | rules::Out::No(text) => format!("say {text}"),
+            rules::Out::Say(text) | rules::Out::No(text) | rules::Out::Lost(text) => {
+                format!("say {text}")
+            }
             rules::Out::Ask(text) => format!("ask {text}"),
             rules::Out::Missing(name) => format!("missing {}", name.bare),
             rules::Out::Unknown { question: true } => "question".into(),

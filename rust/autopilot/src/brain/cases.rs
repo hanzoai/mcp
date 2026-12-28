@@ -913,6 +913,97 @@ fn a_goal_no_rule_covers_asks_the_model_once_a_screen() {
     assert_eq!(stub.chats().len(), 2);
 }
 
+/// "Open the ledger" with nothing of that name showing or installed: Zen, shown
+/// the controls, takes another way.
+#[test]
+fn what_no_rule_can_do_here_is_left_to_the_model() {
+    let stub = Stub::on("127.0.0.1", move |r| {
+        if r.line.contains("/engine/status") {
+            super::stub::ok(json!({"active_models": [{"id": "zen7"}]}))
+        } else if r.line.contains("/models") {
+            super::stub::ok(json!({"data": []}))
+        } else {
+            let user = r.body["messages"][1]["content"]
+                .as_str()
+                .unwrap_or_default();
+            super::stub::chat(if user.contains("Totals") {
+                json!({"at": "totals", "next": "done"})
+            } else {
+                json!({"at": "sheets", "next": "act", "steps": [{"press": "Money"}]})
+            })
+        }
+    });
+    let (end, done) = Sim::new(|done| {
+        let name = if done.is_empty() { "Money" } else { "Totals" };
+        vec![element(1, Role::Button, name, 0, 0)]
+    })
+    .run(&brain_at(&stub.url), "open the ledger");
+    assert!(matches!(end, Next::Done(_)), "{end:?}");
+    assert_eq!(done, ["press 1"]);
+}
+
+/// Opening the application a request belongs in is the first step of it, not all
+/// of it.
+#[test]
+fn a_request_goes_on_in_the_application_it_belongs_in() {
+    let stub = Stub::on("127.0.0.1", move |r| {
+        if r.line.contains("/engine/status") {
+            super::stub::ok(json!({"active_models": [{"id": "zen7"}]}))
+        } else if r.line.contains("/models") {
+            super::stub::ok(json!({"data": []}))
+        } else {
+            let user = r.body["messages"][1]["content"]
+                .as_str()
+                .unwrap_or_default();
+            super::stub::chat(if user.contains("milk") && user.contains("Saved") {
+                json!({"at": "saved", "next": "done"})
+            } else {
+                json!({"at": "notes", "next": "act", "steps": [{"press": "Shopping"}]})
+            })
+        }
+    });
+    let brain = brain_at(&stub.url);
+    let apps = tempfile::tempdir().expect("dir");
+    std::fs::create_dir(apps.path().join("Notes.app")).expect("bundle");
+    *super::held(&brain.apps) = Some(super::apps::Apps::new(vec![apps.path().to_path_buf()]));
+    let (end, done) = Sim::new(|done| {
+        let name = match done.len() {
+            0 => "7",
+            1 => "Shopping",
+            _ => "Saved",
+        };
+        vec![element(1, Role::Button, name, 0, 0)]
+    })
+    .run(&brain, "add milk to my shopping note");
+    assert!(matches!(end, Next::Done(_)), "{end:?}");
+    assert_eq!(done, ["open Notes", "press 1"]);
+}
+
+/// "go" and "to" are words for "it" in Polish, and not in an English request.
+#[test]
+fn a_word_points_only_in_its_own_language() {
+    let mut d = super::desk::Desk::new("Calculator", vec![element(1, Role::Button, "7", 0, 0)])
+        .only(&["Slack"]);
+    let got = d.say("open slack and go to the general channel");
+    assert_eq!(got.matches("open slack").count(), 1, "{got}");
+}
+
+#[test]
+fn the_language_is_the_one_that_knows_the_words() {
+    for (text, code) in [
+        ("go to the general channel", "en"),
+        ("press 7", "en"),
+        ("Xylograph", "en"),
+        ("zamknij go i otwórz notatki", "pl"),
+        ("ouvre la note des courses", "fr"),
+        ("abre la nota de la compra", "es"),
+        ("打开备忘录", "zh"),
+        ("메모 열어", "ko"),
+    ] {
+        assert_eq!(lang::codes()[lang::guess(text)], code, "{text}");
+    }
+}
+
 const ASKED: &[&str] = &[
     "press save",
     "click cancel",

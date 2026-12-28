@@ -53,3 +53,15 @@ fn text_replaced_by_the_same_text_counts_as_entered() {
     let events = r.say("type hello");
     assert_eq!(done(&events), Some(true), "{events:?}");
 }
+
+/// A field that does not say what is in it is seen in the window's picture.
+#[test]
+fn text_in_a_field_that_says_nothing_is_seen_in_the_picture() {
+    for deaf in [false, true] {
+        let mut d = field("");
+        (d.mute, d.deaf) = (true, deaf);
+        let r = rig(d, Mode::Autopilot);
+        let events = r.say("type Runner");
+        assert_eq!(done(&events), Some(!deaf), "{events:?}");
+    }
+}

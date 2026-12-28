@@ -29,8 +29,10 @@ Goal: stop sharing my location, with "Location" shown. {"at":"location is still 
 Goal: when the installer window opens, press Continue. {"at":"the installer window has not opened","next":"wait","until":{"window":"installer"}}
 Goal: remove the draft, after press Remove, with "Undo" shown and the draft no longer. {"at":"nothing, the draft is gone","next":"done"}"#;
 
-/// Lines of each terminal a model is shown.
+/// Lines a model is shown of a terminal the goal is about.
 const LINES: usize = 12;
+/// Lines it is shown of any other, where several are open.
+const GLANCE: usize = 2;
 /// Acts one answer may hold.
 const MOST: usize = 12;
 
@@ -68,10 +70,22 @@ fn short(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
 }
 
-/// The controls a model is shown.
-fn shown(screen: &Screen) -> impl Iterator<Item = &Element> {
+/// The controls with a name that are on the screen.
+fn named(screen: &Screen) -> impl Iterator<Item = &Element> {
     let named = |e: &&Element| e.showing && !e.secret && !e.name.trim().is_empty();
-    screen.elements.iter().filter(named).take(SHOWN)
+    screen.elements.iter().filter(named)
+}
+
+/// The controls a model is shown, in their order on the screen. Of too many,
+/// those the goal speaks of are kept before the rest.
+fn shown<'a>(goal: &str, screen: &'a Screen) -> Vec<&'a Element> {
+    let mut all: Vec<(usize, &Element)> = named(screen).enumerate().collect();
+    if all.len() > SHOWN {
+        all.sort_by_cached_key(|(at, e)| (!spoken(goal, &e.name), *at));
+        all.truncate(SHOWN);
+        all.sort_by_key(|(at, _)| *at);
+    }
+    all.into_iter().map(|(_, e)| e).collect()
 }
 
 fn name(e: &Element) -> String {
@@ -80,12 +94,12 @@ fn name(e: &Element) -> String {
 
 /// What is on the screen, by name.
 pub(super) fn names(screen: &Screen) -> Vec<String> {
-    shown(screen).map(name).collect()
+    named(screen).take(SHOWN).map(name).collect()
 }
 
 /// Which controls the window in front offers, whatever they hold.
 pub(super) fn controls(screen: &Screen) -> u64 {
-    let offered = shown(screen).filter(|e| !matches!(e.role, Role::Text | Role::Image));
+    let offered = named(screen).filter(|e| !matches!(e.role, Role::Text | Role::Image));
     let mut offered: Vec<String> = offered
         .map(|e| format!("{:?} {}", e.role, e.name))
         .collect();
@@ -96,7 +110,8 @@ pub(super) fn controls(screen: &Screen) -> u64 {
     hasher.finish()
 }
 
-pub(super) fn seen(screen: &Screen) -> String {
+/// The screen in words, for a goal.
+pub(super) fn seen(goal: &str, screen: &Screen) -> String {
     let mut out = String::new();
     let titles = |front: bool| {
         let windows = screen.windows.iter().filter(move |w| w.focused == front);
@@ -105,18 +120,30 @@ pub(super) fn seen(screen: &Screen) -> String {
     };
     out.push_str(&format!("In front: {}\n", titles(true)));
     out.push_str(&format!("Other windows: {}\n", titles(false)));
-    for e in shown(screen) {
+    let controls = shown(goal, screen);
+    for e in &controls {
         let value = match (&e.value, e.on) {
             (Some(value), _) => format!(" = {}", json!(short(value, 200))),
             (None, Some(on)) => format!(" = {}", if on { "on" } else { "off" }),
+            (None, None) if e.role == Role::Field => " that does not say what is in it".into(),
             (None, None) => String::new(),
         };
         let role = format!("{:?}", e.role).to_lowercase();
         out.push_str(&format!("{} {role}{value}\n", json!(name(e))));
     }
+    let more = named(screen).count() - controls.len();
+    if more > 0 {
+        out.push_str(&format!("{more} more controls are not listed.\n"));
+    }
     for t in &screen.terminals {
+        let place = t.cwd.as_deref().and_then(|c| c.rsplit('/').next());
+        let about = screen.terminals.len() == 1
+            || t.state == State::Asking
+            || spoken(goal, &t.program)
+            || place.is_some_and(|p| spoken(goal, p));
         let lines: Vec<&str> = t.tail.lines().collect();
-        let tail = lines[lines.len().saturating_sub(LINES)..].join("\n");
+        let most = if about { LINES } else { GLANCE };
+        let tail = lines[lines.len().saturating_sub(most)..].join("\n");
         out.push_str(&format!(
             "terminal {} in {} is {:?}:\n{tail}\n",
             t.program,
@@ -242,11 +269,13 @@ fn nameless(screen: &Screen) -> bool {
 
 /// What a model may answer on this screen: a field or a setting is one that is
 /// shown.
-fn answer(screen: &Screen) -> Value {
+fn answer(goal: &str, screen: &Screen) -> Value {
     let text = || json!({"type": "string"});
     let one = |of: &[&str]| json!({"type": "string", "enum": of});
+    let controls = shown(goal, screen);
     let names = |wanted: fn(&Element) -> bool| -> Vec<String> {
-        let mut names: Vec<String> = shown(screen).filter(|e| wanted(e)).map(name).collect();
+        let kept = controls.iter().filter(|e| wanted(e));
+        let mut names: Vec<String> = kept.map(|e| name(e)).collect();
         names.sort();
         names.dedup();
         names
@@ -285,7 +314,7 @@ impl Brain {
         let model = self.models.pick(false)?;
         let mut user = format!(
             "Now:\n{}\nGoal: {goal}\nActs done:\n{}",
-            seen(screen),
+            seen(goal, screen),
             list(&past.done)
         );
         if !past.gone.is_empty() {
@@ -300,7 +329,7 @@ impl Brain {
         }
         let said = self
             .models
-            .ask(&model, REVIEW, json!(user), answer(screen), 800, None)?
+            .ask(&model, REVIEW, json!(user), answer(goal, screen), 800, None)?
             .value;
         let ahead = match said["next"].as_str() {
             Some("done") => Ahead::Done,
@@ -339,4 +368,32 @@ fn the_words_of_the_person_are_typed_as_they_wrote_them() {
         into("See you at noon, Ben")
     );
     assert_eq!(typed("escribe ÁRBOL", "árbol"), into("ÁRBOL"));
+}
+
+/// Of more controls than fit, the one the goal speaks of is there; and only the
+/// terminal it is about is given at length.
+#[test]
+fn a_full_screen_is_told_by_what_the_goal_is_about() {
+    let names: Vec<String> = (0..SHOWN + 30).map(|n| format!("Row {n}")).collect();
+    let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+    names.push("Invoices");
+    let mut screen = super::desk::screen("Files", super::desk::buttons(&names));
+    let terminal = |program: &str| crate::Terminal {
+        element: 1,
+        tty: None,
+        cwd: None,
+        program: program.into(),
+        agent: false,
+        state: State::Working,
+        since: 0,
+        question: None,
+        tail: (0..9).map(|n| format!("{program} {n}\n")).collect(),
+        own: false,
+    };
+    screen.terminals = vec![terminal("cargo"), terminal("vim")];
+    let told = seen("open the invoices when cargo is done", &screen);
+    assert!(told.contains("\"Invoices\" button\n"), "{told}");
+    assert!(told.contains("31 more controls are not listed."), "{told}");
+    assert!(told.contains("cargo 0") && told.contains("vim 8"), "{told}");
+    assert!(!told.contains("vim 6"), "{told}");
 }

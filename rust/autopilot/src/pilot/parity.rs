@@ -88,6 +88,8 @@ struct Desk {
     reported: u64,
     /// Waits for the screen to rest: the fallback where nothing proves an act.
     quiet: usize,
+    /// Controls say nothing of what is in them.
+    mute: bool,
     /// Calls that read the window list.
     lists: usize,
     /// Runs after each act, for what the desktop or the person does next.
@@ -143,6 +145,7 @@ fn desk() -> Desk {
         reported: 0,
         lists: 0,
         quiet: 0,
+        mute: false,
         then: None,
     }
 }
@@ -234,6 +237,9 @@ impl Native for Fake {
         let mut elements = desk.elements.clone();
         for e in &mut elements {
             (e.window, e.pid) = (window.id, window.pid);
+            if desk.mute {
+                e.value = None;
+            }
         }
         Ok(Tree { window, elements })
     }
@@ -320,9 +326,9 @@ impl Native for Fake {
     fn shot(&mut self, _rect: Option<Rect>) -> Result<Shot> {
         let print = self.desk().print().to_le_bytes();
         Ok(Shot {
-            w: 4,
+            w: 16,
             h: 4,
-            rgba: print.into_iter().cycle().take(64).collect(),
+            rgba: print.into_iter().cycle().take(256).collect(),
         })
     }
 

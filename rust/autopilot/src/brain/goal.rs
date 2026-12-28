@@ -549,6 +549,25 @@ impl Goal {
         self.memo.planned && untouched && ![0, controls].contains(&self.memo.kept)
     }
 
+    /// No rule knows a way on from here, for the reason given. Zen is asked for
+    /// one: from the person's own words, or after a part it wrote came to
+    /// nothing. `None` when it found one.
+    fn lost(&mut self, brain: &Brain, screen: &Screen, print: u64, why: String) -> Option<Next> {
+        if self.memo.planned {
+            self.memo.vain.extend(self.part());
+            self.stall();
+            if self.stalled() {
+                return Some(Next::Stuck(why));
+            }
+            self.memo.over = true;
+            return None;
+        }
+        match self.plan(brain, screen, print) {
+            Ok(next) => next,
+            Err(_) => Some(Next::Stuck(why)),
+        }
+    }
+
     /// Zen looks at the screen and says what comes next: more parts, a wait, or
     /// that the goal is reached. What it gives back is for the caller.
     fn plan(&mut self, brain: &Brain, screen: &Screen, print: u64) -> Result<Option<Next>> {
@@ -633,7 +652,12 @@ impl Goal {
             match out {
                 Out::Act { plan, then } => {
                     if self.tried(&plan.acts) {
-                        return Ok(Next::Stuck(say(tongue, "m.same", &[])));
+                        self.memo.vain.extend(self.part());
+                        let same = say(tongue, "m.same", &[]);
+                        if let Some(next) = self.lost(brain, screen, print, same) {
+                            return Ok(next);
+                        }
+                        continue;
                     }
                     // A switch is done when it reads as asked, not when it was
                     // pressed.
@@ -653,6 +677,17 @@ impl Goal {
                 Out::No(text) => {
                     self.memo.refused = true;
                     return Ok(Next::Stuck(text));
+                }
+                Out::Lost(_) if lang::answer_only(&part) => {
+                    let text = brain.describe(&part, screen, eyes)?;
+                    self.finish();
+                    return Ok(Next::Say(text));
+                }
+                Out::Lost(text) => {
+                    if let Some(next) = self.lost(brain, screen, print, text) {
+                        self.memo.refused = matches!(next, Next::Stuck(_));
+                        return Ok(next);
+                    }
                 }
                 Out::Ask(text) => return Ok(Next::Ask(text)),
                 Out::Missing(want) => {
@@ -677,15 +712,20 @@ impl Goal {
                     }
                     // Looked everywhere a rule knows; the model sees the controls once.
                     let missing = say(tongue, "m.missing", &[("x", &want.said)]);
-                    return Ok(match brain.guess(&part, screen, eyes, tongue) {
+                    let why = match brain.guess(&part, screen, eyes, tongue) {
                         Ok(Thought::Act(plan)) if !self.tried(&plan.acts) => {
-                            self.take(plan, print, true, None, false)
+                            return Ok(self.take(plan, print, true, None, false));
                         }
                         // No model: the honest end, with what came nearest.
-                        Ok(Thought::Ask(text)) => self.stuck(format!("{missing} {text}")),
-                        Ok(_) => self.stuck(missing),
-                        Err(e) => self.stuck(format!("{missing} {e}")),
-                    });
+                        Ok(Thought::Ask(text)) => format!("{missing} {text}"),
+                        Ok(_) => missing,
+                        Err(e) => format!("{missing} {e}"),
+                    };
+                    // It may be in another place altogether.
+                    let why = say(self.memo.tongue, "m.stuck", &[("x", &why)]);
+                    if let Some(next) = self.lost(brain, screen, print, why) {
+                        return Ok(next);
+                    }
                 }
                 Out::Unknown { question } if question || lang::answer_only(&part) => {
                     if asked {

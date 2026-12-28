@@ -45,18 +45,24 @@ fn starts(text: &str, list: &str) -> bool {
     })
 }
 
+/// Whether a word is under `key` in this language. A word that points in one is
+/// another word in the next: Polish says "go" for "it", and "to" for "this".
+fn own(tongue: usize, key: &str, word: &str) -> bool {
+    lang::list(tongue, key).iter().any(|w| w == word)
+}
+
 /// Whether the request speaks of something already spoken of: "it", "that one",
 /// or "this" and "that" with nothing of their own to name.
-fn points(low: &str) -> bool {
-    if any(low, "w.back") {
+fn points(low: &str, tongue: usize) -> bool {
+    if lang::list(tongue, "w.back").iter().any(|w| holds(low, w)) {
         return true;
     }
     let words: Vec<&str> = low.split(' ').collect();
     words.iter().enumerate().any(|(at, word)| {
-        lang::is("w.demonstrative", word)
+        own(tongue, "w.demonstrative", word)
             && words
                 .get(at + 1)
-                .is_none_or(|next| lang::is("w.follows", next))
+                .is_none_or(|next| own(tongue, "w.follows", next))
     })
 }
 
@@ -91,11 +97,10 @@ impl Cx<'_> {
         let low = plain(part);
         let before = plain(self.past.before());
         // "close this tab" names what is in front; "in a new window" does not.
-        let here = low
-            .split(' ')
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|pair| lang::is("w.demonstrative", pair[0]) && lang::is("w.here", pair[1]));
+        let here =
+            low.split(' ').collect::<Vec<_>>().windows(2).any(|pair| {
+                own(self.lang, "w.demonstrative", pair[0]) && lang::is("w.here", pair[1])
+            });
         if here {
             return None;
         }
@@ -103,7 +108,7 @@ impl Cx<'_> {
         if lang::asks(part) && !about && !starts(&low, "w.polite") {
             return None;
         }
-        let points = points(&low);
+        let points = points(&low, self.lang);
         // "copy the invoices into a folder", with no invoice to be seen, is
         // done where files are, not by a button that says the verb.
         let filed = starts(&low, "w.fetch") && any(&low, "w.in_files") && !self.shows(&low);
@@ -145,7 +150,7 @@ impl Cx<'_> {
                     && !filed
                     && (!before.is_empty()
                         || words.get(1).is_some_and(|w| {
-                            lang::is("w.definite", w) || lang::is("w.demonstrative", w)
+                            lang::is("w.definite", w) || own(self.lang, "w.demonstrative", w)
                         }));
                 // "highlight the total" formats it; it asks for no button.
                 (points || verb) && !lang::is("w.formats", &label) && said(&label, &words)
@@ -186,8 +191,21 @@ impl Cx<'_> {
             .map(|t| (t.to_lowercase(), t))
             .filter(|(low, _)| *low != app && asked.iter().any(|w| low.contains(w) && w.len() > 3))?
             .1;
-        let why = format!("Open {target}.");
-        Some(self.act(vec![Act::Open { target }], why))
+        // "Open it" is done once it shows; anything else is done there.
+        let only = lang::read(part).is_some_and(|r| matches!(r.kind, "open" | "show" | "switch"));
+        Some(self.bring(target.clone(), target, (!only).then_some(part)))
+    }
+
+    /// Brings an application to the front, where what was asked is read again.
+    fn bring(&mut self, target: String, name: String, part: Option<&str>) -> Out {
+        let why = format!("Open {name}.");
+        match self.act(vec![Act::Open { target }], why) {
+            Out::Act { plan, .. } => Out::Act {
+                plan,
+                then: part.map(str::to_string),
+            },
+            out => out,
+        }
     }
 
     /// One of several controls of a name: the one of the row or card whose
@@ -345,12 +363,14 @@ impl Cx<'_> {
             let found = apps.get_or_insert_with(Apps::system).find(&name(n, 0));
             found.into_iter().next()
         })?;
-        let why = format!("Open {}.", installed.name);
-        Some(self.act(
-            vec![Act::Open {
-                target: installed.open,
-            }],
-            why,
-        ))
+        // Opened for this a moment ago, whatever its window is called.
+        if self
+            .past
+            .opened()
+            .is_some_and(|last| last == installed.open)
+        {
+            return None;
+        }
+        Some(self.bring(installed.open, installed.name, Some(part)))
     }
 }

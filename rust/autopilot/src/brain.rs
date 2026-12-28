@@ -270,7 +270,9 @@ impl Brain {
         let (out, tongue, _) = self.decide(part, screen, eyes);
         match out {
             rules::Out::Act { plan, .. } => Ok(Thought::Act(plan)),
-            rules::Out::Say(text) | rules::Out::No(text) => Ok(Thought::Say(text)),
+            rules::Out::Say(text) | rules::Out::No(text) | rules::Out::Lost(text) => {
+                Ok(Thought::Say(text))
+            }
             rules::Out::Ask(text) => Ok(Thought::Ask(text)),
             rules::Out::Unknown { question: true } => {
                 Ok(Thought::Say(self.describe(part, screen, eyes)?))
@@ -547,7 +549,10 @@ impl Brain {
                 ))
             }
         };
-        let text = format!("On the screen:\n{}\nQuestion: {part}", plan::seen(screen));
+        let text = format!(
+            "On the screen:\n{}\nQuestion: {part}",
+            plan::seen(part, screen)
+        );
         let value = if self.models.pick(true).is_ok() {
             let (_, picture) = Self::picture(screen, eyes)?;
             let mut hear = |words: &str| eyes.hear(words);

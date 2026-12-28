@@ -114,6 +114,8 @@ pub(super) enum Out {
     Say(String),
     /// Declined, or cannot be done.
     No(String),
+    /// No rule knows a way to it from here; a model may see one.
+    Lost(String),
     Ask(String),
     /// The control named is not showing.
     Missing(Name),
@@ -696,7 +698,9 @@ impl Cx<'_> {
             {
                 self.press(e, Vec::new(), false)
             }
-            None => Out::No(self.say("m.noswitch", &[("x", title)])),
+            // One that does not say how it stands is flipped, once.
+            None if matches!(e.role, Role::Check | Role::Radio) => self.press(e, Vec::new(), false),
+            None => Out::Lost(self.say("m.noswitch", &[("x", title)])),
         }
     }
 
@@ -772,7 +776,7 @@ impl Cx<'_> {
             return self.write(what, value, true);
         }
         if first.role == Role::Slider {
-            return Out::No(self.say("m.noslider", &[("x", first.name.trim())]));
+            return Out::Lost(self.say("m.noslider", &[("x", first.name.trim())]));
         }
         if first.value.as_deref().map(lang::plain).as_deref() == Some(low.as_str()) {
             return Out::Say(format!("{}: {value}", first.name.trim()));
@@ -954,7 +958,7 @@ impl Cx<'_> {
             }
             // Four words or more describe a thing to look for, not a program.
             [] if want.bare.split(' ').count() >= 4 => Out::Missing(want),
-            [] => Out::No(self.say("m.noapp", &[("x", &want.said)])),
+            [] => Out::Lost(self.say("m.noapp", &[("x", &want.said)])),
             many => {
                 let names: Vec<&str> = many.iter().take(4).map(|a| a.name.as_str()).collect();
                 Out::Ask(self.say("m.choices", &[("x", &names.join(", "))]))
@@ -1002,7 +1006,7 @@ impl Cx<'_> {
                 },
                 out => out,
             },
-            _ => Out::No(self.say("m.nomenu", &[("x", &want.said)])),
+            _ => Out::Lost(self.say("m.nomenu", &[("x", &want.said)])),
         }
     }
 
@@ -1111,7 +1115,7 @@ impl Cx<'_> {
         if named(&low, BROWSERS) || (what != "reload" && named(&low, FOLDERS)) {
             return self.shortcut(what);
         }
-        Out::No(self.say("m.nocommand", &[("x", app)]))
+        Out::Lost(self.say("m.nocommand", &[("x", app)]))
     }
 
     /// A page with one search box of its own takes the search itself.
@@ -1230,7 +1234,7 @@ impl Cx<'_> {
         };
         let Some(open) = open else {
             let app = self.screen.window.as_ref().map_or("", |w| w.app.as_str());
-            return Out::No(self.say("m.nofind", &[("x", app)]));
+            return Out::Lost(self.say("m.nofind", &[("x", app)]));
         };
         let why = format!("Find \"{text}\".");
         self.act(vec![open, Act::Type { text: text.into() }], why)
@@ -1794,7 +1798,7 @@ impl Cx<'_> {
                     format!("Search the web for \"{query}\"."),
                 )
             }
-            "screen" => Out::Say(summary(self.screen, self.lang)),
+            "screen" => Out::Unknown { question: true },
             "state" => {
                 let want = name(x, self.lang);
                 let screen = self.screen;
@@ -1805,7 +1809,7 @@ impl Cx<'_> {
                         Out::Say(self.say(key, &[("x", e.name.trim())]))
                     }
                     None => match found.first() {
-                        Some(e) => Out::No(self.say("m.noswitch", &[("x", e.name.trim())])),
+                        Some(e) => Out::Lost(self.say("m.noswitch", &[("x", e.name.trim())])),
                         None => Out::Missing(want),
                     },
                 }
@@ -2011,7 +2015,7 @@ impl Cx<'_> {
             Out::Unknown { .. } | Out::Missing(_) | Out::Ask(_) if self.row(part).is_some() => {
                 self.row(part).unwrap_or(out)
             }
-            Out::Unknown { .. } | Out::Missing(_) | Out::No(_) => self
+            Out::Unknown { .. } | Out::Missing(_) | Out::No(_) | Out::Lost(_) => self
                 .referred(part)
                 .or_else(|| self.implied(part))
                 .unwrap_or(out),
