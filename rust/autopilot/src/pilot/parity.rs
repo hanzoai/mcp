@@ -2,6 +2,7 @@
 //! desktop records every act; nothing reaches a real screen.
 
 mod agent;
+mod cost;
 mod cover;
 mod field;
 mod live;
@@ -18,7 +19,7 @@ use crate::brain::stub::Stub;
 use crate::brain::Config;
 use crate::memory::Store;
 use crate::{Act, Element, Rect, Role, Verdict, Window};
-use hanzo_computer::{Shot, Tree};
+use hanzo_computer::{Screen, Shot, Tree, Word};
 
 /// A wait this long is a hang.
 const HUNG: Duration = Duration::from_secs(60);
@@ -43,6 +44,8 @@ fn control(id: u64, role: Role, name: &str, x: i32, y: i32) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 
@@ -81,6 +84,10 @@ struct Desk {
     looks: usize,
     /// When the person last touched the computer, if the test says.
     touched: Option<std::time::Instant>,
+    /// The desktop as `wait` last reported it.
+    reported: u64,
+    /// Calls that read the window list.
+    lists: usize,
     /// Runs after each act, for what the desktop or the person does next.
     then: Option<fn(&Fake)>,
 }
@@ -123,6 +130,8 @@ fn desk() -> Desk {
         slow_look: Duration::ZERO,
         looks: 0,
         touched: None,
+        reported: 0,
+        lists: 0,
         then: None,
     }
 }
@@ -130,6 +139,14 @@ fn desk() -> Desk {
 impl Desk {
     fn element(&mut self, id: u64) -> Option<&mut Element> {
         self.elements.iter_mut().find(|e| e.id == id)
+    }
+
+    /// What a platform would report a change of.
+    fn print(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut h = DefaultHasher::new();
+        format!("{:?}{:?}", self.windows, self.elements).hash(&mut h);
+        h.finish()
     }
 
     fn append(&mut self, id: u64, text: &str) {
@@ -187,7 +204,9 @@ impl Fake {
 
 impl Native for Fake {
     fn windows(&mut self) -> Result<Vec<Window>> {
-        Ok(self.desk().windows.clone())
+        let mut desk = self.desk();
+        desk.lists += 1;
+        Ok(desk.windows.clone())
     }
 
     fn look(&mut self, _window: Option<u64>) -> Result<Tree> {
@@ -233,6 +252,53 @@ impl Native for Fake {
             then(self);
         }
         Ok(())
+    }
+
+    /// The closed menu commands.
+    fn menu(&mut self, _window: Option<u64>) -> Result<Vec<Element>> {
+        Ok(self
+            .desk()
+            .elements
+            .iter()
+            .filter(|e| e.role == Role::Item && !e.showing)
+            .cloned()
+            .collect())
+    }
+
+    fn read(&mut self, _rect: Option<Rect>) -> Result<Vec<Word>> {
+        Ok(Vec::new())
+    }
+
+    fn screens(&mut self) -> Result<Vec<Screen>> {
+        Ok(Vec::new())
+    }
+
+    /// Front first; the Dock's window passes clicks through.
+    fn over(&mut self, x: i32, y: i32) -> Result<Option<u64>> {
+        Ok(self
+            .desk()
+            .windows
+            .iter()
+            .find(|w| w.app != "Dock" && w.rect.holds(x, y))
+            .map(|w| w.id))
+    }
+
+    fn wait(&mut self, within: Duration) -> Result<bool> {
+        let start = std::time::Instant::now();
+        loop {
+            {
+                let mut desk = self.desk();
+                let now = desk.print();
+                if now != desk.reported {
+                    desk.reported = now;
+                    return Ok(true);
+                }
+            }
+            if start.elapsed() >= within {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn shot(&mut self, _rect: Option<Rect>) -> Result<Shot> {
