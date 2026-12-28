@@ -9,6 +9,7 @@ license = "Apache-2.0"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+dirs = "5"
 hanzo-computer = { path = "../computer" }
 hanzo-shell = { path = "../shell" }
 png = "0.17"

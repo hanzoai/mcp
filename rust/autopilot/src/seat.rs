@@ -2,6 +2,10 @@
 //! desktop and answers on the login's `zapd` router as `desktop/computer`;
 //! everyone else calls it. When it exits the kernel frees the lock and the next
 //! caller takes it.
+//!
+//! Callers on other computers arrive through this computer's daemon: the seat
+//! dials it and waits, and the daemon answers when a caller comes, saying
+//! whether a person or an agent dialled. The same frames follow.
 
 mod screen;
 
@@ -20,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use zapd::frame::{self, Descriptor, Frame};
 
@@ -77,9 +81,10 @@ fn decode(mut b: &[u8]) -> Option<(String, Value)> {
     (b.is_empty() && args.is_object()).then_some((action, args))
 }
 
-/// What a request from another process gets. The router does not say who
-/// sent it, so it is an agent: it may look, ask, refuse and lower, and never
-/// allow or raise.
+/// What a request from outside this process gets. An agent may look, ask,
+/// refuse and lower, and never allow or raise; a person who dialled from another
+/// computer may do what the person here does. The router does not say who sent
+/// a request, so from there it is an agent.
 fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Value, String> {
     let text = |key: &str| args.get(key).and_then(Value::as_str);
     let step = || {
@@ -117,19 +122,19 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
         "mode" => {
             let mode: Mode = serde_json::from_value(args.get("value").cloned().unwrap_or_default())
                 .map_err(|_| "`value` is manual, cowork or autopilot".to_string())?;
-            if mode > pilot.mode() {
+            if mode > pilot.mode() && caller != Caller::Person {
                 return Err("only the person raises the mode, in the desktop app".into());
             }
             pilot.set_mode(mode);
             Ok(json!({}))
         }
         "answer" => {
-            if args.get("allow") != Some(&Value::Bool(false)) {
-                return Err(
-                    "only the person allows a step, on this computer's own screen".into(),
-                );
+            let allow = args.get("allow") != Some(&Value::Bool(false));
+            if allow && caller != Caller::Person {
+                return Err("only the person allows a step".into());
             }
-            pilot.answer(step()?, false, false);
+            let always = args.get("always") == Some(&Value::Bool(true));
+            pilot.answer(step()?, allow, allow && always);
             Ok(json!({}))
         }
         "forget" => {
@@ -400,7 +405,14 @@ pub fn hold_on(
     let theirs = inner.clone();
     let thread = std::thread::Builder::new()
         .name("seat".into())
-        .spawn(move || zapd::block_on(provide(theirs, ended)))?;
+        .spawn(move || {
+            zapd::block_on(async {
+                tokio::join!(
+                    provide(theirs.clone(), ended.clone()),
+                    offer(theirs, ended)
+                );
+            })
+        })?;
     // The first word-reading must not be a request's wait. It ends by itself.
     std::thread::spawn(hanzo_computer::warm);
     Ok(Seat {
@@ -419,7 +431,7 @@ async fn provide(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
         if let Ok(stream) = dial().await {
             let began = Instant::now();
             // A dropped connection is joined again below; nothing is lost with it.
-            let _ = session(stream, &inner, &mut ended).await;
+            let _ = session(stream, &inner, &mut ended, false).await;
             if began.elapsed() > Duration::from_secs(1) {
                 wait = Duration::from_millis(5);
             }
@@ -430,6 +442,76 @@ async fn provide(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
         }
         wait = (wait * 2).min(Duration::from_secs(1));
     }
+}
+
+/// Waits at the daemon's door for callers from other computers and serves each.
+#[cfg(unix)]
+async fn offer(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
+    let first = Duration::from_millis(50);
+    let mut wait = first;
+    loop {
+        if *ended.borrow() {
+            return;
+        }
+        let met = tokio::select! {
+            _ = ended.changed() => return,
+            met = meet() => met,
+        };
+        match met {
+            Ok((stream, person)) => {
+                wait = first;
+                let inner = inner.clone();
+                let mut ended = ended.clone();
+                tokio::spawn(async move {
+                    // The caller's connection ending is the end of it.
+                    let _ = session(stream, &inner, &mut ended, person).await;
+                });
+            }
+            Err(_) => {
+                // No daemon here, or it went away.
+                tokio::select! {
+                    _ = ended.changed() => return,
+                    _ = tokio::time::sleep(wait) => {}
+                }
+                wait = (wait * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
+}
+
+/// The daemon takes callers on unix only.
+#[cfg(not(unix))]
+async fn offer(_: Arc<Inner>, _: watch::Receiver<bool>) {}
+
+/// The daemon's socket: this login's daemon, else the system service's.
+#[cfg(unix)]
+async fn door() -> io::Result<tokio::net::UnixStream> {
+    if let Some(own) = dirs::data_local_dir() {
+        if let Ok(stream) = tokio::net::UnixStream::connect(own.join("hanzo/door.sock")).await {
+            return Ok(stream);
+        }
+    }
+    tokio::net::UnixStream::connect("/run/hanzo/door.sock").await
+}
+
+/// One wait at the door: the caller's stream, and whether a person dialled.
+#[cfg(unix)]
+async fn meet() -> io::Result<(tokio::net::UnixStream, bool)> {
+    let mut stream = door().await?;
+    let ask = "GET /v1/computer/seat HTTP/1.1\r\nUpgrade: zapd\r\nConnection: Upgrade\r\n\r\n";
+    stream.write_all(ask.as_bytes()).await?;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 4096 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        head.push(stream.read_u8().await?);
+    }
+    let head = String::from_utf8_lossy(&head);
+    if !head.starts_with("HTTP/1.1 101") {
+        return Err(io::ErrorKind::ConnectionRefused.into());
+    }
+    Ok((stream, head.contains("\r\nCaller: person\r\n")))
 }
 
 /// Who asked for events on this connection.
@@ -491,11 +573,13 @@ fn reply(out: &mpsc::UnboundedSender<Frame>, to: String) -> screen::Reply {
     })
 }
 
-/// One connection to the router.
+/// One connection: to the router, or from a caller through the daemon.
+/// `person` says the other end is the person, who dialled from another computer.
 async fn session<S>(
     stream: S,
     inner: &Arc<Inner>,
     ended: &mut watch::Receiver<bool>,
+    person: bool,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
@@ -592,7 +676,10 @@ where
                     Some((action, args)) => {
                         // On its own task, so a stop is never behind a slower call.
                         let pilot = inner.pilot.clone();
-                        let caller = Caller::Agent { name: from.clone() };
+                        let caller = match person {
+                            true => Caller::Person,
+                            false => Caller::Agent { name: from.clone() },
+                        };
                         let out = out.clone();
                         tokio::spawn(async move {
                             let result = tokio::task::spawn_blocking(move || {
