@@ -1,44 +1,66 @@
 //! Windows: UI Automation for controls, `SendInput` for input, BitBlt for
-//! pixels. Units are physical pixels; the process is made per-monitor DPI aware.
+//! pixels, Windows.Media.Ocr for the words in them. Units are physical pixels;
+//! the process is made per-monitor DPI aware.
 
 #[path = "common.rs"]
 mod common;
-mod idle;
+mod events;
 mod input;
+mod menu;
+mod ocr;
 mod rules;
 mod screen;
 mod system;
 mod tree;
+mod watch;
+mod window;
 
-use crate::{Act, Button, Element, Native, Rect, Role, Shot, Tree, Window};
-use ::windows::core::Interface;
+use crate::{Act, Button, Element, Native, Rect, Role, Screen, Shot, Tree, Window, Word};
+use ::windows::core::{Interface, BSTR};
 use ::windows::Win32::UI::Accessibility::{
     ExpandCollapseState_Collapsed, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern,
-    IUIAutomationTogglePattern, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
-    UIA_IsPasswordPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
-    UIA_TextPatternId, UIA_TogglePatternId, UIA_ValueValuePropertyId, UIA_PATTERN_ID,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_IsPasswordPropertyId,
+    UIA_RangeValuePatternId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+    UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    UIA_PATTERN_ID,
 };
 use ::windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
 use anyhow::{anyhow, bail, Result};
-use common::{Cache, Tabs};
+use common::{Cache, Changes, Tabs};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tree::{Found, Reader, Walked};
 
-const FRESH: Duration = Duration::from_millis(250);
+/// How long a walk is reused: while the window reports its changes, and while
+/// it does not.
+const HEARD: Duration = Duration::from_secs(5);
+const UNHEARD: Duration = Duration::from_millis(250);
+/// Longest wait for a browser to build its page tree.
+const PAGE: Duration = Duration::from_millis(1500);
 const HANDLES: usize = 20_000;
 
 pub struct Windows {
+    // Dropped in this order: held keys come up first, and every interface is
+    // released before the apartment.
+    held: input::Held,
+    events: events::Events,
     reader: Reader,
-    watch: std::result::Result<idle::Watch, String>,
+    watch: std::result::Result<watch::Watch, String>,
+    changes: Arc<Changes>,
+    /// How far `wait` has reported.
+    seen: u64,
     handles: HashMap<u64, (IUIAutomationElement, Element)>,
+    /// Menu commands by element id, as (window, command number).
+    commands: HashMap<u64, (u64, u32)>,
     tabs: Tabs,
     trees: Cache<u64, Tree>,
-    /// Declared last: the interfaces above are released before the apartment.
     _apartment: system::Apartment,
 }
 
@@ -72,22 +94,67 @@ impl Windows {
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let apartment = system::Apartment::new()?;
+        let reader = Reader::new()?;
+        let changes = Arc::new(Changes::default());
         Ok(Self {
-            reader: Reader::new()?,
-            watch: idle::Watch::new().map_err(|e| e.to_string()),
+            held: input::Held::default(),
+            events: events::Events::new(reader.automation.clone(), changes.clone()),
+            reader,
+            watch: watch::Watch::new(changes.clone()).map_err(|e| e.to_string()),
+            changes,
+            seen: 0,
             handles: HashMap::new(),
+            commands: HashMap::new(),
             tabs: Tabs::default(),
-            trees: Cache::new(FRESH),
+            trees: Cache::new(),
             _apartment: apartment,
         })
     }
 
-    fn read(&mut self, window: &Window) -> Result<Walked> {
+    fn listed(&mut self) -> Result<Vec<Window>> {
+        let windows = system::windows()?;
+        let open: Vec<u64> = windows.iter().map(|w| w.id).collect();
+        self.events.keep(&open);
+        Ok(windows)
+    }
+
+    /// The named window, or the focused one, or the frontmost.
+    fn find(&mut self, window: Option<u64>) -> Result<Window> {
+        let all = self.listed()?;
+        match window {
+            Some(id) => all.into_iter().find(|w| w.id == id),
+            None => {
+                let at = all.iter().position(|w| w.focused).unwrap_or(0);
+                all.into_iter().nth(at)
+            }
+        }
+        .ok_or_else(|| anyhow!("no such window"))
+    }
+
+    /// Walk a window, waiting for a page that is still being built, then keep
+    /// what was found.
+    fn read_window(&mut self, window: &Window) -> Result<Walked> {
+        let handle = system::hwnd(window.id);
         // SAFETY: any handle is accepted.
-        if unsafe { IsHungAppWindow(system::hwnd(window.id)) }.as_bool() {
+        if unsafe { IsHungAppWindow(handle) }.as_bool() {
             bail!("{} is not responding", window.app);
         }
-        let walked = self.reader.walk(window.id, window.pid)?;
+        // Chromium and Electron build a page's tree once a client has asked.
+        let chromium = system::class(handle) == "Chrome_WidgetWin_1";
+        let deadline = Instant::now() + PAGE;
+        let walked = loop {
+            let stamp = self.changes.stamp();
+            let (root, walked) = self.reader.walk(window.id, window.pid)?;
+            self.events.listen(window.id, window.pid, &root);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if walked.page || !(walked.empty || chromium) || left.is_zero() {
+                break walked;
+            }
+            // A window with no page at all is not waited on twice.
+            if !self.changes.wait(stamp, left) {
+                break walked;
+            }
+        };
         if self.handles.len() + walked.found.len() > HANDLES {
             self.handles.clear();
         }
@@ -103,6 +170,12 @@ impl Windows {
             .collect();
         self.tabs.learn(&walked.tabs, &visible);
         Ok(walked)
+    }
+
+    /// The last walk of a window, while nothing has happened to make it wrong.
+    fn cached(&self, window: u64) -> Option<Tree> {
+        let (stamp, tree) = self.trees.get(&window, Instant::now())?;
+        self.changes.quiet(tree.window.pid, stamp).then_some(tree)
     }
 
     fn alive(uia: &IUIAutomationElement) -> bool {
@@ -121,7 +194,48 @@ impl Windows {
         Ok(held)
     }
 
+    fn set(&mut self, element: u64, value: &str) -> Result<()> {
+        let (uia, held) = self.handle(element)?;
+        if held.secret {
+            bail!("a password field is never filled");
+        }
+        if system::elevated(held.pid) {
+            bail!(system::ELEVATED);
+        }
+        match held.role {
+            Role::Slider => {
+                let number: f64 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| anyhow!("a slider takes a number, not {value:?}"))?;
+                let range: IUIAutomationRangeValuePattern =
+                    pattern(uia, UIA_RangeValuePatternId)
+                        .ok_or_else(|| anyhow!("this slider takes no number"))?;
+                // SAFETY: a live pattern.
+                unsafe { range.SetValue(number) }?;
+            }
+            Role::Field => {
+                let field: IUIAutomationValuePattern = pattern(uia, UIA_ValuePatternId)
+                    .ok_or_else(|| {
+                        anyhow!("the field's text cannot be replaced: Reach it and Type instead")
+                    })?;
+                // SAFETY: a live pattern.
+                unsafe {
+                    if field.CurrentIsReadOnly()?.as_bool() {
+                        bail!("the field is read only");
+                    }
+                    field.SetValue(&BSTR::from(value))?;
+                }
+            }
+            _ => bail!("only a field or a slider takes a value"),
+        }
+        Ok(())
+    }
+
     fn press(&mut self, element: u64) -> Result<()> {
+        if let Some(&(window, number)) = self.commands.get(&element) {
+            return menu::run(window, number);
+        }
         let (uia, held) = self.handle(element)?;
         if system::elevated(held.pid) {
             bail!(system::ELEVATED);
@@ -183,7 +297,7 @@ impl Windows {
 
     fn terminals_now(&mut self) -> Result<Vec<Element>> {
         let mut out: Vec<Element> = Vec::new();
-        for window in system::windows()? {
+        for window in self.listed()? {
             let class = system::class(system::hwnd(window.id));
             if !matches!(
                 class.as_str(),
@@ -192,7 +306,7 @@ impl Windows {
                 continue;
             }
             // One stuck window must not hide the others.
-            let Ok(walked) = self.read(&window) else {
+            let Ok(walked) = self.read_window(&window) else {
                 continue;
             };
             out.extend(
@@ -259,36 +373,54 @@ impl Windows {
     }
 }
 
+/// A menu command as an element: it has no place on the screen.
+fn command(window: &Window, command: &menu::Command) -> Element {
+    let mut hasher = DefaultHasher::new();
+    (window.id, command.number, &command.within, &command.name).hash(&mut hasher);
+    Element {
+        id: common::id(window.pid, hasher.finish()),
+        role: Role::Item,
+        name: command.name.clone(),
+        value: None,
+        rect: Rect::default(),
+        window: window.id,
+        pid: window.pid,
+        enabled: command.enabled,
+        focused: false,
+        showing: false,
+        secret: false,
+        on: command.checked.then_some(true),
+        within: command.within.clone(),
+    }
+}
+
 impl Native for Windows {
     fn windows(&mut self) -> Result<Vec<Window>> {
-        system::windows()
+        self.listed()
     }
 
     fn look(&mut self, window: Option<u64>) -> Result<Tree> {
-        let now = Instant::now();
         // A named window read a moment ago needs no look at the others.
-        if let Some(tree) = window.and_then(|id| self.trees.get(&id, now)) {
+        if let Some(tree) = window.and_then(|id| self.cached(id)) {
             return Ok(tree);
         }
-        let all = system::windows()?;
-        let window = match window {
-            Some(id) => all.into_iter().find(|w| w.id == id),
-            None => {
-                let at = all.iter().position(|w| w.focused).unwrap_or(0);
-                all.into_iter().nth(at)
-            }
-        }
-        .ok_or_else(|| anyhow!("no such window"))?;
-        if let Some(tree) = self.trees.get(&window.id, now) {
+        let window = self.find(window)?;
+        if let Some(tree) = self.cached(window.id) {
             return Ok(tree);
         }
-        let walked = self.read(&window)?;
+        let stamp = self.changes.stamp();
+        let walked = self.read_window(&window)?;
         let id = window.id;
+        let ttl = if self.events.listens(id) {
+            HEARD
+        } else {
+            UNHEARD
+        };
         let tree = Tree {
             window,
             elements: walked.found.into_iter().map(|f| f.element).collect(),
         };
-        self.trees.put(id, tree.clone(), now);
+        self.trees.put(id, tree.clone(), stamp, Instant::now(), ttl);
         Ok(tree)
     }
 
@@ -311,37 +443,80 @@ impl Native for Windows {
                 count,
             } => input::click((*x, *y), *button, *count),
             Act::Move { x, y } => input::moved((*x, *y)),
-            Act::Drag { from, to } => input::drag(*from, *to),
-            Act::Scroll { x, y, lines } => input::scroll((*x, *y), *lines),
+            Act::Drag { from, to, button } => input::drag(*from, *to, *button),
+            Act::Scroll {
+                x,
+                y,
+                lines,
+                across,
+            } => input::scroll((*x, *y), *lines, *across),
             Act::Type { text } => input::text(text),
-            Act::Keys { chord } => input::chord(chord),
+            Act::Keys { chord } => self.held.chord(chord),
+            Act::Hold { chord } => self.held.hold(chord),
+            Act::Release { chord } => self.held.release(chord),
+            Act::Set { element, value } => self.set(*element, value),
             Act::Focus { window } => system::focus(system::hwnd(*window)),
+            Act::Shape { window, shape } => window::shape(*window, *shape),
+            Act::Place { window, rect } => window::place(*window, *rect),
+            Act::Close { window } => window::close(*window),
             Act::Reach { element } => self.reach(*element),
             Act::Open { target } => system::open(target),
         }
     }
 
-    fn screen(&mut self) -> Result<(i32, i32)> {
-        Ok(screen::size())
-    }
-
-    fn pointer(&mut self) -> Result<(i32, i32)> {
-        input::pointer()
+    fn menu(&mut self, window: Option<u64>) -> Result<Vec<Element>> {
+        let window = self.find(window)?;
+        let mut out = Vec::new();
+        for found in menu::commands(window.id)? {
+            let element = command(&window, &found);
+            self.commands.insert(element.id, (window.id, found.number));
+            out.push(element);
+        }
+        Ok(out)
     }
 
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
         screen::shot(rect)
     }
 
+    fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
+        ocr::read(rect)
+    }
+
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        Ok(screen::size())
+    }
+
+    fn screens(&mut self) -> Result<Vec<Screen>> {
+        window::screens()
+    }
+
+    fn over(&mut self, x: i32, y: i32) -> Result<Option<u64>> {
+        Ok(window::over(x, y))
+    }
+
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        input::pointer()
+    }
+
     fn idle(&mut self) -> Result<Duration> {
         match &self.watch {
             Ok(watch) => watch.idle(),
             Err(_) => {
-                let watch = idle::Watch::new()?;
+                let watch = watch::Watch::new(self.changes.clone())?;
                 let idle = watch.idle();
                 self.watch = Ok(watch);
                 idle
             }
         }
+    }
+
+    fn wait(&mut self, within: Duration) -> Result<bool> {
+        if let Err(missing) = &self.watch {
+            bail!("nothing reports what changes: {missing}");
+        }
+        let happened = self.changes.wait(self.seen, within);
+        self.seen = self.changes.stamp();
+        Ok(happened)
     }
 }

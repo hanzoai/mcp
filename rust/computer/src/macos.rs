@@ -1,50 +1,44 @@
 //! macOS: AXUIElement for windows and controls, CGEvent for input,
-//! ScreenCaptureKit for pixels.
+//! ScreenCaptureKit for pixels, Vision for the words in them.
 //!
 //! Units are points, the space AXUIElement and CGEvent share across displays of
 //! any scale; `shot` returns one pixel per point so the two agree.
 
+mod app;
 mod ax;
 #[path = "common.rs"]
 mod common;
-mod idle;
 mod input;
+mod menu;
 mod rules;
 mod screen;
+mod text;
 mod walk;
+mod watch;
+mod window;
 
-use crate::{Act, Button, Element, Native, Rect, Role, Shot, Tree, Window};
+use crate::{Act, Button, Element, Native, Rect, Role, Screen, Shape, Shot, Tree, Window, Word};
 use anyhow::{anyhow, bail, Result};
 use ax::Ax;
-use common::{Cache, Tabs, Target};
+use common::{Cache, Changes, Tabs};
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_application_services::{AXError, AXIsProcessTrusted};
-use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType};
-use objc2_core_graphics::{
-    kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID, CGWindowListCopyWindowInfo,
-    CGWindowListOption,
-};
-use objc2_foundation::{NSString, NSURL};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::thread::sleep;
+use objc2_core_foundation::{CFNumber, CFString};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use walk::{Found, Frame, Walked};
+use watch::Watch;
 
 /// Longest one message to an application may take.
 const TIMEOUT: f32 = 0.5;
-const FRESH: Duration = Duration::from_millis(250);
+/// How long a walk is reused: while the application reports its changes, and
+/// while it does not.
+const HEARD: Duration = Duration::from_secs(5);
+const UNHEARD: Duration = Duration::from_millis(250);
 /// Longest wait for a browser to build its page tree.
 const PAGE: Duration = Duration::from_millis(1500);
 const HANDLES: usize = 20_000;
-
-/// An application that owns an ordinary window.
-struct Owner {
-    pid: u32,
-    name: String,
-    bundle: String,
-}
 
 struct Known {
     window: Window,
@@ -53,141 +47,27 @@ struct Known {
 }
 
 pub struct Mac {
+    // Dropped in this order: held keys come up first.
     input: input::Input,
-    watch: std::result::Result<idle::Watch, String>,
+    watch: Watch,
+    changes: Arc<Changes>,
+    /// How far `wait` has reported.
+    seen: u64,
     windows: HashMap<u64, Known>,
     handles: HashMap<u64, (Ax, Element)>,
+    /// The elements that are menu commands.
+    commands: HashSet<u64>,
     tabs: Tabs,
     trees: Cache<u64, Tree>,
+    woken: HashMap<u32, app::Woken>,
+    /// Where each maximized window was before.
+    placed: HashMap<u64, Rect>,
 }
 
 // SAFETY: the CF objects held here have atomic reference counts and the
 // accessibility and event calls have no thread affinity; `&mut self` on every
 // method keeps them on one thread at a time.
 unsafe impl Send for Mac {}
-
-fn entry(
-    dictionary: &CFDictionary<CFString, CFType>,
-    key: &CFString,
-) -> Option<CFRetained<CFType>> {
-    dictionary.get(key)
-}
-
-/// Owners of ordinary windows, front to back. Read from the window server each
-/// time: NSWorkspace's list only updates on a running main loop.
-fn owners() -> Vec<Owner> {
-    let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, 0)
-    else {
-        return Vec::new();
-    };
-    // SAFETY: the window list is an array of dictionaries keyed by strings.
-    let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
-        unsafe { CFRetained::cast_unchecked(list) };
-    let mut out: Vec<Owner> = Vec::new();
-    for info in list.iter() {
-        // SAFETY: immutable constants CoreGraphics provides.
-        let (layer, owner, name) =
-            unsafe { (kCGWindowLayer, kCGWindowOwnerPID, kCGWindowOwnerName) };
-        let number = |key| {
-            entry(&info, key).and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
-        };
-        let (Some(0), Some(pid)) = (number(layer), number(owner)) else {
-            continue;
-        };
-        let pid = pid as u32;
-        if pid == std::process::id() || out.iter().any(|o| o.pid == pid) {
-            continue;
-        }
-        let name = entry(&info, name)
-            .and_then(|v| ax::text(&v))
-            .unwrap_or_default();
-        let application = running(pid);
-        // Background services own windows too and may never answer.
-        if application
-            .as_ref()
-            .is_some_and(|a| a.activationPolicy() == NSApplicationActivationPolicy::Prohibited)
-        {
-            continue;
-        }
-        let bundle = application
-            .and_then(|a| a.bundleIdentifier())
-            .map(|b| b.to_string())
-            .unwrap_or_default();
-        out.push(Owner { pid, name, bundle });
-    }
-    out
-}
-
-fn running(pid: u32) -> Option<objc2::rc::Retained<NSRunningApplication>> {
-    NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t)
-}
-
-fn electron(pid: u32) -> bool {
-    running(pid)
-        .and_then(|a| a.bundleURL())
-        .and_then(|u| u.path())
-        .is_some_and(|p| {
-            Path::new(&p.to_string())
-                .join("Contents/Frameworks/Electron Framework.framework")
-                .exists()
-        })
-}
-
-fn frontmost() -> Option<u32> {
-    Ax::system()
-        .element("AXFocusedApplication")
-        .and_then(|a| a.pid())
-        .or_else(|| {
-            NSWorkspace::sharedWorkspace()
-                .frontmostApplication()
-                .map(|a| a.processIdentifier() as u32)
-        })
-}
-
-/// The bundle of an application called `name` in the usual folders.
-fn installed(name: &str) -> Option<PathBuf> {
-    let wanted = format!("{}.app", name.trim_end_matches(".app")).to_lowercase();
-    let mut folders = vec![
-        PathBuf::from("/Applications"),
-        PathBuf::from("/Applications/Utilities"),
-        PathBuf::from("/System/Applications"),
-        PathBuf::from("/System/Applications/Utilities"),
-        PathBuf::from("/System/Library/CoreServices"),
-    ];
-    if let Some(home) = std::env::var_os("HOME") {
-        folders.push(PathBuf::from(home).join("Applications"));
-    }
-    folders
-        .iter()
-        .filter_map(|f| std::fs::read_dir(f).ok())
-        .flatten()
-        .flatten()
-        .find_map(|e| (e.file_name().to_string_lossy().to_lowercase() == wanted).then(|| e.path()))
-}
-
-fn open(target: &str) -> Result<()> {
-    let target = target.trim();
-    let workspace = NSWorkspace::sharedWorkspace();
-    let file = |path: &str| NSURL::fileURLWithPath(&NSString::from_str(path));
-    let url = match common::target(target) {
-        Target::Url => NSURL::URLWithString(&NSString::from_str(target)),
-        Target::Path => Some(match (target.strip_prefix("~/"), std::env::var("HOME")) {
-            (Some(rest), Ok(home)) => file(&format!("{home}/{rest}")),
-            _ => file(target),
-        }),
-        Target::Bundle => {
-            workspace.URLForApplicationWithBundleIdentifier(&NSString::from_str(target))
-        }
-        Target::Name => None,
-    }
-    // A name may hold dots, and then looks like a bundle identifier.
-    .or_else(|| installed(target).map(|p| file(&p.to_string_lossy())))
-    .ok_or_else(|| anyhow!("no application or URL called {target:?}"))?;
-    if !workspace.openURL(&url) {
-        bail!("macOS would not open {target:?}");
-    }
-    Ok(())
-}
 
 impl Mac {
     pub fn new() -> Result<Self> {
@@ -196,22 +76,30 @@ impl Mac {
             bail!("Accessibility permission is missing: System Settings > Privacy & Security > Accessibility");
         }
         Ax::system().timeout(TIMEOUT);
-        let watch = idle::Watch::new().map_err(|e| e.to_string());
+        let changes = Arc::new(Changes::default());
         Ok(Self {
             input: input::Input::new()?,
-            watch,
+            watch: Watch::new(changes.clone())?,
+            changes,
+            seen: 0,
             windows: HashMap::new(),
             handles: HashMap::new(),
+            commands: HashSet::new(),
             tabs: Tabs::default(),
-            trees: Cache::new(FRESH),
+            trees: Cache::new(),
+            woken: HashMap::new(),
+            placed: HashMap::new(),
         })
     }
 
     fn refresh(&mut self) -> Vec<Window> {
-        let front = frontmost();
+        let front = app::frontmost();
         let mut out = Vec::new();
         self.windows.clear();
-        for owner in owners() {
+        let owners = app::owners();
+        let pids: Vec<u32> = owners.iter().map(|o| o.pid).collect();
+        self.watch.observe(&pids);
+        for owner in owners {
             let app = Ax::app(owner.pid);
             app.timeout(TIMEOUT);
             // An application that does not answer is left out, not waited for.
@@ -262,9 +150,22 @@ impl Mac {
         .ok_or_else(|| anyhow!("no such window"))
     }
 
+    fn find(&mut self, window: Option<u64>) -> Result<u64> {
+        let windows = self.refresh();
+        match window {
+            Some(id) => windows.iter().find(|w| w.id == id),
+            None => windows
+                .iter()
+                .find(|w| w.focused)
+                .or_else(|| windows.first()),
+        }
+        .map(|w| w.id)
+        .ok_or_else(|| anyhow!("no such window"))
+    }
+
     /// Walk a window, waking a browser's page tree if it has none, then keep
     /// what was found.
-    fn read(&mut self, id: u64) -> Result<Walked> {
+    fn read_window(&mut self, id: u64) -> Result<Walked> {
         let known = self
             .windows
             .get(&id)
@@ -275,17 +176,23 @@ impl Mac {
             rect: known.window.rect,
             terminal: rules::terminal(&known.bundle),
         };
-        let mut walked = walk::walk(&known.ax, &frame)?;
-        if !walked.page && (rules::chromium(&known.bundle) || electron(frame.pid)) {
-            walked = woken(&known.ax, &frame, walked)?;
+        let root = known.ax.clone();
+        let chromium = rules::chromium(&known.bundle) || app::electron(frame.pid);
+        let mut walked = walk::walk(&root, &frame)?;
+        if !walked.page {
+            let mut woken = false;
+            if chromium && !self.woken.contains_key(&frame.pid) {
+                if let Some(switched) = app::Woken::new(frame.pid) {
+                    self.woken.insert(frame.pid, switched);
+                    woken = true;
+                }
+            }
+            // A WebKit page fills in once something has asked for it.
+            if woken || walked.empty {
+                walked = self.page(&root, &frame)?;
+            }
         }
-        if self.handles.len() + walked.found.len() > HANDLES {
-            self.handles.clear();
-        }
-        for Found { element, ax } in &walked.found {
-            self.handles
-                .insert(element.id, (ax.clone(), element.clone()));
-        }
+        self.keep(&walked.found);
         let visible: Vec<u64> = walked
             .found
             .iter()
@@ -294,6 +201,38 @@ impl Mac {
             .collect();
         self.tabs.learn(&walked.tabs, &visible);
         Ok(walked)
+    }
+
+    /// The last walk of a window, while nothing has happened to make it wrong.
+    fn cached(&self, window: u64) -> Option<Tree> {
+        let (stamp, tree) = self.trees.get(&window, Instant::now())?;
+        self.changes.quiet(tree.window.pid, stamp).then_some(tree)
+    }
+
+    /// Walk again each time the application reports a change, until the page is
+    /// there or the time is up.
+    fn page(&self, root: &Ax, frame: &Frame) -> Result<Walked> {
+        let deadline = Instant::now() + PAGE;
+        loop {
+            let stamp = self.changes.stamp();
+            let walked = walk::walk(root, frame)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if walked.page || left.is_zero() {
+                return Ok(walked);
+            }
+            self.changes.wait(stamp, left);
+        }
+    }
+
+    fn keep(&mut self, found: &[Found]) {
+        if self.handles.len() + found.len() > HANDLES {
+            self.handles.clear();
+            self.commands.clear();
+        }
+        for Found { element, ax } in found {
+            self.handles
+                .insert(element.id, (ax.clone(), element.clone()));
+        }
     }
 
     fn handle(&self, element: u64) -> Result<&(Ax, Element)> {
@@ -307,14 +246,18 @@ impl Mac {
         Ok(held)
     }
 
-    fn focus(&mut self, window: u64) -> Result<()> {
+    /// The window as last listed, listing again if it is not there.
+    fn known(&mut self, window: u64) -> Result<&Known> {
         if !self.windows.contains_key(&window) {
             self.refresh();
         }
-        let known = self
-            .windows
+        self.windows
             .get(&window)
-            .ok_or_else(|| anyhow!("no such window"))?;
+            .ok_or_else(|| anyhow!("no such window"))
+    }
+
+    fn focus(&mut self, window: u64) -> Result<()> {
+        let known = self.known(window)?;
         let app = Ax::app(known.window.pid);
         // Restoring a minimized window and marking it main are refused by some
         // applications that still raise; the raise decides.
@@ -334,6 +277,11 @@ impl Mac {
 
     fn press(&mut self, element: u64) -> Result<()> {
         let (ax, held) = self.handle(element)?;
+        let (ax, window, showing) = (ax.clone(), held.window, held.showing);
+        // A menu command acts on the application's main window.
+        if self.commands.contains(&element) {
+            self.focus(window)?;
+        }
         if ax.actions().iter().any(|a| a == "AXPress") {
             return match ax.perform("AXPress") {
                 AXError::Success => Ok(()),
@@ -349,12 +297,41 @@ impl Mac {
             ax.attr("AXPosition").ok().as_ref(),
             ax.attr("AXSize").ok().as_ref(),
         );
-        if rect.w <= 0 || rect.h <= 0 || !held.showing {
+        if rect.w <= 0 || rect.h <= 0 || !showing {
             bail!("the element is not on the screen: Reach it first");
         }
-        let window = held.window;
         self.focus(window)?;
         self.input.click(rect.center(), Button::Left, 1)
+    }
+
+    fn set(&mut self, element: u64, value: &str) -> Result<()> {
+        let (ax, held) = self.handle(element)?;
+        if held.secret {
+            bail!("a password field is never filled");
+        }
+        let error = match held.role {
+            Role::Slider => {
+                let number: f64 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| anyhow!("a slider takes a number, not {value:?}"))?;
+                ax.set("AXValue", &CFNumber::new_f64(number))
+            }
+            Role::Field => {
+                let before = ax.string("AXValue");
+                let error = ax.set("AXValue", &CFString::from_str(value));
+                let unchanged = before.as_deref() != Some(value) && ax.string("AXValue") == before;
+                if error == AXError::Success && unchanged {
+                    bail!("the field did not take the text: Reach it and Type instead");
+                }
+                error
+            }
+            _ => bail!("only a field or a slider takes a value"),
+        };
+        if error != AXError::Success {
+            bail!("could not set the value: {}", ax::describe(error));
+        }
+        Ok(())
     }
 
     fn reach(&mut self, element: u64) -> Result<()> {
@@ -392,7 +369,9 @@ impl Mac {
         let mut out: Vec<Element> = Vec::new();
         for id in ids {
             // One stuck window must not hide the others.
-            let Ok(walked) = self.read(id) else { continue };
+            let Ok(walked) = self.read_window(id) else {
+                continue;
+            };
             out.extend(
                 walked
                     .found
@@ -431,37 +410,39 @@ impl Mac {
         out.dedup_by_key(|e| e.id);
         out
     }
-}
 
-/// Ask a Chromium or Electron application for its page tree, walk again, and put
-/// its settings back.
-fn woken(window: &Ax, frame: &Frame, first: Walked) -> Result<Walked> {
-    let app = Ax::app(frame.pid);
-    // Chromium listens to the first, Electron to the second.
-    let switched: Vec<&'static str> = ["AXEnhancedUserInterface", "AXManualAccessibility"]
-        .into_iter()
-        .filter(|name| app.boolean(name) != Some(true))
-        .collect();
-    if switched.is_empty() {
-        return Ok(first);
-    }
-    // Some Electron releases report an error here and switch on all the same,
-    // so the tree, not the status, says whether it worked.
-    for name in &switched {
-        app.set_boolean(name, true);
-    }
-    let deadline = Instant::now() + PAGE;
-    let walked = loop {
-        sleep(Duration::from_millis(100));
-        match walk::walk(window, frame) {
-            Ok(w) if !w.page && Instant::now() < deadline => continue,
-            other => break other,
+    fn shape(&mut self, window: u64, shape: Shape) -> Result<()> {
+        let ax = self.known(window)?.ax.clone();
+        match shape {
+            Shape::Minimized => window::flag(&ax, "AXMinimized", true),
+            Shape::Full => window::flag(&ax, "AXFullScreen", true),
+            Shape::Maximized => {
+                let known = self.known(window)?;
+                let (pid, before) = (known.window.pid, known.window.rect);
+                if ax.boolean("AXFullScreen") == Some(true) {
+                    bail!("the window is full screen: make it Normal first");
+                }
+                if ax.boolean("AXMinimized") == Some(true) {
+                    window::flag(&ax, "AXMinimized", false)?;
+                }
+                window::maximize(&ax, pid, before)?;
+                self.placed.entry(window).or_insert(before);
+                Ok(())
+            }
+            Shape::Normal => {
+                if ax.boolean("AXFullScreen") == Some(true) {
+                    return window::flag(&ax, "AXFullScreen", false);
+                }
+                if ax.boolean("AXMinimized") == Some(true) {
+                    return window::flag(&ax, "AXMinimized", false);
+                }
+                match self.placed.remove(&window) {
+                    Some(rect) => window::place(&ax, rect),
+                    None => Ok(()),
+                }
+            }
         }
-    };
-    for name in switched {
-        app.set_boolean(name, false);
     }
-    walked
 }
 
 impl Native for Mac {
@@ -471,27 +452,32 @@ impl Native for Mac {
 
     fn look(&mut self, window: Option<u64>) -> Result<Tree> {
         autoreleasepool(|_| {
-            let now = Instant::now();
-            // A named window read a moment ago needs no look at the others.
-            if let Some(tree) = window.and_then(|id| self.trees.get(&id, now)) {
+            let id = match window {
+                // A named window read a moment ago needs no look at the others.
+                Some(id) if self.cached(id).is_some() => id,
+                _ => self.find(window)?,
+            };
+            if let Some(tree) = self.cached(id) {
                 return Ok(tree);
             }
-            let id = self.find(window)?;
-            if let Some(tree) = self.trees.get(&id, now) {
-                return Ok(tree);
-            }
-            let walked = self.read(id)?;
+            let stamp = self.changes.stamp();
+            let walked = self.read_window(id)?;
             let window = self
                 .windows
                 .get(&id)
                 .ok_or_else(|| anyhow!("no such window"))?
                 .window
                 .clone();
+            let ttl = if self.watch.observes(window.pid) {
+                HEARD
+            } else {
+                UNHEARD
+            };
             let tree = Tree {
                 window,
                 elements: walked.found.into_iter().map(|f| f.element).collect(),
             };
-            self.trees.put(id, tree.clone(), now);
+            self.trees.put(id, tree.clone(), stamp, Instant::now(), ttl);
             Ok(tree)
         })
     }
@@ -528,38 +514,78 @@ impl Native for Mac {
                 count,
             } => self.input.click((*x, *y), *button, *count),
             Act::Move { x, y } => self.input.moved((*x, *y)),
-            Act::Drag { from, to } => self.input.drag(*from, *to),
-            Act::Scroll { x, y, lines } => self.input.scroll((*x, *y), *lines),
+            Act::Drag { from, to, button } => self.input.drag(*from, *to, *button),
+            Act::Scroll {
+                x,
+                y,
+                lines,
+                across,
+            } => self.input.scroll((*x, *y), *lines, *across),
             Act::Type { text } => self.input.text(text),
             Act::Keys { chord } => self.input.chord(chord),
+            Act::Hold { chord } => self.input.hold(chord),
+            Act::Release { chord } => self.input.release(chord),
+            Act::Set { element, value } => self.set(*element, value),
             Act::Focus { window } => self.focus(*window),
+            Act::Shape { window, shape } => self.shape(*window, *shape),
+            Act::Place { window, rect } => window::place(&self.known(*window)?.ax, *rect),
+            Act::Close { window } => window::close(&self.known(*window)?.ax),
             Act::Reach { element } => self.reach(*element),
-            Act::Open { target } => open(target),
+            Act::Open { target } => app::open(target),
         })
     }
 
-    fn screen(&mut self) -> Result<(i32, i32)> {
-        Ok(screen::size())
-    }
-
-    fn pointer(&mut self) -> Result<(i32, i32)> {
-        self.input.pointer()
+    fn menu(&mut self, window: Option<u64>) -> Result<Vec<Element>> {
+        autoreleasepool(|_| {
+            let id = self.find(window)?;
+            let pid = self.known(id)?.window.pid;
+            let found = menu::commands(pid, id)?;
+            self.keep(&found);
+            self.commands.extend(found.iter().map(|f| f.element.id));
+            Ok(found.into_iter().map(|f| f.element).collect())
+        })
     }
 
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
         autoreleasepool(|_| screen::shot(rect))
     }
 
+    fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
+        autoreleasepool(|_| text::read(rect))
+    }
+
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        Ok(screen::size())
+    }
+
+    fn screens(&mut self) -> Result<Vec<Screen>> {
+        autoreleasepool(|_| screen::displays())
+    }
+
+    fn over(&mut self, x: i32, y: i32) -> Result<Option<u64>> {
+        autoreleasepool(|_| Ok(window::over(x, y)))
+    }
+
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        self.input.pointer()
+    }
+
     fn idle(&mut self) -> Result<Duration> {
-        match &self.watch {
-            Ok(watch) => watch.idle(),
-            // The permission may have been granted since.
-            Err(_) => {
-                let watch = idle::Watch::new()?;
-                let idle = watch.idle();
-                self.watch = Ok(watch);
-                idle
-            }
+        // The permission may have been granted since the watch began.
+        if !self.watch.tapped() {
+            self.watch = Watch::new(self.changes.clone())?;
         }
+        self.watch.idle()
+    }
+
+    fn wait(&mut self, within: Duration) -> Result<bool> {
+        // Listen to whatever owns a window now.
+        let windows = autoreleasepool(|_| self.refresh());
+        if !self.watch.tapped() && !windows.iter().any(|w| self.watch.observes(w.pid)) {
+            bail!("nothing on this desktop reports its changes: grant Accessibility and Input Monitoring");
+        }
+        let happened = self.changes.wait(self.seen, within);
+        self.seen = self.changes.stamp();
+        Ok(happened)
     }
 }

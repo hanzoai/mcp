@@ -50,6 +50,55 @@ impl Ax {
         unsafe { self.0.set_messaging_timeout(seconds) };
     }
 
+    pub fn raw(&self) -> &AXUIElement {
+        &self.0
+    }
+
+    /// The control under a point of the screen, as a click would find it.
+    pub fn at(&self, x: i32, y: i32) -> Option<Ax> {
+        let mut out: *const AXUIElement = ptr::null();
+        // SAFETY: `out` is a valid slot for a +1 element.
+        let error = unsafe {
+            self.0
+                .copy_element_at_position(x as f32, y as f32, NonNull::from(&mut out))
+        };
+        // SAFETY: written by the copy function above.
+        let element = unsafe { owned(out) };
+        element.filter(|_| error == AXError::Success).map(Ax)
+    }
+
+    pub fn set_point(&self, x: i32, y: i32) -> AXError {
+        let mut point = CGPoint {
+            x: x.into(),
+            y: y.into(),
+        };
+        self.set_value(
+            "AXPosition",
+            AXValueType::CGPoint,
+            NonNull::from(&mut point).cast(),
+        )
+    }
+
+    pub fn set_size(&self, width: i32, height: i32) -> AXError {
+        let mut size = CGSize {
+            width: width.into(),
+            height: height.into(),
+        };
+        self.set_value(
+            "AXSize",
+            AXValueType::CGSize,
+            NonNull::from(&mut size).cast(),
+        )
+    }
+
+    fn set_value(&self, name: &'static str, kind: AXValueType, data: NonNull<c_void>) -> AXError {
+        // SAFETY: callers pass the type tag that matches the pointed-to value.
+        match unsafe { AXValue::new(kind, data) } {
+            Some(value) => self.set(name, &value),
+            None => AXError::Failure,
+        }
+    }
+
     pub fn attr(&self, name: &'static str) -> Result<CFRetained<CFType>, AXError> {
         let key = CFString::from_static_str(name);
         let mut out: *const CFType = ptr::null();

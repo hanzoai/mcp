@@ -10,18 +10,21 @@ use ::windows::Win32::System::Ole::{
     SafeArrayUnaccessData,
 };
 use ::windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
-    IUIAutomationCondition, IUIAutomationElement, TreeScope_Descendants,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_HasKeyboardFocusPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_NamePropertyId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    TreeScope_Subtree, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId,
+    UIA_IsTogglePatternAvailablePropertyId, UIA_NamePropertyId,
     UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
     UIA_ValueValuePropertyId, UIA_PROPERTY_ID,
 };
 use anyhow::{bail, Context, Result};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-const NODES: i32 = 4000;
+const NODES: usize = 4000;
+const DEPTH: usize = 100;
+/// The control type of a document, a web page above all.
+const DOCUMENT: i32 = 50030;
 /// Longest value carried on an element; `text` reads the rest.
 const VALUE: usize = 1000;
 /// Longest one message to an application may take, in milliseconds.
@@ -37,12 +40,15 @@ pub struct Walked {
     pub found: Vec<Found>,
     /// The window's tab items as (element id, selected).
     pub tabs: Vec<(u64, bool)>,
+    /// A document with something in it was seen.
+    pub page: bool,
+    /// A document with nothing in it yet was seen.
+    pub empty: bool,
 }
 
 pub struct Reader {
-    automation: IUIAutomation,
+    pub automation: IUIAutomation,
     cache: IUIAutomationCacheRequest,
-    controls: IUIAutomationCondition,
 }
 
 struct Array(*mut SAFEARRAY);
@@ -113,113 +119,185 @@ impl Reader {
                 UIA_IsOffscreenPropertyId,
                 UIA_IsPasswordPropertyId,
                 UIA_IsTextPatternAvailablePropertyId,
+                UIA_IsTogglePatternAvailablePropertyId,
                 UIA_SelectionItemIsSelectedPropertyId,
                 UIA_ToggleToggleStatePropertyId,
             ] {
                 cache.AddProperty(property)?;
             }
-            let controls = automation.ControlViewCondition()?;
-            Ok(Self {
-                automation,
-                cache,
-                controls,
-            })
+            // One query brings the whole tree, shape and all.
+            cache.SetTreeScope(TreeScope_Subtree)?;
+            cache.SetTreeFilter(&automation.ControlViewCondition()?)?;
+            Ok(Self { automation, cache })
         }
     }
 
-    pub fn walk(&self, window: u64, pid: u32) -> Result<Walked> {
+    /// The window's element, its controls cached under it.
+    pub fn walk(&self, window: u64, pid: u32) -> Result<(IUIAutomationElement, Walked)> {
         let handle = system::hwnd(window);
         let host = system::class(handle);
-        let failed = || {
+        // SAFETY: COM calls on live interfaces.
+        let root = unsafe {
+            self.automation
+                .ElementFromHandleBuildCache(handle, &self.cache)
+        }
+        .with_context(|| {
             if system::elevated(pid) {
                 system::ELEVATED
             } else {
                 "the window did not answer UI Automation"
             }
+        })?;
+        let mut walk = Walk {
+            window,
+            pid,
+            host,
+            nodes: 0,
+            within: Vec::new(),
+            out: Walked::default(),
         };
-        // SAFETY: COM calls on live interfaces.
-        let (all, length) = unsafe {
-            let root = self
-                .automation
-                .ElementFromHandle(handle)
-                .with_context(failed)?;
-            let all = root
-                .FindAllBuildCache(TreeScope_Descendants, &self.controls, &self.cache)
-                .with_context(failed)?;
-            let length = all.Length()?;
-            (all, length)
+        walk.children(&root);
+        let mut out = walk.out;
+        let (mut elements, handles): (Vec<Element>, Vec<IUIAutomationElement>) =
+            out.found.into_iter().map(|f| (f.element, f.uia)).unzip();
+        common::label_switches(&mut elements);
+        out.found = elements
+            .into_iter()
+            .zip(handles)
+            .map(|(element, uia)| Found { element, uia })
+            .collect();
+        Ok((root, out))
+    }
+}
+
+struct Walk {
+    window: u64,
+    pid: u32,
+    host: String,
+    nodes: usize,
+    within: Vec<String>,
+    out: Walked,
+}
+
+impl Walk {
+    /// Visit the cached children of an element; false when it has none.
+    fn children(&mut self, parent: &IUIAutomationElement) -> bool {
+        // SAFETY: the children were cached with the element; none is an error.
+        let Ok(children) = (unsafe { parent.GetCachedChildren() }) else {
+            return false;
         };
-        let mut out = Walked::default();
-        for i in 0..length.min(NODES) {
+        // SAFETY: reads the length of the array.
+        let length = unsafe { children.Length() }.unwrap_or(0);
+        for i in 0..length {
+            if self.nodes >= NODES {
+                break;
+            }
             // SAFETY: `i` is within the array.
-            let uia = unsafe { all.GetElement(i) }?;
-            // An element that vanished since the query is left out.
-            let Ok(identity) = identity(&uia) else {
-                continue;
-            };
-            // SAFETY: each of these properties is in the cache request.
-            let (name, control, class, r, enabled, focused, offscreen, secret) = unsafe {
-                (
-                    uia.CachedName().map(|s| s.to_string()).unwrap_or_default(),
-                    uia.CachedControlType().map(|c| c.0).unwrap_or_default(),
-                    uia.CachedClassName()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default(),
-                    uia.CachedBoundingRectangle().unwrap_or_default(),
-                    uia.CachedIsEnabled().is_ok_and(|b| b.as_bool()),
-                    uia.CachedHasKeyboardFocus().is_ok_and(|b| b.as_bool()),
-                    uia.CachedIsOffscreen().is_ok_and(|b| b.as_bool()),
-                    // Unknown counts as a password: the value is then never read.
-                    uia.CachedIsPassword().map_or(true, |b| b.as_bool()),
-                )
-            };
-            let has_text = cached(&uia, UIA_IsTextPatternAvailablePropertyId) == Some(1);
-            let role = rules::role(control, &class, &host, has_text);
-            if role == Role::Other && name.is_empty() {
-                continue;
+            if let Ok(child) = unsafe { children.GetElement(i) } {
+                self.visit(child);
             }
-            let selected = cached(&uia, UIA_SelectionItemIsSelectedPropertyId) == Some(1);
-            let value = match role {
-                _ if secret => None,
-                Role::Field | Role::Slider => {
-                    current_string(&uia, UIA_ValueValuePropertyId).map(|mut v| {
-                        if let Some((end, _)) = v.char_indices().nth(VALUE) {
-                            v.truncate(end);
-                        }
-                        v
-                    })
-                }
-                Role::Check => cached(&uia, UIA_ToggleToggleStatePropertyId).map(|s| s.to_string()),
-                Role::Radio | Role::Tab => Some(i32::from(selected).to_string()),
-                _ => None,
-            };
-            let rect = Rect {
-                x: r.left,
-                y: r.top,
-                w: r.right - r.left,
-                h: r.bottom - r.top,
-            };
-            let id = common::id(pid, identity);
-            if role == Role::Tab {
-                out.tabs.push((id, selected));
-            }
-            out.found.push(Found {
-                element: Element {
-                    id,
-                    role,
-                    name,
-                    value,
-                    rect,
-                    window,
-                    pid,
-                    enabled,
-                    focused,
-                    showing: !offscreen && rect.w > 0 && rect.h > 0,
-                    secret,
-                },
-                uia,
-            });
         }
-        Ok(out)
+        length > 0
+    }
+
+    fn visit(&mut self, uia: IUIAutomationElement) {
+        self.nodes += 1;
+        // SAFETY: each of these properties is in the cache request.
+        let (name, control, class, r, enabled, focused, offscreen, secret) = unsafe {
+            (
+                uia.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+                uia.CachedControlType().map(|c| c.0).unwrap_or_default(),
+                uia.CachedClassName()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
+                uia.CachedBoundingRectangle().unwrap_or_default(),
+                uia.CachedIsEnabled().is_ok_and(|b| b.as_bool()),
+                uia.CachedHasKeyboardFocus().is_ok_and(|b| b.as_bool()),
+                uia.CachedIsOffscreen().is_ok_and(|b| b.as_bool()),
+                // Unknown counts as a password: the value is then never read.
+                uia.CachedIsPassword().map_or(true, |b| b.as_bool()),
+            )
+        };
+        let has_text = cached(&uia, UIA_IsTextPatternAvailablePropertyId) == Some(1);
+        let role = rules::role(control, &class, &self.host, has_text);
+        // An element that vanished since the query is left out.
+        if role != Role::Other || !name.is_empty() {
+            if let Ok(identity) = identity(&uia) {
+                let selected = cached(&uia, UIA_SelectionItemIsSelectedPropertyId) == Some(1);
+                let toggles = cached(&uia, UIA_IsTogglePatternAvailablePropertyId) == Some(1);
+                // 2 is indeterminate: neither on nor off.
+                let toggled = toggles
+                    .then(|| cached(&uia, UIA_ToggleToggleStatePropertyId))
+                    .flatten()
+                    .and_then(|s| (s < 2).then_some(s == 1));
+                let on = match role {
+                    Role::Radio => Some(selected),
+                    Role::Check | Role::Button | Role::Item => toggled,
+                    _ => None,
+                };
+                let value = match role {
+                    _ if secret => None,
+                    Role::Field | Role::Slider => current_string(&uia, UIA_ValueValuePropertyId)
+                        .map(|mut v| {
+                            if let Some((end, _)) = v.char_indices().nth(VALUE) {
+                                v.truncate(end);
+                            }
+                            v
+                        }),
+                    Role::Check | Role::Radio | Role::Tab => {
+                        let state = if role == Role::Tab {
+                            Some(selected)
+                        } else {
+                            on
+                        };
+                        state.map(|s| i32::from(s).to_string())
+                    }
+                    _ => None,
+                };
+                let rect = Rect {
+                    x: r.left,
+                    y: r.top,
+                    w: r.right - r.left,
+                    h: r.bottom - r.top,
+                };
+                let id = common::id(self.pid, identity);
+                if role == Role::Tab {
+                    self.out.tabs.push((id, selected));
+                }
+                self.out.found.push(Found {
+                    element: Element {
+                        id,
+                        role,
+                        name: name.clone(),
+                        value,
+                        rect,
+                        window: self.window,
+                        pid: self.pid,
+                        enabled,
+                        focused,
+                        showing: !offscreen && rect.w > 0 && rect.h > 0,
+                        secret,
+                        on,
+                        within: self.within.clone(),
+                    },
+                    uia: uia.clone(),
+                });
+            }
+        }
+        if self.within.len() >= DEPTH {
+            return;
+        }
+        let holds = !name.is_empty();
+        if holds {
+            self.within.push(name);
+        }
+        let filled = self.children(&uia);
+        if holds {
+            self.within.pop();
+        }
+        if control == DOCUMENT {
+            self.out.page |= filled;
+            self.out.empty |= !filled;
+        }
     }
 }
