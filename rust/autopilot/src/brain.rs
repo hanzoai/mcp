@@ -6,6 +6,8 @@
 mod addresses;
 mod apps;
 #[cfg(test)]
+mod asking;
+#[cfg(test)]
 mod cases;
 #[cfg(test)]
 mod context;
