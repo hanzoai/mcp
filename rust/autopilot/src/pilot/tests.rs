@@ -5,8 +5,8 @@ use super::*;
 use crate::apps::App;
 use crate::brain::stub::Stub;
 use crate::brain::Config;
-use crate::Caller;
 use crate::memory::Store;
+use crate::Caller;
 use crate::{Act, Element, Rect, Risk, Role, Source, State, Verdict, Window};
 use hanzo_computer::{Shot, Tree};
 use serde_json::json;
@@ -868,7 +868,10 @@ fn always_is_one_command_in_one_folder_and_can_be_taken_back() {
     assert_eq!(command, "cargo test");
     r.pilot.answer(first.step.id, true, true);
     assert!(r.ran().1);
-    assert_eq!(r.pilot.snapshot().grants, first.grant.clone().into_iter().collect::<Vec<_>>());
+    assert_eq!(
+        r.pilot.snapshot().grants,
+        first.grant.clone().into_iter().collect::<Vec<_>>()
+    );
     // Another command is still asked about.
     held(&r, 51);
     // The same question is new only once the pilot has seen it gone.
@@ -905,7 +908,8 @@ fn stop_ends_typing_between_two_characters() {
     d.slow = Duration::from_millis(30);
     let r = rig(d);
     r.pilot.set_mode(Mode::Autopilot);
-    r.pilot.ask("run echo abcdefghijklmnopqrstuvwxyz in terminal 1");
+    r.pilot
+        .ask("run echo abcdefghijklmnopqrstuvwxyz in terminal 1");
     let typed = |r: &Rig| {
         r.desk
             .sent()
@@ -923,7 +927,10 @@ fn stop_ends_typing_between_two_characters() {
     }
     let start = Instant::now();
     r.pilot.stop();
-    assert!(start.elapsed() < Duration::from_millis(200), "stop waited for the text");
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "stop waited for the text"
+    );
     let count = typed(&r);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(typed(&r), count);
@@ -954,7 +961,10 @@ fn a_held_step_keeps_its_number_until_its_question_changes() {
 #[test]
 fn a_redirect_is_not_the_cursor() {
     let asked = |q: &str| super::run::same(&Some(q.into()));
-    assert_eq!(asked("Run?\n❯ 1. Yes\n  2. No"), asked("Run?\n  1. Yes\n❯ 2. No"));
+    assert_eq!(
+        asked("Run?\n❯ 1. Yes\n  2. No"),
+        asked("Run?\n  1. Yes\n❯ 2. No")
+    );
     assert_ne!(asked("cat a x"), asked("cat a > x"));
     assert_ne!(asked("cat a\n> x"), asked("cat a\nx"));
 }
@@ -967,8 +977,12 @@ fn a_question_from_any_door_gets_words_and_nothing_else() {
     r.pilot.set_mode(Mode::Autopilot);
     let doors = [
         Caller::Person,
-        Caller::Agent { name: "mcp/box/p1".into() },
-        Caller::Agent { name: "cli/box/p2".into() },
+        Caller::Agent {
+            name: "mcp/box/p1".into(),
+        },
+        Caller::Agent {
+            name: "cli/box/p2".into(),
+        },
         Caller::Remote {
             person: "z".into(),
             device: "phone".into(),

@@ -28,13 +28,19 @@ async fn put(
     shown: &Sender<Result<(), String>>,
 ) -> zbus::Result<Answer> {
     let connection = match bus {
-        Some(address) => zbus::connection::Builder::address(address.as_str())?.build().await?,
+        Some(address) => {
+            zbus::connection::Builder::address(address.as_str())?
+                .build()
+                .await?
+        }
         None => zbus::Connection::session().await?,
     };
     let proxy = zbus::Proxy::new(&connection, NAME, PATH, NAME).await?;
     let can: Vec<String> = proxy.call("GetCapabilities", &()).await?;
     if !can.iter().any(|c| c == "actions") {
-        return Err(zbus::Error::Failure("its notifications have no buttons".into()));
+        return Err(zbus::Error::Failure(
+            "its notifications have no buttons".into(),
+        ));
     }
     let body = if can.iter().any(|c| c == "body-markup") {
         escape(&body)

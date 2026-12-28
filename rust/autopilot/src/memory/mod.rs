@@ -390,8 +390,7 @@ impl Store {
                     let state = state.as_deref();
                     // Still waiting counts however long ago it began to.
                     if state == Some("asking") && latest == Some(true) {
-                        out.stuck
-                            .push(item(t.question.clone().unwrap_or_default()));
+                        out.stuck.push(item(t.question.clone().unwrap_or_default()));
                     }
                     if at < since {
                         continue;

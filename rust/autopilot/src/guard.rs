@@ -3,8 +3,18 @@
 //! `why` are never read. Text from the screen or a terminal can make an answer
 //! stricter and nothing else.
 
+#[cfg(test)]
+mod agents;
+#[cfg(test)]
+mod combos;
+#[cfg(test)]
+mod controls;
+#[cfg(test)]
+mod places;
 mod prompt;
 mod screen;
+#[cfg(test)]
+mod tongues;
 
 pub use prompt::{declines, headers, once, read as question, Choice, Kind, Prompt};
 pub use screen::terminal as terminal_window;
@@ -342,7 +352,10 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         .is_some_and(|w| w.pid == context.own);
     // Enter in a page's search or address field only looks something up.
     let search = context.elements.iter().any(|e| {
-        e.focused && screen::words(&e.name).iter().any(|w| w == "search" || w == "address")
+        e.focused
+            && screen::words(&e.name)
+                .iter()
+                .any(|w| w == "search" || w == "address")
     });
     let sends = !search && context.window.as_ref().is_some_and(screen::sends);
     // What the window says it is for, which an agreeing button agrees to.
@@ -417,7 +430,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 match act {
                     Act::Type { text } => {
                         // A line break is Enter.
-                        if text.chars().any(|c| (c.is_control() && c != '\n') || hidden(c))
+                        if text
+                            .chars()
+                            .any(|c| (c.is_control() && c != '\n') || hidden(c))
                             || (text.contains('\n') && (terminal || sends))
                         {
                             Risk::Final

@@ -2,21 +2,59 @@
 //! rules with no model, then a model choosing from the controls on screen, then
 //! a picture of the window to a vision model.
 
+#[cfg(test)]
+mod addresses;
 mod apps;
 #[cfg(test)]
+mod asking;
+#[cfg(test)]
 mod cases;
+#[cfg(test)]
+mod context;
+#[cfg(test)]
+mod corrections;
+#[cfg(test)]
+mod desk;
+#[cfg(test)]
+mod everyday;
+#[cfg(test)]
+mod fields;
 mod find;
 mod goal;
+#[cfg(test)]
+mod instant;
 mod lang;
+#[cfg(test)]
+mod menus;
 mod model;
+#[cfg(test)]
+mod named;
+#[cfg(test)]
+mod phrasing;
+#[cfg(test)]
+mod planning;
+#[cfg(test)]
+mod ranking;
 mod refer;
+#[cfg(test)]
+mod route;
+#[cfg(test)]
+mod rows;
 mod rules;
+#[cfg(test)]
+mod spoken;
+#[cfg(test)]
+mod steps;
 #[cfg(test)]
 pub(crate) mod stub;
 mod sum;
+#[cfg(test)]
+mod switches;
 mod terminal;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tongues;
 
 pub use goal::{Goal, Next, STEPS};
 #[cfg(test)]

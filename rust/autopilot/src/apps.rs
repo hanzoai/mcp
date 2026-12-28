@@ -30,9 +30,15 @@ fn roots() -> Vec<PathBuf> {
                 .or_else(|| var("HOME").map(|h| h.join(".local/share")))
                 .map(|p| p.join("applications")),
         );
-        let shared = std::env::var("XDG_DATA_DIRS")
-            .unwrap_or_else(|_| "/usr/local/share:/usr/share:/var/lib/flatpak/exports/share:/var/lib/snapd/desktop".into());
-        roots.extend(shared.split(':').map(|d| PathBuf::from(d).join("applications")));
+        let shared = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| {
+            "/usr/local/share:/usr/share:/var/lib/flatpak/exports/share:/var/lib/snapd/desktop"
+                .into()
+        });
+        roots.extend(
+            shared
+                .split(':')
+                .map(|d| PathBuf::from(d).join("applications")),
+        );
     }
     roots
 }
@@ -73,7 +79,10 @@ pub fn installed() -> Vec<App> {
                     .map(|name| App { name, id: file }),
                 "app" if cfg!(target_os = "macos") => path.file_stem().map(|s| {
                     let name = s.to_string_lossy().into_owned();
-                    App { id: name.clone(), name }
+                    App {
+                        id: name.clone(),
+                        name,
+                    }
                 }),
                 "lnk" if cfg!(target_os = "windows") => path.file_stem().map(|s| App {
                     name: s.to_string_lossy().into_owned(),
@@ -114,9 +123,15 @@ mod tests {
         let shown = "[Desktop Entry]\nType=Application\nName=Calculator\nExec=calc\n[Desktop Action x]\nName=Other\n";
         assert_eq!(entry(shown).as_deref(), Some("Calculator"));
         for hidden in ["Terminal=true", "NoDisplay=true", "Type=Link"] {
-            assert_eq!(entry(&format!("[Desktop Entry]\nName=Vim\n{hidden}\n")), None);
+            assert_eq!(
+                entry(&format!("[Desktop Entry]\nName=Vim\n{hidden}\n")),
+                None
+            );
         }
-        let apps = [App { name: "Calculator".into(), id: "org.gnome.Calculator.desktop".into() }];
+        let apps = [App {
+            name: "Calculator".into(),
+            id: "org.gnome.Calculator.desktop".into(),
+        }];
         assert!(find(&apps, "calculator").is_some());
         assert!(find(&apps, "crontab").is_none());
     }
