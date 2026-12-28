@@ -20,6 +20,12 @@ pub(super) struct Apps {
     watch: watch::Watch,
 }
 
+impl Apps {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
 /// Menus nest applications one or two folders down.
 const DEPTH: u8 = 3;
 
@@ -83,7 +89,7 @@ impl Apps {
         let meant = lang::meanings(&want.bare);
         let tier =
             |app: &App| -> Option<u8> {
-                if app.keys.iter().any(|k| *k == want.bare) {
+                if app.keys.contains(&want.bare) {
                     return Some(0);
                 }
                 if app
@@ -420,7 +426,7 @@ mod watch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::super::find::name;
     use super::*;
@@ -440,7 +446,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_index_follows_the_directory() {
         let home = tempfile::tempdir().expect("dir");

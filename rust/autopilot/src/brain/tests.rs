@@ -1,8 +1,9 @@
-use super::stub::{chat, ok, Reply, Stub};
+use super::stub::{ok, Reply, Stub};
 use super::*;
 use crate::{Rect, Role, State};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
+use std::time::Instant;
 
 fn element(id: u64, role: Role, name: &str) -> Element {
     Element {
@@ -82,7 +83,18 @@ fn brain(local: &str, remote: &str, cloud: bool) -> Brain {
         cloud,
         token: Arc::new(|local| Some(if local { "here-token" } else { "there-token" }.into())),
     };
-    Brain::new(config).expect("brain")
+    let brain = Brain::new(config).expect("brain");
+    // A fixed set of installed applications, whatever this machine has.
+    let dir = tempfile::tempdir().expect("dir");
+    for name in ["Calculator", "Safari"] {
+        std::fs::write(
+            dir.path().join(format!("{name}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec={name}\n"),
+        )
+        .expect("write");
+    }
+    *brain.apps.lock().expect("apps") = Some(apps::Apps::new(vec![dir.path().to_path_buf()]));
+    brain
 }
 
 /// Nothing listens here.
@@ -243,11 +255,21 @@ fn the_rule_path_asks_no_model_and_looks_no_further() {
         "press enter",
         "scroll down",
     ] {
-        // Any picture taken fails the test.
-        brain
-            .think(request, &screen, &mut Pictures(|| unreachable!()))
-            .expect("plan");
+        let start = Instant::now();
+        for _ in 0..200 {
+            // Any picture taken fails the test.
+            brain
+                .think(request, &screen, &mut Pictures(|| unreachable!()))
+                .expect("plan");
+        }
         assert!(stub.lines().is_empty(), "{request} went to the network");
+        let each = start.elapsed() / 200;
+        println!("rule {request:?}: {each:?}");
+        // A bound on time means something only in an optimized build.
+        assert!(
+            cfg!(debug_assertions) || each.as_micros() < 1000,
+            "{request}: {each:?}"
+        );
     }
 }
 
@@ -346,7 +368,7 @@ fn cloud() -> Stub {
         if r.line.contains("/models") {
             ok(json!({"data": [{"id": "gpt-4"}, {"id": "zen7"}]}))
         } else {
-            let mut reply = chat(json!({"id": "c1", "answer": "yes"}));
+            let mut reply = super::stub::chat(json!({"id": "c1", "answer": "yes"}));
             reply.header = Some(("x-hanzo-rung", "nvidia/nemotron-3.5".into()));
             reply
         }
@@ -372,7 +394,7 @@ fn with_the_cloud_off_nothing_is_sent() {
     let redirect = Stub::on("127.0.0.1", move |_| Reply {
         status: 307,
         header: Some(("location", format!("{away}/chat/completions"))),
-        body: Value::Null,
+        body: serde_json::Value::Null,
     });
     offered(plan(
         &brain(&redirect.url, &cloud.url, false),
