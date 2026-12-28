@@ -86,7 +86,10 @@ fn a_seat_action_goes_to_the_holder_and_the_rest_are_done_here() {
 
     // Nobody has the seat.
     let refused = runtime.block_on(run(&mut tool, "ask")).unwrap_err();
-    assert!(refused.contains("nothing has this computer's seat"), "{refused}");
+    assert!(
+        refused.contains("nothing has this computer's seat"),
+        "{refused}"
+    );
     let here = runtime.block_on(run(&mut tool, "info")).expect("info");
     assert!(here["platform"].is_object(), "{here}");
 
