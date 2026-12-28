@@ -692,7 +692,8 @@ pub(super) fn read(text: &str) -> Option<Request> {
     // A verb heard one letter wrong.
     let (first, rest) = short.split_once(' ')?;
     let said = folded(first);
-    if said.chars().count() < 4 || !meanings(&said).is_empty() {
+    // "there's" is not "where's" misheard: a shortened word is as written.
+    if said.chars().count() < 4 || !meanings(&said).is_empty() || said.contains(['\'', '’']) {
         return None;
     }
     let verb = book().patterns.iter().find_map(|p| match p.segs.first() {
@@ -751,9 +752,13 @@ pub(super) fn asks(text: &str) -> bool {
         return false;
     }
     let low = folded(&trimmed(text));
+    // "can you tell me" is itself the question, before the polite words go.
+    let whole = folded(text);
     let opens = all("w.asks").any(|w| {
-        low.strip_prefix(w)
-            .is_some_and(|r| r.is_empty() || r.starts_with([' ', '?', '\'']))
+        [&low, &whole].iter().any(|said| {
+            said.strip_prefix(w)
+                .is_some_and(|r| r.is_empty() || r.starts_with([' ', '?', '\'']))
+        })
     });
     if opens || all("w.asking").any(|w| low.contains(w)) || low.starts_with('¿') && worded.is_none()
     {

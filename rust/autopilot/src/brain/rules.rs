@@ -1611,6 +1611,12 @@ impl Cx<'_> {
                 if self.secret(&want) {
                     return Out::No(self.say("m.secret", &[]));
                 }
+                // "read me my notes" asks to be told what is there; "read
+                // more" is something to press.
+                let mine = lang::plain(text).split(' ').any(|w| lang::is("w.mine", w));
+                if mine {
+                    return Out::Unknown { question: true };
+                }
                 let screen = self.screen;
                 match find::matches(&want, shown(screen)).as_slice() {
                     [e] => {
@@ -1618,7 +1624,7 @@ impl Cx<'_> {
                         let value: String = value.chars().take(500).collect();
                         Out::Say(self.say("m.says", &[("x", e.name.trim()), ("v", &value)]))
                     }
-                    [] => Out::Unknown { question: true },
+                    [] => Out::Unknown { question: false },
                     many => self.which(many),
                 }
             }

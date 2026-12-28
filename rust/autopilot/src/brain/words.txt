@@ -58,6 +58,7 @@ lefthalf = super+left | - | super+left
 righthalf = super+right | - | super+right
 
 [en]
+w.mine = my
 t.letter = write a new email to {f} with the subject {v} | write an email to {f} with the subject {v} | new email to {f} with the subject {v} | email {f} with the subject {v} | forward {x} to {f} | forward the {x} to {f}
 w.field_to = to | recipient | recipients
 w.field_subject = subject
@@ -111,7 +112,7 @@ t.find_text = find {t} | find {t} on this page | find {t} on the page | find {t}
 t.web = search for {t} | search the web for {t} | search the web {t} | web search for {t} | search online for {t} | look up {t}
 t.screen = what is on the screen | what's on the screen | what is on my screen | what do you see | describe the screen | read the screen
 t.state = is {x} on | is {x} enabled | is {x} checked | is {x} off
-t.reads = what does {x} say | what is in {x} | what's in {x} | read {x}
+t.reads = what does {x} say | what is in {x} | what's in {x} | read {x} | list my {x}
 t.where = where is {x} | where's {x} | where do i find {x} | show me where {x} is | point to {x} | point at {x}
 t.pointpress = click this | click on this | click here | click right here | press this | press this button | click this one | click this button | click this icon | tap this | select this | select this row | click what's under the mouse | click what is under the mouse | click the button under my cursor | click the button under the mouse | click what's under my cursor
 t.pointwhat = what does this do | what does this button do | what does this icon do | what is this | what's this | what is that | what is this button for | what's this button for | what is this button called | what is under the mouse | what is under my cursor | what's under my cursor | what am i pointing at | what am i hovering over | explain this button
@@ -160,7 +161,7 @@ t.sum_add = add {x}
 t.sum_multiply = multiply {x}
 t.sum = calculate {x} | compute {x} | what is {x} | what's {x}
 w.inside = in {x} | in the {x} | in my {x} | on the {x} | using the {x} | with the {x}
-w.asks = what | what's | which | why | how | who | whose | when | where | is | are | was | does | do you | do i | did | has | have | am i
+w.asks = what | what's | which | why | how | who | whose | when | where | is | are | was | does | do you | do i | did | has | have | am i | there's any | there’s any | there is a | there is an | can you tell me
 w.the = the
 w.address = address | url
 w.colour = red | green | blue | yellow | orange | purple | grey | gray | white | black
@@ -319,6 +320,7 @@ m.role_button = button
 m.role_other = control
 
 [zh]
+w.mine = 我的
 t.letter = 给{f}写一封主题为{v}的邮件
 w.field_to = 收件人
 w.field_subject = 主题
@@ -579,6 +581,7 @@ m.role_button = 按钮
 m.role_other = 控件
 
 [fr]
+w.mine = mes | mon | ma
 t.letter = écris un e-mail à {f} avec l'objet {v}
 w.field_to = à | destinataire
 w.field_subject = objet
@@ -839,6 +842,7 @@ m.role_button = bouton
 m.role_other = élément
 
 [ko]
+w.mine = 내
 t.letter = {f}에게 제목이 {v}인 메일 써
 w.field_to = 받는 사람
 w.field_subject = 제목
@@ -1101,6 +1105,7 @@ m.role_button = 버튼
 m.role_other = 항목
 
 [pl]
+w.mine = moje | mój | moją
 t.letter = napisz e-mail do {f} z tematem {v}
 w.field_to = do | adresat
 w.field_subject = temat
@@ -1361,6 +1366,7 @@ m.role_button = przycisk
 m.role_other = element
 
 [es]
+w.mine = mis | mi
 t.letter = escribe un correo a {f} con el asunto {v}
 w.field_to = para | destinatario
 w.field_subject = asunto
