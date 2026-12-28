@@ -210,7 +210,11 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
         .unwrap();
     assert_eq!(r.content["data"]["target"], "/v1/zoo/families/kai?org=hanzo&include_private=true");
 
-    // 4. generation
+    // 4. generations + generation (top-level & family-scoped)
+    let r = tool.execute(json!({ "action": "generations", "org": "hanzo", "include_private": true })).await.unwrap();
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/generations?org=hanzo&include_private=true");
+    let r = tool.execute(json!({ "action": "generation", "generation": "zen7", "org": "hanzo", "include_private": true })).await.unwrap();
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/generations/zen7?org=hanzo&include_private=true");
     let r = tool
         .execute(json!({
             "action": "generation",
@@ -502,6 +506,17 @@ async fn zoo_catalog_leases_and_audits_use_canonical_paths() {
         r.content["data"]["target"],
         "/v1/zoo/models/zen7-35b-a3b?org=hanzo&include_private=true"
     );
+
+    let r = tool.execute(json!({ "action": "specimen", "id": "zen7-35b-a3b:bf16+v1", "org": "hanzo", "include_private": true })).await.unwrap();
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1?org=hanzo&include_private=true");
+    let r = tool.execute(json!({ "action": "specimen_ancestors", "id": "zen7-35b-a3b:bf16+v1", "org": "hanzo", "include_private": true })).await.unwrap();
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1/ancestors?org=hanzo&include_private=true");
+    let r = tool.execute(json!({ "action": "specimen_descendants", "id": "zen7-35b-a3b" })).await.unwrap();
+    assert_eq!(r.content["data"]["target"], "/v1/zoo/specimens/zen7-35b-a3b/descendants");
+    for rel in ZOO_DESCENDANT_RELATIONS {
+        let r = tool.execute(json!({ "action": "specimen_descendants", "id": "zen7-35b-a3b:bf16+v1", "relation": rel.to_ascii_uppercase(), "org": "hanzo", "include_private": true })).await.unwrap();
+        assert_eq!(r.content["data"]["target"], format!("/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1/descendants?relation={rel}&org=hanzo&include_private=true"));
+    }
 
     // 10. runs
     let r = tool

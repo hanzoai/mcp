@@ -121,11 +121,23 @@ func TestMountSearchShortcut(t *testing.T) {
 func TestMountCallToolZoo(t *testing.T) {
 	app, inv := newTestApp(t)
 	defer mcp.SetInvoker(nil)
-	resp, body := roundTrip(t, app, http.MethodPost, "/v1/mcp/tools/zoo", `{"action":"overview","org":"hanzo"}`)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	cases := []string{
+		`{"action":"overview","org":"hanzo"}`,
+		`{"action":"generations","org":"hanzo"}`,
+		`{"action":"generation","generation":"zen7","org":"hanzo"}`,
+		`{"action":"specimen","id":"zen7-35b-a3b","org":"hanzo"}`,
+		`{"action":"specimen_ancestors","id":"zen7-35b-a3b","org":"hanzo"}`,
+		`{"action":"specimen_descendants","id":"zen7-35b-a3b","relation":"quantized","org":"hanzo"}`,
+		`{"action":"update_model","id":"zen7-35b-a3b","status":"in_gate","owner":"zen-team"}`,
+		`{"action":"update_gate","id":"zen7-35b-a3b","format":"bf16","gates":[{"gate":"G1","status":"pass"}]}`,
 	}
-	if inv.last != "zoo" {
-		t.Fatalf("invoker.last=%q want zoo", inv.last)
+	for _, payload := range cases {
+		resp, body := roundTrip(t, app, http.MethodPost, "/v1/mcp/tools/zoo", payload)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("payload=%s status=%d body=%s", payload, resp.StatusCode, body)
+		}
+		if inv.last != "zoo" {
+			t.Fatalf("invoker.last=%q want zoo", inv.last)
+		}
 	}
 }

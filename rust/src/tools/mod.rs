@@ -51,7 +51,8 @@ pub mod deploy_tool;
 pub mod kai_suite_tool;
 pub mod repl_tool;
 pub mod rsi_tool;
-mod zoo_schema;
+mod zoo_builders;
+pub mod zoo_schema;
 pub mod zoo_tool;
 
 // Re-export tools — HIP-0300 canonical names

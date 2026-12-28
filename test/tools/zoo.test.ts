@@ -162,7 +162,18 @@ describe('zoo actions over local HTTP mock server', () => {
     expect(env.ok).toBe(true);
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/families/kai?org=hanzo&include_private=true');
 
-    // 4. generation
+    // 4. generations + generation (top-level & family-scoped)
+    env = parseEnvelope(
+      await zooTool.handler({ action: 'generations', org: 'hanzo', include_private: true }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/generations?org=hanzo&include_private=true');
+
+    env = parseEnvelope(
+      await zooTool.handler({ action: 'generation', generation: 'zen7', org: 'hanzo', include_private: true }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/generations/zen7?org=hanzo&include_private=true');
     env = parseEnvelope(
       await zooTool.handler({ action: 'generation', family: 'zen', generation: 'zen7', org: 'hanzo', include_private: true }),
     );
@@ -416,6 +427,52 @@ describe('zoo actions over local HTTP mock server', () => {
     env = parseEnvelope(await zooTool.handler({ action: 'model', id: 'zen7-35b-a3b', org: 'hanzo', include_private: true }));
     expect(env.ok).toBe(true);
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/models/zen7-35b-a3b?org=hanzo&include_private=true');
+
+    // 9b. specimen, specimen_ancestors, specimen_descendants (with URL-encoded ID & relation filter)
+    env = parseEnvelope(
+      await zooTool.handler({
+        action: 'specimen',
+        id: 'zen7-35b-a3b:bf16+v1',
+        org: 'hanzo',
+        include_private: true,
+      }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.method).toBe('GET');
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1?org=hanzo&include_private=true');
+    expect(recorded.at(-1)?.headers['x-org-id']).toBe('hanzo');
+
+    env = parseEnvelope(
+      await zooTool.handler({
+        action: 'specimen_ancestors',
+        id: 'zen7-35b-a3b:bf16+v1',
+        org: 'hanzo',
+        include_private: true,
+      }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.method).toBe('GET');
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1/ancestors?org=hanzo&include_private=true');
+
+    env = parseEnvelope(await zooTool.handler({ action: 'specimen_descendants', id: 'zen7-35b-a3b' }));
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/specimens/zen7-35b-a3b/descendants');
+
+    for (const rel of ZOO_DESCENDANT_RELATIONS) {
+      env = parseEnvelope(
+        await zooTool.handler({
+          action: 'specimen_descendants',
+          id: 'zen7-35b-a3b:bf16+v1',
+          relation: rel.toUpperCase(),
+          org: 'hanzo',
+          include_private: true,
+        }),
+      );
+      expect(env.ok).toBe(true);
+      expect(recorded.at(-1)?.url).toBe(
+        `/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1/descendants?relation=${rel}&org=hanzo&include_private=true`,
+      );
+    }
 
     // 10. runs
     env = parseEnvelope(
