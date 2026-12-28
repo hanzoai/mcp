@@ -23,6 +23,7 @@
  */
 
 import { Tool, ToolResult } from '../types/index.js';
+import { liveRequest, validZooResult } from './zoo-research.js';
 import { listScienceRuns, ScienceListingError } from './research-runs.js';
 import { applyHanzoOrgHeader, hanzoFetch, requireHanzoToken, SignedOut } from './hanzo-auth.js';
 import {
@@ -119,6 +120,7 @@ export const SCIENCE_RESEARCH_ACTIONS = [
 export const RESEARCH_ACTIONS = [
   'studies',
   'runs',
+  'live',
   'start',
   'status',
   'ledger',
@@ -428,6 +430,7 @@ async function jsonReq(
   const r = await hanzoFetch(`${apiBase()}${path}`, {
     method,
     headers,
+    ...(path.startsWith('/v1/zoo/') ? { redirect: 'error' as const, cache: 'no-store' as const } : {}),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const txt = await r.text();
@@ -439,7 +442,7 @@ export const researchTool: Tool = {
   name: 'research',
   description:
     'Hanzo Science & Research tool (/v1/science + /v1/research evidence, managed dispatch, correlation leaderboard & Model Zoo plane + /v1/flow runs queue & schedules + /v1/fleet workers & reservations + /v1/ask deep cited synthesis): ' +
-    'studies, runs, start, status, ledger, artifacts, search, candidates, compare, correlate, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
+    'studies, runs, live, start, status, ledger, artifacts, search, candidates, compare, correlate, machines, jobs, schedule, dispatch, cancel, lineage, evaluations, replicate, evidence, release_status.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -448,7 +451,7 @@ export const researchTool: Tool = {
         enum: [...ACTIONS],
         default: 'search',
         description:
-          'Research action: studies | runs | start | status | ledger | artifacts | search | compare | correlate | machines (/v1/fleet/workers) | jobs (/v1/flow runs: list, cancel, submit) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
+          'Research action: studies | runs | live (IAM Zoo fleet, agents are declarations and data contains managed evidence. Filter by system, status, since, cursor or limit) | start | status | ledger | artifacts | search | compare | correlate | machines (/v1/fleet/workers) | jobs (/v1/flow runs: list, cancel, submit) | schedule | dispatch | cancel | candidates | lineage | evaluations | replicate | evidence | release_status',
       },
       subaction: {
         type: 'string',
@@ -553,6 +556,24 @@ export const researchTool: Tool = {
       switch (action) {
         case 'studies':
           return envelope(await jsonReq(`/v1/research/studies${qstr}`, key), 'studies');
+
+        case 'live': {
+          let path: string;
+          try {
+            path = liveRequest(args);
+          } catch (error) {
+            return fail(action, 'INVALID_ARGS', (error as Error).message);
+          }
+          let data: unknown;
+          try {
+            data = await jsonReq(path, key);
+          } catch (error) {
+            if (error instanceof SignedOut || error instanceof RunCredentialError) throw error;
+            return fail(action, 'UPSTREAM', 'Private Zoo fleet unavailable');
+          }
+          if (!validZooResult('fleet', data, true)) return fail(action, 'INCOMPLETE', 'Zoo did not return managed fleet evidence');
+          return envelope(data, action);
+        }
 
         case 'runs': {
           try {

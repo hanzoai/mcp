@@ -18,7 +18,7 @@ pub(super) fn is_generation(id: &str) -> bool {
         })
 }
 
-pub(super) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
+pub(crate) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
     if row.as_object().is_none_or(|obj| obj.is_empty())
         || (row.get("operations").is_some() && row.get("stage").is_some())
     {
@@ -37,7 +37,8 @@ pub(super) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
         "fleet" => {
             private
                 && row["visibility"] == "private_included"
-                && row["sources"].is_object()
+                && row["sources"]["queue"] == "ready"
+                && row["observed_at"].as_str().is_some_and(|s| !s.is_empty())
                 && row["summary"].is_object()
                 && row["alerts"].is_array()
                 && row["org"].as_str().is_some_and(|s| !s.is_empty())
@@ -47,10 +48,7 @@ pub(super) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
                     .is_some_and(|a| a.iter().all(super::reports::valid_agent))
                 && row["total"].as_u64().is_some_and(|n| {
                     row["data"].as_array().is_some_and(|rows| {
-                        rows.len() as u64 <= n
-                            && rows
-                                .iter()
-                                .all(|r| matches!(r["kind"].as_str(), Some("worker" | "job")))
+                        rows.len() as u64 <= n && rows.iter().all(valid_fleet_entry)
                     })
                 })
         }
@@ -88,6 +86,71 @@ pub(super) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
         | "releases" => row["data"].is_array() && row["total"].is_u64(),
         _ => true,
     }
+}
+
+fn valid_fleet_entry(row: &Value) -> bool {
+    let present = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+    if !present(&row["id"]) || row["source"] != "compute" || !present(&row["status"]) {
+        return false;
+    }
+    match row["kind"].as_str() {
+        Some("worker") => row["worker"]["id"] == row["id"] && row.get("job").is_none(),
+        Some("job") => {
+            let j = &row["job"];
+            if row.get("worker").is_some()
+                || !present(&j["job_id"])
+                || !present(&j["namespace"])
+                || !present(&j["run_id"])
+            {
+                return false;
+            }
+            if row["status"] != "running" {
+                return true;
+            }
+            j["state"] == "running"
+                && j["claim"] == "signed_device"
+                && j["heartbeat_state"] == "fresh"
+                && j["attempt"].as_u64().is_some_and(|n| n > 0)
+                && present(&j["claimed_worker"])
+                && present(&j["worker_observed_at"])
+                && present(&j["heartbeat"])
+                && present(&j["lease_expiry"])
+                && j.get("closed").is_none()
+        }
+        _ => false,
+    }
+}
+
+// Live discovery accepts only applicable filters. Never silently broaden an
+// unsupported project, study or historical query to the active IAM workspace.
+pub(crate) fn live_request(args: &Value, q: &mut Query) -> Result<String, String> {
+    if args.as_object().is_none_or(|o| {
+        o.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "action" | "subaction" | "system" | "status" | "since" | "cursor" | "limit"
+            )
+        })
+    }) {
+        return Err(
+            "Live accepts system, status, since, cursor and limit in the current IAM project"
+                .into(),
+        );
+    }
+    if let Some(v) = args.get("subaction") {
+        if !v
+            .as_str()
+            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "live" | "who"))
+        {
+            return Err("Invalid live subaction".into());
+        }
+    }
+    let mut args = args.clone();
+    if let Some(model) = args.get("system").cloned() {
+        args["model"] = model;
+    }
+    let (_, path, _) = request("fleet", &args, None, Some(true), q)?;
+    Ok(path)
 }
 
 pub(super) fn needs_iam(action: &str) -> bool {
@@ -285,6 +348,43 @@ pub(super) fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_is_scoped_to_zoo_and_never_infers_from_a_run() {
+        let mut q = vec![];
+        let path = live_request(
+            &json!({"action":"live","system":"zen7","limit":1,"cursor":"next"}),
+            &mut q,
+        )
+        .unwrap();
+        assert_eq!(path, "/v1/zoo/fleet");
+        for (k, v) in [
+            ("include_private", "true"),
+            ("model", "zen7"),
+            ("limit", "1"),
+            ("cursor", "next"),
+        ] {
+            assert!(q.contains(&(k, v.to_string())));
+        }
+        assert!(live_request(
+            &json!({"action":"scientists","subaction":"who"}),
+            &mut vec![]
+        )
+        .is_ok());
+        for args in [
+            json!({"study":"study"}),
+            json!({"project":"other"}),
+            json!({"history":true}),
+            json!({"limit":201}),
+        ] {
+            assert!(live_request(&args, &mut vec![]).is_err());
+        }
+        assert!(!valid_result("fleet", &json!({"data":[],"total":0}), true));
+        assert!(!valid_fleet_entry(
+            &json!({"source":"compute","kind":"job","status":"running","id":"job",
+            "job":{"namespace":"runs","job_id":"job","run_id":"run","state":"running","target":"lane","heartbeat_state":"fresh"}})
+        ));
+    }
 
     #[test]
     fn fleet_requires_iam_and_keeps_scope_and_cursor() {

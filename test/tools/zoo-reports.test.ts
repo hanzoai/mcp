@@ -1,4 +1,5 @@
 import { expect, test } from '@jest/globals';
+import { liveRequest, validZooResult } from '../../src/tools/zoo-research.js';
 import { reportRequest, validReport } from '../../src/tools/zoo-reports.js';
 
 test('private declarations cannot assert a worker claim, ownership or a revision phase', () => {
@@ -45,4 +46,12 @@ test('editorial actions preserve explicit clears and require exact release and c
   expect(() => reportRequest('retract', model)).toThrow();
   expect(reportRequest('retract', { ...model, claim_id: 'all' })).toEqual({ method: 'DELETE', path: path + '/all' });
   expect(validReport('retract', path + '/all', undefined, { visibility: 'private_included', model: { id: 'other' } })).toBe(false);
+});
+
+test('live uses only private Zoo evidence and rejects unsupported scopes', () => {
+  expect(liveRequest({ action: 'live', system: 'zen7', limit: 1, cursor: 'next' }))
+    .toBe('/v1/zoo/fleet?include_private=true&model=zen7&cursor=next&limit=1');
+  for (const field of [{ project: 'other' }, { study: 'study' }, { history: true }, { limit: 201 }])
+    expect(() => liveRequest(field)).toThrow();
+  expect(validZooResult('fleet', { data: [], total: 0 }, true)).toBe(false);
 });

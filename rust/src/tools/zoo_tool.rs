@@ -48,7 +48,7 @@ use generation::{
 #[path = "zoo_reports.rs"]
 mod reports;
 #[path = "zoo_research.rs"]
-mod research;
+pub(super) mod research;
 
 use anyhow::Result;
 use async_trait::async_trait;

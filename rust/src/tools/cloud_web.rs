@@ -220,7 +220,6 @@ const DEVICES_PATH: &str = "/v1/devices";
 const FLOW_SCHEDULES_PATH: &str = "/v1/flow/namespaces/runs/schedules";
 pub const FLOW_EVENTS_PATH: &str = "/v1/flow/events";
 const RESEARCH_DISPATCH_PATH: &str = "/v1/research/dispatch";
-const RESEARCH_SCIENTISTS_LIVE_PATH: &str = "/v1/research/scientists/live";
 const MAX_LIST_PAGES: usize = 50;
 const LIST_PAGE_SIZE: u64 = 200;
 
@@ -972,7 +971,7 @@ impl ResearchTool {
                         "type": "string",
                         "enum": ["studies", "runs", "machines", "jobs", "schedule", "scientists", "live", "start", "status", "ledger", "artifacts", "search", "candidates", "compare", "correlate", "dispatch", "cancel"],
                         "default": "search",
-                        "description": "Research action: studies | runs | machines (/v1/fleet/workers) | jobs (/v1/flow runs queue: list, cancel, submit) | schedule (recurring /v1/flow runs) | scientists (group attempts by model, harness and trial, or subaction=live) | live (active scientists, fleet GPU workers, queue & recent runs) | start | status (resolves run -> study -> job by id) | ledger (the cloud evidence) | artifacts | search | candidates | compare | correlate | dispatch (a managed Science run) | cancel (a dispatched run)"
+                        "description": "Research action: studies | runs | machines (/v1/fleet/workers) | jobs (/v1/flow runs queue: list, cancel, submit) | schedule (recurring /v1/flow runs) | scientists (group attempts by model, harness and trial, or subaction=live) | live (IAM Zoo fleet, agents are declarations and data contains managed evidence. Filter by system, status, since, cursor or limit) | start | status (resolves run -> study -> job by id) | ledger (the cloud evidence) | artifacts | search | candidates | compare | correlate | dispatch (a managed Science run) | cancel (a dispatched run)"
                     },
                     "subaction": {
                         "type": "string",
@@ -1714,199 +1713,26 @@ impl ResearchTool {
         }
     }
 
-    /// `live`: every active scientist agent, machine, loaded model, and GPU worker in one call.
-    /// Queries `GET /v1/research/scientists/live` and combines with `/v1/fleet/workers`,
-    /// `/v1/flow/namespaces/runs/activities`, and `/v1/research/runs` (falling back gracefully
-    /// when Cloud has not rolled `/v1/research/scientists/live` yet).
-    async fn execute_live(&self, args: &ResearchArgs, action_name: &str) -> ToolResult {
-        let mut live_q: Vec<(&str, String)> = Vec::new();
-        if let Some(p) = non_empty(&args.project) {
-            live_q.push(("project", p.to_string()));
-        }
-        if let Some(s) = non_empty(&args.study).or_else(|| non_empty(&args.study_id)) {
-            live_q.push(("study", s.to_string()));
-        }
-        if let Some(lim) = args.limit {
-            live_q.push(("limit", lim.to_string()));
-        }
-        let live_path = with_query(RESEARCH_SCIENTISTS_LIVE_PATH, &live_q);
-        let jobs_limit = args.limit.unwrap_or(20).min(100);
-        let jobs_path = with_query(FLOW_ACTIVITIES_PATH, &[("pageSize", "50".to_string())]);
-        let mut runs_q: Vec<(&str, String)> = vec![("limit", jobs_limit.min(20).to_string())];
-        if let Some(p) = non_empty(&args.project) {
-            runs_q.push(("project", p.to_string()));
-        }
-        let runs_path = with_query("/v1/research/runs", &runs_q);
-
-        let (live_res, fleet_res, jobs_res, runs_res) = tokio::join!(
-            self.api.call(Method::GET, &live_path, None, &[]),
-            self.api.call(Method::GET, FLEET_WORKERS_PATH, None, &[]),
-            self.api.call(Method::GET, &jobs_path, None, &[]),
-            self.api.call(Method::GET, &runs_path, None, &[]),
-        );
-
-        // Surface auth refusals immediately if the caller is signed out.
-        for res in [&live_res, &fleet_res, &jobs_res, &runs_res] {
-            if let Err(e) = res {
-                if let Some(r) = refused("research", action_name, e) {
-                    return r;
-                }
-            }
-        }
-
-        let mut degraded: Vec<Value> = Vec::new();
-        let (live_available, live_scientists, live_extra) = match live_res {
-            Ok(ans) => {
-                let rows = ["scientists", "agents", "data"]
-                    .iter()
-                    .find_map(|k| ans.body.get(*k).and_then(Value::as_array).cloned())
-                    .or_else(|| ans.body.as_array().cloned())
-                    .unwrap_or_default();
-                (true, rows, Some(ans.body))
-            }
-            Err(e) if is_not_found_err(&e) => (false, Vec::new(), None),
-            Err(e) => {
-                degraded.push(json!({ "source": RESEARCH_SCIENTISTS_LIVE_PATH, "error": e.to_string() }));
-                (false, Vec::new(), None)
-            }
+    /// Report the canonical IAM-scoped snapshot as returned. Agent declarations,
+    /// managed leases and evidence links have different authorities.
+    async fn execute_live(&self, params: &Value, action: &str) -> ToolResult {
+        use super::zoo_tool::research::{live_request, valid_result};
+        let mut query = vec![];
+        let path = match live_request(params, &mut query) {
+            Ok(path) => with_query(&path, &query),
+            Err(e) => return ToolResult::ok(envelope_err("research", action, "INVALID_ARGS", e)),
         };
-
-        let fleet_workers: Vec<Value> = match fleet_res {
-            Ok(ans) => ["workers", "data", "machines"]
-                .iter()
-                .find_map(|k| ans.body.get(*k).and_then(Value::as_array).cloned())
-                .or_else(|| ans.body.as_array().cloned())
-                .unwrap_or_default(),
-            Err(e) => {
-                degraded.push(json!({ "source": FLEET_WORKERS_PATH, "error": e.to_string() }));
-                Vec::new()
+        match self.api.call(Method::GET, &path, None, &[]).await {
+            Ok(reply) if valid_result("fleet", &reply.body, true) => {
+                ToolResult::ok(envelope_ok("research", action, reply.body))
             }
-        };
-
-        let now = chrono::Utc::now();
-        let (active_jobs, recent_jobs): (Vec<Value>, Vec<Value>) = match jobs_res {
-            Ok(ans) => {
-                let acts = queue_view::entries(&ans.body);
-                let selected = queue_view::select(&acts, &Filter::default(), jobs_limit);
-                let mut active = Vec::new();
-                let mut recent = Vec::new();
-                for row in selected {
-                    let st = queue_view::status_of(row);
-                    let sum = queue_view::summary(row, now, false);
-                    if matches!(st, "SCHEDULED" | "STARTED" | "RUNNING" | "QUEUED" | "PENDING") {
-                        active.push(sum.clone());
-                    }
-                    recent.push(sum);
-                }
-                (active, recent)
-            }
-            Err(e) => {
-                degraded.push(json!({ "source": FLOW_ACTIVITIES_PATH, "error": e.to_string() }));
-                (Vec::new(), Vec::new())
-            }
-        };
-
-        let recent_runs: Vec<Value> = match runs_res {
-            Ok(ans) => ["data", "runs"]
-                .iter()
-                .find_map(|k| ans.body.get(*k).and_then(Value::as_array).cloned())
-                .or_else(|| ans.body.as_array().cloned())
-                .unwrap_or_default(),
-            Err(e) => {
-                degraded.push(json!({ "source": "/v1/research/runs", "error": e.to_string() }));
-                Vec::new()
-            }
-        };
-
-        if !live_available && degraded.len() >= 3 {
-            return ToolResult::ok(envelope_err(
-                "research",
-                action_name,
-                "UPSTREAM",
-                format!("all live sources unavailable: {}", json!(degraded)),
-            ));
+            Ok(_) => ToolResult::ok(envelope_err(
+                "research", action, "INCOMPLETE", "Zoo did not return managed fleet evidence",
+            )),
+            Err(e) => refused("research", action, &e).unwrap_or_else(|| {
+                ToolResult::ok(envelope_err("research", action, "UPSTREAM", "Private Zoo fleet unavailable"))
+            }),
         }
-
-        // If Cloud hasn't deployed /v1/research/scientists/live yet, infer recently active
-        // scientists from recent runs so callers still get a unified view.
-        let scientists = if live_available {
-            live_scientists
-        } else {
-            let mut inferred = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for run in &recent_runs {
-                let harness = run
-                    .get("agent_harness")
-                    .and_then(Value::as_str)
-                    .and_then(science::canonicalize_harness);
-                let model = run
-                    .get("agent_model")
-                    .and_then(Value::as_str)
-                    .and_then(science::canonicalize_model);
-                let host = run
-                    .get("agent_host")
-                    .and_then(Value::as_str)
-                    .and_then(science::sanitize_host);
-                if harness.is_none() && model.is_none() {
-                    continue;
-                }
-                let key = format!(
-                    "{}|{}|{}",
-                    host.as_deref().unwrap_or(""),
-                    harness.as_deref().unwrap_or(""),
-                    model.as_deref().unwrap_or("")
-                );
-                if seen.insert(key) {
-                    inferred.push(json!({
-                        "host": host,
-                        "harness": harness,
-                        "model": model,
-                        "study": run.get("study"),
-                        "task": run.get("benchmark"),
-                        "last_seen": run.get("ended").or_else(|| run.get("updated_at")).or_else(|| run.get("created_at")),
-                        "source": "inferred_from_runs",
-                    }));
-                }
-            }
-            inferred
-        };
-
-        let online_workers = fleet_workers
-            .iter()
-            .filter(|w| {
-                w.get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "online" | "ready" | "idle" | "busy" | "running" | "active"))
-            })
-            .count();
-
-        let mut payload = json!({
-            "source": if live_available { "live" } else { "fallback" },
-            "live_endpoint_available": live_available,
-            "scientists": scientists,
-            "fleet": {
-                "online": online_workers,
-                "total": fleet_workers.len(),
-                "workers": fleet_workers,
-            },
-            "jobs": {
-                "active_count": active_jobs.len(),
-                "active": active_jobs,
-                "recent": recent_jobs,
-            },
-            "recent_runs": recent_runs,
-        });
-        if !degraded.is_empty() {
-            payload["degraded"] = Value::Array(degraded);
-        }
-        if let Some(extra) = live_extra.and_then(|v| v.as_object().cloned()) {
-            for (k, v) in extra {
-                if !matches!(k.as_str(), "scientists" | "agents" | "data") && payload.get(&k).is_none() {
-                    payload[k] = v;
-                }
-            }
-        }
-        ToolResult::ok(envelope_ok("research", action_name, payload))
     }
 
     /// `schedule`: recurring jobs in the Science queue. `list` (the default), `create`, `describe`,
@@ -2159,6 +1985,11 @@ impl MCPTool for ResearchTool {
             )));
         }
 
+        if action == "live" || (action == "scientists" && non_empty(&args.subaction)
+            .is_some_and(|s| s.eq_ignore_ascii_case("live") || s.eq_ignore_ascii_case("who"))) {
+            return Ok(self.execute_live(&params, &action).await);
+        }
+
         let prov = resolve_provenance(&args, ctx);
 
         let mut qparams: Vec<(&str, String)> = Vec::new();
@@ -2207,11 +2038,6 @@ impl MCPTool for ResearchTool {
                 })
             }
 
-            "scientists" if non_empty(&args.subaction)
-                .is_some_and(|s| s.eq_ignore_ascii_case("live") || s.eq_ignore_ascii_case("who")) => {
-                Ok(self.execute_live(&args, "scientists").await)
-            }
-            "live" => Ok(self.execute_live(&args, "live").await),
             "scientists" | "runs" => Ok(research_runs::read(&self.api, &action, &args, qparams).await),
 
             "status" => Ok(self.execute_status(&args).await),

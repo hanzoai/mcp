@@ -55,18 +55,30 @@ export function validAgent(v: unknown): boolean {
     .every(s => typeof s === 'string' && s.trim());
 }
 
+function validFleetEntry(row: any): boolean {
+  const present = (value: unknown) => typeof value === 'string' && value.length > 0;
+  if (!present(row?.id) || row.source !== 'compute' || !present(row.status)) return false;
+  if (row.kind === 'worker') return row.worker?.id === row.id && !('job' in row);
+  const j = row.job;
+  if (row.kind !== 'job' || 'worker' in row || !present(j?.job_id) || !present(j.namespace) || !present(j.run_id)) return false;
+  if (row.status !== 'running') return true;
+  return j.state === 'running' && j.claim === 'signed_device' && j.heartbeat_state === 'fresh' &&
+    Number.isSafeInteger(j.attempt) && j.attempt > 0 && present(j.claimed_worker) && present(j.worker_observed_at) &&
+    present(j.heartbeat) && present(j.lease_expiry) && !('closed' in j);
+}
+
 export function validZooResult(action: string, response: unknown, privateRead = false): boolean {
   if (!response || Array.isArray(response) || typeof response !== 'object') return false;
   const row = response as Args;
   if (!Object.keys(row).length || ('operations' in row && 'stage' in row)) return false;
   if ('visibility' in row && row.visibility !== (privateRead ? 'private_included' : 'public')) return false;
   if (action === 'fleet') return privateRead && row.visibility === 'private_included' &&
-    Boolean(row.sources && typeof row.sources === 'object' && !Array.isArray(row.sources)) &&
+    (row.sources as Args | undefined)?.queue === 'ready' && typeof row.observed_at === 'string' && row.observed_at.length > 0 &&
     Boolean(row.summary && typeof row.summary === 'object' && !Array.isArray(row.summary)) &&
     typeof row.org === 'string' && row.org.length > 0 && typeof row.generated_at === 'string' && row.generated_at.length > 0 &&
     Array.isArray(row.alerts) && Array.isArray(row.agents) && row.agents.every(validAgent) &&
     Array.isArray(row.data) && Number.isSafeInteger(row.total) && row.data.length <= Number(row.total) &&
-    row.data.every(r => r?.kind === 'worker' || r?.kind === 'job');
+    row.data.every(validFleetEntry);
   if (action === 'gates' && 'generation' in row) return Array.isArray(row.models);
   if (action === 'update_model' || action === 'update_gate') return privateRead &&
     row.visibility === 'private_included' && typeof (row.model as Args | undefined)?.id === 'string';
@@ -130,6 +142,36 @@ export function needsIAM(action: string): boolean {
   return action === 'add_revision' || action === 'revisions' || action === 'fleet';
 }
 
+function fleetRequest(args: Args, model?: string, org?: string): ZooRequest {
+  const query: ZooRequest['query'] = { include_private: true };
+  if (org) query.org = org;
+  if (model) query.model = model;
+  if (args.history !== undefined && typeof args.history !== 'boolean') throw new Error('history must be a boolean');
+  if (args.history) query.history = true;
+  for (const field of ['status', 'since', 'cursor']) {
+    const value = optional(args, field);
+    if (value) query[field] = value;
+  }
+  if (args.limit !== undefined) {
+    if (typeof args.limit !== 'number' || !Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 200)
+      throw new Error('fleet limit must be 1–200');
+    query.limit = args.limit;
+  }
+  return { method: 'GET', path: '/v1/zoo/fleet', query };
+}
+
+export function liveRequest(args: Args): string {
+  const allowed = ['action', 'subaction', 'system', 'status', 'since', 'cursor', 'limit'];
+  if (Object.keys(args).some(k => !allowed.includes(k)))
+    throw new Error('Live accepts system, status, since, cursor and limit in the current IAM project');
+  if ('subaction' in args && !['live', 'who'].includes(optional(args, 'subaction')?.toLowerCase() ?? ''))
+    throw new Error('Invalid live subaction');
+  const { path, query } = fleetRequest(args, optional(args, 'system'));
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
+  return path + '?' + params.toString();
+}
+
 export function researchRequest(
   action: ResearchAction,
   args: Args,
@@ -150,7 +192,11 @@ export function researchRequest(
     }
     return { method: 'GET', path: '/v1/zoo/revisions', query };
   }
-  query.include_private = action === 'fleet' ? true : includePrivate;
+  if (action === 'fleet') {
+    if (includePrivate === false) throw new Error('fleet requires private access');
+    return fleetRequest(args, model, org);
+  }
+  query.include_private = includePrivate;
   if (action === 'gates' || action === 'verify' || action === 'lineage' || action === 'artifacts') {
     const name = segment(model, 'model');
     const id = encodeURIComponent(name);
@@ -161,17 +207,9 @@ export function researchRequest(
   if (action === 'status') return { method: 'GET', path: '/v1/zoo', query };
   if (action === 'portfolio') return { method: 'GET', path: '/v1/zoo/' + action, query };
   if (model) query.model = model;
-  if (action === 'fleet') {
-    if (includePrivate === false) throw new Error('fleet requires private access');
-    if (args.history !== undefined && typeof args.history !== 'boolean') throw new Error('history must be a boolean');
-    if (args.history) query.history = true;
-    for (const field of ['status', 'since', 'cursor']) query[field] = optional(args, field);
-  } else {
-    for (const field of ['domain', 'benchmark', 'cursor']) query[field] = optional(args, field);
-  }
+  for (const field of ['domain', 'benchmark', 'cursor']) query[field] = optional(args, field);
   if (args.limit !== undefined) {
     if (typeof args.limit !== 'number' || !Number.isSafeInteger(args.limit) || args.limit < 1) throw new Error('limit must be a positive integer');
-    if (action === 'fleet' && args.limit > 200) throw new Error('fleet limit must be 1–200');
     query.limit = args.limit;
   }
   if (action === 'benchmarks' || action === 'leaderboard' || action === 'pareto' || action === 'compare') {
