@@ -59,7 +59,6 @@ fn hanzo_mcp_and_hanzo_mcp_subcommand_classification() {
         "hanzo-mcp install",
         "hanzo-mcp pair",
         "hanzo mcp",
-        "hanzo mcp connect",
         "hanzo mcp pair",
     ] {
         let v = sh.classify(ask, None);
