@@ -435,7 +435,7 @@ impl Rig {
 
     fn proposed(&self) -> (Step, Verdict) {
         self.until("proposal", |e| match e {
-            Event::Proposed { step, verdict } => Some((step.clone(), verdict.clone())),
+            Event::Proposed { step, verdict, .. } => Some((step.clone(), verdict.clone())),
             _ => None,
         })
     }
@@ -451,7 +451,7 @@ impl Rig {
 
     fn said(&self) -> String {
         self.until("reply", |e| match e {
-            Event::Reply { text } => Some(text.clone()),
+            Event::Reply { text, .. } => Some(text.clone()),
             _ => None,
         })
     }
@@ -568,16 +568,6 @@ fn stop_takes_effect_before_the_next_act() {
 }
 
 #[test]
-fn a_request_sends_at_most_twenty_acts() {
-    let r = rig(desk());
-    r.pilot.set_mode(Mode::Autopilot);
-    r.pilot.ask("add 123456 and 123456 then add 123456 and 1");
-    assert!(r.ran().1);
-    assert!(r.said().contains("more than 20 acts"));
-    assert_eq!(r.desk.sent().len(), 14);
-}
-
-#[test]
 fn it_yields_to_the_person() {
     let mut d = desk();
     d.idle = Duration::ZERO;
@@ -662,6 +652,7 @@ fn a_final_prompt_waits_for_the_person_and_a_refusal_spreads() {
         Event::Proposed {
             step,
             verdict: Verdict::Refuse { .. },
+            ..
         } if step.terminal == Some(51) => Some(()),
         _ => None,
     });
@@ -701,7 +692,7 @@ fn a_question_that_changed_is_not_answered() {
         Event::Ran {
             ok: false, detail, ..
         } => Some(detail.clone()),
-        Event::Reply { text } => Some(text.clone()),
+        Event::Reply { text, .. } => Some(text.clone()),
         _ => None,
     });
     assert!(
@@ -892,6 +883,7 @@ fn always_is_one_command_in_one_folder_and_can_be_taken_back() {
         Event::Proposed {
             step,
             verdict: Verdict::Run,
+            ..
         } if step.terminal == Some(50) => Some(()),
         _ => None,
     });
@@ -983,7 +975,7 @@ fn a_question_from_any_door_gets_words_and_nothing_else() {
         );
         r.until("a reply", |e| match e {
             Event::Proposed { step, .. } => panic!("{door:?} got a card: {step:?}"),
-            Event::Reply { text } => Some(text.clone()),
+            Event::Reply { text, .. } => Some(text.clone()),
             _ => None,
         });
         assert!(stub.chats().len() > asked, "{door:?}: no model was asked");

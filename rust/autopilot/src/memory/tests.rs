@@ -223,6 +223,7 @@ fn logs_changes_and_sums_up_what_happened() {
     };
     s.log_at(
         &Event::Proposed {
+            goal: None,
             step,
             verdict: Verdict::Run,
         },
@@ -231,6 +232,7 @@ fn logs_changes_and_sums_up_what_happened() {
     .unwrap();
     s.log_at(
         &Event::Ran {
+            goal: None,
             step: 9,
             ok: true,
             detail: "sent".into(),
@@ -282,6 +284,7 @@ fn the_files_are_private() {
     use std::os::unix::fs::PermissionsExt;
     let (dir, mut s) = store();
     s.log(&Event::Reply {
+        goal: None,
         text: "hello".into(),
     })
     .unwrap();
@@ -313,12 +316,14 @@ fn old_records_go_and_clear_leaves_nothing() {
     let (dir, mut s) = store();
     s.log_at(
         &Event::Reply {
+            goal: None,
             text: "ancient".into(),
         },
         now() - 40 * 86_400,
     )
     .unwrap();
     s.log(&Event::Reply {
+        goal: None,
         text: "findable-marker".into(),
     })
     .unwrap();
@@ -356,7 +361,7 @@ proptest! {
         teach(&mut s, &q, "1", 3);
         teach(&mut s, &bash("ls", "List"), &planted, 3);
         s.log(&terminal(1, State::Asking, Some(&q), &planted)).unwrap();
-        s.log(&Event::Reply { text: planted.clone() }).unwrap();
+        s.log(&Event::Reply { goal: None, text: planted.clone() }).unwrap();
         s.log(&Event::Paused { reason: planted.clone() }).unwrap();
         prop_assert!(!on_disk(dir.path(), &secret));
         let filed = key::key(&clean(&q), CWD, HOME);
@@ -381,6 +386,7 @@ fn typed_text_is_never_stored() {
     terminals[0].agent = false;
     s.log(&Event::Terminals { terminals }).unwrap();
     s.log(&Event::Proposed {
+        goal: None,
         step: Step {
             id: 1,
             acts: vec![Act::Type {
@@ -396,6 +402,7 @@ fn typed_text_is_never_stored() {
     })
     .unwrap();
     s.log(&Event::Reply {
+        goal: None,
         text: "DB_PASS=swordfish mysql -ptrombone && curl -u ada:lovelace x".into(),
     })
     .unwrap();

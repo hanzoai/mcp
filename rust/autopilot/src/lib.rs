@@ -127,8 +127,27 @@ pub enum Verdict {
 pub enum Event {
     Mode { mode: Mode },
     Terminals { terminals: Vec<Terminal> },
-    Proposed { step: Step, verdict: Verdict },
-    Ran { step: u64, ok: bool, detail: String, ms: u64 },
+    Proposed {
+        step: Step,
+        verdict: Verdict,
+        /// The goal it serves; none for standing work.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<u64>,
+    },
+    Ran {
+        step: u64,
+        ok: bool,
+        detail: String,
+        ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<u64>,
+    },
     Paused { reason: String },
-    Reply { text: String },
+    Reply {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<u64>,
+    },
+    /// A goal as it now stands (`brain::Goal::view`).
+    Goal { goal: serde_json::Value },
 }

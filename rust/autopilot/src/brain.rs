@@ -9,6 +9,7 @@ mod find;
 mod goal;
 mod lang;
 mod model;
+mod plan;
 mod rules;
 #[cfg(test)]
 pub(crate) mod stub;
@@ -17,7 +18,7 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 
-pub use goal::{Goal, Next, STEPS};
+pub use goal::{Goal, Next, Part, Status, Wait, STEPS};
 #[cfg(test)]
 use lang::split;
 pub use model::{Config, Model, Models, Token, CLOUD, CLOUD_NOTICE, LOCAL};

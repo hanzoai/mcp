@@ -110,7 +110,7 @@ fn finish(pilot: &Pilot, events: &Receiver<Event>, calls: &Calls, request: &str)
                 assert!(ok, "{request}: {detail}");
                 break detail;
             }
-            Event::Reply { text } => panic!("{request}: {text}"),
+            Event::Reply { text, .. } => panic!("{request}: {text}"),
             Event::Proposed { verdict, .. } => {
                 assert_eq!(format!("{verdict:?}"), "Run", "{request}");
             }

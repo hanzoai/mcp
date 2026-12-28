@@ -156,7 +156,7 @@ impl Core {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _gate = lock(&shared.gate);
-        if !self.live(job.epoch) {
+        if !self.live(job.epoch) || lock(&shared.halted).contains(&job.goal) {
             return Ok(Sent::Stopped);
         }
         if self.mode() < job.mode {
@@ -313,7 +313,7 @@ impl Core {
 
     pub(super) fn run(&mut self, mut job: Job) -> End {
         match self.steps(&mut job) {
-            Ok(Sent::Yes) => End::Done(std::mem::take(&mut job.goal), job.detail),
+            Ok(Sent::Yes) => End::Done(job.detail),
             Ok(Sent::Stopped) => End::Stopped,
             Ok(Sent::Person) => {
                 // Half-typed text is left as it is: clearing it would fight the person.

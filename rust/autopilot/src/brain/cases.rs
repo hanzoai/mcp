@@ -758,6 +758,12 @@ fn a_goal_no_rule_covers_asks_the_model_once_a_look() {
                 super::stub::ok(json!({"active_models": [{"id": "zen7"}]}))
             } else if r.line.contains("/models") {
                 super::stub::ok(json!({"data": []}))
+            } else if r.body["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("You plan"))
+            {
+                // Zen writes the parts before the work and judges the part after.
+                super::stub::chat(json!({"done": true, "parts": [], "wait": "nothing", "name": "", "seconds": 0}))
             } else {
                 let turn = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 super::stub::chat(json!({"id": if turn == 0 { "c1" } else { "done" }}))
@@ -776,7 +782,8 @@ fn a_goal_no_rule_covers_asks_the_model_once_a_look() {
     .run(&brain_at(&stub.url), "compose a note to the team");
     assert!(matches!(end, Next::Done(_)), "{end:?}");
     assert_eq!(done, ["press 1"]);
-    assert_eq!(stub.chats().len(), 2);
+    // The plan, one choice a look, and the judgement.
+    assert_eq!(stub.chats().len(), 4);
 }
 
 const ASKED: &[&str] = &[

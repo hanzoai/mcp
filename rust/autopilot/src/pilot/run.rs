@@ -4,19 +4,17 @@ use super::act::DEEP;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
 use crate::ask::{Answer, Ask, Question, Reply};
-use crate::brain::{Eyes, Goal, Next, Plan, Screen, STEPS};
+use crate::brain::{Eyes, Plan, Screen, Status};
 use crate::guard::{self, Context, Grant, Kind, Prompt};
 use crate::{Act, Caller, Element, Event, Mode, Native, Rect, Risk, Role, Step, Terminal, Verdict};
 use anyhow::Result;
 use hanzo_computer::Shot;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Acts one request may send.
-const ACTS: usize = 20;
 /// Steps one terminal may be given in a minute.
 const PER_MINUTE: usize = 6;
 /// Refusals remembered.
@@ -27,10 +25,8 @@ pub(super) struct Job {
     pub(super) step: Step,
     /// The request as the person put it; empty for standing work.
     pub(super) asked: String,
-    /// The request this step is part of; empty for standing work.
-    pub(super) goal: Goal,
-    /// Acts the request has used.
-    pub(super) used: usize,
+    /// The goal this step is part of; 0 for standing work.
+    pub(super) goal: u64,
     /// Acts of this step already sent.
     pub(super) done: usize,
     pub(super) once: bool,
@@ -59,8 +55,8 @@ pub(super) struct Seen {
 }
 
 pub(super) enum End {
-    /// It worked: the request it was part of, and what to report.
-    Done(Goal, &'static str),
+    /// It worked: what to report.
+    Done(&'static str),
     Failed(String),
     /// The person is using the computer.
     Yield(Box<Job>),
@@ -69,9 +65,9 @@ pub(super) enum End {
 }
 
 /// What the brain may look at beyond the controls.
-struct Sight<'a> {
-    native: &'a mut dyn Native,
-    rect: Option<Rect>,
+pub(super) struct Sight<'a> {
+    pub(super) native: &'a mut dyn Native,
+    pub(super) rect: Option<Rect>,
 }
 
 impl Eyes for Sight<'_> {
@@ -99,13 +95,17 @@ pub(super) struct Core {
     refused: Vec<String>,
     grants: Vec<Grant>,
     /// Steps that did not work.
-    failed: HashSet<String>,
+    pub(super) failed: HashSet<String>,
     rates: HashMap<u64, VecDeque<Instant>>,
     /// Questions already dealt with, per terminal.
     pub(super) handled: HashMap<u64, String>,
     pub(super) shown: Vec<Terminal>,
     pub(super) complaint: Option<String>,
     pub(super) retry: Instant,
+    /// Unfinished goals, by id.
+    pub(super) goals: BTreeMap<u64, super::goals::Run>,
+    /// The goal that had the last turn.
+    pub(super) turn: u64,
 }
 
 /// The question without the cursor, so moving it does not look like a new one.
@@ -214,6 +214,8 @@ impl Core {
             shown: Vec::new(),
             complaint: None,
             retry: Instant::now(),
+            goals: BTreeMap::new(),
+            turn: 0,
         };
         match core.parts.store.get("mode") {
             Ok(Some(mode)) => {
@@ -223,6 +225,7 @@ impl Core {
             Ok(None) => {}
             Err(e) => core.pause(format!("the settings could not be read: {e}")),
         }
+        core.resume();
         core
     }
 
@@ -235,6 +238,7 @@ impl Core {
                 ok: false,
                 detail: "the seat moved to another program".into(),
                 ms: 0,
+                goal: self.goal_of(step),
             });
         }
         self.held.clear();
@@ -250,7 +254,7 @@ impl Core {
     }
 
     /// Records an event and tells whoever listens.
-    fn emit(&mut self, event: Event) {
+    pub(super) fn emit(&mut self, event: Event) {
         if let Err(e) = self.parts.store.log(&event) {
             self.shared.publish(&Event::Paused {
                 reason: format!("the history could not be written: {e}"),
@@ -259,8 +263,16 @@ impl Core {
         self.shared.publish(&event);
     }
 
-    fn reply(&mut self, text: impl Into<String>) {
-        self.emit(Event::Reply { text: text.into() });
+    pub(super) fn reply(&mut self, text: impl Into<String>) {
+        self.say(0, text);
+    }
+
+    /// A reply on behalf of `goal`; 0 for none.
+    pub(super) fn say(&mut self, goal: u64, text: impl Into<String>) {
+        self.emit(Event::Reply {
+            text: text.into(),
+            goal: Some(goal).filter(|g| *g != 0),
+        });
     }
 
     pub(super) fn pause(&mut self, reason: impl Into<String>) {
@@ -287,12 +299,14 @@ impl Core {
         // round a question is looked at afresh.
         self.waiting.clear();
         self.handled.clear();
+        self.unpark();
     }
 
     pub(super) fn stopped(&mut self) {
         self.held.clear();
         self.waiting.clear();
         self.handled.clear();
+        self.end_all();
         self.moded(Mode::Manual);
     }
 
@@ -313,7 +327,7 @@ impl Core {
         Ok(terminals)
     }
 
-    fn look(&mut self) -> Result<Screen> {
+    pub(super) fn look(&mut self) -> Result<Screen> {
         let terminals = self.scan()?;
         let native = &mut self.parts.native;
         let windows = native.windows()?;
@@ -391,80 +405,6 @@ impl Core {
         Ok(context)
     }
 
-    pub(super) fn ask(&mut self, by: Caller, text: &str, at: Instant, epoch: u64) {
-        if !self.live(epoch) {
-            return;
-        }
-        lock(&self.shared.state).paused = None;
-        self.failed.clear();
-        self.request(Goal::new(text), text.to_string(), by, 0, at, epoch);
-    }
-
-    /// Carries a request on, a step at a time on a new look, until it is done,
-    /// stuck or has to wait. Every request from every caller comes here, so
-    /// there is one way from a person's words to a model.
-    pub(super) fn request(
-        &mut self,
-        mut goal: Goal,
-        asked: String,
-        by: Caller,
-        mut used: usize,
-        since: Instant,
-        epoch: u64,
-    ) {
-        // A look that finds nothing to do counts too, so this always ends.
-        for _ in 0..2 * STEPS {
-            if !self.live(epoch) {
-                return;
-            }
-            let screen = match self.look() {
-                Ok(screen) => screen,
-                Err(e) => return self.reply(format!("The screen could not be read: {e}")),
-            };
-            let next = {
-                let Parts { brain, native, .. } = &mut self.parts;
-                let rect = screen.window.as_ref().map(|w| w.rect);
-                let mut sight = Sight {
-                    native: native.as_mut(),
-                    rect,
-                };
-                goal.next(brain, &screen, &mut sight)
-            };
-            let plan = match next {
-                Ok(Next::Act(plan)) => plan,
-                Ok(Next::Say(text)) => {
-                    self.reply(text);
-                    continue;
-                }
-                Ok(Next::Look) => continue,
-                Ok(Next::Done(_)) => return,
-                Ok(Next::Ask(text) | Next::Stuck(text)) => return self.reply(text),
-                Err(e) => return self.reply(e.to_string()),
-            };
-            if !self.live(epoch) {
-                return;
-            }
-            used += plan.acts.len();
-            if used > ACTS {
-                return self.reply(format!(
-                    "That needs more than {ACTS} acts; nothing more was done."
-                ));
-            }
-            let job = self.job(plan, &screen, asked.clone(), since, epoch);
-            let job = Job {
-                by: by.clone(),
-                goal,
-                used,
-                ..job
-            };
-            match self.put(job) {
-                Some(on) => goal = on,
-                None => return,
-            }
-        }
-        self.reply("That did not get anywhere; nothing more was done.");
-    }
-
     pub(super) fn job(
         &mut self,
         mut plan: Plan,
@@ -526,8 +466,7 @@ impl Core {
         Job {
             step,
             asked,
-            goal: Goal::default(),
-            used: 0,
+            goal: 0,
             done: 0,
             once: false,
             detail: "done",
@@ -540,14 +479,13 @@ impl Core {
         }
     }
 
-    /// Judges a new step, then runs, holds or refuses it. Returns the request
-    /// it was part of when it ran.
-    pub(super) fn put(&mut self, mut job: Job) -> Option<Goal> {
+    /// Judges a new step, then runs, holds or refuses it.
+    pub(super) fn put(&mut self, mut job: Job) {
         let context = match self.context(job.seen.terminal.as_ref(), &job.asked, false, &job.by) {
             Ok(context) => context,
             Err(e) => {
-                self.reply(format!("The screen could not be read: {e}"));
-                return None;
+                let why = format!("The screen could not be read: {e}");
+                return self.ask_person(job.goal, why);
             }
         };
         job.step.risk = guard::risk(&job.step, &context);
@@ -572,17 +510,18 @@ impl Core {
         self.emit(Event::Proposed {
             step: job.step.clone(),
             verdict: verdict.clone(),
+            goal: Some(job.goal).filter(|g| *g != 0),
         });
         match verdict {
-            Verdict::Run => self.go(job),
-            Verdict::Hold { reason } => {
-                self.hold(job, reason);
-                None
+            Verdict::Run => {
+                self.go(job);
             }
+            Verdict::Hold { reason } => self.hold(job, reason),
             Verdict::Refuse { reason } => {
                 self.turned_down(&job);
-                self.reply(format!("Not done: {reason}."));
-                None
+                let why = format!("Not done: {reason}.");
+                self.end(job.goal, Status::Failed, &why);
+                self.say(job.goal, why);
             }
         }
     }
@@ -594,6 +533,7 @@ impl Core {
             grant: job.grant.clone(),
         };
         lock(&self.shared.state).pending.push(pending.clone());
+        self.holding(job.goal, job.step.id, &pending.reason);
         // Its own idle proposals are not worth a question in Manual.
         let unasked = job.asked.is_empty() && self.mode() == Mode::Manual;
         let app = job.seen.app.clone();
@@ -643,14 +583,18 @@ impl Core {
             if !window {
                 self.shared.asking.store(false, Ordering::SeqCst);
             }
+            let goal = self.goal_of(id);
             self.drop_held(|job| job.step.id == id);
             self.emit(Event::Ran {
                 step: id,
                 ok: false,
                 detail: why.clone(),
                 ms: 0,
+                goal,
             });
-            self.reply(format!("Not done: {why}."));
+            let text = format!("Not done: {why}.");
+            self.end(goal.unwrap_or(0), Status::Failed, &text);
+            self.say(goal.unwrap_or(0), text);
         }
     }
 
@@ -659,13 +603,16 @@ impl Core {
         if !self.live(epoch) || !self.held.contains_key(&id) {
             return;
         }
+        let goal = self.goal_of(id);
         self.drop_held(|job| job.step.id == id);
         self.emit(Event::Ran {
             step: id,
             ok: false,
             detail: "nobody answered".into(),
             ms: 0,
+            goal,
         });
+        self.ask_person(goal.unwrap_or(0), "nobody answered".into());
     }
 
     pub(super) fn drop_held(&mut self, gone: impl Fn(&Job) -> bool) {
@@ -676,7 +623,9 @@ impl Core {
             .map(|(id, _)| *id)
             .collect();
         for id in &ids {
-            self.held.remove(id);
+            if let Some(job) = self.held.remove(id) {
+                self.released(job.goal, *id);
+            }
         }
         if !ids.is_empty() {
             lock(&self.shared.state)
@@ -733,17 +682,20 @@ impl Core {
         };
         lock(&self.shared.state).pending.retain(|p| p.step.id != id);
         lock(&self.shared.state).paused = None;
+        let goal = job.goal;
         if !allow {
             self.turned_down(&job);
             if let Some(t) = job.seen.terminal.clone() {
                 self.learn(&t, "no");
             }
-            return self.emit(Event::Ran {
+            self.emit(Event::Ran {
                 step: id,
                 ok: false,
                 detail: "you turned it down".into(),
                 ms: 0,
+                goal: Some(goal).filter(|g| *g != 0),
             });
+            return self.end(goal, Status::Stopped, "you turned it down");
         }
         if let Some(grant) = job.grant.clone().filter(|g| always && !self.grants.contains(g)) {
             self.grants.push(grant);
@@ -758,72 +710,69 @@ impl Core {
             .terminal
             .clone()
             .and_then(|t| said(&job.step, &t).map(|a| (t, a)));
-        let (asked, used, by) = (job.asked.clone(), job.used, job.by.clone());
-        if let Some(goal) = self.go(job) {
+        self.allowed(&job);
+        if self.go(job) {
             if let Some((terminal, answer)) = taught {
                 self.learn(&terminal, &answer);
-            }
-            if !asked.is_empty() {
-                self.request(goal, asked, by, used, at, epoch);
             }
         }
     }
 
-    /// Runs a job to its end. Returns the request it was part of when it worked.
-    pub(super) fn go(&mut self, job: Job) -> Option<Goal> {
+    /// Runs a job to its end and tells whether it worked.
+    pub(super) fn go(&mut self, job: Job) -> bool {
         let question = job.seen.terminal.as_ref().and_then(|t| t.question.clone());
-        let id = job.step.id;
+        let (id, goal) = (job.step.id, job.goal);
         let tried = key(&job.step, &question);
         if self.failed.contains(&tried) {
-            self.reply("That did not work before; not doing it again.");
-            return None;
+            self.say(goal, "That did not work before; not doing it again.");
+            self.missed(goal, "that did not work before");
+            return false;
         }
         if let Some(element) = job.step.terminal {
             let times = self.rates.entry(element).or_default();
             times.retain(|t| t.elapsed() < Duration::from_secs(60));
             if times.len() >= PER_MINUTE {
-                self.pause(format!(
-                    "too many steps in one minute for {}",
-                    job.step.target
-                ));
-                return None;
+                let why = format!("too many steps in one minute for {}", job.step.target);
+                self.pause(why.clone());
+                self.ask_person(goal, why);
+                return false;
             }
             times.push_back(Instant::now());
         }
         let start = Instant::now();
         let end = self.run(job);
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let ran = |ok: bool, detail: String| Event::Ran {
+            step: id,
+            ok,
+            detail,
+            ms,
+            goal: Some(goal).filter(|g| *g != 0),
+        };
         match end {
-            End::Done(goal, detail) => {
-                self.emit(Event::Ran {
-                    step: id,
-                    ok: true,
-                    detail: detail.into(),
-                    ms,
-                });
-                Some(goal)
+            End::Done(detail) => {
+                self.done(goal, detail);
+                self.emit(ran(true, detail.into()));
+                true
             }
             End::Failed(detail) => {
                 self.failed.insert(tried);
-                self.emit(Event::Ran {
-                    step: id,
-                    ok: false,
-                    detail,
-                    ms,
-                });
-                None
+                self.emit(ran(false, detail.clone()));
+                self.missed(goal, &detail);
+                false
             }
             End::Yield(job) => {
                 self.yielded(*job);
-                None
+                false
             }
-            End::Stopped => None,
+            End::Stopped => false,
         }
     }
 
     fn yielded(&mut self, job: Job) {
         if self.mode() == Mode::Autopilot {
             self.pause("you are using the computer; going on when you are done");
+            self.park(job.goal);
             self.waiting.push_back(job);
         } else {
             self.pause("you took over; allow the step again to go on");
