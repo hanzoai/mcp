@@ -424,7 +424,7 @@ fn a_star_heard_as_a_scar_is_a_star() {
         &[
             (Role::Button, "Star"),
             (Role::Link, "Pull requests"),
-            (Role::Text, "Skyline"),
+            (Role::Text, "Horizon"),
         ],
     );
     assert_eq!(got, "press Star");

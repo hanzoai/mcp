@@ -3,7 +3,6 @@
 //! asked: a request no rule covers says so.
 
 use super::*;
-use crate::State;
 use hanzo_computer::Shot;
 use std::sync::Arc;
 
@@ -60,21 +59,6 @@ pub(super) fn screen(app: &str, elements: Vec<Element>) -> Screen {
         windows: vec![window(1, app, app)],
         elements,
         terminals: Vec::new(),
-    }
-}
-
-pub(super) fn terminal(element: u64, program: &str, state: State) -> Terminal {
-    Terminal {
-        element,
-        tty: None,
-        cwd: Some(format!("/w/{program}")),
-        program: program.into(),
-        agent: false,
-        state,
-        since: 0,
-        question: None,
-        tail: "$ ".into(),
-        own: false,
     }
 }
 
