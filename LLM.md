@@ -19,7 +19,7 @@ The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accep
 6. `fetch` — HTTP requests, live web search, web reader & multimodal vision (`get`, `request`, `search`, `read`, `vision`)
 7. `workspace` — Project discovery, roots, config, mode & host system info (`detect`, `projects`, `config`, `system`, `mode`, `version`)
 8. `browser` — Web browser & CDP automation over ZAP (`navigate`, `snapshot`, `click`, `type`, `screenshot`, `evaluate`, `cdp`)
-9. `computer` — The desktop through one engine, plus GIMP image scripting. TypeScript and Python are clients of the seat (`desktop/<host>/computer` on the ZAP router; with no holder, the installed native `hanzo-mcp` over stdio for that call)
+9. `computer` — The desktop through one engine, plus GIMP image scripting. TypeScript hands every action to the installed native `hanzo-mcp` over stdio; the Rust tool alone decides what goes to the holder of the seat (`desktop/<host>/computer` on the ZAP router: status, history, ask, goals, stop, answer, terminals, read, send, start) and does the rest itself. Its input schema is `src/tools/computer.json`
 10. `ui` — `@hanzo/ui` & `@hanzo/gui` component registry (`search`, `get`, `blocks`, `install`, `tokens`)
 11. `kai` — Unified Kai decision model & verified action engine (`decide`, `choice`, `score`, `noul`, `run`, `plan`, `list`, `triggers`, `compact`, `tool_select`, `next_action`, `command_guard`, `injection_screen`, `extract`, `log_triage`, `recover`, `agent_step`)
 12. `think` — Structured reasoning, multi-voice consensus, LLM & sub-agent delegation (`think`, `critic`, `consensus`, `llm`, `query`, `models`, `limits`, `feedback`, `agent`)
@@ -619,7 +619,7 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 | cdp (browser) | yes `src/tools/browser.ts` | yes `rust/src/tools/cdp_tool.rs` |
 | playwright (browser) | partial (`browser` with `BROWSER_BACKEND=playwright`) | partial (same) |
 | code (code) | partial `src/tools/unified/code.ts` (search/context/ask/index are `code_*`) | partial `rust/src/tools/code_tool.rs` |
-| computer (computer) | client of the seat (`src/tools/computer.ts`) | partial `rust/src/tools/computer_tool/` (no touch, record, locate, pixel, regions) |
+| computer (computer) | relay to the native tool (`src/tools/computer.ts`) | partial `rust/src/tools/computer_tool/` (no touch, record, locate, pixel, regions) |
 | config (config) | missing | yes `rust/src/tools/config_tool.rs` |
 | mode (config) | partial `src/tools/mode-preset.ts` (no activate, show) | yes `rust/src/tools/mode_tool.rs` |
 | workspace (config) | yes `src/tools/unified/workspace.ts` | yes `rust/src/tools/workspace_tool.rs` |

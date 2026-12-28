@@ -1,4 +1,4 @@
-//! `ask`, `goals`, `stop`, `answer` and the list of terminals: passed to whoever has the seat on this
+//! `status`, `history`, `ask`, `goals`, `stop`, `answer` and the terminals: passed to whoever has the seat on this
 //! login's router.
 
 use super::{ComputerToolArgs, UiAction};
@@ -48,6 +48,8 @@ fn opened(answer: &str) -> Result<Value> {
 
 pub(super) async fn forward(action: &UiAction, args: &ComputerToolArgs) -> Result<Value> {
     let action = match action {
+        UiAction::Status => "status",
+        UiAction::History => "history",
         UiAction::Ask => "ask",
         UiAction::Goals => "goals",
         UiAction::Stop => "stop",

@@ -15,6 +15,7 @@
 
 import { describe, test, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { native, MISSING } from '../../src/tools/computer.js';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
@@ -227,6 +228,8 @@ describe('Stdio JSON-RPC E2E Harness (Issue #73)', () => {
     client = new StdioMcpClient(cliPath, tmpRoot, {
       ...process.env,
       HOME: tmpRoot,
+      // No native engine, whatever this computer has installed.
+      PATH: (process.env.PATH ?? '').split(path.delimiter).filter((d) => !native([d])).join(path.delimiter),
       USERPROFILE: tmpRoot,
       MEMORY_PATH: path.join(stateDir, 'memory.json'),
       PLAN_PATH: path.join(stateDir, 'plans.json'),
@@ -434,16 +437,10 @@ describe('Stdio JSON-RPC E2E Harness (Issue #73)', () => {
     expect(JSON.parse(extractText(badActionResp.result)).error?.code).toBe('UNKNOWN_ACTION');
   });
 
-  test('computer: happy-path info and invalid-argument error path', async () => {
-    const infoResp = await client.callTool('computer', { action: 'info' });
-    expect(infoResp.result?.isError).toBeFalsy();
-    const infoJson = JSON.parse(extractText(infoResp.result));
-    expect(infoJson.ok).toBe(true);
-    expect(infoJson.data.platform).toBe(process.platform);
-
-    const badActionResp = await client.callTool('computer', { action: 'invalid_computer_action' });
-    expect(badActionResp.result?.isError).toBe(true);
-    expect(JSON.parse(extractText(badActionResp.result)).error?.code).toBe('UNSUPPORTED');
+  test('computer: with no native hanzo-mcp, one sentence says how to install it', async () => {
+    const resp = await client.callTool('computer', { action: 'info' });
+    expect(resp.result?.isError).toBe(true);
+    expect(extractText(resp.result)).toBe(MISSING);
   });
 
   test('think: happy-path scratchpad/critic and invalid-argument error path', async () => {

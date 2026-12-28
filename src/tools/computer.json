@@ -1,0 +1,303 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "info",
+        "health",
+        "get_screens",
+        "screen_size",
+        "position",
+        "get_pixel",
+        "list_windows",
+        "get_active_window",
+        "screenshot",
+        "screenshot_region",
+        "look",
+        "status",
+        "history",
+        "goals",
+        "terminals",
+        "read",
+        "click",
+        "double_click",
+        "right_click",
+        "middle_click",
+        "move",
+        "move_relative",
+        "drag",
+        "drag_relative",
+        "scroll",
+        "type",
+        "write",
+        "press",
+        "key_down",
+        "key_up",
+        "hotkey",
+        "focus_window",
+        "minimize_window",
+        "maximize_window",
+        "resize_window",
+        "move_window",
+        "close_window",
+        "open_app",
+        "act",
+        "batch",
+        "sleep",
+        "set_pause",
+        "set_failsafe",
+        "mac_calendar",
+        "mac_reminders",
+        "mac_notes",
+        "mac_mail_draft",
+        "mac_contacts",
+        "mac_shortcuts",
+        "ask",
+        "stop",
+        "answer",
+        "send",
+        "start",
+        "gimp"
+      ],
+      "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, status, history, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
+      "default": "info"
+    },
+    "machine": {
+      "type": "string",
+      "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history, terminals, read, send, start. \"all\" with terminals lists every computer"
+    },
+    "id": {
+      "type": "string",
+      "description": "read, send, answer, stop: one line of terminals"
+    },
+    "program": {
+      "type": "string",
+      "description": "start: an agent or a shell"
+    },
+    "enter": {
+      "type": "boolean",
+      "description": "send: whether Enter follows"
+    },
+    "question": {
+      "type": "string",
+      "description": "answer: the question as you saw it"
+    },
+    "lines": {
+      "type": "integer",
+      "description": "read: how many lines"
+    },
+    "have": {
+      "type": "integer",
+      "description": "look on another computer: the last view you hold, to wait for news"
+    },
+    "x": {
+      "type": "integer",
+      "description": "X coordinate (or drag start X when end_x is set)"
+    },
+    "y": {
+      "type": "integer",
+      "description": "Y coordinate (or drag start Y when end_y is set)"
+    },
+    "start_x": {
+      "type": "integer",
+      "description": "Explicit drag start X"
+    },
+    "start_y": {
+      "type": "integer",
+      "description": "Explicit drag start Y"
+    },
+    "dx": {
+      "type": "integer",
+      "description": "Delta X"
+    },
+    "dy": {
+      "type": "integer",
+      "description": "Delta Y"
+    },
+    "end_x": {
+      "type": "integer",
+      "description": "End X for drag"
+    },
+    "end_y": {
+      "type": "integer",
+      "description": "End Y for drag"
+    },
+    "text": {
+      "type": "string",
+      "description": "Text to type, note/email body, or shortcut input"
+    },
+    "key": {
+      "type": "string",
+      "description": "Key to press"
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Keys for hotkey"
+    },
+    "button": {
+      "type": "string",
+      "description": "Mouse button",
+      "default": "left"
+    },
+    "amount": {
+      "type": "integer",
+      "description": "Scroll amount"
+    },
+    "duration": {
+      "type": "number",
+      "description": "Duration",
+      "default": 0.25
+    },
+    "interval": {
+      "type": "number",
+      "description": "Type interval",
+      "default": 0.02
+    },
+    "region": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      },
+      "description": "Region [x,y,w,h]"
+    },
+    "clear": {
+      "type": "boolean",
+      "description": "write: clear first; health: safely reap leaked headless browsers",
+      "default": false
+    },
+    "title": {
+      "type": "string",
+      "description": "Window title, event/note/reminder title, or mail subject"
+    },
+    "app": {
+      "type": "string",
+      "description": "Application name or bundle ID (e.g. 'Safari' or 'com.apple.Safari')"
+    },
+    "name": {
+      "type": "string",
+      "description": "Screenshot filename or macOS Shortcut name"
+    },
+    "path": {
+      "type": "string",
+      "description": "screenshot: the file to write; gimp: an image file"
+    },
+    "gimp_action": {
+      "type": "string",
+      "enum": [
+        "version",
+        "open",
+        "export",
+        "pdb_call",
+        "new_image",
+        "image_info",
+        "list_procedures",
+        "flatten"
+      ],
+      "description": "gimp: what to do"
+    },
+    "image_id": {
+      "type": "integer",
+      "description": "gimp: image id"
+    },
+    "procedure": {
+      "type": "string",
+      "description": "gimp: PDB procedure name"
+    },
+    "args": {
+      "type": "array",
+      "items": {},
+      "description": "gimp: positional PDB args"
+    },
+    "width": {
+      "type": "integer",
+      "description": "Window width"
+    },
+    "height": {
+      "type": "integer",
+      "description": "Window height"
+    },
+    "value": {
+      "type": "number",
+      "description": "Value for settings/sleep"
+    },
+    "op": {
+      "type": "string",
+      "description": "Sub-operation for mac_* actions (list, create, read, run)"
+    },
+    "query": {
+      "type": "string",
+      "description": "Search query for mac_contacts or mac_notes"
+    },
+    "calendar": {
+      "type": "string",
+      "description": "Calendar name for mac_calendar"
+    },
+    "list": {
+      "type": "string",
+      "description": "List name for mac_reminders"
+    },
+    "folder": {
+      "type": "string",
+      "description": "mac_notes: folder name; start: where"
+    },
+    "start": {
+      "type": "string",
+      "description": "Start date/time string for mac_calendar create"
+    },
+    "end": {
+      "type": "string",
+      "description": "End date/time string for mac_calendar create"
+    },
+    "to": {
+      "type": "string",
+      "description": "Recipient email for mac_mail_draft"
+    },
+    "cc": {
+      "type": "string",
+      "description": "CC email for mac_mail_draft"
+    },
+    "days": {
+      "type": "integer",
+      "description": "Days ahead for mac_calendar list (default 7)"
+    },
+    "limit": {
+      "type": "integer",
+      "description": "Max items for mac_* list/search"
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "description": "Per-action timeout in milliseconds"
+    },
+    "window": {
+      "type": "integer",
+      "description": "look: window id from a previous look"
+    },
+    "input": {
+      "type": "object",
+      "description": "act: {act, ...} as listed in the tool description"
+    },
+    "goal": {
+      "type": "integer",
+      "description": "goals, stop, answer: a goal's number"
+    },
+    "step": {
+      "type": "integer",
+      "description": "answer: a held step's number"
+    },
+    "allow": {
+      "type": "boolean",
+      "description": "answer: whether the held step may run; only a person allows"
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "Batch actions"
+    }
+  }
+}

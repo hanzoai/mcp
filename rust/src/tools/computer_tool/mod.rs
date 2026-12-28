@@ -81,6 +81,8 @@ pub enum UiAction {
     Look,
     Act,
     // Goals, carried by whoever has the seat
+    Status,
+    History,
     Ask,
     Goals,
     // Terminals and agents, one computer's or all of them.
@@ -152,6 +154,8 @@ impl std::str::FromStr for UiAction {
             "look" => Ok(Self::Look),
             "act" => Ok(Self::Act),
             "ask" => Ok(Self::Ask),
+            "status" => Ok(Self::Status),
+            "history" => Ok(Self::History),
             "goals" => Ok(Self::Goals),
             "terminals" => Ok(Self::Terminals),
             "read" => Ok(Self::Read),
@@ -193,8 +197,7 @@ async fn elsewhere(name: &str, args: ComputerToolArgs) -> Result<String> {
     Ok(answer.to_string())
 }
 
-/// Actions that only look. `status`, `history` and `goals` are the seat's, on
-/// another computer.
+/// Actions that only look. `status`, `history` and `goals` are the seat's.
 pub const READS: &[&str] = &[
     "info",
     "health",
@@ -304,6 +307,8 @@ pub struct ComputerToolArgs {
     pub app: Option<String>,
     // Name (for screenshot file or shortcut)
     pub name: Option<String>,
+    /// `screenshot`: the file to write.
+    pub path: Option<String>,
     // Width/height
     pub width: Option<i32>,
     pub height: Option<i32>,
@@ -570,7 +575,9 @@ impl ComputerTool {
         let ctrl = Arc::clone(&self.control);
 
         let result = match action {
-            UiAction::Ask
+            UiAction::Status
+            | UiAction::History
+            | UiAction::Ask
             | UiAction::Goals
             | UiAction::Stop
             | UiAction::Answer
@@ -766,7 +773,7 @@ impl ComputerTool {
                     .await??;
 
                 // If name provided, save to file
-                if let Some(name) = args.name {
+                if let Some(name) = args.name.or(args.path) {
                     let path = if name.starts_with('/') || name.starts_with('~') {
                         shellexpand::tilde(&name).to_string()
                     } else {
@@ -1181,6 +1188,7 @@ GOALS (work that goes on by itself, one step at a time, and survives a restart):
 - goals(): all, with their parts and state; goals(goal): one, with its steps
 - stop(goal): end one; stop() ends everything
 - answer(goal, text): reply to a held goal; answer(step, allow=false) refuses a held step
+- status(): the mode and the held steps; history(limit): what was done
 
 HEALTH & MACOS NATIVE APPS:
 - health(clear=false): Memory pressure, local model RAM, leaked headless browsers (clear=true safely reaps leaked headless browsers only)
@@ -1197,7 +1205,7 @@ BATCH & INFO:
                     "action": {
                         "type": "string",
                         "enum": READS.iter().chain(ACTS).chain(&["gimp"]).collect::<Vec<_>>(),
-                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
+                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, status, history, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
                         "default": "info"
                     },
                     "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history, terminals, read, send, start. \"all\" with terminals lists every computer"},
@@ -1239,6 +1247,15 @@ BATCH & INFO:
                     "title": {"type": "string", "description": "Window title, event/note/reminder title, or mail subject"},
                     "app": {"type": "string", "description": "Application name or bundle ID (e.g. 'Safari' or 'com.apple.Safari')"},
                     "name": {"type": "string", "description": "Screenshot filename or macOS Shortcut name"},
+                    "path": {"type": "string", "description": "screenshot: the file to write; gimp: an image file"},
+                    "gimp_action": {
+                        "type": "string",
+                        "enum": ["version", "open", "export", "pdb_call", "new_image", "image_info", "list_procedures", "flatten"],
+                        "description": "gimp: what to do"
+                    },
+                    "image_id": {"type": "integer", "description": "gimp: image id"},
+                    "procedure": {"type": "string", "description": "gimp: PDB procedure name"},
+                    "args": {"type": "array", "items": {}, "description": "gimp: positional PDB args"},
                     "width": {"type": "integer", "description": "Window width"},
                     "height": {"type": "integer", "description": "Window height"},
                     "value": {"type": "number", "description": "Value for settings/sleep"},
@@ -1273,13 +1290,22 @@ BATCH & INFO:
 #[cfg(test)]
 mod tests {
     #[test]
-    fn every_listed_action_is_one_the_tool_or_the_seat_does() {
-        let seat = ["status", "history", "goals", "ask", "stop", "answer"];
+    fn the_typescript_schema_is_this_one() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/tools/computer.json");
+        let text = std::fs::read_to_string(file).expect(file);
+        let shown: serde_json::Value = serde_json::from_str(&text).expect(file);
+        let ours = super::ComputerToolDefinition::new().input_schema;
+        assert!(
+            shown == ours,
+            "src/tools/computer.json differs; it should be:\n{}",
+            serde_json::to_string_pretty(&ours).unwrap()
+        );
+    }
+
+    #[test]
+    fn every_listed_action_is_one_the_tool_does() {
         for action in super::READS.iter().chain(super::ACTS) {
-            assert!(
-                seat.contains(action) || action.parse::<super::UiAction>().is_ok(),
-                "{action}"
-            );
+            assert!(action.parse::<super::UiAction>().is_ok(), "{action}");
         }
     }
 
