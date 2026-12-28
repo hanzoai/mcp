@@ -866,7 +866,6 @@ fn an_agent_in_a_pane_is_read_there_and_an_agent_that_ends_is_gone() {
     let procs = Procs::default();
     headless(&procs, 40, 1, "/", "tmux");
     procs.add(41, 40, 41, 7, "/home/ada/api", "claude");
-    let asking = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
     let pane = Pane {
         mux: Mux::Tmux {
             socket: "/tmp/tmux-1/default".into(),
@@ -876,7 +875,7 @@ fn an_agent_in_a_pane_is_read_there_and_an_agent_that_ends_is_gone() {
         tty: "/dev/pts/7".into(),
         label: "tmux work:0.0".into(),
     };
-    procs.0.lock().unwrap().panes.push((pane, asking.into()));
+    procs.0.lock().unwrap().panes.push((pane, CLAUDE_ASK.into()));
     let mut watch = Watch::over(Box::new(procs.clone()));
     let lines = watch.listed(&[], 1_000_000);
     assert_eq!(lines.len(), 1);
