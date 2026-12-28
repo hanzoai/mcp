@@ -1,7 +1,7 @@
 //! Carrying a step out: look again, send one act, see that it happened.
 
 use super::lock;
-use super::run::{same, Core, End, Job, ACTS};
+use super::run::{same, Core, End, Job, ACTS, NOISY};
 use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
 use crate::{Act, Element, Rect, State, Verdict};
@@ -312,6 +312,32 @@ impl Core {
         }
     }
 
+    /// The window in front.
+    fn front_window(&mut self) -> Result<Option<u64>> {
+        Ok(self
+            .parts
+            .native
+            .windows()?
+            .iter()
+            .find(|w| w.focused)
+            .map(|w| w.id))
+    }
+
+    /// Waits for another window to come to the front, which shows that what
+    /// was opened is there. False when none does in time.
+    fn arrived(&mut self, job: &Job, front: &Option<u64>) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < NOISY && self.live(job.epoch) {
+            if self.front_window().is_ok_and(|now| now != *front) {
+                return true;
+            }
+            if self.parts.native.wait(AGAIN).is_err() {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Whether what the act was for is so although nothing changed: the text
     /// is what the field holds, or the application is the one in front.
     fn already(&mut self, act: &Act) -> Result<bool> {
@@ -406,7 +432,11 @@ impl Core {
                     End::Yield(Box::new(job))
                 }
             }
-            Err(e) => End::Failed(format!("{e:#}")),
+            Err(e) => {
+                // The request ends here, so no later step waits on this one.
+                self.stirred = None;
+                End::Failed(format!("{e:#}"))
+            }
         }
     }
 
@@ -424,7 +454,6 @@ impl Core {
                 self.reply(why.clone());
                 bail!(why);
             }
-            self.calm();
             if self.shared.leaving.load(Ordering::SeqCst) {
                 return Ok(Sent::Stopped);
             }
@@ -461,6 +490,11 @@ impl Core {
             } else {
                 None
             };
+            let front = if matches!(act, Act::Open { .. }) {
+                Some(self.front_window()?)
+            } else {
+                None
+            };
             match self.send(job, &act, &context)? {
                 Sent::Yes => {
                     job.done += 1;
@@ -489,6 +523,7 @@ impl Core {
                         }
                         self.parts.native.wait(Duration::from_millis(10))?;
                     }
+                    self.stirred = None;
                 }
                 Act::Reach { element } => {
                     let start = Instant::now();
@@ -498,6 +533,7 @@ impl Core {
                         }
                         self.parts.native.wait(Duration::from_millis(10))?;
                     }
+                    self.stirred = None;
                 }
                 Act::Type { text } if terminal.is_some() => {
                     let after = self
@@ -523,6 +559,7 @@ impl Core {
                         );
                     }
                     typed_as = Some(after);
+                    self.stirred = None;
                 }
                 Act::Scroll { .. } => {
                     typed_as = None;
@@ -531,10 +568,18 @@ impl Core {
                     };
                     // A page that does not move within a moment is at its end.
                     job.detail = if self.moved(job, window, &picture, END.min(limit))? {
+                        self.stirred = None;
                         "the page moved"
                     } else {
+                        // The wait for it to move was wait enough.
+                        self.stirred = None;
                         "already at the end"
                     };
+                }
+                // In front already, so there is nothing to wait for.
+                Act::Open { .. } if self.already(&act)? => {
+                    typed_as = None;
+                    self.stirred = None;
                 }
                 _ => {
                     typed_as = None;
@@ -542,12 +587,17 @@ impl Core {
                         if !self.live(job.epoch) {
                             return Ok(Sent::Stopped);
                         }
-                        if !self.already(&act)? {
+                        if self.already(&act)? {
+                            self.stirred = None;
+                        } else {
                             match &act {
                                 Act::Open { target } => bail!("{target} did not open"),
                                 _ => bail!("nothing changed, so it is not counted as done"),
                             }
                         }
+                    } else if front.is_none_or(|front| self.arrived(job, &front)) {
+                        // The change is the proof that the act landed.
+                        self.stirred = None;
                     }
                 }
             }

@@ -59,3 +59,39 @@ fn what_is_to_be_typed_keeps_its_own_words_and_capitals() {
         assert_eq!(r.sent(), [typed(text)]);
     }
 }
+
+/// An answer is heard as it is written.
+#[test]
+fn an_answer_is_heard_while_it_is_written() {
+    use crate::brain::stub;
+    let stub = Stub::on("127.0.0.1", |r| {
+        if r.line.contains("/engine/status") {
+            stub::ok(serde_json::json!({"active_models": [{"id": "zen7", "loaded": true}]}))
+        } else if r.line.contains("/models") {
+            stub::ok(serde_json::json!({"data": [{"id": "zen7", "loaded": true}]}))
+        } else {
+            let events: String = ["{\"answer\": \"A page", " about \\\"pizza", "\\\".\"}"]
+                .iter()
+                .map(|part| {
+                    let delta = serde_json::json!({"choices": [{"delta": {"content": part}}]});
+                    format!("data: {delta}\n\n")
+                })
+                .collect();
+            stub::ok(serde_json::Value::String(events + "data: [DONE]\n\n"))
+        }
+    });
+    let r = start(desk(), Mode::Autopilot, &stub.url);
+    let events = r.say("what is this page about?");
+    let heard: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Answering { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        heard,
+        ["A page", "A page about \"pizza", "A page about \"pizza\"."]
+    );
+    assert_eq!(replies(&events), ["A page about \"pizza\"."]);
+}

@@ -118,17 +118,41 @@ pub struct Step {
 pub enum Verdict {
     Run,
     /// Held for the person.
-    Hold { reason: String },
-    Refuse { reason: String },
+    Hold {
+        reason: String,
+    },
+    Refuse {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    Mode { mode: Mode },
-    Terminals { terminals: Vec<Terminal> },
-    Proposed { step: Step, verdict: Verdict },
-    Ran { step: u64, ok: bool, detail: String, ms: u64 },
-    Paused { reason: String },
-    Reply { text: String },
+    Mode {
+        mode: Mode,
+    },
+    Terminals {
+        terminals: Vec<Terminal>,
+    },
+    Proposed {
+        step: Step,
+        verdict: Verdict,
+    },
+    Ran {
+        step: u64,
+        ok: bool,
+        detail: String,
+        ms: u64,
+    },
+    Paused {
+        reason: String,
+    },
+    Reply {
+        text: String,
+    },
+    /// An answer being written: all of it so far. The `Reply` follows.
+    Answering {
+        text: String,
+    },
 }

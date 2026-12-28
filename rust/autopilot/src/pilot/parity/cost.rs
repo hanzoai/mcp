@@ -5,15 +5,14 @@ use super::*;
 
 /// One row: a request on a desk, and what it may cost: acts sent, reads of
 /// the screen and calls to a model.
-fn cost(name: &str, mut desk: Desk, requests: &[&str], want: (usize, usize, usize)) {
+fn cost(name: &str, mut desk: Desk, stub: Stub, requests: &[&str], want: (usize, usize, usize)) {
     // A change reaches the screen a moment after the act, as on a real one.
     desk.slow = Duration::from_millis(5);
-    let stub = Stub::hanzod("zen7", serde_json::json!({"id": "none"}));
     let r = start(desk, Mode::Autopilot, &stub.url);
     r.heard();
     {
         let mut d = r.desk.desk();
-        (d.looks, d.lists) = (0, 0);
+        (d.looks, d.lists, d.quiet) = (0, 0, 0);
     }
     let began = std::time::Instant::now();
     let mut events = Vec::new();
@@ -40,6 +39,12 @@ fn cost(name: &str, mut desk: Desk, requests: &[&str], want: (usize, usize, usiz
         want,
         "{name}: acts, reads, model calls"
     );
+    assert_eq!(r.desk.desk().quiet, 0, "{name}: waited for quiet");
+}
+
+/// A model that sees nothing to press.
+fn none() -> Stub {
+    Stub::hanzod("zen7", serde_json::json!({"id": "none"}))
 }
 
 #[test]
@@ -57,21 +62,35 @@ fn what_a_request_costs() {
         ];
         d
     };
-    cost("press a button", desk(), &["press 7"], (1, 1, 0));
-    cost("two presses", desk(), &["press 1 then press 7"], (2, 2, 0));
-    cost("a sum", desk(), &["add 2 and 2"], (4, 4, 0));
-    cost("scroll", desk(), &["scroll down"], (1, 1, 0));
-    cost("open an application", desk(), &["open notes"], (1, 1, 0));
+    cost("press a button", desk(), none(), &["press 7"], (1, 1, 0));
+    cost(
+        "two presses",
+        desk(),
+        none(),
+        &["press 1 then press 7"],
+        (2, 2, 0),
+    );
+    cost("a sum", desk(), none(), &["add 2 and 2"], (4, 4, 0));
+    cost("scroll", desk(), none(), &["scroll down"], (1, 1, 0));
+    cost(
+        "open an application",
+        desk(),
+        none(),
+        &["open notes"],
+        (1, 1, 0),
+    );
     cost(
         "open then press",
         desk(),
+        none(),
         &["open notes then press 7"],
         (2, 2, 0),
     );
-    cost("type", pad(), &["type hello"], (1, 1, 0));
+    cost("type", pad(), none(), &["type hello"], (1, 1, 0));
     cost(
         "a model's choice",
         pad(),
+        none(),
         &["the calculating one"],
         (0, 0, 1),
     );

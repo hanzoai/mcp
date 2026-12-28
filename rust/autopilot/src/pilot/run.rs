@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 pub(super) const ACTS: usize = 20;
 /// How long a named control may take to appear.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// The longest a screen is waited on to come to rest.
+pub(super) const NOISY: Duration = Duration::from_millis(600);
 /// Steps one terminal may be given in a minute.
 const PER_MINUTE: usize = 6;
 /// Refusals remembered.
@@ -84,6 +86,10 @@ pub(super) enum End {
 struct Sight<'a> {
     native: &'a mut dyn Native,
     rect: Option<Rect>,
+    shared: Arc<Shared>,
+    /// The stop and the request this look belongs to.
+    epoch: u64,
+    turn: Option<u64>,
 }
 
 impl Eyes for Sight<'_> {
@@ -93,6 +99,19 @@ impl Eyes for Sight<'_> {
 
     fn pointer(&mut self) -> Option<(i32, i32)> {
         self.native.pointer().ok()
+    }
+
+    fn hear(&mut self, so_far: &str) -> bool {
+        let wanted = self.shared.epoch.load(Ordering::SeqCst) == self.epoch
+            && self
+                .turn
+                .is_none_or(|t| self.shared.turn.load(Ordering::SeqCst) == t);
+        if wanted {
+            self.shared.publish(&Event::Answering {
+                text: so_far.to_string(),
+            });
+        }
+        wanted
     }
 
     fn menu(&mut self) -> Result<Vec<Element>> {
@@ -363,12 +382,11 @@ impl Core {
         *by == Caller::Person && self.shared.turn.load(Ordering::SeqCst) != self.turn
     }
 
-    /// Waits for the screen to come to rest after what was sent.
+    /// Before the next step is chosen from the screen: an act that nothing
+    /// proved to have landed is given until the screen rests.
     pub(super) fn calm(&mut self) {
         /// The screen rests once nothing is reported for this long.
         const QUIET: Duration = Duration::from_millis(80);
-        /// And no longer than this, for what never rests.
-        const NOISY: Duration = Duration::from_millis(600);
         if let Some(at) = self.stirred.take() {
             // A platform that cannot tell is not waited on.
             while at.elapsed() < NOISY && self.parts.native.wait(QUIET).unwrap_or(false) {}
@@ -571,9 +589,16 @@ impl Core {
                 let mut sight = Sight {
                     native: native.as_mut(),
                     rect,
+                    shared: self.shared.clone(),
+                    epoch,
+                    turn: (by == Caller::Person).then_some(self.turn),
                 };
                 goal.next(brain, &screen, &mut sight)
             };
+            // What was stopped or replaced while a model worked says no more.
+            if !self.live(epoch) || self.superseded(&by) {
+                return;
+            }
             if let Ok(Next::Await(limit)) = next {
                 if let Err(e) = self.parts.native.wait(limit) {
                     return self.reply(format!("The screen could not be watched: {e}"));
