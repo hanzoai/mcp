@@ -199,7 +199,10 @@ fn watch(node: &zapd::Node, have: u64) -> (Value, Vec<u8>) {
     let to = until("the seat", || {
         zapd::block_on(seat::find(node)).ok().flatten()
     });
-    let payload = encode("watch", &[("args".into(), json!({"have": have}).to_string())]);
+    let payload = encode(
+        "watch",
+        &[("args".into(), json!({"have": have}).to_string())],
+    );
     let answer = zapd::block_on(node.call(&to, payload, Duration::from_secs(20))).expect("watch");
     let n = u32::from_le_bytes(answer[..4].try_into().unwrap()) as usize;
     let envelope = serde_json::from_slice(&answer[4..4 + n]).expect("JSON");
@@ -234,9 +237,8 @@ fn listen() -> UnixStream {
 
 fn seat_id() -> String {
     static NODE: std::sync::OnceLock<zapd::Node> = std::sync::OnceLock::new();
-    let node = NODE.get_or_init(|| {
-        zapd::Node::join("cli/finder", frame::ROLE_CONSUMER, "hanzo", &[])
-    });
+    let node =
+        NODE.get_or_init(|| zapd::Node::join("cli/finder", frame::ROLE_CONSUMER, "hanzo", &[]));
     until("the seat", || {
         zapd::block_on(seat::find(node)).ok().flatten()
     })

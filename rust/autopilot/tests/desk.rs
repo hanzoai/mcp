@@ -8,14 +8,14 @@
 #![cfg(target_os = "linux")]
 
 use anyhow::{anyhow, Result};
+use hanzo_autopilot::ask::{Ask, Question, Reply};
 use hanzo_autopilot::brain::{Brain, Config};
 use hanzo_autopilot::memory::Store;
 use hanzo_autopilot::pilot::{Parts, Pilot};
+use hanzo_autopilot::seat;
 use hanzo_autopilot::terminals::Watch;
 use hanzo_autopilot::{apps, Act, Element, Event, Mode, Native, Rect, Tree, Window};
 use hanzo_computer::{native, Screen, Shot, Word};
-use hanzo_autopilot::ask::{Ask, Question, Reply};
-use hanzo_autopilot::seat;
 use serde_json::{json, Value};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -30,7 +30,11 @@ macro_rules! timed {
     ($self:ident, $name:literal, $call:expr) => {{
         let start = Instant::now();
         let out = $call;
-        $self.1.lock().unwrap().push(($name, start, start.elapsed()));
+        $self
+            .1
+            .lock()
+            .unwrap()
+            .push(($name, start, start.elapsed()));
         out
     }};
 }
@@ -104,26 +108,48 @@ fn finish(pilot: &Pilot, events: &Receiver<Event>, calls: &Calls, request: &str)
     calls.lock().unwrap().clear();
     let start = Instant::now();
     pilot.ask(request);
-    let detail = loop {
+    let (ok, detail) = loop {
         let event = events
             .recv_timeout(Duration::from_secs(30))
             .unwrap_or_else(|_| panic!("{request}: nothing more was said"));
         match event {
-            Event::Ran { ok, detail, .. } => {
-                assert!(ok, "{request}: {detail}");
-                break detail;
-            }
-            Event::Reply { text } => panic!("{request}: {text}"),
+            Event::Ran { ok, detail, .. } => break (ok, detail),
+            Event::Reply { text } => break (false, text),
             Event::Proposed { verdict, .. } => {
                 assert_eq!(format!("{verdict:?}"), "Run", "{request}");
             }
             _ => {}
         }
     };
-    println!("{request}: {detail} after {:?}", start.elapsed());
-    for (name, at, took) in calls.lock().unwrap().iter() {
-        println!("  {:>9.1?} {name:<9} {took:.1?}", at.saturating_duration_since(start));
+    let confirmed = Instant::now();
+    // Long enough for anything that goes on reading to be seen doing it.
+    std::thread::sleep(Duration::from_millis(1500));
+    let calls = calls.lock().unwrap();
+    let sent = calls
+        .iter()
+        .find(|(name, ..)| *name == "act")
+        .map(|(_, at, took)| (*at + *took).saturating_duration_since(start));
+    let after = calls
+        .iter()
+        .filter(|(name, at, _)| *at > confirmed && !matches!(*name, "wait" | "idle"))
+        .map(|(name, ..)| *name)
+        .collect::<Vec<_>>();
+    println!(
+        "{request}: {detail}; act sent {sent:.1?}, confirmed {:.1?}, read after {after:?}, load {}",
+        confirmed - start,
+        std::fs::read_to_string("/proc/loadavg")
+            .unwrap_or_default()
+            .split(' ')
+            .next()
+            .unwrap_or("?")
+    );
+    for (name, at, took) in calls.iter() {
+        println!(
+            "  {:>9.1?} {name:<9} {took:.1?}",
+            at.saturating_duration_since(start)
+        );
     }
+    assert!(ok, "{request}: {detail}");
     detail
 }
 
@@ -184,13 +210,29 @@ fn everyday_requests_finish() {
         std::thread::sleep(Duration::from_millis(300));
     };
 
+    // The editor's window takes the front when it appears, so it comes first.
+    focus(eye.as_mut(), "gedit", "long.txt").unwrap();
     focus(eye.as_mut(), "calculator", "").unwrap();
     chord(eye.as_mut(), &["escape"]);
     finish(&pilot, &events, &calls, "press 7");
 
     focus(eye.as_mut(), "gedit", "long.txt").unwrap();
     chord(eye.as_mut(), &["ctrl", "home"]);
+    let tree = eye.look(None).unwrap();
+    println!("in front: {:?}", tree.window);
+    for e in &tree.elements {
+        if e.showing && e.rect.w > 300 && e.rect.h > 200 {
+            let read = eye.text(e.id, 80);
+            println!(
+                "  large: {:?} {:?} focused {} {read:?}",
+                e.role, e.name, e.focused
+            );
+        }
+    }
     finish(&pilot, &events, &calls, "type hello");
+    // The same again, with the title already marked as changed.
+    finish(&pilot, &events, &calls, "type hello");
+    chord(eye.as_mut(), &["ctrl", "z"]);
     chord(eye.as_mut(), &["ctrl", "z"]);
 
     chord(eye.as_mut(), &["ctrl", "home"]);

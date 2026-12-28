@@ -146,6 +146,13 @@ impl Goal {
         Next::Act(plan)
     }
 
+    /// Whether the act just taken was all there was to do, so another look
+    /// could only say so.
+    pub fn spent(&self) -> bool {
+        let done = |l: &Last| l.finishes && l.then.is_none();
+        self.parts.len() == 1 && self.last.as_ref().is_some_and(done)
+    }
+
     /// Looks at what the last step did.
     fn check(&mut self, print: u64) {
         let Some(last) = self.last.take() else {

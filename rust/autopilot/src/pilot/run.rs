@@ -575,7 +575,8 @@ impl Core {
         // A look that finds nothing to do counts too, so this always ends.
         let mut looks = 2 * STEPS;
         while looks > 0 {
-            if !self.live(epoch) || self.superseded(&by) {
+            // Nothing is read once the last act asked for has been seen.
+            if goal.spent() || !self.live(epoch) || self.superseded(&by) {
                 return;
             }
             self.calm();

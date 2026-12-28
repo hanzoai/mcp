@@ -19,25 +19,37 @@ const AGAIN: Duration = Duration::from_millis(40);
 /// How long a scroll has to show before the page counts as at its end.
 const END: Duration = Duration::from_millis(250);
 
+/// The widest change a blinking caret makes, in pixels.
+const CARET: usize = 6;
+
+/// How many pixels differ inside the margins, and how wide a span they cover.
+fn change(a: &Shot, b: &Shot, side: usize, top: usize) -> (usize, usize) {
+    let w = a.w as usize;
+    let (mut count, mut left, mut right) = (0, w, 0);
+    for row in top..a.h as usize - top {
+        let across = (row * w + side) * 4..(row * w + w - side) * 4;
+        let pairs = a.rgba[across.clone()]
+            .chunks_exact(4)
+            .zip(b.rgba[across].chunks_exact(4));
+        for (at, _) in pairs.enumerate().filter(|(_, (x, y))| x != y) {
+            count += 1;
+            left = left.min(at);
+            right = right.max(at + 1);
+        }
+    }
+    (count, right.saturating_sub(left))
+}
+
 /// More than one pixel in a thousand differs away from the edges, where scroll
 /// bars and overshoot glows come and go.
-fn differs(a: &Shot, b: &Shot) -> bool {
-    if (a.w, a.h) != (b.w, b.h) {
-        return true;
-    }
+fn scrolled(a: &Shot, b: &Shot) -> bool {
     let (w, h) = (a.w as usize, a.h as usize);
-    let (side, top) = (w / 16, h / 16);
-    let changed: usize = (top..h - top)
-        .map(|row| {
-            let across = (row * w + side) * 4..(row * w + w - side) * 4;
-            a.rgba[across.clone()]
-                .chunks_exact(4)
-                .zip(b.rgba[across].chunks_exact(4))
-                .filter(|(x, y)| x != y)
-                .count()
-        })
-        .sum();
-    changed * 1000 > w * h
+    (a.w, a.h) != (b.w, b.h) || change(a, b, w / 16, h / 16).0 * 1000 > w * h
+}
+
+/// Something wider than a caret differs, anywhere in the window.
+fn written(a: &Shot, b: &Shot) -> bool {
+    (a.w, a.h) != (b.w, b.h) || change(a, b, 0, 0).1 > CARET
 }
 
 /// How much of a terminal is read.
@@ -288,13 +300,15 @@ impl Core {
         }
     }
 
-    /// Whether the window looks different from `before`, by more than a caret.
-    fn moved(
+    /// Whether the window comes to look different from `before`, as `differs`
+    /// judges it, and holds so.
+    fn shown(
         &mut self,
         job: &Job,
         rect: Option<Rect>,
         before: &Shot,
         limit: Duration,
+        differs: fn(&Shot, &Shot) -> bool,
     ) -> Result<bool> {
         let start = Instant::now();
         let mut last: Option<Shot> = None;
@@ -310,6 +324,17 @@ impl Core {
             last = Some(now);
             self.parts.native.wait(HOLDS)?;
         }
+    }
+
+    /// Whether what is typed can be read back from the control holding the
+    /// keyboard. Where it cannot, the window's picture shows it.
+    fn readable(&mut self) -> bool {
+        let native = &mut self.parts.native;
+        native
+            .look(None)
+            .ok()
+            .and_then(|t| t.elements.into_iter().find(|e| e.focused && !e.secret))
+            .is_some_and(|e| native.text(e.id, DEEP).is_ok())
     }
 
     /// The window in front.
@@ -485,7 +510,8 @@ impl Core {
             }
             let scrolls = matches!(act, Act::Scroll { .. });
             let window = context.window.as_ref().map(|w| w.rect);
-            let picture = if scrolls {
+            let unread = terminal.is_none() && matches!(act, Act::Type { .. }) && !self.readable();
+            let picture = if scrolls || unread {
                 Some(self.parts.native.shot(window)?)
             } else {
                 None
@@ -567,7 +593,7 @@ impl Core {
                         continue;
                     };
                     // A page that does not move within a moment is at its end.
-                    job.detail = if self.moved(job, window, &picture, END.min(limit))? {
+                    job.detail = if self.shown(job, window, &picture, END.min(limit), scrolled)? {
                         self.stirred = None;
                         "the page moved"
                     } else {
@@ -575,6 +601,19 @@ impl Core {
                         self.stirred = None;
                         "already at the end"
                     };
+                }
+                Act::Type { .. } if unread => {
+                    typed_as = None;
+                    let Some(picture) = picture else {
+                        continue;
+                    };
+                    if !self.shown(job, window, &picture, limit, written)? {
+                        if !self.live(job.epoch) {
+                            return Ok(Sent::Stopped);
+                        }
+                        bail!("nothing changed, so it is not counted as done");
+                    }
+                    self.stirred = None;
                 }
                 // In front already, so there is nothing to wait for.
                 Act::Open { .. } if self.already(&act)? => {
