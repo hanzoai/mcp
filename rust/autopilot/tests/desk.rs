@@ -669,3 +669,86 @@ fn nothing_is_done_beside_what_moves() {
     assert_eq!((typed, pressed), (0, 0));
     pilot.stop();
 }
+
+/// Ten runs of a request with several acts, from asking to its last report.
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn a_sum_is_timed() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut eye = native().expect("the desktop");
+    let calls = Calls::default();
+    let theirs = calls.clone();
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: Box::new(Timed(native()?, theirs)),
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    let mut times = Vec::new();
+    for run in 0..10 {
+        focus(eye.as_mut(), "calculator", "").unwrap();
+        eye.act(&Act::Keys {
+            chord: vec!["escape".into()],
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        while events.try_recv().is_ok() {}
+        calls.lock().unwrap().clear();
+        let start = Instant::now();
+        pilot.ask("open calculator and add 2 and 2");
+        let mut last = None;
+        let mut said = Vec::new();
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(3)) {
+            match event {
+                Event::Ran { ok, detail, .. } => {
+                    last = Some(start.elapsed());
+                    said.push(format!("{ok} {detail} at {:.0?}", start.elapsed()));
+                }
+                Event::Reply { text } => said.push(text),
+                _ => {}
+            }
+        }
+        let tree = eye.look(None).unwrap();
+        let shows = tree
+            .elements
+            .iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.value.clone());
+        if run == 0 {
+            println!("said: {said:?}");
+            for (name, at, took) in calls.lock().unwrap().iter() {
+                if matches!(*name, "act" | "look") {
+                    println!(
+                        "  {:>9.1?} {name:<5} {took:.1?}",
+                        at.saturating_duration_since(start)
+                    );
+                }
+            }
+        }
+        assert_eq!(shows.as_deref(), Some("4"), "{said:?}");
+        times.push(last.expect("a step ran").as_secs_f64() * 1000.0);
+    }
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    println!(
+        "open calculator and add 2 and 2, n {}, request to last report ms: {}, load {}",
+        times.len(),
+        of(times),
+        load.trim()
+    );
+    pilot.stop();
+}
