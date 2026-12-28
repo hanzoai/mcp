@@ -14,7 +14,8 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-/// Screen pixels, origin at the top left of the main display.
+/// The desktop's own coordinates, shared by all its displays. A display left of
+/// or above the origin has negative ones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,
@@ -92,7 +93,7 @@ pub struct Tree {
     pub elements: Vec<Element>,
 }
 
-/// One display. The main one is first, and its `rect` starts at the origin.
+/// One display. The main one is first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Screen {
     pub name: String,
@@ -196,7 +197,9 @@ pub trait Native: Send {
     /// `act` does not count. An error when their input can no longer be seen.
     fn idle(&mut self) -> Result<Duration>;
     /// Sleeps until a window, a control or a terminal's text changes, or the
-    /// person uses the mouse or keyboard. False when `within` passed first.
+    /// person uses the mouse or keyboard. A change since the last `wait` returned
+    /// counts, so none is lost between a look and a wait. False when `within`
+    /// passed first.
     fn wait(&mut self, within: Duration) -> Result<bool>;
 }
 
