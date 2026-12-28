@@ -8,10 +8,12 @@ Hears and speaks on the device. Text goes in to be spoken, text comes out as hea
 - While the microphone is open, everything the computer plays is the echo reference (`sound::played`);
   where the system refuses that, the reply alone is.
 - `mute` keeps the microphone closed; replies are still spoken.
-- While a reply plays, or in wake mode without the phrase, only stop, yes and no are taken (a yes
-  heard over a reply is not). Speech cuts the reply; the request is said after. Over speakers a
-  reply heard back must never be carried out. After a request in wake mode another needs no phrase
-  for 8 s.
+- Any words may be spoken over a reply: the canceller takes the reply out of the microphone, and a
+  turn whose words are the reply's own is dropped. A yes heard over a reply is not taken. In wake
+  mode, without the phrase or the key, a question takes only stop, yes and no. After a request in
+  wake mode another needs no phrase for 8 s. Mandarin and Korean are refused.
+- `sound` carries a computer's own sound and microphone to a person and their voice back: `Tap`,
+  `Out`, `unpack`. `feed` gives voice another computer's microphone.
 - A yes or no is an answer or nothing. Whether a spoken yes may allow a step is the caller's
   `aloud`, which it takes from the pilot's rules. The pilot has no such rule yet, so pass `false`
   for every step it calls Final.
@@ -21,8 +23,8 @@ Hears and speaks on the device. Text goes in to be spoken, text comes out as hea
 
 ## Measuring
 
-`examples/measure.rs`, from audio files only: `make`, `hear <lang> <tune|held>`, `ends`, `cancel`,
-`echo`, `wake`, `idle`, `mics`. Tune on `tune`, never on `held`.
+`examples/measure.rs`, from audio files only: `make`, `hear <lang> <tune|held>`, `ends [held]`,
+`wake`, `idle`, `barge`, `mics`. Tune on `tune`, never on `held`.
 
 ## Measured
 

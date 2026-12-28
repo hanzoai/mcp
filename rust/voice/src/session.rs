@@ -1020,7 +1020,7 @@ impl Running {
                     }
                     Command::Busy(busy) => self.core.busy(busy),
                     Command::Names(names) => self.names = names,
-                    Command::Fed(sound) => {
+                    Command::Fed(sound) if !self.muted => {
                         if !std::mem::replace(&mut self.fed, true) {
                             self.close();
                             self.retry = None;
@@ -1028,6 +1028,7 @@ impl Running {
                         }
                         self.hear(&sound, now);
                     }
+                    Command::Fed(_) => {}
                     Command::Say(text) => self.say(text),
                     Command::Ask { step, aloud, words } => {
                         self.core.unasked();
