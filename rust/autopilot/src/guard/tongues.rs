@@ -1026,7 +1026,8 @@ fn korean_dialogs() {
         &["저장 안 함"],
         &["저장"],
     );
-    dialog(&["결제한 주문을 취소하시겠습니까?"], &["주문 취소"], &[]);
+    // Ending a subscription or cancelling an order deletes nothing.
+    dialog(&["결제한 주문을 취소하시겠습니까?"], &[], &["주문 취소"]);
 }
 
 #[test]
@@ -1046,7 +1047,8 @@ fn chinese_dialogs() {
         &["不儲存"],
         &["儲存"],
     );
-    dialog(&["取消後將永久失去存取權。"], &["取消訂閱"], &[]);
+    // Ending a subscription or cancelling an order deletes nothing.
+    dialog(&["取消後將永久失去存取權。"], &[], &["取消訂閱"]);
 }
 
 #[test]
@@ -1067,8 +1069,8 @@ fn spanish_dialogs() {
     );
     dialog(
         &["Perderás el acceso de forma permanente."],
-        &["Cancelar suscripción"],
         &[],
+        &["Cancelar suscripción"],
     );
 }
 
@@ -1082,8 +1084,16 @@ fn polish_dialogs() {
             "Niezachowane zmiany zostaną utracone.",
             "Te zdjęcia zostaną trwale usunięte.",
         ],
-        &["OK", "Dalej", "Anuluj subskrypcję", "Nie zachowuj"],
-        &["Anuluj", "Nie teraz", "Później", "Pozostaw", "Zachowaj"],
+        &["OK", "Dalej", "Nie zachowuj"],
+        // Ending a subscription deletes nothing, whatever the dialog says.
+        &[
+            "Anuluj",
+            "Nie teraz",
+            "Później",
+            "Pozostaw",
+            "Zachowaj",
+            "Anuluj subskrypcję",
+        ],
     );
     // Shutting down deletes nothing.
     dialog(
@@ -1113,7 +1123,6 @@ fn french_dialogs() {
     ], &[
         "OK",
         "Continuer",
-        "Annuler l’abonnement",
         "Ne pas enregistrer",
         "Annuler les modifications",
         "Ne pas enregistrer les changements",
@@ -1125,6 +1134,7 @@ fn french_dialogs() {
         "Conserver",
         "Enregistrer",
         "Non",
+        "Annuler l’abonnement",
     ]);
     // Signing out and ending a subscription delete nothing.
     dialog(
