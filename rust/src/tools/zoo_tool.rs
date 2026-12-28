@@ -4,41 +4,54 @@
 //! `enso`, `sekai`, `jin`, `satori`, `zoo`, `search`, `guard`, `agents`) over
 //! `/v1/zoo/*`:
 //!
-//!   overview          GET  /v1/zoo/overview
-//!   families          GET  /v1/zoo/families
-//!   family            GET  /v1/zoo/families/:family
-//!   generation        GET  /v1/zoo/families/:family/generations/:gen
-//!   update_generation PUT  /v1/zoo/families/:family/generations/:gen
-//!   post_update       POST /v1/zoo/families/:family/generations/:gen/updates
-//!   claim             POST /v1/zoo/families/:family/generations/:gen/claim
-//!   renew             POST /v1/zoo/families/:family/generations/:gen/renew
-//!   release           POST /v1/zoo/families/:family/generations/:gen/release
-//!   release_index     GET  /v1/zoo/release-index
-//!   audit             POST /v1/zoo/families/:family/generations/:gen/audits
-//!   confirm           POST /v1/zoo/families/:family/generations/:gen/confirm
-//!   updates           GET  /v1/zoo/updates
-//!   models            GET  /v1/zoo/models
-//!   model             GET  /v1/zoo/models/:id
-//!   runs              GET  /v1/zoo/runs
-//!   datasets          GET  /v1/zoo/datasets
-//!   commons           GET  /v1/zoo/commons or /v1/zoo/commons/:id
-//!   memory_banks      GET  /v1/zoo/memory-banks or /v1/zoo/memory-banks/:id
-//!   federated         GET  /v1/zoo/federated
-//!   chain             GET  /v1/zoo/chain
-//!   health            GET  /v1/zoo/health
-//!   dashboard_url     local { dashboard_url, realtime: { protocol: "zap", endpoint, ws_endpoint, subjects: { public, private } } }
+//!   overview             GET  /v1/zoo/overview
+//!   families             GET  /v1/zoo/families
+//!   family               GET  /v1/zoo/families/:family
+//!   generations          GET  /v1/zoo/generations
+//!   generation           GET  /v1/zoo/generations/:gen or /v1/zoo/families/:family/generations/:gen
+//!   update_generation    PUT  /v1/zoo/families/:family/generations/:gen
+//!   post_update          POST /v1/zoo/families/:family/generations/:gen/updates
+//!   claim                POST /v1/zoo/families/:family/generations/:gen/claim
+//!   renew                POST /v1/zoo/families/:family/generations/:gen/renew
+//!   release              POST /v1/zoo/families/:family/generations/:gen/release
+//!   release_index        GET  /v1/zoo/release-index
+//!   audit                POST /v1/zoo/families/:family/generations/:gen/audits
+//!   confirm              POST /v1/zoo/families/:family/generations/:gen/confirm
+//!   updates              GET  /v1/zoo/updates
+//!   models               GET  /v1/zoo/models
+//!   model                GET  /v1/zoo/models/:id
+//!   update_model         POST /v1/zoo/models/:id/status
+//!   update_gate          POST /v1/zoo/models/:id/gates
+//!   specimen             GET  /v1/zoo/specimens/:id
+//!   specimen_ancestors   GET  /v1/zoo/specimens/:id/ancestors
+//!   specimen_descendants GET  /v1/zoo/specimens/:id/descendants
+//!   runs                 GET  /v1/zoo/runs
+//!   datasets             GET  /v1/zoo/datasets
+//!   commons              GET  /v1/zoo/commons or /v1/zoo/commons/:id
+//!   memory_banks         GET  /v1/zoo/memory-banks or /v1/zoo/memory-banks/:id
+//!   federated            GET  /v1/zoo/federated
+//!   chain                GET  /v1/zoo/chain
+//!   health               GET  /v1/zoo/health
+//!   dashboard_url        local { dashboard_url, realtime: { protocol: "zap", endpoint, ws_endpoint, subjects: { public, private } } }
 
 use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::Method;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
+use super::zoo_builders::{
+    build_audit, build_claim, build_confirm, build_post_update, build_release, build_renew,
+    build_update_gate_payload, build_update_generation, build_update_model_payload, opt_bool,
+    opt_u64, str_param, validate_descendant_relation, validate_org, validate_segment,
+};
 use super::zoo_schema::{zoo_schema, ZOO_DESCRIPTION};
 use super::{envelope_err, envelope_ok};
 use crate::hanzo_api::{self, HanzoApi, NO_KEY};
 use crate::{MCPTool, ToolResult};
 
-pub use super::zoo_schema::{ZOO_ACTIONS, ZOO_SPECIES};
+pub use super::zoo_schema::{
+    ZOO_ACTIONS, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, ZOO_SPECIES,
+};
 
 const DEFAULT_ZOO_ORG: &str = "hanzo";
 
@@ -58,176 +71,12 @@ fn http_to_ws_base(base: &str) -> String {
     }
 }
 
-fn encode_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn validate_segment(raw: &str, field: &str) -> std::result::Result<String, String> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return Err(format!("{field} required"));
-    }
-    if s.len() > 256
-        || s.contains('/')
-        || s.contains('\\')
-        || s.contains('?')
-        || s.contains('#')
-        || s.contains("..")
-        || s.chars().any(char::is_whitespace)
-    {
-        return Err(format!("invalid {field} {raw:?}"));
-    }
-    Ok(encode_segment(s))
-}
-
-fn validate_org(raw: &str) -> std::result::Result<String, String> {
-    let org = raw.trim();
-    if org.is_empty() {
-        return Err("org cannot be empty".into());
-    }
-    if org.len() > 128
-        || !org
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-    {
-        return Err(format!(
-            "invalid org slug {raw:?}: use letters, digits, '.', '_', or '-'"
-        ));
-    }
-    Ok(org.to_string())
-}
-
 fn join_url(base: &str, path: &str) -> String {
     format!(
         "{}/{}",
         base.trim_end_matches('/'),
         path.trim_start_matches('/')
     )
-}
-
-fn str_param<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    for k in keys {
-        if let Some(s) = params
-            .get(*k)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(s);
-        }
-    }
-    None
-}
-
-fn copy_str_fields(params: &Value, body: &mut Map<String, Value>, fields: &[&str]) {
-    for field in fields {
-        if let Some(s) = str_param(params, &[field]) {
-            body.insert((*field).into(), json!(s));
-        }
-    }
-}
-
-fn opt_bool(params: &Value, key: &str) -> std::result::Result<Option<bool>, String> {
-    let Some(v) = params.get(key) else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
-    }
-    if let Some(b) = v.as_bool() {
-        return Ok(Some(b));
-    }
-    if let Some(s) = v.as_str() {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" => return Ok(Some(true)),
-            "false" | "0" => return Ok(Some(false)),
-            _ => {}
-        }
-    }
-    Err(format!("{key} must be a boolean"))
-}
-
-fn opt_u64(params: &Value, key: &str) -> std::result::Result<Option<u64>, String> {
-    let Some(v) = params.get(key) else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
-    }
-    if let Some(n) = v.as_u64() {
-        return Ok(Some(n));
-    }
-    if let Some(s) = v.as_str() {
-        let t = s.trim();
-        if t.is_empty() {
-            return Ok(None);
-        }
-        if let Ok(n) = t.parse::<u64>() {
-            return Ok(Some(n));
-        }
-    }
-    Err(format!("{key} must be a non-negative integer"))
-}
-
-fn opt_f64(params: &Value, key: &str) -> std::result::Result<Option<f64>, String> {
-    let Some(v) = params.get(key) else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
-    }
-    if let Some(n) = v.as_f64() {
-        if n.is_finite() && n >= 0.0 {
-            return Ok(Some(n));
-        }
-    } else if let Some(s) = v.as_str() {
-        let t = s.trim();
-        if t.is_empty() {
-            return Ok(None);
-        }
-        if let Ok(n) = t.parse::<f64>() {
-            if n.is_finite() && n >= 0.0 {
-                return Ok(Some(n));
-            }
-        }
-    }
-    Err(format!("{key} must be a non-negative number"))
-}
-
-fn opt_fencing_token(params: &Value) -> std::result::Result<Option<Value>, String> {
-    let Some(v) = params.get("fencing_token") else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
-    }
-    if let Some(n) = v.as_u64() {
-        return Ok(Some(json!(n)));
-    }
-    if let Some(s) = v.as_str() {
-        let t = s.trim();
-        if t.is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(json!(t)));
-    }
-    Err("fencing_token must be a non-negative integer or non-empty string".into())
-}
-
-fn resolve_family_gen(params: &Value) -> std::result::Result<(String, String), String> {
-    let fam_raw = str_param(params, &["family", "species"]).unwrap_or("");
-    let gen_raw = str_param(params, &["generation", "gen"]).unwrap_or("");
-    let fam = validate_segment(fam_raw, "family")?;
-    let gen = validate_segment(gen_raw, "generation")?;
-    Ok((fam, gen))
 }
 
 fn extract_error_message(body: &Value, raw_text: &str) -> String {
@@ -260,262 +109,6 @@ fn push_scope_query(
     if let Some(p) = include_private {
         query.push(("include_private", p.to_string()));
     }
-}
-
-fn build_update_generation(
-    params: &Value,
-    explicit_org: Option<&str>,
-) -> std::result::Result<(Method, String, Option<Value>), String> {
-    let (fam, gen) = resolve_family_gen(params)?;
-    let mut body = Map::new();
-    if let Some(o) = explicit_org {
-        body.insert("org".into(), json!(o));
-    }
-    for field in ["stage", "summary", "owner", "visibility", "gate_program", "notes"] {
-        if let Some(v) = params.get(field) {
-            if !v.is_null() {
-                let s = v
-                    .as_str()
-                    .ok_or_else(|| format!("{field} must be a string"))?;
-                body.insert(field.into(), json!(s));
-            }
-        }
-    }
-    if let Some(v) = params.get("holder") {
-        if !v.is_null() {
-            let s = v
-                .as_str()
-                .ok_or_else(|| "holder must be a string".to_string())?
-                .trim();
-            if !s.is_empty() {
-                body.insert("holder".into(), json!(s));
-            }
-        }
-    }
-    if let Some(tok) = opt_fencing_token(params)? {
-        body.insert("fencing_token".into(), tok);
-    }
-    for field in ["bf16_gates_passed", "quant_gates_passed", "gate_total"] {
-        if let Some(n) = opt_u64(params, field)? {
-            body.insert(field.into(), json!(n));
-        }
-    }
-    if let Some(b) = opt_bool(params, "sha256_verified")? {
-        body.insert("sha256_verified".into(), json!(b));
-    }
-    if let Some(v) = params.get("blockers") {
-        if !v.is_null() {
-            let arr = v
-                .as_array()
-                .ok_or_else(|| "blockers must be an array of strings".to_string())?;
-            if !arr.iter().all(Value::is_string) {
-                return Err("blockers must be an array of strings".into());
-            }
-            body.insert("blockers".into(), Value::Array(arr.clone()));
-        }
-    }
-    if let Some(v) = params.get("formats") {
-        if !v.is_null() {
-            if !v.is_array() && !v.is_object() {
-                return Err("formats must be an array or object".into());
-            }
-            body.insert("formats".into(), v.clone());
-        }
-    }
-    if let Some(v) = params.get("links") {
-        if !v.is_null() {
-            if !v.is_object() {
-                return Err("links must be an object".into());
-            }
-            body.insert("links".into(), v.clone());
-        }
-    }
-    let update_keys = body
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "org" | "fencing_token" | "holder"))
-        .count();
-    if update_keys == 0 {
-        return Err("update_generation requires at least one updatable field".into());
-    }
-    Ok((
-        Method::PUT,
-        format!("/v1/zoo/families/{fam}/generations/{gen}"),
-        Some(Value::Object(body)),
-    ))
-}
-
-fn build_post_update(
-    params: &Value,
-    explicit_org: Option<&str>,
-) -> std::result::Result<(Method, String, Option<Value>), String> {
-    let (fam, gen) = resolve_family_gen(params)?;
-    let mut body = Map::new();
-    if let Some(o) = explicit_org {
-        body.insert("org".into(), json!(o));
-    }
-    copy_str_fields(
-        params,
-        &mut body,
-        &["kind", "title", "body", "commit_sha", "receipt_url", "visibility"],
-    );
-    if let Some(v) = params.get("metrics") {
-        if !v.is_null() {
-            if !v.is_object() {
-                return Err("metrics must be an object".into());
-            }
-            body.insert("metrics".into(), v.clone());
-        }
-    }
-    if !body.contains_key("title") && !body.contains_key("body") {
-        return Err("post_update requires title or body".into());
-    }
-    Ok((
-        Method::POST,
-        format!("/v1/zoo/families/{fam}/generations/{gen}/updates"),
-        Some(Value::Object(body)),
-    ))
-}
-
-fn build_claim(
-    params: &Value,
-    explicit_org: Option<&str>,
-) -> std::result::Result<(Method, String, Option<Value>), String> {
-    let (fam, gen) = resolve_family_gen(params)?;
-    let mut body = Map::new();
-    if let Some(o) = explicit_org {
-        body.insert("org".into(), json!(o));
-    }
-    copy_str_fields(params, &mut body, &["holder", "work", "node", "job_id", "track"]);
-    if let Some(ttl) = opt_u64(params, "ttl_seconds")? {
-        body.insert("ttl_seconds".into(), json!(ttl));
-    }
-    if let Some(force) = opt_bool(params, "force")? {
-        body.insert("force".into(), json!(force));
-    }
-    Ok((
-        Method::POST,
-        format!("/v1/zoo/families/{fam}/generations/{gen}/claim"),
-        Some(Value::Object(body)),
-    ))
-}
-
-fn build_renew(
-    params: &Value,
-    explicit_org: Option<&str>,
-) -> std::result::Result<(Method, String, Option<Value>), String> {
-    let (fam, gen) = resolve_family_gen(params)?;
-    let tok = opt_fencing_token(params)?.ok_or_else(|| "renew requires fencing_token".to_string())?;
-    let mut body = Map::new();
-    body.insert("fencing_token".into(), tok);
-    if let Some(o) = explicit_org {
-        body.insert("org".into(), json!(o));
-    }
-    copy_str_fields(params, &mut body, &["holder", "work", "job_id", "track"]);
-    if let Some(ttl) = opt_u64(params, "ttl_seconds")? {
-        body.insert("ttl_seconds".into(), json!(ttl));
-    }
-    Ok((
-        Method::POST,
-        format!("/v1/zoo/families/{fam}/generations/{gen}/renew"),
-        Some(Value::Object(body)),
-    ))
-}
-
-fn build_release(
-    params: &Value,
-    explicit_org: Option<&str>,
-) -> std::result::Result<(Method, String, Option<Value>), String> {
-    let (fam, gen) = resolve_family_gen(params)?;
-    let mut body = Map::new();
-    if let Some(o) = explicit_org {
-        body.insert("org".into(), json!(o));
-    }
-    copy_str_fields(params, &mut body, &["holder", "track"]);
-    if let Some(tok) = opt_fencing_token(params)? {
-        body.insert("fencing_token".into(), tok);
-    }
-    if let Some(force) = opt_bool(params, "force")? {
-        body.insert("force".into(), json!(force));
-    }
-    Ok((
-        Method::POST,
-        format!("/v1/zoo/families/{fam}/generations/{gen}/release"),
-        Some(Value::Object(body)),
-    ))
-}
-
-fn build_audit(
-    params: &Value,
-    explicit_org: Option<&str>,
-) -> std::result::Result<(Method, String, Option<Value>), String> {
-    let (fam, gen) = resolve_family_gen(params)?;
-    let artifact_key =
-        str_param(params, &["artifact_key"]).ok_or_else(|| "artifact_key required".to_string())?;
-    let weight_sha256 =
-        str_param(params, &["weight_sha256"]).ok_or_else(|| "weight_sha256 required".to_string())?;
-    let mut body = Map::new();
-    body.insert("artifact_key".into(), json!(artifact_key));
-    body.insert("weight_sha256".into(), json!(weight_sha256));
-    if let Some(o) = explicit_org {
-        body.insert("org".into(), json!(o));
-    }
-    copy_str_fields(
-        params,
-        &mut body,
-        &["format", "hf_repo", "hf_revision", "gate_program", "track"],
-    );
-    if let Some(b) = opt_bool(params, "hf_sha256_match")? {
-        body.insert("hf_sha256_match".into(), json!(b));
-    }
-    for field in ["gates_passed", "gates_total"] {
-        if let Some(n) = opt_u64(params, field)? {
-            body.insert(field.into(), json!(n));
-        }
-    }
-    for field in ["decode_tok_s", "ttft_ms", "peak_vram_gib"] {
-        if let Some(n) = opt_f64(params, field)? {
-            body.insert(field.into(), json!(n));
-        }
-    }
-    if let Some(v) = params.get("checks") {
-        if !v.is_null() {
-            if !v.is_array() && !v.is_object() {
-                return Err("checks must be an array or object".into());
-            }
-            body.insert("checks".into(), v.clone());
-        }
-    }
-    Ok((
-        Method::POST,
-        format!("/v1/zoo/families/{fam}/generations/{gen}/audits"),
-        Some(Value::Object(body)),
-    ))
-}
-
-fn build_confirm(
-    params: &Value,
-    explicit_org: Option<&str>,
-) -> std::result::Result<(Method, String, Option<Value>), String> {
-    let (fam, gen) = resolve_family_gen(params)?;
-    let artifact_key =
-        str_param(params, &["artifact_key"]).ok_or_else(|| "artifact_key required".to_string())?;
-    let weight_sha256 =
-        str_param(params, &["weight_sha256"]).ok_or_else(|| "weight_sha256 required".to_string())?;
-    let mut body = Map::new();
-    body.insert("artifact_key".into(), json!(artifact_key));
-    body.insert("weight_sha256".into(), json!(weight_sha256));
-    if let Some(o) = explicit_org {
-        body.insert("org".into(), json!(o));
-    }
-    if let Some(b) = opt_bool(params, "confirmed")? {
-        body.insert("confirmed".into(), json!(b));
-    }
-    copy_str_fields(params, &mut body, &["note"]);
-    Ok((
-        Method::POST,
-        format!("/v1/zoo/families/{fam}/generations/{gen}/confirm"),
-        Some(Value::Object(body)),
-    ))
 }
 
 #[derive(Clone, Debug)]
@@ -578,7 +171,10 @@ impl ZooTool {
         } else {
             std::env::var("HANZO_ORG").ok()
         };
-        if let Some(raw) = fallback.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if let Some(raw) = fallback
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
             return validate_org(&raw);
         }
         Ok(DEFAULT_ZOO_ORG.to_string())
@@ -588,8 +184,10 @@ impl ZooTool {
         &self,
         params: &Value,
         require_auth: bool,
-    ) -> std::result::Result<(String, Option<String>, Option<String>, Option<String>), (&'static str, String)>
-    {
+    ) -> std::result::Result<
+        (String, Option<String>, Option<String>, Option<String>),
+        (&'static str, String),
+    > {
         let explicit_org = match params.get("org").and_then(Value::as_str) {
             Some(raw) if !raw.trim().is_empty() => {
                 Some(validate_org(raw).map_err(|e| ("INVALID_ARGS", e))?)
@@ -639,6 +237,7 @@ impl ZooTool {
         Ok((base_url, token, explicit_org, header_org))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn call_zoo(
         &self,
         action: &str,
@@ -669,7 +268,14 @@ impl ZooTool {
 
         let resp = match req.send().await {
             Ok(r) => r,
-            Err(e) => return Ok(ToolResult::ok(envelope_err("zoo", action, "UPSTREAM", e.to_string()))),
+            Err(e) => {
+                return Ok(ToolResult::ok(envelope_err(
+                    "zoo",
+                    action,
+                    "UPSTREAM",
+                    e.to_string(),
+                )))
+            }
         };
         let status = resp.status().as_u16();
         if status == 401 {
@@ -682,7 +288,14 @@ impl ZooTool {
         }
         let text = match resp.text().await {
             Ok(t) => t,
-            Err(e) => return Ok(ToolResult::ok(envelope_err("zoo", action, "UPSTREAM", e.to_string()))),
+            Err(e) => {
+                return Ok(ToolResult::ok(envelope_err(
+                    "zoo",
+                    action,
+                    "UPSTREAM",
+                    e.to_string(),
+                )))
+            }
         };
         let parsed = if text.trim().is_empty() {
             Value::Null
@@ -796,7 +409,15 @@ impl MCPTool for ZooTool {
 
         let is_write = matches!(
             action,
-            "update_generation" | "post_update" | "claim" | "renew" | "release" | "audit" | "confirm"
+            "update_generation"
+                | "post_update"
+                | "claim"
+                | "renew"
+                | "release"
+                | "audit"
+                | "confirm"
+                | "update_model"
+                | "update_gate"
         );
         let (base_url, token, explicit_org, header_org) =
             match self.resolve_context(&params, is_write || include_private == Some(true)) {
@@ -832,14 +453,38 @@ impl MCPTool for ZooTool {
                     (Method::GET, format!("/v1/zoo/families/{fam}"), None)
                 })
             }
-            "generation" => resolve_family_gen(&params).map(|(fam, gen)| {
+            "generations" => {
                 push_scope_query(&mut query, explicit_org.as_deref(), include_private);
-                (
-                    Method::GET,
-                    format!("/v1/zoo/families/{fam}/generations/{gen}"),
-                    None,
-                )
-            }),
+                Ok((Method::GET, "/v1/zoo/generations".to_string(), None))
+            }
+            "generation" => {
+                let fam_val = params.get("family").or_else(|| params.get("species"));
+                let has_fam = match fam_val {
+                    None | Some(Value::Null) => false,
+                    Some(Value::String(s)) => !s.trim().is_empty(),
+                    Some(_) => true,
+                };
+                if has_fam {
+                    let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
+                    let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
+                    validate_segment(fam_raw, "family").and_then(|fam| {
+                        validate_segment(gen_raw, "generation").map(|gen| {
+                            push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                            (
+                                Method::GET,
+                                format!("/v1/zoo/families/{fam}/generations/{gen}"),
+                                None,
+                            )
+                        })
+                    })
+                } else {
+                    let gen_raw = str_param(&params, &["generation", "gen", "id"]).unwrap_or("");
+                    validate_segment(gen_raw, "generation").map(|gen| {
+                        push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                        (Method::GET, format!("/v1/zoo/generations/{gen}"), None)
+                    })
+                }
+            }
             "update_generation" => build_update_generation(&params, explicit_org.as_deref()),
             "post_update" => build_post_update(&params, explicit_org.as_deref()),
             "claim" => build_claim(&params, explicit_org.as_deref()),
@@ -900,6 +545,50 @@ impl MCPTool for ZooTool {
                 validate_segment(raw, "id").map(|id| {
                     push_scope_query(&mut query, explicit_org.as_deref(), include_private);
                     (Method::GET, format!("/v1/zoo/models/{id}"), None)
+                })
+            }
+            "update_model" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").and_then(|id| {
+                    build_update_model_payload(&params)
+                        .map(|body| (Method::POST, format!("/v1/zoo/models/{id}/status"), Some(body)))
+                })
+            }
+            "update_gate" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").and_then(|id| {
+                    build_update_gate_payload(&params)
+                        .map(|body| (Method::POST, format!("/v1/zoo/models/{id}/gates"), Some(body)))
+                })
+            }
+            "specimen" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").map(|id| {
+                    push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                    (Method::GET, format!("/v1/zoo/specimens/{id}"), None)
+                })
+            }
+            "specimen_ancestors" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").map(|id| {
+                    push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                    (Method::GET, format!("/v1/zoo/specimens/{id}/ancestors"), None)
+                })
+            }
+            "specimen_descendants" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").and_then(|id| {
+                    validate_descendant_relation(&params).map(|rel| {
+                        if let Some(r) = rel {
+                            query.push(("relation", r));
+                        }
+                        push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                        (
+                            Method::GET,
+                            format!("/v1/zoo/specimens/{id}/descendants"),
+                            None,
+                        )
+                    })
                 })
             }
             "runs" => opt_u64(&params, "limit").map(|limit| {

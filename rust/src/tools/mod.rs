@@ -51,7 +51,8 @@ pub mod deploy_tool;
 pub mod kai_suite_tool;
 pub mod repl_tool;
 pub mod rsi_tool;
-mod zoo_schema;
+mod zoo_builders;
+pub mod zoo_schema;
 pub mod zoo_tool;
 
 // Re-export tools — HIP-0300 canonical names
@@ -98,7 +99,7 @@ pub use refactor_tool::RefactorTool;
 pub use system_tool::SystemTool;
 pub use repl_tool::{ReplLang, ReplTool};
 pub use rsi_tool::RsiTool;
-pub use zoo_tool::{ZooTool, ZOO_ACTIONS, ZOO_SPECIES};
+pub use zoo_tool::{ZooTool, ZOO_ACTIONS, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, ZOO_SPECIES};
 
 /// Standard success envelope shared by cloud-backed tools: `{ok,data,error,meta}`.
 pub(crate) fn envelope_ok(tool: &str, action: &str, data: Value) -> Value {

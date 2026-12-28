@@ -18,10 +18,30 @@ export const ZOO_SPECIES = [
 
 export type ZooSpecies = (typeof ZOO_SPECIES)[number];
 
+export const ZOO_DESCENDANT_RELATIONS = [
+  'finetune',
+  'adapter',
+  'merge',
+  'quantized',
+] as const;
+
+export type ZooDescendantRelation = (typeof ZOO_DESCENDANT_RELATIONS)[number];
+
+export const ZOO_GATE_STATUSES = [
+  'pass',
+  'fail',
+  'running',
+  'pending',
+  'blocked',
+] as const;
+
+export type ZooGateStatus = (typeof ZOO_GATE_STATUSES)[number];
+
 export const ZOO_ACTIONS = [
   'overview',
   'families',
   'family',
+  'generations',
   'generation',
   'update_generation',
   'post_update',
@@ -34,6 +54,11 @@ export const ZOO_ACTIONS = [
   'updates',
   'models',
   'model',
+  'update_model',
+  'update_gate',
+  'specimen',
+  'specimen_ancestors',
+  'specimen_descendants',
   'runs',
   'datasets',
   'commons',
@@ -47,7 +72,7 @@ export const ZOO_ACTIONS = [
 export type ZooAction = (typeof ZOO_ACTIONS)[number];
 
 export const ZOO_TOOL_DESCRIPTION =
-  'Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation (PUT), post_update (POST), claim (POST), renew (POST), release (POST), release_index (GET), audit (POST), confirm (POST), updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url (dashboard + native ZAP /v1/zap & /v1/ws realtime event bus).';
+  'Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generations, generation, update_generation (PUT), post_update (POST), claim (POST), renew (POST), release (POST), release_index (GET), audit (POST), confirm (POST), updates, models, model, update_model (POST /status), update_gate (POST /gates), specimen, specimen_ancestors, specimen_descendants, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url (dashboard + native ZAP /v1/zap & /v1/ws realtime event bus).';
 
 export const ZOO_INPUT_SCHEMA = {
   type: 'object' as const,
@@ -56,7 +81,7 @@ export const ZOO_INPUT_SCHEMA = {
       type: 'string',
       enum: [...ZOO_ACTIONS],
       description:
-        'Zoo action: overview | families | family | generation | update_generation | post_update | claim | renew | release | release_index | audit | confirm | updates | models | model | runs | datasets | commons | memory_banks | federated | chain | health | dashboard_url',
+        'Zoo action: overview | families | family | generations | generation | update_generation | post_update | claim | renew | release | release_index | audit | confirm | updates | models | model | update_model | update_gate | specimen | specimen_ancestors | specimen_descendants | runs | datasets | commons | memory_banks | federated | chain | health | dashboard_url',
     },
     species: {
       type: 'string',
@@ -76,7 +101,13 @@ export const ZOO_INPUT_SCHEMA = {
     },
     id: {
       type: 'string',
-      description: 'Resource identifier (required for model; optional for commons and memory_banks)',
+      description:
+        'Resource identifier (required for model, update_model, update_gate, specimen, specimen_ancestors, specimen_descendants; optional for commons and memory_banks)',
+    },
+    relation: {
+      type: 'string',
+      enum: [...ZOO_DESCENDANT_RELATIONS],
+      description: 'Optional descendant lineage relation filter (specimen_descendants): finetune | adapter | merge | quantized',
     },
     org: {
       type: 'string',
@@ -84,7 +115,7 @@ export const ZOO_INPUT_SCHEMA = {
     },
     include_private: {
       type: 'boolean',
-      description: 'Include private/internal species, generations, models, runs, updates, or release index rows (requires auth)',
+      description: 'Include private/internal species, generations, models, specimens, runs, updates, or release index rows (requires auth)',
     },
     q: {
       type: 'string',
@@ -92,7 +123,7 @@ export const ZOO_INPUT_SCHEMA = {
     },
     status: {
       type: 'string',
-      description: 'Status filter (models, release_index)',
+      description: 'Status filter (models, release_index) or target release status (update_model)',
     },
     kind: {
       type: 'string',
@@ -124,11 +155,23 @@ export const ZOO_INPUT_SCHEMA = {
     },
     summary: {
       type: 'string',
-      description: 'Generation summary text (update_generation)',
+      description: 'Generation or status update summary text (update_generation, update_model)',
     },
     owner: {
       type: 'string',
-      description: 'Generation owner handle/team (update_generation)',
+      description: 'Owner handle/team (update_generation, update_model)',
+    },
+    eta: {
+      type: 'string',
+      description: 'Target release ETA (update_model)',
+    },
+    active_job_id: {
+      type: 'string',
+      description: 'Active GPU job ID (update_model; pass empty string to clear)',
+    },
+    hardware_class: {
+      type: 'string',
+      description: 'Hardware class label (update_model, update_gate)',
     },
     visibility: {
       type: 'string',
@@ -157,7 +200,7 @@ export const ZOO_INPUT_SCHEMA = {
     blockers: {
       type: 'array',
       items: { type: 'string' },
-      description: 'Active release blockers (update_generation)',
+      description: 'Active release blockers (update_generation, update_model; pass empty array to clear)',
     },
     formats: {
       type: ['array', 'object'],
@@ -170,7 +213,7 @@ export const ZOO_INPUT_SCHEMA = {
     },
     notes: {
       type: 'string',
-      description: 'Additional engineering notes (update_generation)',
+      description: 'Additional engineering notes (update_generation, update_model)',
     },
     title: {
       type: 'string',
@@ -234,11 +277,46 @@ export const ZOO_INPUT_SCHEMA = {
     },
     format: {
       type: 'string',
-      description: 'Serving weight format, e.g. bf16, nvfp4, mlx-4bit, ptq1_0 (audit)',
+      description: 'Serving weight format, e.g. bf16, nvfp4, mlx-4bit, gguf-ptq1_0 (audit, update_gate)',
+    },
+    label: {
+      type: 'string',
+      description: 'Human-readable format label (update_gate)',
+    },
+    role: {
+      type: 'string',
+      description: 'Format role: master | quantized | specialist (update_gate)',
+    },
+    gate_binary: {
+      type: 'string',
+      description: 'Verification binary name, e.g. one-gate (update_gate)',
+    },
+    checkpoint_sha256: {
+      type: 'string',
+      description: 'Checkpoint SHA-256 digest (update_gate)',
     },
     hf_repo: {
       type: 'string',
-      description: 'Hugging Face repository slug, e.g. zenlm/zen7-35b-a3b (audit)',
+      description: 'Hugging Face repository slug, e.g. zenlm/zen7-35b-a3b (audit, update_gate)',
+    },
+    gates: {
+      type: 'array',
+      description: 'One-gate G1..G12 receipts per format (update_gate; certification is derived server-side)',
+      items: {
+        type: 'object',
+        properties: {
+          gate: { type: 'string', description: 'Gate ID G1..G12' },
+          status: {
+            type: 'string',
+            enum: [...ZOO_GATE_STATUSES],
+            description: 'Gate status: pass | fail | running | pending | blocked',
+          },
+          score: { type: 'number', description: 'Optional numeric gate score' },
+          receipt_ref: { type: 'string', description: 'Verification receipt reference or digest' },
+          detail: { type: 'string', description: 'Optional gate detail message' },
+        },
+        required: ['gate', 'status'],
+      },
     },
     hf_revision: {
       type: 'string',
@@ -279,7 +357,7 @@ export const ZOO_INPUT_SCHEMA = {
     },
     note: {
       type: 'string',
-      description: 'Confirmation sign-off note (confirm)',
+      description: 'Confirmation sign-off or gate update summary note (confirm, update_gate)',
     },
   },
   required: ['action'],

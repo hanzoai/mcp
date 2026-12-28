@@ -5,7 +5,13 @@
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from '@jest/globals';
 import * as http from 'node:http';
-import { zooTool, ZOO_ACTIONS, ZOO_SPECIES } from '../../src/tools/zoo.js';
+import {
+  zooTool,
+  ZOO_ACTIONS,
+  ZOO_DESCENDANT_RELATIONS,
+  ZOO_GATE_STATUSES,
+  ZOO_SPECIES,
+} from '../../src/tools/zoo.js';
 import { allUnifiedTools, CANONICAL_TOOL_NAMES } from '../../src/tools/unified/index.js';
 import { getSystemPrompt } from '../../src/prompts/system.js';
 
@@ -103,16 +109,19 @@ afterEach(() => {
 });
 
 describe('zoo canonical registration & schema', () => {
-  test('registers zoo in canonical 22-tool HIP-0300 surface with all 23 actions and 10 species', () => {
+  test('registers zoo in canonical 22-tool HIP-0300 surface with all 29 actions and 10 species', () => {
     expect(CANONICAL_TOOL_NAMES).toHaveLength(22);
     expect(CANONICAL_TOOL_NAMES).toContain('zoo');
     expect(allUnifiedTools).toHaveLength(22);
-    expect(allUnifiedTools.some((t) => t.name === 'zoo')).toBe(true);
+    expect(allUnifiedTools.filter((t) => t.name === 'zoo')).toHaveLength(1);
     expect(ZOO_SPECIES).toEqual([
       'zen', 'kai', 'enso', 'sekai', 'jin', 'satori', 'zoo', 'search', 'guard', 'agents',
     ]);
-    expect(ZOO_ACTIONS).toHaveLength(23);
+    expect(ZOO_DESCENDANT_RELATIONS).toEqual(['finetune', 'adapter', 'merge', 'quantized']);
+    expect(ZOO_GATE_STATUSES).toEqual(['pass', 'fail', 'running', 'pending', 'blocked']);
+    expect(ZOO_ACTIONS).toHaveLength(29);
     expect(zooTool.inputSchema.properties.action.enum).toEqual([...ZOO_ACTIONS]);
+    expect(zooTool.inputSchema.properties.relation.enum).toEqual([...ZOO_DESCENDANT_RELATIONS]);
     expect(zooTool.inputSchema.required).toEqual(['action']);
   });
 
@@ -146,7 +155,19 @@ describe('zoo actions over local HTTP mock server', () => {
     expect(env.ok).toBe(true);
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/families/kai?org=hanzo&include_private=true');
 
-    // 4. generation
+    // 4. generations + generation (top-level & family-scoped)
+    env = parseEnvelope(
+      await zooTool.handler({ action: 'generations', org: 'hanzo', include_private: true }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/generations?org=hanzo&include_private=true');
+
+    env = parseEnvelope(
+      await zooTool.handler({ action: 'generation', generation: 'zen7', org: 'hanzo', include_private: true }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/generations/zen7?org=hanzo&include_private=true');
+
     env = parseEnvelope(
       await zooTool.handler({ action: 'generation', family: 'zen', generation: 'zen7', org: 'hanzo', include_private: true }),
     );
@@ -422,10 +443,125 @@ describe('zoo actions over local HTTP mock server', () => {
     expect(env.ok).toBe(true);
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/models?family=zen&status=released&q=nvfp4&org=hanzo&include_private=false');
 
-    // 9. model
+    // 9. model + update_model + update_gate
     env = parseEnvelope(await zooTool.handler({ action: 'model', id: 'zen7-35b-a3b', org: 'hanzo', include_private: true }));
     expect(env.ok).toBe(true);
     expect(recorded.at(-1)?.url).toBe('/v1/zoo/models/zen7-35b-a3b?org=hanzo&include_private=true');
+
+    env = parseEnvelope(
+      await zooTool.handler({
+        action: 'update_model',
+        id: 'zen7-35b-a3b:rc+1',
+        org: 'hanzo',
+        status: 'in_gate',
+        owner: 'zen-release-bot',
+        eta: '2026-12-28',
+        blockers: [],
+        active_job_id: 'gpu-job-zen7-cert',
+        hardware_class: 'gb10-122gb',
+        notes: 'BF16 and NVFP4 running one-gate',
+        summary: 'Dual-format gating active',
+      }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.method).toBe('POST');
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/models/zen7-35b-a3b%3Arc%2B1/status');
+    expect(recorded.at(-1)?.headers['x-org-id']).toBe('hanzo');
+    expect(recorded.at(-1)?.body).toEqual({
+      status: 'in_gate',
+      owner: 'zen-release-bot',
+      eta: '2026-12-28',
+      blockers: [],
+      active_job_id: 'gpu-job-zen7-cert',
+      hardware_class: 'gb10-122gb',
+      notes: 'BF16 and NVFP4 running one-gate',
+      summary: 'Dual-format gating active',
+    });
+
+    env = parseEnvelope(
+      await zooTool.handler({
+        action: 'update_gate',
+        id: 'zen7-35b-a3b',
+        org: 'hanzo',
+        format: 'bf16',
+        label: 'BF16 Master',
+        role: 'master',
+        gate_binary: 'one-gate',
+        checkpoint_sha256: 'sha256:bf16master0001',
+        hardware_class: 'gb10-122gb',
+        hf_repo: 'zenlm/zen7-35b-a3b',
+        note: 'G7 and G12 receipts attached',
+        gates: [
+          { gate: 'g7', status: 'PASS', score: 1.0, receipt_ref: 'sha256:rcpt-g7', detail: 'identity clean' },
+          { gate: 'G12', status: 'pass', receipt_ref: 'sha256:rcpt-g12' },
+        ],
+      }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.method).toBe('POST');
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/models/zen7-35b-a3b/gates');
+    expect(recorded.at(-1)?.headers['x-org-id']).toBe('hanzo');
+    expect(recorded.at(-1)?.body).toEqual({
+      format: 'bf16',
+      label: 'BF16 Master',
+      role: 'master',
+      gate_binary: 'one-gate',
+      checkpoint_sha256: 'sha256:bf16master0001',
+      hardware_class: 'gb10-122gb',
+      hf_repo: 'zenlm/zen7-35b-a3b',
+      note: 'G7 and G12 receipts attached',
+      gates: [
+        { gate: 'G7', status: 'pass', score: 1.0, receipt_ref: 'sha256:rcpt-g7', detail: 'identity clean' },
+        { gate: 'G12', status: 'pass', receipt_ref: 'sha256:rcpt-g12' },
+      ],
+    });
+    expect((recorded.at(-1)?.body as Record<string, unknown>).certified).toBeUndefined();
+
+    // 9b. specimen, specimen_ancestors, specimen_descendants (with URL-encoded ID & relation filter)
+    env = parseEnvelope(
+      await zooTool.handler({
+        action: 'specimen',
+        id: 'zen7-35b-a3b:bf16+v1',
+        org: 'hanzo',
+        include_private: true,
+      }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.method).toBe('GET');
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1?org=hanzo&include_private=true');
+    expect(recorded.at(-1)?.headers['x-org-id']).toBe('hanzo');
+
+    env = parseEnvelope(
+      await zooTool.handler({
+        action: 'specimen_ancestors',
+        id: 'zen7-35b-a3b:bf16+v1',
+        org: 'hanzo',
+        include_private: true,
+      }),
+    );
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.method).toBe('GET');
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1/ancestors?org=hanzo&include_private=true');
+
+    env = parseEnvelope(await zooTool.handler({ action: 'specimen_descendants', id: 'zen7-35b-a3b' }));
+    expect(env.ok).toBe(true);
+    expect(recorded.at(-1)?.url).toBe('/v1/zoo/specimens/zen7-35b-a3b/descendants');
+
+    for (const rel of ZOO_DESCENDANT_RELATIONS) {
+      env = parseEnvelope(
+        await zooTool.handler({
+          action: 'specimen_descendants',
+          id: 'zen7-35b-a3b:bf16+v1',
+          relation: rel.toUpperCase(),
+          org: 'hanzo',
+          include_private: true,
+        }),
+      );
+      expect(env.ok).toBe(true);
+      expect(recorded.at(-1)?.url).toBe(
+        `/v1/zoo/specimens/zen7-35b-a3b%3Abf16%2Bv1/descendants?relation=${rel}&org=hanzo&include_private=true`,
+      );
+    }
 
     // 10. runs
     env = parseEnvelope(
@@ -552,6 +688,12 @@ describe('zoo actions over local HTTP mock server', () => {
       { action: 'release', family: 'zen', generation: 'zen7', fencing_token: 1 },
       { action: 'audit', family: 'zen', generation: 'zen7', artifact_key: 'bf16', weight_sha256: 'abc' },
       { action: 'confirm', family: 'zen', generation: 'zen7', artifact_key: 'bf16', weight_sha256: 'abc' },
+      { action: 'update_model', id: 'zen7-35b-a3b', status: 'in_gate' },
+      { action: 'update_gate', id: 'zen7-35b-a3b', format: 'bf16', gates: [{ gate: 'G1', status: 'pass' }] },
+      { action: 'specimen', id: 'zen7-35b-a3b', include_private: true },
+      { action: 'specimen_ancestors', id: 'zen7-35b-a3b', include_private: true },
+      { action: 'specimen_descendants', id: 'zen7-35b-a3b', relation: 'quantized', include_private: true },
+      { action: 'generations', include_private: true },
       { action: 'release_index', include_private: true },
       { action: 'overview', include_private: true },
     ];
@@ -587,9 +729,28 @@ describe('zoo actions over local HTTP mock server', () => {
       { action: 'bogus' },
       { action: 'family' },
       { action: 'family', family: '../etc/passwd' },
+      { action: 'generation' },
       { action: 'generation', family: 'zen' },
       { action: 'generation', family: 'zen', generation: 'zen7/../../secret' },
       { action: 'model' },
+      { action: 'update_model' },
+      { action: 'update_model', id: 'zen7-35b-a3b' },
+      { action: 'update_model', id: 'zen7-35b-a3b', status: 'certified', certified: true },
+      { action: 'update_gate' },
+      { action: 'update_gate', id: 'zen7-35b-a3b', gates: [{ gate: 'G1', status: 'pass' }] },
+      { action: 'update_gate', id: 'zen7-35b-a3b', format: 'bf16', gates: [] },
+      { action: 'update_gate', id: 'zen7-35b-a3b', format: 'bf16', gates: [{ gate: 'G13', status: 'pass' }] },
+      { action: 'update_gate', id: 'zen7-35b-a3b', format: 'bf16', gates: [{ gate: 'G01', status: 'pass' }] },
+      { action: 'update_gate', id: 'zen7-35b-a3b', format: 'bf16', gates: [{ gate: 'G1', status: 'certified' }] },
+      { action: 'update_gate', id: 'zen7-35b-a3b', format: 'bf16', certified: true, gates: [{ gate: 'G1', status: 'pass' }] },
+      { action: 'update_gate', id: 'zen7-35b-a3b', format: 'bf16', gates: [{ gate: 'G1', status: 'pass', certified: true }] },
+      { action: 'specimen' },
+      { action: 'specimen', id: '../secret' },
+      { action: 'specimen_ancestors' },
+      { action: 'specimen_ancestors', id: 'a/b' },
+      { action: 'specimen_descendants' },
+      { action: 'specimen_descendants', id: 'zen7-35b-a3b', relation: 'distilled' },
+      { action: 'specimen_descendants', id: 'zen7-35b-a3b', relation: 42 },
       { action: 'update_generation', family: 'zen', generation: 'zen7' },
       { action: 'update_generation', family: 'zen', generation: 'zen7', holder: 'a1', fencing_token: 2 },
       { action: 'post_update', family: 'zen', generation: 'zen7', kind: 'note' },
