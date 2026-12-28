@@ -3,10 +3,14 @@
 //! `why` are never read. Text from the screen or a terminal can make an answer
 //! stricter and nothing else.
 
+#[cfg(test)]
+mod combos;
 mod git;
 mod prompt;
 mod screen;
 mod shell;
+#[cfg(test)]
+mod tongues;
 
 pub use prompt::{declines, headers, once, read as question, Choice, Kind, Prompt};
 pub use screen::terminal as terminal_window;
