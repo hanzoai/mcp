@@ -408,7 +408,7 @@ fn cloud() -> Stub {
         if r.line.contains("/models") {
             ok(json!({"data": [{"id": "gpt-4"}, {"id": "zen7"}]}))
         } else {
-            let mut reply = super::super::stub::chat(json!({"id": "c1", "answer": "yes"}));
+            let mut reply = super::stub::chat(json!({"id": "c1", "answer": "yes"}));
             reply.header = Some(("x-hanzo-rung", "nvidia/nemotron-3.5".into()));
             reply
         }
