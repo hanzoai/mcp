@@ -100,9 +100,11 @@ impl Stub {
     pub fn hanzod(model: &'static str, content: Value) -> Stub {
         Stub::on("127.0.0.1", move |r| {
             if r.line.contains("/engine/status") {
-                ok(json!({"active_models": [{"id": model, "loaded": true}]}))
+                ok(
+                    json!({"active_models": [{"id": model, "loaded": true, "accepts": ["text", "image"]}]}),
+                )
             } else if r.line.contains("/models") {
-                ok(json!({"data": [{"id": model, "model_type": "vlm", "loaded": true}]}))
+                ok(json!({"data": [{"id": model, "loaded": true}]}))
             } else {
                 chat(content.clone())
             }

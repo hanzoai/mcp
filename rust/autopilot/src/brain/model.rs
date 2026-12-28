@@ -198,10 +198,10 @@ impl Models {
                 let known = listed.iter().find(|m| m["id"].as_str() == Some(name));
                 let mut model = model(name.to_string(), known);
                 // What the engine loaded decides, not what the model is called:
-                // a build without its vision weights sees nothing.
-                if let Some(accepts) = now["accepts"].as_array() {
-                    model.vision = accepts.iter().any(sight);
-                }
+                // a build without its vision weights still answers a picture,
+                // and makes the answer up.
+                let accepts = now["accepts"].as_array();
+                model.vision = accepts.is_some_and(|a| a.iter().any(sight));
                 Some(model)
             })
             .collect())
@@ -446,7 +446,6 @@ fn sight(modality: &Value) -> bool {
 
 fn sees(model: &Value) -> bool {
     model["vision"].as_bool() == Some(true)
-        || model["model_type"].as_str() == Some("vlm")
         || ["capabilities", "modalities", "input_modalities"]
             .iter()
             .any(|k| model[*k].as_array().is_some_and(|a| a.iter().any(sight)))

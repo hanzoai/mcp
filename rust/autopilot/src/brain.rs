@@ -534,47 +534,29 @@ impl Brain {
     }
 
     /// A question about the screen, answered in words. Nothing is done: the
-    /// answer's form holds words and nothing that names a control. A model that
-    /// takes pictures sees the window; another reads what its controls say.
+    /// answer's form holds words and nothing that names a control. The model
+    /// reads what the controls say, and sees the window where it can.
     fn describe(&self, part: &str, screen: &Screen, eyes: &mut dyn Eyes) -> Result<String> {
         let schema = json!({"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"], "additionalProperties": false});
+        let model = match self.models.pick(false) {
+            Ok(model) => model,
+            Err(why) => {
+                return Ok(format!(
+                    "{} ({why})",
+                    rules::summary(screen, lang::guess(part))
+                ))
+            }
+        };
+        let text = format!("On the screen:\n{}\nQuestion: {part}", plan::seen(screen));
         let value = if self.models.pick(true).is_ok() {
             let (_, picture) = Self::picture(screen, eyes)?;
             let mut hear = |words: &str| eyes.hear(words);
-            self.view(
-                &picture,
-                DESCRIBE,
-                part.to_string(),
-                schema,
-                200,
-                Some(&mut hear),
-            )?
-            .0
+            self.view(&picture, DESCRIBE, text, schema, 200, Some(&mut hear))?
+                .0
         } else {
-            let model = match self.models.pick(false) {
-                Ok(model) => model,
-                Err(why) => {
-                    return Ok(format!(
-                        "{} ({why})",
-                        rules::summary(screen, lang::guess(part))
-                    ))
-                }
-            };
-            let shown: String = screen
-                .elements
-                .iter()
-                .filter(|e| e.showing && !e.secret && !e.name.trim().is_empty())
-                .take(SHOWN)
-                .map(|e| {
-                    let name: String = e.name.chars().take(80).collect();
-                    let value: String = e.value.iter().flat_map(|v| v.chars()).take(200).collect();
-                    format!("{} {}\n", json!(name), json!(value))
-                })
-                .collect();
-            let user = json!(format!("On the screen:\n{shown}\nQuestion: {part}"));
             let mut hear = |words: &str| eyes.hear(words);
             self.models
-                .ask(&model, DESCRIBE, user, schema, 200, Some(&mut hear))?
+                .ask(&model, DESCRIBE, json!(text), schema, 200, Some(&mut hear))?
                 .value
         };
         value["answer"]

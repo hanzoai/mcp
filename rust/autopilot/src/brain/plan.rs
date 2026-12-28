@@ -96,7 +96,7 @@ pub(super) fn controls(screen: &Screen) -> u64 {
     hasher.finish()
 }
 
-fn seen(screen: &Screen) -> String {
+pub(super) fn seen(screen: &Screen) -> String {
     let mut out = String::new();
     let titles = |front: bool| {
         let windows = screen.windows.iter().filter(move |w| w.focused == front);
@@ -127,13 +127,30 @@ fn seen(screen: &Screen) -> String {
     out
 }
 
+/// `text` as the goal writes it: the person's words are typed with their own
+/// capitals.
+fn verbatim<'a>(goal: &'a str, text: &'a str) -> &'a str {
+    let (low, long) = (text.to_lowercase(), text.chars().count());
+    let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+    goal.char_indices()
+        .filter(|(at, _)| edge(goal[..*at].chars().next_back()))
+        .find_map(|(at, _)| {
+            let rest = &goal[at..];
+            let end = rest.char_indices().nth(long).map_or(rest.len(), |(i, _)| i);
+            let same = rest[..end].to_lowercase() == low && edge(rest[end..].chars().next());
+            same.then_some(&rest[..end])
+        })
+        .unwrap_or(text)
+}
+
 /// A step as the request a rule reads.
-fn request(step: &Value) -> Option<String> {
+fn request(goal: &str, step: &Value) -> Option<String> {
     let said = |key: &str| {
         let text = step[key].as_str()?.trim();
         (!text.is_empty()).then_some(text)
     };
     if let (Some(field), Some(text)) = (said("fill"), said("with")) {
+        let text = verbatim(goal, text);
         return Some(format!("type \"{text}\" into {field}"));
     }
     if let (Some(name), Some(way)) = (said("set"), said("to")) {
@@ -143,7 +160,7 @@ fn request(step: &Value) -> Option<String> {
         .iter()
         .find_map(|key| said(key).map(|what| (*key, what)))?;
     Some(match act {
-        "type" => format!("type {what}"),
+        "type" => format!("type {}", verbatim(goal, what)),
         "search" => format!("search the web for {what}"),
         "run" => format!("run {what} in the terminal"),
         _ => format!("{act} {what}"),
@@ -298,7 +315,7 @@ impl Brain {
                 if !past.done.is_empty() && steps.first().is_some_and(|s| undoes(goal, s)) {
                     Ahead::Done
                 } else {
-                    Ahead::Act(steps.iter().filter_map(request).collect())
+                    Ahead::Act(steps.iter().filter_map(|s| request(goal, s)).collect())
                 }
             }
             _ => return Err(anyhow!("{} did not say what comes next", model.name)),
@@ -306,4 +323,20 @@ impl Brain {
         let at = said["at"].as_str().unwrap_or_default().trim().to_string();
         Ok(Review { at, ahead })
     }
+}
+
+#[test]
+fn the_words_of_the_person_are_typed_as_they_wrote_them() {
+    let typed = |goal: &str, text: &str| request(goal, &json!({"fill": "Message", "with": text}));
+    let into = |text: &str| Some(format!("type \"{text}\" into Message"));
+    let mail = "send an email to Ben saying see you at noon";
+    assert_eq!(typed(mail, "See you at noon"), into("see you at noon"));
+    assert_eq!(typed(mail, "ben"), into("Ben"));
+    // Part of a word, and words of the model's own, stay as they are.
+    assert_eq!(typed(mail, "Noo"), into("Noo"));
+    assert_eq!(
+        typed(mail, "See you at noon, Ben"),
+        into("See you at noon, Ben")
+    );
+    assert_eq!(typed("escribe ÁRBOL", "árbol"), into("ÁRBOL"));
 }

@@ -573,11 +573,13 @@ fn a_picture_already_seen_is_not_asked_again() {
 fn pointing(seen: Value, pointed: fn() -> Reply) -> Stub {
     Stub::on("127.0.0.1", move |r| {
         if r.line.contains("/engine/status") {
-            ok(json!({"active_models": [{"id": "pointer"}, {"id": "zen7"}]}))
+            ok(
+                json!({"active_models": [{"id": "pointer"}, {"id": "zen7", "accepts": ["text", "image"]}]}),
+            )
         } else if r.line.contains("/models") {
             ok(json!({"data": [
                 {"id": "pointer", "modalities": ["point"]},
-                {"id": "zen7", "model_type": "vlm"},
+                {"id": "zen7"},
             ]}))
         } else if r.line.contains("/point") {
             pointed()
@@ -800,17 +802,64 @@ fn a_switch_that_will_not_flip_is_tried_once() {
 
 #[test]
 fn a_model_loaded_without_sight_is_shown_no_picture() {
-    for (accepts, sees) in [(json!(["text"]), false), (json!(["text", "image"]), true)] {
+    let known = [
+        (json!(["text"]), false),
+        (json!(["text", "image"]), true),
+        (json!(null), false),
+    ];
+    for (accepts, sees) in known {
         let stub = Stub::on("127.0.0.1", move |r| {
             if r.line.contains("/engine/status") {
                 super::stub::ok(json!({"active_models": [{"id": "zen7", "accepts": accepts}]}))
             } else {
-                super::stub::ok(json!({"data": [{"id": "zen7", "model_type": "vlm"}]}))
+                super::stub::ok(json!({"data": [{"id": "zen7", "vision": true}]}))
             }
         });
         let models = brain_at(&stub.url).models;
         assert!(models.pick(false).is_ok());
         assert_eq!(models.pick(true).is_ok(), sees);
+    }
+}
+
+/// The words a model is asked with, whether or not a picture came along.
+fn told(request: &super::stub::Request) -> (String, bool) {
+    let user = &request.body["messages"][1]["content"];
+    match user.as_array() {
+        Some(parts) => {
+            let words = parts.iter().find_map(|p| p["text"].as_str());
+            (words.unwrap_or_default().into(), true)
+        }
+        None => (user.as_str().unwrap_or_default().into(), false),
+    }
+}
+
+#[test]
+fn a_question_is_answered_from_what_the_controls_say() {
+    for sight in [false, true] {
+        let stub = Stub::on("127.0.0.1", move |r| {
+            if r.line.contains("/engine/status") {
+                let accepts = if sight {
+                    json!(["text", "image"])
+                } else {
+                    json!(["text"])
+                };
+                ok(json!({"active_models": [{"id": "zen7", "accepts": accepts}]}))
+            } else if r.line.contains("/models") {
+                ok(json!({"data": [{"id": "zen7"}]}))
+            } else {
+                chat(json!({"answer": "Pay rent."}))
+            }
+        });
+        let brain = brain_at(&stub.url);
+        let shown = screen_of(vec![element(4, Role::Check, "Pay rent", 0, 0)]);
+        let said = brain.describe("which reminders do I have?", &shown, &mut Look::default());
+        assert_eq!(said.expect("an answer"), "Pay rent.");
+        let (words, pictured) = told(&stub.chats()[0]);
+        assert!(
+            words.contains("\"Pay rent\"") && words.contains("which reminders"),
+            "{words}"
+        );
+        assert_eq!(pictured, sight);
     }
 }
 

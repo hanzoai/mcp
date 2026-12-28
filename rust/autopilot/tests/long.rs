@@ -105,7 +105,7 @@ fn model() -> String {
             let reply = if line.contains("/engine/status") {
                 json!({"active_models": [{"id": "zen7", "loaded": true}]})
             } else if line.contains("/models") {
-                json!({"data": [{"id": "zen7", "model_type": "vlm", "loaded": true}]})
+                json!({"data": [{"id": "zen7", "loaded": true}]})
             } else {
                 let body: Value = serde_json::from_str(&body).unwrap_or_default();
                 let system = body["messages"][0]["content"].as_str().unwrap_or_default();
