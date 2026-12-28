@@ -67,9 +67,7 @@ import { planTools } from './plan.js';
 // UI tools
 import { uiTools } from '../ui/ui-tools.js';
 import { multiFrameworkTools } from '../ui/multi-framework-tools.js';
-import { autoguiTools } from '../autogui/tools/autogui-tools.js';
 import { orchestrationTools } from '../orchestration/agent-tools.js';
-import HanzoDesktopTool from './hanzo-desktop.js';
 import PlaywrightControlTool from './playwright-control.js';
 import { unifiedUITool } from './unified-ui.js';
 import { uiRegistryTools } from './ui-registry.js';
@@ -80,7 +78,6 @@ import { cryptuonCommunityTools } from './community/cryptuon/index.js';
 
 // Desktop automation tools
 export const desktopTools: Tool[] = [
-  new HanzoDesktopTool(),
   new PlaywrightControlTool()
 ];
 
@@ -195,7 +192,6 @@ export { refactorTools } from './refactor.js';
 export { memoryTools } from './memory.js';
 export { planTools } from './plan.js';
 export { uiTools } from '../ui/ui-tools.js';
-export { autoguiTools } from '../autogui/tools/autogui-tools.js';
 export { orchestrationTools } from '../orchestration/agent-tools.js';
 export { uiRegistryTools } from './ui-registry.js';
 export { githubUITools } from './ui-github-api.js';
@@ -238,7 +234,6 @@ export interface ToolConfig {
   enableMemory?: boolean;
   enablePlan?: boolean;
   enableUI?: boolean;
-  enableAutoGUI?: boolean;
   enableOrchestration?: boolean;
   enableUIRegistry?: boolean;
   enableGitHubUI?: boolean;
@@ -274,7 +269,6 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
     enableLegacy = false,
     coreOnly = false,
     enableUI = false,
-    enableAutoGUI = false,
     enableOrchestration = false,
     enableUIRegistry = false,
     enableGitHubUI = false,
@@ -353,7 +347,6 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
 
   // UI extensions
   if (enableUI) { tools.push(...uiTools, ...multiFrameworkTools); }
-  if (enableAutoGUI) tools.push(...autoguiTools);
   if (enableOrchestration) tools.push(...orchestrationTools);
   if (enableUIRegistry) tools.push(...uiRegistryTools);
   if (enableGitHubUI) tools.push(...githubUITools);

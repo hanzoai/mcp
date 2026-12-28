@@ -37,7 +37,6 @@ describe('Configuration System', () => {
     test('supports full-surface with UI extensions enabled', () => {
       const tools = getConfiguredTools({
         enableUI: true,
-        enableAutoGUI: true,
         enableOrchestration: true,
         enableUIRegistry: true,
         enableGitHubUI: true,
@@ -53,8 +52,7 @@ describe('Configuration System', () => {
         expect(names).toContain(name);
       }
       expect(names).toContain('spawn_agent');
-      expect(names).toContain('autogui_click');
-      expect(names).toContain('hanzo_desktop');
+      expect(names).toContain('computer');
       expect(names).toContain('playwright_control');
       expect(new Set(names).size).toBe(names.length);
     });
@@ -153,8 +151,7 @@ describe('Configuration System', () => {
       const server = await createMCPServer({
         toolConfig: {
           enableUI: true,
-          enableAutoGUI: true,
-          enableOrchestration: true,
+            enableOrchestration: true,
           enableUIRegistry: true,
           enableGitHubUI: true,
           dedupeTools: true,
@@ -165,7 +162,6 @@ describe('Configuration System', () => {
       expect(names).toContain('fs');
       expect(names).toContain('shell');
       expect(names).toContain('spawn_agent');
-      expect(names).toContain('autogui_status');
     });
 
     test('supports dynamic add/remove tool lifecycle', async () => {
@@ -195,7 +191,6 @@ describe('Configuration System', () => {
     test('validates tool schema structure and uniqueness', () => {
       const tools = getConfiguredTools({
         enableUI: true,
-        enableAutoGUI: true,
         enableOrchestration: true,
         enableUIRegistry: true,
         enableGitHubUI: true,
