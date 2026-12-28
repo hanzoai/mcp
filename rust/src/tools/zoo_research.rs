@@ -2,8 +2,10 @@
 //! stay on the same server as the Science ledger projection.
 
 use super::{push_scope_query, validate_segment};
+use chrono::{DateTime, TimeDelta, Utc};
 use reqwest::Method;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 
 type Query = Vec<(&'static str, String)>;
 type Request = (Method, String, Option<Value>);
@@ -59,6 +61,18 @@ pub(super) fn is_generation(id: &str) -> bool {
 
 // A registry document or HTML page can also be returned with HTTP 200.
 pub(crate) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
+    if action == "fleet"
+        && (row.get("scientist_source").is_some_and(|s| s != "omitted")
+            || row
+                .get("scientists")
+                .is_some_and(|s| !s.as_array().is_some_and(Vec::is_empty)))
+    {
+        return false;
+    }
+    valid_response(action, row, private)
+}
+
+fn valid_response(action: &str, row: &Value, private: bool) -> bool {
     if row.as_object().is_none_or(|obj| obj.is_empty())
         || (row.get("operations").is_some() && row.get("stage").is_some())
     {
@@ -126,6 +140,160 @@ pub(crate) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
         | "releases" => row["data"].is_array() && row["total"].is_u64(),
         _ => true,
     }
+}
+
+fn scoped(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        (1..=128).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+fn observed(v: &Value) -> Option<DateTime<Utc>> {
+    let s = v.as_str()?;
+    if !s.ends_with('Z') || s.as_bytes().get(10) != Some(&b'T') || s.len() > 30 {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(s).ok().map(|t| t.to_utc())
+}
+
+fn label(value: &Value, model: bool) -> Option<&str> {
+    let label = value.as_str()?;
+    let valid = |s: &str| {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+    };
+    if label.len() > 128
+        || label.contains("..")
+        || matches!(
+            label.to_ascii_lowercase().as_str(),
+            "unknown"
+                | "unattributed"
+                | "none"
+                | "unspecified"
+                | "undefined"
+                | "null"
+                | "localhost"
+        )
+    {
+        return None;
+    }
+    if let Some((org, name)) = label.split_once('/') {
+        return (model && !org.contains('.') && valid(org) && valid(name)).then_some(label);
+    }
+    valid(label).then_some(label)
+}
+
+// Controller-only reads disclose no job, lease or other session details.
+// Missing telemetry never constitutes evidence for zero controllers.
+pub(super) fn fleet_result(
+    row: Value,
+    query: &[(&str, String)],
+    org: Option<&str>,
+) -> Result<Value, &'static str> {
+    let asked = |key: &str| query.iter().any(|(k, v)| *k == key && v == "true");
+    let managed = asked("include_private");
+    if row["visibility"] != "private_included"
+        || !scoped(&row["org"])
+        || !scoped(&row["project"])
+        || org.is_some_and(|o| row["org"] != o)
+        || row.get("error").is_some()
+        || row.get("operations").is_some()
+        || row.get("ok").is_some_and(|v| v != true)
+    {
+        return Err("Missing or mismatched private IAM fleet scope");
+    }
+    if !asked("include_scientists") {
+        return valid_result("fleet", &row, managed)
+            .then_some(row)
+            .ok_or("Missing managed queue evidence");
+    }
+    if managed && !valid_response("fleet", &row, true) {
+        return Err("Missing managed queue evidence");
+    }
+    if !managed
+        && (row["sources"]["queue"] != "omitted"
+            || row["total"] != 0
+            || !row["data"].as_array().is_some_and(Vec::is_empty))
+    {
+        return Err("Unexpected managed queue response");
+    }
+    match row["scientist_source"].as_str() {
+        Some("ready") => {}
+        Some("omitted") => return Err("Science declarations omitted"),
+        Some("unavailable") => return Err("Science declarations unavailable"),
+        Some("unsupported") | None => return Err("Science declarations unsupported"),
+        _ => return Err("Unknown Science declaration source"),
+    }
+    let now = Utc::now();
+    if observed(&row["generated_at"]).is_none_or(|t| t > now || now - t >= TimeDelta::hours(1)) {
+        return Err("Missing or stale Science snapshot");
+    }
+    let mut seen = HashSet::new();
+    for c in row["scientists"]
+        .as_array()
+        .ok_or("Missing Science snapshot")?
+    {
+        const INVALID: &str = "Invalid, expired or out-of-scope Science declaration";
+        let host = label(&c["host"], false)
+            .filter(|h| !h.contains('.'))
+            .ok_or(INVALID)?;
+        let agent = label(&c["agent_id"], false).ok_or(INVALID)?;
+        let last = observed(&c["last_seen"]).ok_or(INVALID)?;
+        let end = observed(&c["expires_at"]).ok_or(INVALID)?;
+        if c["source"] != "declared"
+            || c["project"] != row["project"]
+            || c.as_object().is_none_or(|v| {
+                v.keys().any(|k| {
+                    !matches!(
+                        k.as_str(),
+                        "project"
+                            | "agent_id"
+                            | "host"
+                            | "source"
+                            | "autonomous"
+                            | "status"
+                            | "harness"
+                            | "model"
+                            | "model_revision"
+                            | "study_id"
+                            | "last_seen"
+                            | "expires_at"
+                    )
+                })
+            })
+            || !matches!(
+                c["status"].as_str(),
+                Some("active" | "idle" | "busy" | "blocked" | "running")
+            )
+            || c.get("autonomous").is_some_and(|v| !v.is_boolean())
+            || ["harness", "study_id"]
+                .iter()
+                .any(|k| c.get(*k).is_some_and(|v| label(v, false).is_none()))
+            || ["model", "model_revision"]
+                .iter()
+                .any(|k| c.get(*k).is_some_and(|v| label(v, true).is_none()))
+            || (c.get("model_revision").is_some() && c.get("model").is_none())
+            || last > now
+            || end <= now
+            || end - last > TimeDelta::hours(1)
+        {
+            return Err(INVALID);
+        }
+        if !seen.insert((host.to_ascii_lowercase(), agent.to_ascii_lowercase())) {
+            return Err("Ambiguous Science controller identity");
+        }
+    }
+    if managed {
+        return Ok(row);
+    }
+    Ok(json!({
+        "visibility":row["visibility"], "org":row["org"], "project":row["project"],
+        "generated_at":row["generated_at"], "scientist_source":row["scientist_source"],
+        "scientists":row["scientists"]
+    }))
 }
 
 fn valid_fleet_entry(row: &Value) -> bool {
@@ -294,8 +462,38 @@ pub(super) fn request(
     };
     let scope = match action {
         "revisions" => None,
-        "fleet" if private == Some(false) => return Err("fleet requires private access".into()),
-        "fleet" => Some(true),
+        "fleet" => {
+            if args.get("project").is_some()
+                || args
+                    .get("org")
+                    .is_some_and(|v| org.is_none() || v.as_str() != org)
+            {
+                return Err("Fleet uses the selected IAM project and organization".into());
+            }
+            let scientists = args
+                .get("include_scientists")
+                .map(|v| v.as_bool().ok_or("include_scientists must be a boolean"))
+                .transpose()?
+                .unwrap_or(false);
+            let managed = private.unwrap_or(!scientists);
+            if !managed && !scientists {
+                return Err("fleet requires private access".into());
+            }
+            if scientists {
+                if args.as_object().is_none_or(|a| {
+                    a.keys().any(|k| {
+                        !(matches!(
+                            k.as_str(),
+                            "action" | "org" | "include_scientists" | "include_private"
+                        ) || managed && matches!(k.as_str(), "cursor" | "limit" | "history"))
+                    })
+                }) {
+                    return Err("Science declarations are project-wide. Only managed jobs can be paginated.".into());
+                }
+                q.push(("include_scientists", "true".to_owned()));
+            }
+            managed.then_some(true)
+        }
         _ => private,
     };
     push_scope_query(q, org, scope);
@@ -409,6 +607,106 @@ mod tests {
         assert_eq!(
             local["realtime"]["ws_endpoint"],
             "ws://localhost:3000/v1/ws"
+        );
+    }
+
+    #[test]
+    fn controllers_are_independent_of_managed_queue_access() {
+        let report = json!({"include_scientists":true});
+        for private in [None, Some(false), Some(true)] {
+            let mut q = vec![];
+            let (_, path, _) = request("fleet", &report, Some("lab"), private, &mut q).unwrap();
+            assert_eq!(path, "/v1/zoo/fleet");
+            assert!(q.contains(&("org", "lab".into())));
+            assert!(q.contains(&("include_scientists", "true".into())));
+            assert_eq!(
+                q.iter().any(|(key, _)| *key == "include_private"),
+                private == Some(true)
+            );
+        }
+        for (key, value) in [
+            ("project", json!("other")),
+            ("agent_id", json!("agent")),
+            ("cursor", json!("next")),
+            ("limit", json!(10)),
+            ("history", json!(true)),
+            ("include_scientists", json!("true")),
+        ] {
+            let mut args = report.clone();
+            args[key] = value;
+            assert!(request("fleet", &args, None, None, &mut vec![]).is_err());
+        }
+    }
+
+    #[test]
+    fn controllers_require_fresh_scoped_unambiguous_declarations() {
+        let q = [("include_scientists", "true".to_owned())];
+        let now = Utc::now();
+        let at =
+            |s| (now + TimeDelta::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let scientist = json!({
+            "project":"study", "host":"machine", "agent_id":"reader", "source":"declared",
+            "status":"idle", "last_seen":at(-10), "expires_at":at(290), "model":"lab/reader"
+        });
+        let snapshot = json!({
+            "visibility":"private_included","org":"lab","project":"study","generated_at":at(0),
+            "sources":{"queue":"omitted"},"total":0,"data":[],"scientist_source":"ready",
+            "scientists":[scientist],"agents":[],"summary":{},"alerts":[]
+        });
+        let read = |r: Value| fleet_result(r, &q, Some("lab"));
+        let out = read(snapshot.clone()).unwrap();
+        assert_eq!(out["scientists"], snapshot["scientists"]);
+        assert!(out.get("agents").is_none());
+        for v in [true, false] {
+            let mut response = snapshot.clone();
+            response["scientists"][0]["autonomous"] = json!(v);
+            assert_eq!(read(response).unwrap()["scientists"][0]["autonomous"], v);
+        }
+        let mut empty = snapshot.clone();
+        empty["scientists"] = json!([]);
+        assert!(read(empty.clone()).is_ok());
+        for source in ["omitted", "unsupported", "unavailable"] {
+            empty["scientist_source"] = json!(source);
+            assert!(read(empty.clone()).is_err());
+        }
+        empty.as_object_mut().unwrap().remove("scientist_source");
+        assert!(read(empty).is_err());
+        for (key, value) in [
+            ("org", json!("other")),
+            ("project", json!("other")),
+            ("visibility", json!("public")),
+            ("generated_at", json!(at(-4000))),
+            ("error", json!("failed")),
+            ("scientists", json!([scientist, scientist])),
+        ] {
+            let mut response = snapshot.clone();
+            response[key] = value;
+            assert!(read(response).is_err());
+        }
+        for (key, value) in [
+            ("host", json!("")),
+            ("agent_id", json!("unknown")),
+            ("worker", json!("machine")),
+            ("project", json!("other")),
+            ("source", json!("verified")),
+            ("expires_at", json!(at(-1))),
+            ("last_seen", json!(at(50))),
+            ("expires_at", json!(at(4000))),
+            ("autonomous", Value::Null),
+        ] {
+            let mut response = snapshot.clone();
+            response["scientists"][0][key] = value;
+            assert!(read(response).is_err());
+        }
+        let mut both = snapshot;
+        both["sources"]["queue"] = json!("ready");
+        both["observed_at"] = json!(at(0));
+        assert!(read(both.clone()).is_err());
+        assert!(!valid_result("fleet", &both, true));
+        let combined = [q[0].clone(), ("include_private", "true".into())];
+        assert_eq!(
+            fleet_result(both.clone(), &combined, Some("lab")).unwrap(),
+            both
         );
     }
 

@@ -125,7 +125,7 @@ fn permitted(action: &str, k: &str) -> bool {
     }
     match action {
         "agent_heartbeat" => {
-            k == "agent_id"
+            matches!(k, "agent_id" | "declared_autonomous")
                 || LABELS.contains(&k)
                 || STEPS.contains(&k)
                 || ENUMS.iter().any(|(key, _)| *key == k)
@@ -147,6 +147,10 @@ fn permitted(action: &str, k: &str) -> bool {
 fn declaration(args: &Value, agent: &str, org: Option<&str>) -> Result<Value, String> {
     let mut body = Map::new();
     body.insert("agent_id".into(), json!(agent));
+    if let Some(v) = args.get("declared_autonomous") {
+        let flag = v.as_bool().ok_or("declared_autonomous must be a boolean")?;
+        body.insert("declared_autonomous".into(), Value::Bool(flag));
+    }
     if let Some(org) = org {
         body.insert("org".into(), json!(org));
     }
@@ -278,6 +282,9 @@ fn present(v: &Value) -> bool {
 
 pub(super) fn valid_agent(row: &Value) -> bool {
     row["source"] == "declared"
+        && row.get("autonomous").is_none()
+        && row.get("verified").is_none()
+        && row.get("declared_autonomous").is_none_or(Value::is_boolean)
         && present(&row["agent_id"])
         && present(&row["last_heartbeat_at"])
         && present(&row["updated_at"])
@@ -520,6 +527,7 @@ pub(super) fn valid_result(action: &str, path: &str, body: Option<&Value>, row: 
         return valid_agent(agent)
             && body.is_some_and(|b| {
                 agent["agent_id"] == b["agent_id"]
+                    && agent.get("declared_autonomous") == b.get("declared_autonomous")
                     && agent["status"] == b["status"].as_str().unwrap_or("active")
             });
     }
@@ -732,7 +740,29 @@ mod tests {
         let body = body.unwrap();
         assert_eq!(body["org"], "lab");
         assert_eq!(body["step_current"], 0);
+        assert!(body.get("declared_autonomous").is_none());
+        for declared in [false, true] {
+            let mut report = input.clone();
+            report["declared_autonomous"] = json!(declared);
+            let (_, path, body) = request("agent_heartbeat", &report, None, &mut vec![]).unwrap();
+            assert_eq!(body.as_ref().unwrap()["declared_autonomous"], declared);
+            let at = chrono::Utc::now().to_rfc3339();
+            let mut row = json!({"visibility":"private_included","agent":{
+                "agent_id": input["agent_id"], "source":"declared","status":"active",
+                "last_heartbeat_at":at,"updated_at":at
+            }});
+            let ack = |row: &Value| valid_result("agent_heartbeat", &path, body.as_ref(), row);
+            assert!(!ack(&row));
+            row["agent"]["declared_autonomous"] = json!(declared);
+            assert!(ack(&row));
+            row["agent"]["declared_autonomous"] = json!(!declared);
+            assert!(!ack(&row));
+        }
         for (k, v) in [
+            ("verified", json!(true)),
+            ("autonomous", json!(true)),
+            ("declared_autonomous", json!("true")),
+            ("declared_autonomous", Value::Null),
             ("source", json!("declared")),
             ("actor", json!("reviewer")),
             ("step_current", json!(3)),

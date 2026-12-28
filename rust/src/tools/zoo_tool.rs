@@ -1,9 +1,6 @@
 //! First-class Hanzo Model Zoo MCP tool (`zoo`, HIP-0300).
 //!
-//! Mirrors `src/tools/zoo.ts` 1-to-1 across all 10 AI species (`zen` 1-8, `kai`,
-//! `enso`, `sekai`, `jin`, `satori`, `zoo`, `search`, `guard`, `agents`) over
-//! `/v1/zoo/*`:
-//!
+//!   fleet                GET  /v1/zoo/fleet (private reports and optional Science roster)
 //!   overview             GET  /v1/zoo/overview
 //!   families             GET  /v1/zoo/families
 //!   family               GET  /v1/zoo/families/:family
@@ -530,6 +527,12 @@ impl ZooTool {
             }
         };
         let parsed = serde_json::from_str::<Value>(&text).unwrap_or_default();
+        if action == "fleet" && (200..300).contains(&status) {
+            return Ok(match research::fleet_result(parsed, query, header_org) {
+                Ok(row) => ToolResult::ok(envelope_ok("zoo", action, row)),
+                Err(e) => failed(envelope_err("zoo", action, "INCOMPLETE", e)),
+            });
+        }
         let valid = if audit {
             body.as_ref()
                 .is_some_and(|b| reports::valid_audit(path, b, revision.as_deref(), &parsed))

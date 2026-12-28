@@ -72,8 +72,77 @@ export function isGeneration(id: string): boolean {
 export function validAgent(v: unknown): boolean {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
   const row = v as Args;
-  return row.source === 'declared' && [row.agent_id, row.last_heartbeat_at, row.updated_at, row.status]
+  return row.source === 'declared' && !('autonomous' in row) && !('verified' in row) &&
+    (!('declared_autonomous' in row) || typeof row.declared_autonomous === 'boolean') &&
+    [row.agent_id, row.last_heartbeat_at, row.updated_at, row.status]
     .every(s => typeof s === 'string' && s.trim());
+}
+
+function scope(v: unknown): v is string {
+  return typeof v === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(v);
+}
+
+function observed(v: unknown): number {
+  if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(v)) return NaN;
+  const t = Date.parse(v);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 19) === v.slice(0, 19) ? t : NaN;
+}
+
+function label(v: unknown, model = false): v is string {
+  return typeof v === 'string' && v.length <= 128 && !v.includes('..') &&
+    !/^(?:unknown|unattributed|none|unspecified|undefined|null|localhost)$/i.test(v) &&
+    (model ? /^(?:[A-Za-z0-9][A-Za-z0-9_+-]*\/)?[A-Za-z0-9][A-Za-z0-9._+-]*$/ : /^[A-Za-z0-9][A-Za-z0-9._+-]*$/).test(v);
+}
+
+// A controller-only read carries no managed worker, lease or job data.
+// An unavailable, stale or ambiguous snapshot must never look like an empty roster.
+export function fleetResult(input: unknown, managed: boolean, scientists: boolean, org?: string): Args {
+  const row = input as Args;
+  if (!row || typeof row !== 'object' || row.visibility !== 'private_included' ||
+      !scope(row.org) || (org !== undefined && row.org !== org) || !scope(row.project) ||
+      'error' in row || 'operations' in row || ('ok' in row && row.ok !== true))
+    throw new Error('Missing or mismatched private IAM fleet scope');
+  if (!scientists) {
+    if (!validZooResult('fleet', row, managed)) throw new Error('Missing managed queue evidence');
+    return row;
+  }
+  if (managed && !validResponse('fleet', row, true)) throw new Error('Missing managed queue evidence');
+  if (!managed && ((row.sources as Args | undefined)?.queue !== 'omitted' ||
+      !Array.isArray(row.data) || row.data.length !== 0 || row.total !== 0))
+    throw new Error('Unexpected managed queue response');
+  switch (row.scientist_source) {
+    case 'ready': break;
+    case 'omitted': throw new Error('Science declarations omitted');
+    case 'unavailable': throw new Error('Science declarations unavailable');
+    case 'unsupported': case undefined: throw new Error('Science declarations unsupported');
+    default: throw new Error('Unknown Science declaration source');
+  }
+  const now = Date.now();
+  const generated = observed(row.generated_at);
+  if (!(generated <= now && now - generated < 3600000) || !Array.isArray(row.scientists))
+    throw new Error('Missing or stale Science snapshot');
+  const seen = new Set<string>();
+  const allowed = new Set(['project', 'agent_id', 'host', 'source', 'autonomous', 'status', 'harness',
+    'model', 'model_revision', 'study_id', 'last_seen', 'expires_at']);
+  for (const c of row.scientists) {
+    const last = observed(c?.last_seen), end = observed(c?.expires_at);
+    if (!c || c.source !== 'declared' || c.project !== row.project ||
+        Object.keys(c).some(k => !allowed.has(k)) ||
+        !label(c.agent_id) || !label(c.host) || c.host.includes('.') ||
+        !['active', 'idle', 'busy', 'blocked', 'running'].includes(c.status) ||
+        ('autonomous' in c && typeof c.autonomous !== 'boolean') ||
+        ['harness', 'study_id'].some(k => k in c && !label(c[k])) ||
+        ['model', 'model_revision'].some(k => k in c && !label(c[k], true)) ||
+        ('model_revision' in c && !c.model) ||
+        !(last <= now && end > now && end - last <= 3600000))
+      throw new Error('Invalid, expired or out-of-scope Science declaration');
+    const key = (c.host + '/' + c.agent_id).toLowerCase();
+    if (seen.has(key)) throw new Error('Ambiguous Science controller identity');
+    seen.add(key);
+  }
+  if (managed) return row;
+  const { visibility, org: organization, project, generated_at, scientist_source } = row;
+  return { visibility, org: organization, project, generated_at, scientist_source, scientists: row.scientists };
 }
 
 function validFleetEntry(row: any): boolean {
@@ -89,6 +158,14 @@ function validFleetEntry(row: any): boolean {
 }
 
 export function validZooResult(action: string, response: unknown, privateRead = false): boolean {
+  const row = response as Args;
+  if (action === 'fleet' && row &&
+      ((row.scientist_source !== undefined && row.scientist_source !== 'omitted') ||
+      (row.scientists !== undefined && (!Array.isArray(row.scientists) || row.scientists.length !== 0)))) return false;
+  return validResponse(action, response, privateRead);
+}
+
+function validResponse(action: string, response: unknown, privateRead: boolean): boolean {
   if (!response || Array.isArray(response) || typeof response !== 'object') return false;
   const row = response as Args;
   if (!Object.keys(row).length || ('operations' in row && 'stage' in row)) return false;
@@ -163,8 +240,20 @@ export function needsIAM(action: string): boolean {
   return action === 'add_revision' || action === 'revisions' || action === 'fleet';
 }
 
-function fleetRequest(args: Args, model?: string, org?: string): ZooRequest {
-  const query: ZooRequest['query'] = { include_private: true };
+function fleetRequest(args: Args, model?: string, org?: string, includePrivate?: boolean): ZooRequest {
+  if ('include_scientists' in args && typeof args.include_scientists !== 'boolean')
+    throw new Error('include_scientists must be a boolean');
+  if ('project' in args || ('org' in args && (!org || args.org !== org)))
+    throw new Error('Fleet uses the selected IAM project and organization');
+  const scientists = args.include_scientists === true;
+  const managed = includePrivate ?? !scientists;
+  if (!managed && !scientists) throw new Error('fleet requires private access');
+  if (scientists && Object.keys(args).some(k => !['action', 'org', 'include_scientists', 'include_private',
+    ...(managed ? ['cursor', 'limit', 'history'] : [])].includes(k)))
+    throw new Error('Science declarations are project-wide. Only managed jobs can be paginated.');
+  const query: ZooRequest['query'] = {};
+  if (managed) query.include_private = true;
+  if (scientists) query.include_scientists = true;
   if (org) query.org = org;
   if (model) query.model = model;
   if (args.history !== undefined && typeof args.history !== 'boolean') throw new Error('history must be a boolean');
@@ -214,8 +303,7 @@ export function researchRequest(
     return { method: 'GET', path: '/v1/zoo/revisions', query };
   }
   if (action === 'fleet') {
-    if (includePrivate === false) throw new Error('fleet requires private access');
-    return fleetRequest(args, model, org);
+    return fleetRequest(args, model, org, includePrivate);
   }
   query.include_private = includePrivate;
   if (action === 'gates' || action === 'verify' || action === 'lineage' || action === 'artifacts') {

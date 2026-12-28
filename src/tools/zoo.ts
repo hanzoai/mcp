@@ -68,7 +68,7 @@ import {
   auditDigest, isReport, matchesRelease, releaseSubject, reportRequest,
   REPORT_ACTIONS, reviewedArtifact, validAudit, validReport,
 } from './zoo-reports.js';
-import { dashboardLinks, isGeneration, needsIAM, researchRequest, validZooResult, RESEARCH_ACTIONS, type ResearchAction } from './zoo-research.js';
+import { dashboardLinks, fleetResult, isGeneration, needsIAM, researchRequest, validZooResult, RESEARCH_ACTIONS, type ResearchAction } from './zoo-research.js';
 
 export { ZOO_ACTIONS, ZOO_SPECIES, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, type ZooAction, type ZooSpecies, type ZooDescendantRelation };
 export type { ZooGateStatus } from './zoo-schema.js';
@@ -410,6 +410,15 @@ async function callZoo(
   if (refused) return refused.result;
 
   if (res.ok) {
+    if (action === 'fleet') {
+      const query = new URLSearchParams(reqPath.split('?')[1]);
+      try {
+        return okEnvelope(action, fleetResult(parsed, query.get('include_private') === 'true',
+          query.get('include_scientists') === 'true', headers['X-Org-Id']));
+      } catch (error) {
+        return errEnvelope(action, 'INCOMPLETE', error instanceof Error && error.name === 'Error' ? error.message : 'Invalid fleet response');
+      }
+    }
     const valid = audit ? validAudit(reqPath, opts.body, revision, parsed)
       : isReport(action) ? validReport(action, reqPath, opts.body, parsed)
         : validZooResult(action, parsed, method !== 'GET' || new URLSearchParams(reqPath.split('?')[1]).get('include_private') === 'true');

@@ -1,4 +1,8 @@
 {
+  "include_scientists": {
+    "type": "boolean",
+    "description": "Fleet only. Read the current IAM project's private Science controller declarations. Add include_private=true for the separate managed queue. Declarations do not prove execution."
+  },
   "history": {
     "type": "boolean",
     "description": "Include historical jobs in the IAM-scoped fleet view. Check history_truncated before reporting coverage."
@@ -203,6 +207,10 @@
     "type": "string",
     "description": "Stable declaration ID for this IAM subject in the selected project.",
     "pattern": "^[A-Za-z0-9][A-Za-z0-9.:_-]{0,127}$"
+  },
+  "declared_autonomous": {
+    "type": "boolean",
+    "description": "agent_heartbeat only. Self-report autonomous (true) or manual (false) control. Omit when unknown."
   },
   "session_name": {
     "type": "string",

@@ -31,7 +31,7 @@ const labels = ['session_name', 'agent_llm', 'machine_id', 'hardware_class', 'ta
 const steps = ['step_current', 'step_total', 'ttl_seconds'];
 const editorial = ['published_summary', 'publish_gate_receipts', 'published_claims'];
 const allow: Record<Report, string[]> = {
-  agent_heartbeat: ['agent_id', ...labels, ...Object.keys(heartbeat), ...steps],
+  agent_heartbeat: ['agent_id', 'declared_autonomous', ...labels, ...Object.keys(heartbeat), ...steps],
   agent_delete: ['agent_id'],
   review: ['id', 'decision', 'subject_digest', 'message'],
   publish: ['id', 'subject_digest', ...editorial],
@@ -54,6 +54,10 @@ function text(value: unknown, field: string, bytes: number, publish = false): st
 function declaration(args: Args, agent: string, org?: string): Args {
   const body: Args = { agent_id: agent };
   if (org) body.org = org;
+  if ('declared_autonomous' in args) {
+    if (typeof args.declared_autonomous !== 'boolean') throw new Error('declared_autonomous must be a boolean');
+    body.declared_autonomous = args.declared_autonomous;
+  }
   for (const key of labels) if (key in args) body[key] = text(args[key], key, 256);
   for (const [key, choices] of Object.entries(heartbeat)) {
     if (!(key in args)) continue;
@@ -243,6 +247,7 @@ export function validReport(action: Report, reqPath: string, body: unknown, row:
     row.message === (body.message ?? '') && present(row.id) && present(row.created_at);
   if (row.visibility !== 'private_included') return false;
   if (action === 'agent_heartbeat') return object(body) && object(row.agent) && validAgent(row.agent) &&
+    row.agent.declared_autonomous === body.declared_autonomous &&
     row.agent.agent_id === body.agent_id && row.agent.status === (body.status ?? 'active');
   if (!object(row.model) || !present(row.model.id) || row.model.id !== path.split('/')[4]?.toLowerCase()) return false;
   const pub = row.model.publication;

@@ -1,5 +1,5 @@
 import { expect, test } from '@jest/globals';
-import { dashboardLinks, liveRequest, validZooResult } from '../../src/tools/zoo-research.js';
+import { dashboardLinks, fleetResult, liveRequest, researchRequest, validZooResult } from '../../src/tools/zoo-research.js';
 import { matchesRelease, releaseSubject, reportRequest, reviewedArtifact, validAudit, validReport } from '../../src/tools/zoo-reports.js';
 
 test('dashboard discovery separates the app stream from native tenant topics', () => {
@@ -108,7 +108,18 @@ test('private declarations cannot assert a worker claim, ownership or a revision
   expect(reportRequest('agent_heartbeat', args, 'lab')).toEqual({
     method: 'POST', path: '/v1/zoo/agents/heartbeat', body: { ...args, org: 'lab' },
   });
+  for (const declared_autonomous of [true, false]) {
+    const { body, path } = reportRequest('agent_heartbeat', { ...args, declared_autonomous });
+    expect(body?.declared_autonomous).toBe(declared_autonomous);
+    const at = new Date().toISOString();
+    const agent = { ...args, source: 'declared', status: 'active', updated_at: at, last_heartbeat_at: at };
+    const accepted = (a: object) => validReport('agent_heartbeat', path, body, { visibility: 'private_included', agent: a });
+    expect(accepted({ ...agent, declared_autonomous })).toBe(true);
+    expect(accepted(agent)).toBe(false);
+    expect(accepted({ ...agent, declared_autonomous: !declared_autonomous })).toBe(false);
+  }
   for (const field of [
+    { autonomous: true }, { verified: true }, { declared_autonomous: 'true' }, { declared_autonomous: null },
     { source: 'declared' }, { actor: 'reviewer' }, { step_current: 3 }, { phase: 'training' },
     { include_private: false }, { agent_id: 'a/b' }, { ttl_seconds: 3601 }, { job_id: 'a\nb' },
   ]) expect(() => reportRequest('agent_heartbeat', { ...args, ...field })).toThrow();
@@ -144,6 +155,45 @@ test('editorial actions preserve explicit clears and require exact release and c
   expect(() => reportRequest('retract', model)).toThrow();
   expect(reportRequest('retract', { ...model, claim_id: 'all' })).toEqual({ method: 'DELETE', path: path + '/all' });
   expect(validReport('retract', path + '/all', undefined, { visibility: 'private_included', model: { id: 'other' } })).toBe(false);
+});
+
+test('private Science roster is independent of managed queue access', () => {
+  const route = (args: Record<string, unknown>, managed?: boolean) =>
+    researchRequest('fleet', { include_scientists: true, ...args }, 'lab', managed, String);
+  expect(route({})).toEqual({ method: 'GET', path: '/v1/zoo/fleet', query: { org: 'lab', include_scientists: true } });
+  expect(route({}, false)).toEqual(route({}));
+  expect(route({ limit: 3 }, true).query).toEqual({ org: 'lab', include_scientists: true, include_private: true, limit: 3 });
+  for (const bad of [{ project: 'other' }, { model: 'base' }, { since: 'now' }, { cursor: 'next' },
+    { history: true }, { limit: 2 }, { include_scientists: 'true' }]) expect(() => route(bad)).toThrow();
+});
+
+test('only a current, scoped declaration can identify a Science controller', () => {
+  const now = Date.now();
+  const at = (seconds: number) => new Date(now + 1000 * seconds).toISOString();
+  const scientist = { project: 'study', source: 'declared', host: 'machine', agent_id: 'reader', status: 'idle',
+    last_seen: at(-10), expires_at: at(290), model: 'lab/reader' };
+  const roster = { visibility: 'private_included', org: 'lab', project: 'study', generated_at: at(0),
+    scientist_source: 'ready', scientists: [scientist], sources: { queue: 'omitted' }, data: [], total: 0 };
+  const read = (changes: object) => fleetResult({ ...roster, ...changes }, false, true, 'lab');
+  expect(read({ scientists: [] }).scientists).toEqual([]);
+  expect(read({ agents: [{}] })).not.toHaveProperty('agents');
+  expect(read({}).scientists).toEqual([scientist]);
+  for (const autonomous of [true, false]) {
+    const scientists = [{ ...scientist, autonomous }];
+    expect(read({ scientists }).scientists).toEqual(scientists);
+  }
+  for (const scientist_source of ['omitted', 'unsupported', 'unavailable', undefined])
+    expect(() => read({ scientist_source, scientists: [] })).toThrow(/Science declarations/);
+  for (const bad of [{ org: 'other' }, { project: '' }, { project: 'other' }, { visibility: 'public' },
+    { scientists: null }, { error: 'unavailable' }, { scientists: [scientist, scientist] }, { generated_at: at(-4000) }])
+    expect(() => read(bad)).toThrow();
+  for (const bad of [{ source: 'verified' }, { host: '' }, { agent_id: 'unknown' }, { expires_at: at(-1) },
+    { last_seen: at(50) }, { expires_at: at(4000) }, { autonomous: null }, { worker: 'machine' }, { project: 'other' }])
+    expect(() => read({ scientists: [{ ...scientist, ...bad }] })).toThrow();
+  const both = { ...roster, observed_at: at(0), sources: { queue: 'ready' }, agents: [], alerts: [], summary: {} };
+  expect(fleetResult(both, true, true, 'lab')).toEqual(both);
+  expect(() => fleetResult(both, false, true, 'lab')).toThrow();
+  expect(() => fleetResult(both, true, false, 'lab')).toThrow();
 });
 
 test('live uses only private Zoo evidence and rejects unsupported scopes', () => {
