@@ -19,6 +19,9 @@ const AGAIN: Duration = Duration::from_millis(40);
 /// How long a scroll has to show before the page counts as at its end.
 const END: Duration = Duration::from_millis(250);
 
+/// What is said of a scroll that showed nothing new.
+pub(super) const STILL: &str = "nothing moved: already at the end";
+
 /// The widest change a blinking caret makes, in pixels.
 const CARET: usize = 6;
 
@@ -315,7 +318,9 @@ impl Core {
         let start = Instant::now();
         let mut last: Option<Shot> = None;
         loop {
-            if let Some(read) = read {
+            // The picture is looked at first: an application redraws well
+            // before its controls report it.
+            if let Some(read) = read.filter(|_| last.is_some()) {
                 if self.picture(job)? != read {
                     return Ok(true);
                 }
@@ -607,7 +612,7 @@ impl Core {
                         } else {
                             // The wait for it to move was wait enough.
                             self.stirred = None;
-                            "already at the end"
+                            STILL
                         };
                 }
                 Act::Type { .. } if unread => {
