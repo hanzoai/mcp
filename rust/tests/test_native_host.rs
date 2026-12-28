@@ -2,6 +2,8 @@
 //! on stdio reaches the router through it, both ways; and `install` registers
 //! it once, leaving a manifest whose program exists alone.
 
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
