@@ -151,6 +151,12 @@ impl Walker<'_> {
                         // Only runs what the configuration names.
                     }
                 }
+                // Outside a repository's knowledge, a diff is a plain read of both files.
+                if o.long("no-index") {
+                    for v in o.all_ops() {
+                        self.read_path(v, st, "compares");
+                    }
+                }
                 self.git_paths_read(&o, st);
             }
             "archive" => {

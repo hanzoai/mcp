@@ -23,6 +23,8 @@ fn element(id: u64, role: Role, name: &str) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 
@@ -100,14 +102,23 @@ fn brain(local: &str, remote: &str, cloud: bool) -> Brain {
 /// Nothing listens here.
 const NONE: &str = "http://127.0.0.1:1/v1";
 
+/// Eyes that only take pictures.
+struct Pictures<F>(F);
+
+impl<F: FnMut() -> Result<Shot>> Eyes for Pictures<F> {
+    fn shot(&mut self) -> Result<Shot> {
+        (self.0)()
+    }
+}
+
 fn plan(brain: &Brain, request: &str) -> Result<Thought> {
-    brain.plan(request, &screen(), &mut || {
+    brain.think(request, &screen(), &mut Pictures(|| {
         Ok(Shot {
             w: 100,
             h: 100,
             rgba: vec![255; 40_000],
         })
-    })
+    }))
 }
 
 fn acts(thought: Thought) -> Vec<Act> {
@@ -209,7 +220,7 @@ fn rules_need_no_model() {
         vec![Act::Scroll {
             x: 50,
             y: 50,
-            lines: -3
+            lines: -3, across: 0
         }]
     );
     assert!(
@@ -231,12 +242,10 @@ fn rules_need_no_model() {
 }
 
 #[test]
-fn the_rule_path_takes_under_a_millisecond() {
-    let brain = brain(NONE, NONE, false);
+fn the_rule_path_asks_no_model_and_looks_no_further() {
+    let stub = Stub::hanzod("zen7", json!({"id": "c1"}));
+    let brain = brain(&stub.url, &stub.url, true);
     let mut screen = screen();
-    screen
-        .elements
-        .extend((100..400).map(|i| element(i, Role::Button, &format!("Item number {i}"))));
     screen
         .terminals
         .extend((60..68).map(|i| terminal(i, "claude", Some(ASKS))));
@@ -250,10 +259,12 @@ fn the_rule_path_takes_under_a_millisecond() {
     ] {
         let start = Instant::now();
         for _ in 0..200 {
+            // Any picture taken fails the test.
             brain
-                .plan(request, &screen, &mut || unreachable!())
+                .think(request, &screen, &mut Pictures(|| unreachable!()))
                 .expect("plan");
         }
+        assert!(stub.lines().is_empty(), "{request} went to the network");
         let each = start.elapsed() / 200;
         println!("rule {request:?}: {each:?}");
         // A bound on time means something only in an optimized build.
@@ -432,13 +443,13 @@ fn a_picture_goes_to_the_vision_model_with_passwords_painted_out() {
     };
     screen.elements = vec![secret];
     let thought = brain
-        .plan("click the red icon", &screen, &mut || {
+        .think("click the red icon", &screen, &mut Pictures(|| {
             Ok(Shot {
                 w: 100,
                 h: 100,
                 rgba: vec![255; 40_000],
             })
-        })
+        }))
         .expect("plan");
     assert_eq!(
         acts(thought),

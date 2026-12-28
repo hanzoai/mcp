@@ -26,6 +26,8 @@ fn element(id: u64, role: Role, name: &str, x: i32, y: i32) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 

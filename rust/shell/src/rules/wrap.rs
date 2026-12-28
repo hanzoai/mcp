@@ -4,7 +4,7 @@
 use super::getopt;
 use crate::val::Val;
 use crate::verdict::Kind;
-use crate::walk::{Io, Out, State, Walker};
+use crate::walk::{Io, Out, State, Stdin, Walker};
 
 /// Programs that become another user or leave the process's world: never run from here.
 /// `sudo` is not among them: [`Walker::sudo`] reads it and a person decides.
@@ -461,8 +461,13 @@ impl Walker<'_> {
         if inner.is_empty() {
             inner.push(Val::lit("echo"));
         }
-        // What the command is given on standard input is unknown.
-        inner.push(Val::unknown());
+        // Its input is read as arguments when it is known; otherwise it may be anything.
+        match &io.stdin {
+            Stdin::Pipe { literal: Some(text), .. } => {
+                inner.extend(text.split_whitespace().map(Val::lit));
+            }
+            _ => inner.push(Val::unknown()),
+        }
         self.run(inner, &[], io, st);
     }
 

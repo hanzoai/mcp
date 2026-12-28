@@ -370,7 +370,9 @@ impl Walker<'_> {
             WordPiece::AnsiCQuotedText(t) => vec![vec![lit(ansi_c(t), true)]],
             WordPiece::EscapeSequence(e) => {
                 let text = e.strip_prefix('\\').unwrap_or(e);
-                vec![vec![lit(text.to_string(), true)]]
+                // Between double quotes a backslash quotes only these; before anything else it stays.
+                let kept = quoted && !matches!(text, "$" | "`" | "\"" | "\\" | "\n");
+                vec![vec![lit(if kept { e.to_string() } else { text.to_string() }, true)]]
             }
             WordPiece::DoubleQuotedSequence(ps) | WordPiece::GettextDoubleQuotedSequence(ps) => {
                 let mut out = self.pieces(ps, true, st);

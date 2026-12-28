@@ -40,7 +40,7 @@ const MNEMONIC_MIN_WORDS: usize = 12;
 
 static SECRET_FIELD: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-        r#"(?i)(?P<k>\b[a-z0-9_\-]*?(?:secret|private[_\-]?key|key_string|code[_\-]?verifier|code[_\-]?challenge|client[_\-]?assertion|authorization[_\-]?code|auth[_\-]?code|api[_\-]?keys?|apikey|access[_\-]?token|refresh[_\-]?token|id[_\-]?token|auth[_\-]?token|session[_\-]?token|password|passwd|passphrase|mnemonic|seed[_\-]?phrase|certificate[_\-]?pem|https[_\-]?certificate|cookie)\b"?)(?P<sep>\s*[:=]\s*)(?P<v>Some\("[^"]*"\)|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s,&;}\])]+)"#,
+        r#"(?i)(?P<k>\b[a-z0-9_\-]*?(?:secret|private[_\-]?key|key_string|code[_\-]?verifier|code[_\-]?challenge|client[_\-]?assertion|authorization[_\-]?code|auth[_\-]?code|api[_\-]?keys?|apikey|access[_\-]?token|refresh[_\-]?token|id[_\-]?token|auth[_\-]?token|session[_\-]?token|password|passwd|passphrase|[_\-]pass|[_\-]pwd|mnemonic|seed[_\-]?phrase|certificate[_\-]?pem|https[_\-]?certificate|cookie)\b"?)(?P<sep>\s*[:=]\s*)(?P<v>Some\("[^"]*"\)|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s,&;}\])]+)"#,
     )
     .unwrap()
 });
@@ -64,6 +64,16 @@ static BASIC: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\bbasic\s+[A-Za-z0-9+/
 /// A password in an address (`scheme://user:password@host`).
 static URL_PASSWORD: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?P<k>[a-z][a-z0-9+.\-]*://[^\s:/@]+:)[^\s/@]+@").unwrap());
+
+/// A password given on a command line: `-u name:password`, `mysql -ppassword`.
+static FLAG_PASSWORD: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(concat!(
+        r"(?P<k>(?:^|\s)(?:-u|--user|--proxy-user)[ =]?['\x22]?[^\s:'\x22]+:",
+        r"|\b(?:mysql|mysqldump|mysqladmin|mariadb|sshpass)\b[^\n|;&]*?\s-p ?)",
+        r"[^\s'\x22\[]+"
+    ))
+    .unwrap()
+});
 
 /// A person's account name in a home folder path (macOS, Linux, Windows).
 static HOME_PATH: Lazy<Regex> =
@@ -111,6 +121,7 @@ pub fn redact(input: &str) -> Cow<'_, str> {
     s = apply(s, &BEARER, |_| format!("Bearer {REDACTED}"));
     s = apply(s, &BASIC, |_| format!("Basic {REDACTED}"));
     s = apply(s, &URL_PASSWORD, |c| format!("{}{REDACTED}@", &c["k"]));
+    s = apply(s, &FLAG_PASSWORD, |c| format!("{}{REDACTED}", &c["k"]));
     s = apply(s, &SECRET_FIELD, |c| {
         let v = &c["v"];
         if v.contains(REDACTED) || v.starts_with("-----") {

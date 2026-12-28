@@ -5,8 +5,8 @@ mod key;
 #[cfg(test)]
 mod tests;
 
-use crate::terminals::clean;
-use crate::{Event, State, Terminal};
+use crate::terminals::{clean, typed};
+use crate::{Act, Event, State, Terminal};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -17,8 +17,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Agreeing answers that make a habit.
 pub const HABIT: u32 = 3;
-/// Lines of a terminal's tail kept in a record.
-const KEPT: usize = 4;
 
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +34,7 @@ pub struct Item {
     pub terminal: u64,
     pub program: String,
     pub cwd: Option<String>,
-    /// The question, or the last lines.
+    /// The question it stopped at; empty when there was none.
     pub detail: String,
 }
 
@@ -132,11 +130,38 @@ fn state_name(state: State) -> &'static str {
     }
 }
 
+/// A question without the command lines typed at a shell prompt.
+fn untyped(question: &str, agent: bool) -> String {
+    question
+        .lines()
+        .filter(|l| agent || typed(l).is_none_or(str::is_empty))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What is stored of a terminal: never its screen, which shows what was typed.
 fn kept(terminal: &Terminal) -> Terminal {
-    let lines: Vec<&str> = terminal.tail.lines().collect();
     Terminal {
-        tail: lines[lines.len().saturating_sub(KEPT)..].join("\n"),
+        tail: String::new(),
+        question: terminal
+            .question
+            .as_deref()
+            .map(|q| untyped(q, terminal.agent)),
         ..terminal.clone()
+    }
+}
+
+/// Every string in a value without the text a step typed.
+fn drop_text(value: &mut Value, texts: &[String]) {
+    match value {
+        Value::String(s) => {
+            for text in texts {
+                *s = s.replace(text, "");
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| drop_text(v, texts)),
+        Value::Object(map) => map.values_mut().for_each(|v| drop_text(v, texts)),
+        _ => {}
     }
 }
 
@@ -158,7 +183,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS habits(
                id INTEGER PRIMARY KEY, program TEXT NOT NULL, cwd TEXT NOT NULL, question TEXT NOT NULL,
                answer TEXT NOT NULL, times INTEGER NOT NULL, last INTEGER NOT NULL,
-               UNIQUE(program, cwd, question));",
+               UNIQUE(program, cwd, question));
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
@@ -206,7 +232,11 @@ impl Store {
                     let one = Event::Terminals {
                         terminals: vec![kept(terminal)],
                     };
-                    let ask = terminal.question.clone().or(asked);
+                    let ask = terminal
+                        .question
+                        .clone()
+                        .or(asked)
+                        .map(|q| untyped(&q, terminal.agent));
                     self.insert(
                         at,
                         &one,
@@ -261,6 +291,18 @@ impl Store {
         ask: Option<String>,
     ) -> Result<()> {
         let mut body = serde_json::to_value(event)?;
+        if let Event::Proposed { step, .. } = event {
+            // Typed text goes nowhere, not even inside the sentence about it.
+            let texts: Vec<String> = step
+                .acts
+                .iter()
+                .filter_map(|a| match a {
+                    Act::Type { text } if !text.is_empty() => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            drop_text(&mut body, &texts);
+        }
         scrub(&mut body);
         self.db.execute(
             "INSERT INTO events(at, terminal, step, state, prev, ask, body) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -349,20 +391,20 @@ impl Store {
                     // Still waiting counts however long ago it began to.
                     if state == Some("asking") && latest == Some(true) {
                         out.stuck
-                            .push(item(t.question.clone().unwrap_or_else(|| t.tail.clone())));
+                            .push(item(t.question.clone().unwrap_or_default()));
                     }
                     if at < since {
                         continue;
                     }
                     match (prev.as_deref(), state) {
-                        (Some("working"), Some("idle")) => out.finished.push(item(t.tail.clone())),
+                        (Some("working"), Some("idle")) => out.finished.push(item(String::new())),
                         (Some("asking"), Some(next)) if next != "asking" => out
                             .answered
                             .push(item(row.get::<_, Option<String>>(4)?.unwrap_or_default())),
                         _ => {}
                     }
                     if state == Some("failed") && prev.as_deref() != Some("failed") {
-                        out.failed.push(item(t.tail.clone()));
+                        out.failed.push(item(String::new()));
                     }
                 }
                 _ => {}
@@ -473,7 +515,28 @@ impl Store {
         Ok(())
     }
 
-    /// Delete everything, off the disk too.
+    /// What was set under `key`.
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO settings(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Delete everything that happened and was learned, off the disk too.
     pub fn clear(&mut self) -> Result<()> {
         self.db.execute_batch(
             "DELETE FROM events; DELETE FROM habits; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",

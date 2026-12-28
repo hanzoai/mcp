@@ -1,0 +1,200 @@
+//! Everyday requests from end to end on the private desktop: a calculator and
+//! an editor on `:87`, brought up by the stage. Each must finish, and every
+//! call it made to the platform is printed with when it began and how long it
+//! took.
+//!
+//! It sends real input, so it runs when asked for and on that display only.
+
+#![cfg(target_os = "linux")]
+
+use anyhow::{anyhow, Result};
+use hanzo_autopilot::brain::{Brain, Config};
+use hanzo_autopilot::memory::Store;
+use hanzo_autopilot::pilot::{Parts, Pilot};
+use hanzo_autopilot::terminals::Watch;
+use hanzo_autopilot::{apps, Act, Element, Event, Mode, Native, Rect, Tree, Window};
+use hanzo_computer::{native, Screen, Shot, Word};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+type Calls = Arc<Mutex<Vec<(&'static str, Instant, Duration)>>>;
+
+/// The platform, with every call recorded.
+struct Timed(Box<dyn Native>, Calls);
+
+macro_rules! timed {
+    ($self:ident, $name:literal, $call:expr) => {{
+        let start = Instant::now();
+        let out = $call;
+        $self.1.lock().unwrap().push(($name, start, start.elapsed()));
+        out
+    }};
+}
+
+impl Native for Timed {
+    fn windows(&mut self) -> Result<Vec<Window>> {
+        timed!(self, "windows", self.0.windows())
+    }
+    fn look(&mut self, window: Option<u64>) -> Result<Tree> {
+        timed!(self, "look", self.0.look(window))
+    }
+    fn terminals(&mut self) -> Result<Vec<Element>> {
+        timed!(self, "terminals", self.0.terminals())
+    }
+    fn text(&mut self, element: u64, tail: usize) -> Result<String> {
+        timed!(self, "text", self.0.text(element, tail))
+    }
+    fn act(&mut self, act: &Act) -> Result<()> {
+        timed!(self, "act", self.0.act(act))
+    }
+    fn menu(&mut self, window: Option<u64>) -> Result<Vec<Element>> {
+        timed!(self, "menu", self.0.menu(window))
+    }
+    fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
+        timed!(self, "shot", self.0.shot(rect))
+    }
+    fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
+        timed!(self, "read", self.0.read(rect))
+    }
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        timed!(self, "screen", self.0.screen())
+    }
+    fn screens(&mut self) -> Result<Vec<Screen>> {
+        timed!(self, "screens", self.0.screens())
+    }
+    fn over(&mut self, x: i32, y: i32) -> Result<Option<u64>> {
+        timed!(self, "over", self.0.over(x, y))
+    }
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        timed!(self, "pointer", self.0.pointer())
+    }
+    fn idle(&mut self) -> Result<Duration> {
+        timed!(self, "idle", self.0.idle())
+    }
+    fn wait(&mut self, within: Duration) -> Result<bool> {
+        timed!(self, "wait", self.0.wait(within))
+    }
+}
+
+fn focus(eye: &mut dyn Native, app: &str, title: &str) -> Result<()> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let window = eye.windows()?.into_iter().find(|w| {
+            w.app.to_lowercase().contains(app) && w.title.contains(title) && w.rect.w > 100
+        });
+        if let Some(window) = window {
+            eye.act(&Act::Focus { window: window.id })?;
+            std::thread::sleep(Duration::from_millis(400));
+            return Ok(());
+        }
+        if Instant::now() >= end {
+            return Err(anyhow!("no {app} window titled {title:?} on the stage"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Asks, and gives what the step that ran was reported as.
+fn finish(pilot: &Pilot, events: &Receiver<Event>, calls: &Calls, request: &str) -> String {
+    while events.try_recv().is_ok() {}
+    calls.lock().unwrap().clear();
+    let start = Instant::now();
+    pilot.ask(request);
+    let detail = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("{request}: nothing more was said"));
+        match event {
+            Event::Ran { ok, detail, .. } => {
+                assert!(ok, "{request}: {detail}");
+                break detail;
+            }
+            Event::Reply { text } => panic!("{request}: {text}"),
+            Event::Proposed { verdict, .. } => {
+                assert_eq!(format!("{verdict:?}"), "Run", "{request}");
+            }
+            _ => {}
+        }
+    };
+    println!("{request}: {detail} after {:?}", start.elapsed());
+    for (name, at, took) in calls.lock().unwrap().iter() {
+        println!("  {:>9.1?} {name:<9} {took:.1?}", at.saturating_duration_since(start));
+    }
+    detail
+}
+
+struct Editor(std::process::Child);
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        // Started here, so ended here.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "sends input to the private desktop :87"]
+fn everyday_requests_finish() {
+    assert_eq!(
+        std::env::var("DISPLAY").as_deref(),
+        Ok(":87"),
+        "this runs on the private desktop only"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let long = dir.path().join("long.txt");
+    let lines: String = (1..=400).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(&long, lines).unwrap();
+    let _editor = Editor(
+        std::process::Command::new("gedit")
+            .args(["--standalone".as_ref(), long.as_os_str()])
+            .spawn()
+            .expect("gedit"),
+    );
+
+    let mut eye = native().expect("the desktop");
+    let calls = Calls::default();
+    let theirs = calls.clone();
+    let store = dir.path().join("memory.db");
+    let pilot = Pilot::start(move || {
+        Ok(Parts {
+            native: Box::new(Timed(native()?, theirs)),
+            watch: Box::new(Watch::new()),
+            store: Store::open(&store, 1)?,
+            // All of these are built-in commands: no model is asked.
+            brain: Brain::new(Config {
+                local: "http://127.0.0.1:1".into(),
+                ..Config::default()
+            })?,
+            apps: apps::installed(),
+        })
+    })
+    .expect("start");
+    let events = pilot.subscribe();
+    pilot.set_mode(Mode::Autopilot);
+    let chord = |eye: &mut dyn Native, keys: &[&str]| {
+        eye.act(&Act::Keys {
+            chord: keys.iter().map(|k| k.to_string()).collect(),
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    };
+
+    focus(eye.as_mut(), "calculator", "").unwrap();
+    chord(eye.as_mut(), &["escape"]);
+    finish(&pilot, &events, &calls, "press 7");
+
+    focus(eye.as_mut(), "gedit", "long.txt").unwrap();
+    chord(eye.as_mut(), &["ctrl", "home"]);
+    finish(&pilot, &events, &calls, "type hello");
+    chord(eye.as_mut(), &["ctrl", "z"]);
+
+    chord(eye.as_mut(), &["ctrl", "home"]);
+    let down = finish(&pilot, &events, &calls, "scroll down");
+    assert_eq!(down, "the page moved");
+    chord(eye.as_mut(), &["ctrl", "end"]);
+    let end = finish(&pilot, &events, &calls, "scroll down");
+    assert_eq!(end, "already at the end");
+    pilot.stop();
+}
