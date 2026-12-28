@@ -1593,8 +1593,12 @@ impl Cx<'_> {
                     }
                 }
                 let asked = lang::plain(query);
-                let linked = shown(self.screen)
-                    .find(|e| e.role == Role::Link && find::label(&e.name) == asked);
+                // A label longer than the words asked for is not compared.
+                let linked = shown(self.screen).find(|e| {
+                    e.role == Role::Link
+                        && e.name.len() <= asked.len() + 4
+                        && find::label(&e.name) == asked
+                });
                 if let Some(e) = linked {
                     return self.press(e, Vec::new(), false);
                 }
@@ -1749,7 +1753,12 @@ impl Cx<'_> {
             && !["openai.", "opentable.", "open."]
                 .iter()
                 .any(|own| low.starts_with(own));
-        if let Some(target) = address(text).filter(|_| !glued || low.contains("://")) {
+        if let Some(target) = address(text) {
+            // Which was meant is asked, not guessed.
+            if glued && !low.contains("://") {
+                let site = if low.starts_with("visit") { 5 } else { 4 };
+                return Out::Ask(self.say("m.address", &[("x", &text[site..]), ("v", text)]));
+            }
             let why = format!("Open {target}.");
             return self.act(vec![Act::Open { target }], why);
         }

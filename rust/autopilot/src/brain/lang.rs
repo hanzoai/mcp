@@ -366,6 +366,14 @@ fn site(query: &str) -> (&str, &str) {
         "amazon",
         "arxiv",
     ] {
+        // Most searches name no site: that is seen before any word is built.
+        let holds = query
+            .as_bytes()
+            .windows(name.len())
+            .any(|w| w.eq_ignore_ascii_case(name.as_bytes()));
+        if !holds {
+            continue;
+        }
         for on in all("w.site_on") {
             let tail = format!(" {on} {name}");
             let head = format!("{on} {name} ");
