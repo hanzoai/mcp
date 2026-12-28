@@ -87,7 +87,6 @@ impl Link {
                     self.stream = Some(stream);
                     return Ok(());
                 }
-                // The tunnel is still logging in, or nothing hosts the name yet.
                 failed if Instant::now() >= end => {
                     let why = match failed {
                         Ok(Err(e)) => e.to_string(),
@@ -95,6 +94,10 @@ impl Link {
                     };
                     bail!("cannot reach `{machine}`: {why}");
                 }
+                // Another of the login's computers answered: the next try may
+                // reach the right one, so it goes at once.
+                Ok(Err(e)) if e.to_string().starts_with("HTTP/1.1 421 ") => {}
+                // The tunnel is still logging in, or nothing hosts the name yet.
                 _ => tokio::time::sleep(Duration::from_millis(100)).await,
             }
         }
