@@ -1,0 +1,2814 @@
+[
+  {
+    "sha256": "ab9eaf7bd9966cbcf79f858e6e5eadfc0e410378115a7fcec74ab4592a5935c9",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Bettertouchtool/1707234991/BetterTouchTool-1707234991.91.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 113877
+  },
+  {
+    "sha256": "5084774b4805b16ae2a1854b2ff65eae0240a853515f958ba34261396bb9ed10",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Books/1707082719/Books-1707082720.79.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 2031442
+  },
+  {
+    "sha256": "587f8aadb0cbb599ae3c1b4800a47c23e01d01f6a25c0c2f9445b706aae7ce1b",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Canary%20Mail/1707211222/Canary%20Mail-1707211223.27.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 119828
+  },
+  {
+    "sha256": "5b07cb9e5a83ac580d1edc936575c819c1f8d0471b6aa744baccde6b8099ee94",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Canary%20Mail/1707211235/Canary%20Mail-1707211236.75.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 67190
+  },
+  {
+    "sha256": "8d75f1c7c2e6b995b0f1fbeba802406c235228ca9903e17d0c4d1b74ab7158d1",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Chrome/1707230331/Google%20Chrome-1707230332.39.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 714685
+  },
+  {
+    "sha256": "f32c29227c66ee172403f631511ef86e5817bd4fc7f42e3c2a09ba6a1c89f4c7",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Clock/1707172782/Clock-1707172783.16.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 111991
+  },
+  {
+    "sha256": "2a6045b5c1551c34d6193a684a4a944c0cf777ae3b74d8599f2bd2a03978b47f",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Clock/1707172752/Clock-1707172753.09.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 108656
+  },
+  {
+    "sha256": "6ea798ba66daed54291a10c33f2e88b28d979a242158799e36fbc7c768223a87",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Diarly/1707210480/Diarly-1707210482.06.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 142849
+  },
+  {
+    "sha256": "a550f61c9d28450f21be06d2bf851976b3694e76a6e28b6ab2758156ef4cbff1",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Diarly/1707210535/Diarly-1707210536.23.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 150683
+  },
+  {
+    "sha256": "e6b8e0106a943fbeb06e3d80072bddfadc8f625fb08f426491e4d55f3a2f0aac",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Diarly/1707210592/Diarly-1707210593.91.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 460550
+  },
+  {
+    "sha256": "43ec3685bbdb97e612c4dfae9a6c456e86f75ddf6511d928d857562ef2ebb153",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/GarageBand/1707175599/GarageBand-1707175600.53.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 194592
+  },
+  {
+    "sha256": "ae027d56416d4bc00fbcac54457bfb3ca3c6d02845b08c1765e2251558b16b02",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/GarageBand/1707175562/GarageBand-1707175563.15.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 132586
+  },
+  {
+    "sha256": "a603ac5a58b8034205290f3aa0bfcaff34dcdb90f58a79f06eefb8aa05b510b6",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/GarageBand/1707175496/GarageBand-1707175497.51.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 1259227
+  },
+  {
+    "sha256": "db3659d9eedbc7dcdd97b0ee615d333e9d05350dc7ce59339bef529959698c1b",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/GlueMotion/1707240051/GlueMotion-1707240052.37.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 1747149
+  },
+  {
+    "sha256": "b860b4a3fd90632adf4ac7788a79eb7be895c203321e8fcc73865f0c6889df09",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/KeyKey%20Typing%20Tutor/1707239031/-1707239034.13.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 283175
+  },
+  {
+    "sha256": "75dedf04e2ebb5cd942e852015fc381991494af61ad27d7a2ebe331ad3429b32",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Numbers/1707174999/Numbers-1707175000.08.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 1066281
+  },
+  {
+    "sha256": "9b8ec2c32c419c37378c080ff799efec0a76174981364ebff6dd2af8957dad27",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Podcasts/1707174226/Podcasts-1707174227.32.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 1082247
+  },
+  {
+    "sha256": "09f4d1cfa5b8a8a35092b89993d39369b9d503699154c54e73c42016d3a291fe",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Reminders/1707082154/Reminders-1707082155.34.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 170458
+  },
+  {
+    "sha256": "d47b4e256c4e7de5c6c6bb937e339c48ac7c7b5fa5e1cac188a6a890ee0ecac8",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Safari/1707176428/Safari-1707176429.48.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 489174
+  },
+  {
+    "sha256": "4317a54a74ed47f545bb7d5db8f6ce3d881869bada1bc782dae858115197ccff",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Session/1707170355/Session-1707170357.00.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 106330
+  },
+  {
+    "sha256": "75f54e4743bc11d5d218d8668503e0e95f215ef2d1ba4e77d513f87b0231b600",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Setapp/1707127615/Setapp-1707127616.74.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 311035
+  },
+  {
+    "sha256": "801486bb02c234fdcb31c09c9b343ec48fe7e92349e155ccb5dba50773247896",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Setapp/1707127543/Setapp-1707127544.46.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 499443
+  },
+  {
+    "sha256": "cd9aec0cfb6566ea033d368d6a2d60c4f06edeab1439c4fb2824df165580f4a6",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Timemator/1707239562/Timemator-1707239563.35.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 350603
+  },
+  {
+    "sha256": "af315256df360d707aa1bd385a266d87fb9d9f8868117e2816b6dabcd169f19d",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Timemator/1707239585/Timemator-1707239586.33.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 136812
+  },
+  {
+    "sha256": "5a31c2f5a324209a4e2a38dcb60d670414112ec3591765aed4ea445949787db4",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Timing/1707212924/Timing-1707212925.15.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 376328
+  },
+  {
+    "sha256": "b44d6dc9af3c3d8fa64cf32745e59fbc6ef91406a35745c125477fa326d3f5f6",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/TouchRetouch/1707229315/TouchRetouch-1707229316.21.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 6062369
+  },
+  {
+    "sha256": "624b1c448f35bb75074e009ee43e00d8e8be0142de15aa3eb2554b51e4f546f1",
+    "set": "uipad",
+    "source": "https://huggingface.co/datasets/macpaw-research/UiPad/resolve/2aa68a2a57c49c66e29d745fdd64547564f4a758/app_data/Typing-Mind/1707209807/Typing%20Mind-1707209808.56.png",
+    "revision": "2aa68a2a57c49c66e29d745fdd64547564f4a758",
+    "licence": "MIT (dataset card)",
+    "bytes": 365539
+  },
+  {
+    "sha256": "a79314909dd52d9c2fae2e42b17a42948fc152b105aa2f4d21ed92df8d65e71e",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 364034242,
+      "bytes": 18859
+    },
+    "bytes": 22411
+  },
+  {
+    "sha256": "267d1d875f5043340d30f0322d5a9e1beb18a419d938a197888f4a3ba11fc828",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 373177200,
+      "bytes": 33018
+    },
+    "bytes": 37651
+  },
+  {
+    "sha256": "d14624c84d2c3beb8c2454fc3640740c48b66ea932068e17632e06c92d3bfd4e",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 414999136,
+      "bytes": 208298
+    },
+    "bytes": 223304
+  },
+  {
+    "sha256": "34509c59fe47c2432fe7644e37b522db7c47eee08db937f0e3f87ffcae00fff8",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 315891863,
+      "bytes": 319377
+    },
+    "bytes": 328425
+  },
+  {
+    "sha256": "aa73d94b8953793d8a72073da4de2a7fc65606116d9fe8c1bd27e1aa046b73ff",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 317276760,
+      "bytes": 2131995
+    },
+    "bytes": 2130493
+  },
+  {
+    "sha256": "a059cbada05514d37bb5b3726636175e6d8a95170115287906c76ed1ff78b083",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 371323448,
+      "bytes": 332937
+    },
+    "bytes": 368613
+  },
+  {
+    "sha256": "b9e27a048b52a65acbe6b0566405a0ffc88854ddeb36bbd589063c2f6437f649",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 360524118,
+      "bytes": 41218
+    },
+    "bytes": 44750
+  },
+  {
+    "sha256": "357e46cb2a4ad529054bc35dc4c451833510b395f3a167cb1a0de60b5f9bf9fb",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 371656525,
+      "bytes": 137248
+    },
+    "bytes": 140793
+  },
+  {
+    "sha256": "5e93915a7e1093eba0be6eae885fcdabba31f8a14bcc9462c8355efa95a03202",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 321945494,
+      "bytes": 320930
+    },
+    "bytes": 329182
+  },
+  {
+    "sha256": "5b9e17ba299127e16e1929908eab50755997ae1f8491982ba740647d2047c1f4",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 405895870,
+      "bytes": 133453
+    },
+    "bytes": 138444
+  },
+  {
+    "sha256": "de7e17dbc9c8d7aa872687af4cf9195ceaa437cefece78f31da4fc209a5763fb",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 327561490,
+      "bytes": 404454
+    },
+    "bytes": 447071
+  },
+  {
+    "sha256": "58f5d1004f06df1be1be526a434d939529b39d122496b6ac3cb405db4cc25484",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 372124713,
+      "bytes": 1052347
+    },
+    "bytes": 1119799
+  },
+  {
+    "sha256": "d0c5e649c2c5a55d613ac9515ab4501848678faa4524bc2fa2a7849cf92c571b",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 356239664,
+      "bytes": 1415730
+    },
+    "bytes": 1581056
+  },
+  {
+    "sha256": "36ba709b3d95d8e258de54e4e2c97b6d4313eb0f49e984db942905f4c0f36b09",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 363197047,
+      "bytes": 837055
+    },
+    "bytes": 836535
+  },
+  {
+    "sha256": "1474e605d1390c2fb34d6dc4443350deefa856c4410a893971b50c359c3b22a9",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 316263613,
+      "bytes": 608319
+    },
+    "bytes": 682781
+  },
+  {
+    "sha256": "c74f4fba8eb64c6474f92127fd86de22f50498ffa102ac1a52ef81b3a8e9fae9",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 386086543,
+      "bytes": 167529
+    },
+    "bytes": 180251
+  },
+  {
+    "sha256": "27123704ed14fe7024ad25ad99501295bb64d103639feb93c96143695a651f03",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 358780726,
+      "bytes": 337932
+    },
+    "bytes": 362875
+  },
+  {
+    "sha256": "227ffc0850400493cf0aa276019110bba6a152b94e1ec7abb3cd3352b46b34c2",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 316872072,
+      "bytes": 193194
+    },
+    "bytes": 194638
+  },
+  {
+    "sha256": "7fba730b395787fe93f96d2a12285a3529d41c25e3f05e52d0e2e489dffa389c",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 383848310,
+      "bytes": 241266
+    },
+    "bytes": 241607
+  },
+  {
+    "sha256": "9a53a159b7b173b988416a6102deb86fe8cfcda3ae6e8c3eeb3aebaa6bbb9979",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 317065406,
+      "bytes": 195582
+    },
+    "bytes": 231249
+  },
+  {
+    "sha256": "c672f3a2f43fb3f71388cfa3e9e122c522236ca85324d59f50a198aa1244bba6",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 355838335,
+      "bytes": 401189
+    },
+    "bytes": 442650
+  },
+  {
+    "sha256": "9b1dc8b9817964f88065374dd1e844a27fdc02fee629a97444180aeacff8952a",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 339827387,
+      "bytes": 688545
+    },
+    "bytes": 709071
+  },
+  {
+    "sha256": "21c24a9fe249da9fad64e0690c2bce2d5ae7c95b779bae851c529b661459c368",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 340915825,
+      "bytes": 32182
+    },
+    "bytes": 34792
+  },
+  {
+    "sha256": "51534594b1ad5abfe194795628460efc99bb4bb20c1a5f8ada404c1ab278a8d8",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 406354494,
+      "bytes": 16448
+    },
+    "bytes": 20578
+  },
+  {
+    "sha256": "a59fa4ebf780a111145328d8fcfeb59c04cf6f7bb003da04e57d4e54eccb2f30",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 313055867,
+      "bytes": 370847
+    },
+    "bytes": 402852
+  },
+  {
+    "sha256": "65679a3c80fa77b0cea90540096ca77b07c7d20bfe17d3fb61bcf2d0792a11df",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 330641853,
+      "bytes": 610447
+    },
+    "bytes": 636610
+  },
+  {
+    "sha256": "4f159e8ff410ccec74d025783cd8a580727e6ea176cae953211e0972bf8cd576",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 397191621,
+      "bytes": 24336
+    },
+    "bytes": 28510
+  },
+  {
+    "sha256": "33de1bc6b560581f1918c804adfc0a9a406a0dacad9cf86e8f0dd95c150f0d95",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 394654625,
+      "bytes": 77648
+    },
+    "bytes": 103229
+  },
+  {
+    "sha256": "d6f489ecc78bf45f36fc8e5c25f984be2cf5fc968bd17c476bf07d3685e409c5",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 314689276,
+      "bytes": 47904
+    },
+    "bytes": 48832
+  },
+  {
+    "sha256": "6da1599db1ed4df9acf7d75284a5653d6268393f3fa10f9e74ee7b0f7b586166",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 410679655,
+      "bytes": 3362392
+    },
+    "bytes": 3394220
+  },
+  {
+    "sha256": "339ccf81c7134ae26452c964c0dd13fd20c6b987d3b95c3f4114ba5ec0124557",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 340516072,
+      "bytes": 399613
+    },
+    "bytes": 399628
+  },
+  {
+    "sha256": "20dadec1feadfb7dae1b15ad0942bc147331e68331a701f76c8a3cb7c7c12e11",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 362269417,
+      "bytes": 340810
+    },
+    "bytes": 364433
+  },
+  {
+    "sha256": "34baaea3d8f095cecd41fbfdcdc7d9ec8f187c22fcc45bbf0a69ef8b3cc424da",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 429574240,
+      "bytes": 273168
+    },
+    "bytes": 357591
+  },
+  {
+    "sha256": "f07cee9cae3a748a6fc17870f6054f2fc753a7902e57c584f9901aabeb0cd2c9",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 364978911,
+      "bytes": 2744932
+    },
+    "bytes": 2742345
+  },
+  {
+    "sha256": "36af54c37886ff795eec0e286e15101fce45ccc12be1d6a56308b8ec03551ba7",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 371793883,
+      "bytes": 330690
+    },
+    "bytes": 349026
+  },
+  {
+    "sha256": "029ac3172cc9b85fac4b44d4b4ab79a4a3c4e6ba572bc4c6de4bf0b4b6a50349",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 360586700,
+      "bytes": 352213
+    },
+    "bytes": 364333
+  },
+  {
+    "sha256": "a704c283b143db8a68d02af9b3ce0634595fb2f8849e8de7293910d6293ae921",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 435865598,
+      "bytes": 227011
+    },
+    "bytes": 241919
+  },
+  {
+    "sha256": "b617b93fb849b6fad64c1cd4655ab54c3b4b18727a47f29acfecccf4635c8b2d",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 377178968,
+      "bytes": 85690
+    },
+    "bytes": 87802
+  },
+  {
+    "sha256": "4538836f9f060d530d51c57d69bf1e6eb1d6e18c0b4e8e8cd23f2cb116605bae",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 364848506,
+      "bytes": 130265
+    },
+    "bytes": 135042
+  },
+  {
+    "sha256": "6296c9feb3817a940049838ff1f14250425883a1e2f2396daa0cd8ef210aeaba",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 370575901,
+      "bytes": 157905
+    },
+    "bytes": 174730
+  },
+  {
+    "sha256": "66ffd5e6ccfdf05e06e68c48235aac625fa88c1e90653b43e63db5f6c8588329",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 452273755,
+      "bytes": 478971
+    },
+    "bytes": 569523
+  },
+  {
+    "sha256": "90425f4d926822f5e3e84017ea2d95ec3c278497afd075393db013424cd4557a",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 336155627,
+      "bytes": 120608
+    },
+    "bytes": 123690
+  },
+  {
+    "sha256": "dbf9c43f9f62b0ca238a72b18aeca011bc877e3ce37258751582bcf038ab18b1",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 341991146,
+      "bytes": 611128
+    },
+    "bytes": 635396
+  },
+  {
+    "sha256": "7acb068a75fc97f2109092bcae97e8b0c0fbac62df30ff9e750db107eadd1e64",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 403666028,
+      "bytes": 151763
+    },
+    "bytes": 152424
+  },
+  {
+    "sha256": "97673546955722ef7ac6afc8e57a818feee6cc45fdebff5f6e1d397da62956b5",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 341948322,
+      "bytes": 42684
+    },
+    "bytes": 58513
+  },
+  {
+    "sha256": "dd5f81091a448da3910b418b711f3458f998dc0ed7724e438920ec9c73320237",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 404959918,
+      "bytes": 329473
+    },
+    "bytes": 364837
+  },
+  {
+    "sha256": "fca478b974b9e189ae8cc27b398872babb3fc2baa5dc05d30b6621a04bee82ac",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 379014376,
+      "bytes": 534378
+    },
+    "bytes": 550223
+  },
+  {
+    "sha256": "0721fb151a94f0edce3cd5759772f190f78f397fc6473ed94fb703e3a3188aeb",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 405289531,
+      "bytes": 606199
+    },
+    "bytes": 611344
+  },
+  {
+    "sha256": "369e49beba7f98bff9bf4155543fcb58f1b67678bd850e7e036de13e8c385da6",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 333765973,
+      "bytes": 25005
+    },
+    "bytes": 29329
+  },
+  {
+    "sha256": "89a39a021683cc9f6417dad892e6f0fc9671dc249694fcf19a156c7c1705aa42",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 319460353,
+      "bytes": 405943
+    },
+    "bytes": 406418
+  },
+  {
+    "sha256": "a0ed06740f9c4122606f1bceed27d7799406b8dd7866b93156266e99d84e69ce",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 397216097,
+      "bytes": 335413
+    },
+    "bytes": 362659
+  },
+  {
+    "sha256": "b27d180c74f67d0623260cba944b777bd0ac5c556e956207403b827f819ebc1c",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 360939053,
+      "bytes": 29796
+    },
+    "bytes": 32180
+  },
+  {
+    "sha256": "db6631c624455d5ed04d619a1d5e2c133dc4da2f2b97a34444402a0812771e7a",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 355221771,
+      "bytes": 616424
+    },
+    "bytes": 658244
+  },
+  {
+    "sha256": "6258954b2870b7913cd93234848d43439af2bc9a83cc06a308deb2623bd306db",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 327966084,
+      "bytes": 409051
+    },
+    "bytes": 409293
+  },
+  {
+    "sha256": "a5f180345a36112b64d6328e683fed1218fb243acbeef3b267d5c389048e3c3e",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 364053241,
+      "bytes": 322682
+    },
+    "bytes": 328349
+  },
+  {
+    "sha256": "2d8c929b4490606016b65ecd3a81cf52293b761cf46030db32b7650127858897",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 314737320,
+      "bytes": 341567
+    },
+    "bytes": 375994
+  },
+  {
+    "sha256": "659058aae5b18b691b14f8e80c754bbeb25fcab9f1c84f53db84c97b374ab5cc",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 315203222,
+      "bytes": 299104
+    },
+    "bytes": 303235
+  },
+  {
+    "sha256": "2fa4aaed1de82f6f1538e2614e2b16fe3c4ebccfb0ba3859c3bc5f0def892c40",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 385098395,
+      "bytes": 391345
+    },
+    "bytes": 430811
+  },
+  {
+    "sha256": "83e55a50873fca7ede40b7a4b5e0ff26a267bb88224724201a34221eea8fcb23",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 337812643,
+      "bytes": 1066230
+    },
+    "bytes": 1080189
+  },
+  {
+    "sha256": "1cf294589858b52d92bf620e150f164b0b3da0f84b1c320a692c49061445802b",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 331252440,
+      "bytes": 131278
+    },
+    "bytes": 134446
+  },
+  {
+    "sha256": "f8fa1790ffe52ce0e65674ede109ccd6a2dd2ae82a27ca478d758706ab0f8485",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 410230474,
+      "bytes": 449071
+    },
+    "bytes": 466312
+  },
+  {
+    "sha256": "d8badb746314735517ffda0c95fb1a8d51e6d047cae89b420605e7cbcdc8bca4",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 382327587,
+      "bytes": 1520583
+    },
+    "bytes": 1682054
+  },
+  {
+    "sha256": "94c81354e84bcbc2d9c631c5ad6f6b55420376f99cbc79442fbd8adeb31a2d17",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 396723564,
+      "bytes": 160821
+    },
+    "bytes": 163567
+  },
+  {
+    "sha256": "0bd0ef0024e40e9b9085447154f6dc60cff8e5c9baffcc82a0495949b35dfe9e",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 367851669,
+      "bytes": 247056
+    },
+    "bytes": 258770
+  },
+  {
+    "sha256": "d8e73403b8b88894ca7dfd74118b028b6618c968e1dc88747f35d2f7c599e887",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 362778806,
+      "bytes": 39034
+    },
+    "bytes": 42066
+  },
+  {
+    "sha256": "00910dccbc5004cf956f44f18e080f74f6f8c86e1de6ae32f2bd4fd47840a7fd",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 360968989,
+      "bytes": 32784
+    },
+    "bytes": 35866
+  },
+  {
+    "sha256": "c01a1001494e735b3e003d958ad5956467e783f292e02be99edad633fbf89649",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 397645404,
+      "bytes": 1032356
+    },
+    "bytes": 1031752
+  },
+  {
+    "sha256": "b2fc4da6ea9af97a7235670fd428e62871f94a5478a81131de50f9ead6e58806",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 369141761,
+      "bytes": 34581
+    },
+    "bytes": 38199
+  },
+  {
+    "sha256": "1397c4e3d6119438ac0193e2b3db97b2f45a02ca532c69a3043168c9ca76b933",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 456272343,
+      "bytes": 5246860
+    },
+    "bytes": 5267491
+  },
+  {
+    "sha256": "1e4c48dc8d6a476ff4254b3c609838b69b17160487ba5ad7f4a404479c8b0605",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 398992321,
+      "bytes": 336186
+    },
+    "bytes": 418322
+  },
+  {
+    "sha256": "010593b687f79823eb4fedf06e0d47e98397ed199d77704d81c4e844e00883b5",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 392060360,
+      "bytes": 193982
+    },
+    "bytes": 196012
+  },
+  {
+    "sha256": "f064fc3eebc5b74a1cc9fc2f3ceee0a98d457319718f05f5a4227dec63a0b700",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 403817931,
+      "bytes": 810448
+    },
+    "bytes": 809880
+  },
+  {
+    "sha256": "bfc1c0dbdd3ae427a3c5b56c9afd2777f7cfab1a6f78fb30aa4ef94519d29eab",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 368098865,
+      "bytes": 594947
+    },
+    "bytes": 666349
+  },
+  {
+    "sha256": "09592ae366b65a1b4990a87efe6deed7b2286370e56373819d9501282f93c4cd",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 391723462,
+      "bytes": 336758
+    },
+    "bytes": 337217
+  },
+  {
+    "sha256": "c7bf13588d6ab2a788c0b6dac5125b7f843ffd01b99817602f8e2c4bcf831920",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 384089716,
+      "bytes": 788951
+    },
+    "bytes": 807014
+  },
+  {
+    "sha256": "e3a0885a9e6df78095a4e5a37e41f2571cca3d58ee8c43ce30269c3ec23facb0",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 337743625,
+      "bytes": 68878
+    },
+    "bytes": 69342
+  },
+  {
+    "sha256": "9b7ae26e3ec922ad34db1f0f70972cc82cb177d2d070d262353c4f2b06e12cb5",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 379590669,
+      "bytes": 2600139
+    },
+    "bytes": 2621328
+  },
+  {
+    "sha256": "cf62637abaaf3c4a8e2575103c70041c5c16ac4fe198b2aa2451310c2c3e7e3a",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 373440647,
+      "bytes": 139041
+    },
+    "bytes": 161961
+  },
+  {
+    "sha256": "312a159d0599b1bdbfa27c6f0dde849c5e404746c4a7648c6ec2f49a4a0eb996",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 341646310,
+      "bytes": 40641
+    },
+    "bytes": 44284
+  },
+  {
+    "sha256": "aec6ca3712edc6977be39baf4f7cb525b219de5c16fd67baa7f541b4eb50d2fb",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 334485628,
+      "bytes": 1302950
+    },
+    "bytes": 1356705
+  },
+  {
+    "sha256": "4f9ae6ed886dc401d8004de8eebc25781eea788658de68d7f4cbaee81b26b78a",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 362699800,
+      "bytes": 78866
+    },
+    "bytes": 82649
+  },
+  {
+    "sha256": "f224bea2de58c2171ed5b8b8cc8d68b6e96eefa0bbcb82c5af0163bbec3a44f7",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 340982528,
+      "bytes": 38289
+    },
+    "bytes": 41359
+  },
+  {
+    "sha256": "4bdd2b282e772a06859e77bcb1450117d3ea6ee27cc62ea967b55af6929c2bd1",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 336141883,
+      "bytes": 13604
+    },
+    "bytes": 14647
+  },
+  {
+    "sha256": "3b8f2fa1272278c0fb9f510151b5a985e38dc54e5482cd7a3f8ab6a960635114",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 357655534,
+      "bytes": 728747
+    },
+    "bytes": 740813
+  },
+  {
+    "sha256": "67b5d935d60a2f9f8f6513408f46a450cd88d10b392cdffaaf5033b5407d5f6a",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 321599339,
+      "bytes": 146604
+    },
+    "bytes": 148654
+  },
+  {
+    "sha256": "5b1b63bdac7f70f4a565f313cd2eb595555a41052a527fbef55ac0141a3c5022",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 316250657,
+      "bytes": 12816
+    },
+    "bytes": 15816
+  },
+  {
+    "sha256": "2d3c7888e0cac8cb4bccec017ba73e9270ef97cf5a18240df549c36fd74261a8",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 377275376,
+      "bytes": 254461
+    },
+    "bytes": 296788
+  },
+  {
+    "sha256": "763dbc5ffea73e677cbf26d5d50ef7b399323e2f5bbe53090cae3c6e998fa992",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 337525553,
+      "bytes": 217932
+    },
+    "bytes": 218964
+  },
+  {
+    "sha256": "a9ba1ffaf02d232be46dcf2fa4f9f1f9e8da696d4fc4af65b25304ec5631bf15",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 336953728,
+      "bytes": 386192
+    },
+    "bytes": 414653
+  },
+  {
+    "sha256": "663e505c6ad8186c84e2e15910d81a1412bd57670cf2400cdcd7a5aaab689e08",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 393674931,
+      "bytes": 979554
+    },
+    "bytes": 1013990
+  },
+  {
+    "sha256": "d57d44b69144830474985995b063e0827cc75c79dba1afbf7e31bedd976c9c85",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 382278333,
+      "bytes": 49114
+    },
+    "bytes": 52831
+  },
+  {
+    "sha256": "aefce25171027733c81ee62a8e2d7ddef760c4c7b2d5efbd50454b80a20fe268",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 395643920,
+      "bytes": 501895
+    },
+    "bytes": 518358
+  },
+  {
+    "sha256": "d39b27e6f79c5124ee08b0b9865df8c2711446ec6b40b05ef8148ad230b40da1",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 314381316,
+      "bytes": 307820
+    },
+    "bytes": 317029
+  },
+  {
+    "sha256": "16d846f982a807002e742f1db69b4918b1003b20c9af1009822a8839701c59d9",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 408362855,
+      "bytes": 46440
+    },
+    "bytes": 47742
+  },
+  {
+    "sha256": "23ee30e9a3bcfa5ce2d8caea290a83b61a9aacb3ad73279d0a81750ddfb3a6e0",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 362817980,
+      "bytes": 378927
+    },
+    "bytes": 379661
+  },
+  {
+    "sha256": "1ce2b3fc1206331ccabb83ed5fac9674b26519a3268bf1696f1e4b2d5120dc81",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 341687091,
+      "bytes": 59576
+    },
+    "bytes": 64895
+  },
+  {
+    "sha256": "719fefbeb0dd0c58ea4b4466c840747c9b939eacc5b0467bd5953ab09df91278",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 370733946,
+      "bytes": 275240
+    },
+    "bytes": 308640
+  },
+  {
+    "sha256": "16c2dd5af0d7a74eeb91f3e8b908f3ed263e3d2ad3b7b46a7cd8fe6c329d989c",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 382246487,
+      "bytes": 31706
+    },
+    "bytes": 35226
+  },
+  {
+    "sha256": "0eaa787309b1e8bbb80cb92a750b28bc02051fc52ce29adaba9dda04d5dea0c4",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 321260647,
+      "bytes": 338552
+    },
+    "bytes": 353076
+  },
+  {
+    "sha256": "c962e537cccce868126df85578471605528cc77be17e166832405c6a13ad41df",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 327559276,
+      "bytes": 2074
+    },
+    "bytes": 5045
+  },
+  {
+    "sha256": "e53347563eefcc4bad9dc850dcec267da6c989d399b653de6c55aec72b0b59f5",
+    "set": "screenspot-v2",
+    "source": "https://huggingface.co/datasets/OS-Copilot/ScreenSpot-v2/resolve/5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c/screenspotv2_image.zip",
+    "revision": "5efbb1f1b5463a575f2eb7bc30fe29e49c15f93c",
+    "licence": "Apache-2.0 (dataset card)",
+    "zip": {
+      "offset": 384878807,
+      "bytes": 219448
+    },
+    "bytes": 219988
+  },
+  {
+    "sha256": "b3e07d8a6b92e4f09b07affdddea0aa9f4a245dacfc8a0c4124ed0e2a069df1e",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-07_15-03-23.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6699427
+  },
+  {
+    "sha256": "048b9c7e41d2ae7ad40c2600c6f9df79e0435339d529da040f2da7d318b0c894",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-05_17-58-41.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6601879
+  },
+  {
+    "sha256": "125c2291878be455dded3eeafc9c7ee377513841b84da8f989fb216cf9c65e95",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-28_15-14-25.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3983889
+  },
+  {
+    "sha256": "6bf731ba119354ea3c59f69319e078fa871f54dea1398f3e699c86d62a5084b1",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-07_14-47-06.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6694618
+  },
+  {
+    "sha256": "7c23ab76b189d5f1979f7e36d50e2b8b4a771d60dcade7c1a7ae45ec7344bc17",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-28_17-17-15.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5132606
+  },
+  {
+    "sha256": "1d0bb074d8226a8a37fafe958f9dd00542443fe62211191d17b9c54031b4e3bb",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-07_15-33-17.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6700705
+  },
+  {
+    "sha256": "baee75f40a8092e994e81772b658c850e9b3db42f853fd6799835adb1e49d0ae",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-28_17-12-20.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5385002
+  },
+  {
+    "sha256": "e228d7c58110d6efd0e38c6faa1751f817b3ef761a8324d7d96679d4fc299356",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-28_17-04-51.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5303560
+  },
+  {
+    "sha256": "db39121392d1c77c45397e993a3c9f0bb471e4c8901fb615b48e9a627f8f7003",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-28_14-45-58.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5241368
+  },
+  {
+    "sha256": "190f6f83a27f08a731437e1565c539c677b212f0a859da567f86af407823063e",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/android_studio_mac/screenshot_2024-11-28_18-00-07.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6392437
+  },
+  {
+    "sha256": "c92a3043409d884849dcc2ecfb90fb43d49a499560a740f1ba44269919b93a7e",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-07_23-29-45.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1974105
+  },
+  {
+    "sha256": "f933498a14420884a52a723e5bf73bda88fbcd9b8e8041db970947134d063dc5",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-01_19-54-22.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3126368
+  },
+  {
+    "sha256": "f825be3ee95ce920f6e57a63051d8946b37e19f51f09e92d51b68a24d3bf6fd2",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-07_23-30-51.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1973713
+  },
+  {
+    "sha256": "0a6e5dba8ad6e30aa7a49109bb274d8d2190126ea7c9363eca2c59691436e1c2",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-07_23-34-38.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1925555
+  },
+  {
+    "sha256": "5c6a22e56a78d134755825e4756d6cdd5af44f214827d55aafb7e081c37d796f",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-01_19-45-27.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 123701
+  },
+  {
+    "sha256": "6fe9ba2b00374fd669020b4bc6db0a1d22a045f609c30c647efa8b961532a8cc",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-07_23-37-40.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 2030786
+  },
+  {
+    "sha256": "925acc589f57f9a968edfeece04fc8be81c18866fdc22227404e3afc2435dc2b",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-01_19-42-00.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 123493
+  },
+  {
+    "sha256": "f34ea7673838a1f6ded53055560bf37ae6e17cfd654e900f471ce693fc9d841b",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-07_23-23-56.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1509881
+  },
+  {
+    "sha256": "ed9470542501a1eb9e1fc639b6eb27cbf5cc8ccdd2729708352cbccfd341cae1",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/davinci_mac/screenshot_2024-12-05_23-15-03.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 4412548
+  },
+  {
+    "sha256": "db8d55f778da5e2ecafc391cfedd9286906e5b9aa1b4028660c001de3a8b7bc8",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-02_13-40-36.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1562356
+  },
+  {
+    "sha256": "393261769ffb1ca2afc1cebcf61a78d470594da3f0a2e501cec526f426cb10f0",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-02_13-19-38.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1668321
+  },
+  {
+    "sha256": "e2a0deda7c0674baacedb845484b624677ff5a4b65cf947e328f065c0466b8a0",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-03_21-49-03.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1306872
+  },
+  {
+    "sha256": "6bd932fca1dad561f015cd50c274d593abd157fe05bba53dccfec166502fd80a",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-03_21-33-16.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1357707
+  },
+  {
+    "sha256": "4dba0915cc3d79c4217368107b3e413cb34047c8738e9beed51dcd78b6998761",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-02_13-34-48.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1677816
+  },
+  {
+    "sha256": "4121808c280e20e562251f9517352b551365ccf7619e203f91eab7cb28727b6f",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-02_13-37-28.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1482319
+  },
+  {
+    "sha256": "0e555397c013ef00b7a73de671c67c75cd05b39e4ee05543fc1a7c231a1c97bc",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-02_13-36-56.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1441701
+  },
+  {
+    "sha256": "7d431fec6a30d57ba8912a39e753bbc5721ffa979f42f90258eff05764225816",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-02_13-36-19.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1628134
+  },
+  {
+    "sha256": "ff452a41a8fe50350f7736c4d32ef326ed0b2418e773056f1c55fd1f7206fa79",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-02_13-33-58.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1674032
+  },
+  {
+    "sha256": "3e5fb35989e2e5c9c1092f36e3c1c237aaa435a5983127e15ef07bd7261d34b4",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/excel_mac/screenshot_2024-12-03_21-41-33.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1185776
+  },
+  {
+    "sha256": "3bd9cc4caeeb7eb975e9f1cb7dcf3f797168f6908e4b4f0eb685e06f5122f0ed",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-24_11-03-04.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5843806
+  },
+  {
+    "sha256": "ed2aeb5468331f2200398b0b506d4355f4df543d9d702a7025db3652950cc3d5",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-11-28_18-25-42.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5481704
+  },
+  {
+    "sha256": "a7a1b2953fc2ec9cfc32aaa20b87cf7ea5c7c15955892de41414099ac120122d",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-24_11-33-12.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5251231
+  },
+  {
+    "sha256": "505c6682a74f1e1b7bb61a8253de623510414245c320d0c5393ed6f612bcbe5c",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/Screenshot%202024-11-07%20at%201.55.31%20PM.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 20469391
+  },
+  {
+    "sha256": "bee4edddac15ee4937583ed602b1fd5a39ae623dbfec489ed38cf13baf70d3de",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-24_14-22-07.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 4753129
+  },
+  {
+    "sha256": "deacc6e7e5d6b84e08f09d2d68e83b372c60ac9ca0b410830a7cd94a17eaf59b",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-23_11-23-06.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3227966
+  },
+  {
+    "sha256": "9e21b74d91c0f1ca5bf3dd5af54c2c63241c93676c2af18cca52e83703fa7b0e",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-23_15-04-30.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6538925
+  },
+  {
+    "sha256": "8c8fc13230aa2830435012a905428bc0795890af06e0a4fe810fad0fd8617a95",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-23_10-37-16.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3886880
+  },
+  {
+    "sha256": "d318c9e280cb28f25b4ab44b6e3c2b3242756d352a1e52788b88d6a3563aa452",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-24_11-28-43.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5071187
+  },
+  {
+    "sha256": "3a70ec2b2d7158264579b8d305a31252072ebfc07b35573d48762370fecbaacf",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/common_mac/screenshot_2024-10-23_10-24-00.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3574639
+  },
+  {
+    "sha256": "783703e87a6db33c9186ee6a102a0dc8bfd50e64b39a9377a427bbf0d74e5e7a",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_19-26-32.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 309372
+  },
+  {
+    "sha256": "88edde5ab34c3080f3d374c21f52b5a03d6dea264b46e8fb537faf1e72006227",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_16-29-59.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 266659
+  },
+  {
+    "sha256": "ea0ed96104df3faf97ee46fbc9c17e0fac8b57ba6e77198457011ece372e6d86",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_16-24-37.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 265333
+  },
+  {
+    "sha256": "36d6650384a7af659d33daf34728f6856f2d80cc204fddf13c14d9110be7124f",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_19-21-27.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 172264
+  },
+  {
+    "sha256": "7018f7fe289393d4d77f0a59171c02c928befbbafa055742d5368d8a6ae8a251",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_16-14-09.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 180877
+  },
+  {
+    "sha256": "4267ebd19638ef9e7ab4ba1eb27b02d48c2d1da947e6a35a7b440e6d882ea299",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-11-30_20-47-44.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 116206
+  },
+  {
+    "sha256": "8ecf916216e7a7e899d4391dd2fe534445b96bf7e5643a113e094e506320003a",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_19-30-25.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 282629
+  },
+  {
+    "sha256": "a7f5a8af4817f254d77f7e1135d422837360cb190ea1ce7d8dda55af38cccbcc",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_19-35-35.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 172110
+  },
+  {
+    "sha256": "746cd2838ee49831246d706da59077f630851c0b33589908316448bc8279cb24",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_16-11-22.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 145590
+  },
+  {
+    "sha256": "60064328f990200c0f9c88eb9058e3440c97f36bee4bb831b0bb87255a3d58b7",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/matlab_mac/screenshot_2024-12-01_16-25-20.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 266354
+  },
+  {
+    "sha256": "123b8d86bb4f99bda291e90d1ebdfd75fe8845ce6779caf9203d96efb7530b5d",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-11-04_15-55-45.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 8819192
+  },
+  {
+    "sha256": "1dc4973f84135b4e72012f15784b9ec36597b153f0be72f6201fa60b8486671b",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-10-23_16-10-08.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 8098077
+  },
+  {
+    "sha256": "f672cd75eb438fdb04842f7f4276f6bad3d06a82dac3a8f38b8855186ed1a08c",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-10-24_11-25-51.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6548632
+  },
+  {
+    "sha256": "0c081dd38a137aacb93cd13149d6f51189cf9ede54f9049a54aaec87ebe6078e",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-10-23_14-34-47.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5535619
+  },
+  {
+    "sha256": "f760d5e925f2b8e028114f074e5bf4bcd2a492fc4859583b1272ea8dd8c02bfa",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-11-04_16-01-33.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 8420488
+  },
+  {
+    "sha256": "57006a3fba27ea85313773bcf88022bac11f8462daa10cd86c5e202be98595b8",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-11-04_15-03-56.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 8796051
+  },
+  {
+    "sha256": "23074f023cfc3d1f6febcbf9862d94e452ab77cecad3be7eced8c5c9e22499ff",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-11-05_14-48-30.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 9168310
+  },
+  {
+    "sha256": "ef3f0f7e495c6bd211848132ee64c0bb7810fe65a1b9028b4f746dbbc217754b",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-11-04_14-39-45.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 8678626
+  },
+  {
+    "sha256": "62c03179799707b601730e31971553c35ca57ed14e35b282425f248a6ef03ab5",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-11-05_15-52-48.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5291300
+  },
+  {
+    "sha256": "0ad502f6b1410c0c95b630521c066c4d256a08a6aa959682ac82398a663ba153",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/pycharm_mac/screenshot_2024-11-04_11-06-21.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 16857709
+  },
+  {
+    "sha256": "0b64a6c7dbb07c49f410bb46643f1910faf1fd32f328fe85af4b825d4fbe72cf",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_20-58-06.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5007192
+  },
+  {
+    "sha256": "04a613f433b054ff3547b059687c2d506d8d1b7e6eac05553489e7383b8f361f",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_20-58-49.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 4982760
+  },
+  {
+    "sha256": "d88e7fe0fcf4f59ffea4afbeb0877a99bccb6a12c778b3c9091354dcf4cc801b",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_21-01-36.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 4811468
+  },
+  {
+    "sha256": "c7d97e1a37cd3bc77bae8af9519fe7d5291cefe4cec87cb7964857195215e318",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_19-22-39.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 4578835
+  },
+  {
+    "sha256": "bc727c203bc0e2ed62174bb5f4e9ee12b161a12e206b26dc0bc2ea1f6ef2c5ef",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_18-52-10.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5238424
+  },
+  {
+    "sha256": "6edba182ff1cf42393ceeeff2d7c10b248b7f0e071af9bae1f07d277a459d7e0",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_21-09-18.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5122176
+  },
+  {
+    "sha256": "d53b52cd641912116a1964aca2b1d6aa7d79a97d2ff2f543e38763ff3fb27ba7",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_20-55-35.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5304691
+  },
+  {
+    "sha256": "a71e3364b3c94b05516089d84dca2d223552ae4fc341a75e696659670a827088",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_20-56-26.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5237967
+  },
+  {
+    "sha256": "6c4462b6f7475616f3128114e4ac4516b0932f1f69639dc8d71a168f0d0403d3",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_19-53-50.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 6268387
+  },
+  {
+    "sha256": "2592876682dfed7953602a3f389de06459da6bc05f787edba0bbc7192e852c60",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vmware_mac/screenshot_2024-11-28_18-51-05.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 5038937
+  },
+  {
+    "sha256": "37f312a3d1b4eac628f6d05a54ab25cb8ece2a1e7211d37ab11dca17ecd646d1",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-12-03_17-12-24.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1494283
+  },
+  {
+    "sha256": "358081014478fd7aa813ed99f71e544f185891938c1452bf243656f662d1e67c",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-11-16_14-41-19.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1046335
+  },
+  {
+    "sha256": "57a9e0f55ad11b826730a71baab9c8526a314abe24bcabf95602f49931520765",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-11-16_15-00-14.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1413648
+  },
+  {
+    "sha256": "fe7d7bdff894cfaceb93034b89ebc96665347c47bcb7ec2a104b519ba5d01a2a",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-12-03_16-50-00.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1650799
+  },
+  {
+    "sha256": "36a6278abb941d0cfd9d53379a4892b689c03203831e977e2a900d4d90f39f01",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-12-03_17-17-39.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1560675
+  },
+  {
+    "sha256": "de891503dbc9d0d94b5a9a2aeb1cda431e270ae4ba4473f63f823e368f542e1d",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-12-03_17-22-18.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1605152
+  },
+  {
+    "sha256": "79b08396afacdee5df6dcd86e31bc429123c9d7492e8b88464f0639007a145e0",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-12-03_17-13-58.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1633613
+  },
+  {
+    "sha256": "ac641bb2497372333c9cdb2bd8d0533ac7e9b5c361d1983504c43292c20d96b2",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-10-23_19-01-41.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 704471
+  },
+  {
+    "sha256": "f6445a2cb858984784ca019ee08188d597eb86b50b92f59cc74ea7f2a0f10d2c",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-10-23_19-14-18.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1510152
+  },
+  {
+    "sha256": "6dfbd4b90234c4d3a9178b4b0e70aa56e6840c2db2771d932b9846d9b667a167",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/vscode_mac/screenshot_2024-11-16_14-51-28.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 1074485
+  },
+  {
+    "sha256": "66c97a67f13e3fdc532846fc5e3ca5d164ba46a6be11c80843cd0af8047c9ca9",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_20-18-39.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3049069
+  },
+  {
+    "sha256": "29a95ef15a6c2e8b2b6011e57128dc90803a80230f1f4ff5cc12710886bf36b6",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_21-21-48.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3423748
+  },
+  {
+    "sha256": "d8967aa5cca5dd5020a1f016610ad54dafe7b567c043ebae4604b84c547c6748",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_21-13-29.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3448875
+  },
+  {
+    "sha256": "dc30084c3290286758331542a9a77037d2a69fd0190015350aefc38d7527bef0",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_21-39-38.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 405747
+  },
+  {
+    "sha256": "09060c7245ed2db6b547f07cd3745745908bbbe79bdebd869db694c75656c183",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_21-17-32.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3395182
+  },
+  {
+    "sha256": "de122d251acdd802a338447c37d3834da07ab4618d9633b7a518ae9869333e29",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_21-27-37.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3371227
+  },
+  {
+    "sha256": "cb8734839fb6e67cdf318bbfdb971fb19c87810ac4456fa129dd70bb52572663",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_20-56-24.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 426469
+  },
+  {
+    "sha256": "8b04da164fb3705ee6da02bf73991664fa74249aba09e5f96ee2febf42d4e05d",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_20-01-20.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3138823
+  },
+  {
+    "sha256": "a8c654338e7422bf7518ada89f8ebb8c83eb2c6d80ff8c59bf97bf7bd76187e6",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_20-53-13.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 397886
+  },
+  {
+    "sha256": "d31747893c1069d2c8b469f31822e0fe2875b808905290c12f5ec34f03136606",
+    "set": "screenspot-pro",
+    "source": "https://huggingface.co/datasets/likaixin/ScreenSpot-Pro/resolve/210e78d3844251110bff86c95835ebd37a6930fa/images/word_mac/screenshot_2024-10-23_20-03-14.png",
+    "revision": "210e78d3844251110bff86c95835ebd37a6930fa",
+    "licence": "MIT (dataset card)",
+    "bytes": 3186292
+  },
+  {
+    "sha256": "efb040a7d1f8f32e4a6284b2c4606fcc7361410019803b6dad65d13fb56375bc",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/DDWOR3T8WC.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 372203
+  },
+  {
+    "sha256": "2ddab8942bcaf484f54fcb5d789842b89088c9ead34638b0193e3ee41d9cce0e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/Plv7sx72z6.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 282955
+  },
+  {
+    "sha256": "c28780e191de1fc8b6072009674a749bb45b5e6f6052a16451a974aa0ab76d33",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/cIwmHfS5VV.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 285468
+  },
+  {
+    "sha256": "f34dc19641ec7fbd20d3919b77d787d4b4bee9d4c5ae961581ba30b4519277ca",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/2ENZHM7E2X.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 725492
+  },
+  {
+    "sha256": "bb4e37696340369b1a2af0681eaa8bf769327aeaced3c5f721850e8d6b8ec1b7",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/l8sf22rM6n.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 159123
+  },
+  {
+    "sha256": "afa4f74b125121bb40d53b5eabbb1c037b6b4efb335b9735b13d528f69e28696",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/ZX1JN9R9C5.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 223777
+  },
+  {
+    "sha256": "2e94597efa3b448c06d2f8658bc4fcd6a048f15a83948cf430522a8155a3928c",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/wWpMG3bpUD.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 413945
+  },
+  {
+    "sha256": "a96e1ab128b5a44c10a74c0458ce621b466902b9031d6a22bf8cd68566c2fbac",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/l1SV14v5KJ.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 614725
+  },
+  {
+    "sha256": "8132bf87aae4015e0f9c6246ebf871989c1e4ffe6bff2dc351cd222123688b7e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/07JVNIBSB9.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 302131
+  },
+  {
+    "sha256": "7b4f10ec9e8a3c5e072dfa8c56a444560864d67848c9e1539321494e5f82840e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/SJ1YJQMOGW.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 341123
+  },
+  {
+    "sha256": "cea0ce91e6d120e851aa4ab791ab6b5607ae18ac423251dff9d4c21a51808089",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/rZEnVGu0rv.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 65540
+  },
+  {
+    "sha256": "8c7d3c78063764870d6939373e772b37d77b63ad0dad572cec8308161db2ea40",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/17VE1HC7Z9.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 272321
+  },
+  {
+    "sha256": "3dbfba0fbbb68a65502880fad7cca2d598b160b955ff0f89dc35ffa894f6c31d",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/nUFdoivBO8.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 391833
+  },
+  {
+    "sha256": "6b52ac8469c91aabd5d638fd598aec33e0f2e33d76231529c7410bc76f819fdf",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/F2qP3vDPSp.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1159231
+  },
+  {
+    "sha256": "820daebea3a260f0ed6c50d9827f8303a02e55a3ebc1afb6b78c34420b00a629",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/X85C51OAHA.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 281207
+  },
+  {
+    "sha256": "9e26d7d62f8d197a9cdb645cd765219afdbd9d7f7352253ed1f2a650568e7bae",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/UJEEK2XCW7.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 192198
+  },
+  {
+    "sha256": "6eb94a6de1350fca30d89b3d88e8b57efa68d84d0b48cfbfe2ac8ba080c4e551",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/0ombUjVVAI.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 176975
+  },
+  {
+    "sha256": "628a126e0774bd4ac1c5a0a194e73d788b738d0250528384c765aaeb33363dac",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/BM35AF086O.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 867063
+  },
+  {
+    "sha256": "5b014aadd192b7778654dcb83cf8c195846802edaa82e36e9fff4824d90265ee",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/7JW3IENVKW.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 577707
+  },
+  {
+    "sha256": "bbb17ae9b867b4ea2331628c6ae84eb47ae3489352993febe2a508488cbeba9b",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/A7ZEJm25hP.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 226507
+  },
+  {
+    "sha256": "f827c55b1121c0d4d0365041346c0dbffdee8cae96e321da37eeb80ea08bb0aa",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/7NQUN7RBA5.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 266400
+  },
+  {
+    "sha256": "6ab488037e68dd288b02b732e71e0c0c6d17697138391916ae6ed6fb5d30d618",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/IZ1KbKvlLg.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 181367
+  },
+  {
+    "sha256": "2130560ed40eb130ff108fe4d0b1d08d1f77f2c5e26582f0161a21a9c4444dea",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/XQ52HJNEH5.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 965124
+  },
+  {
+    "sha256": "cb11238c604a815a0a3998a4f64161b3b6df9621306cc2c0e9f6f66a45d60406",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/2TeQ48aM48.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 87952
+  },
+  {
+    "sha256": "453f8ffa638edbb32aa4044ad2e8d608c75f0c195ecf41577f5872fcbd76a61e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/I8B0XHIW8M.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 699635
+  },
+  {
+    "sha256": "a000918382edab60a684e35f96461bda8f989500152ed41377a3ba2610b2f772",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/eWUE7CwT9p.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 215959
+  },
+  {
+    "sha256": "1198f8c2096eb9e70b871a791f1d8079499e61c8821ba2402a4ae2f26d3d5925",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/BHXSNCTIKJ.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 825201
+  },
+  {
+    "sha256": "5ba4cfea2d3f2679e25bd3bc77882f09c374db8bb93133e4fce923062a2b39d9",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/mMBNkv9deo.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 277990
+  },
+  {
+    "sha256": "2008e6befb6797952f50009536372100478947323437452f5ad7d2555f5f9baa",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/2r2EGLJKi7.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 147506
+  },
+  {
+    "sha256": "dc873ffa8937283aa313bf01523018b16f2c30d2fa8940b64f2e0544e9d76021",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/u9BcjAUTlQ.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 127923
+  },
+  {
+    "sha256": "3719102c12aa406e128dd9194ec024d2145a7d3bc2934c68ae7efacc098b1d69",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/3665T6DMTQ.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 464865
+  },
+  {
+    "sha256": "17507078cd4d18917c403ae6e3263554890b4b26528fc69c28cef7b8e93bc16d",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/IJOYC65OCU.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 151766
+  },
+  {
+    "sha256": "7674a0b45728c2860c757e1fe00d8cb4b6b1123407d192d84c383de2153c9b8e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/X0E85ITYFJ.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 669415
+  },
+  {
+    "sha256": "cbbe1a30c1ced047f4ee5228cf4d021d4b22d05244c5ad93346b7f56d26b9284",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/FQX7O9Z3HY.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 656353
+  },
+  {
+    "sha256": "5ba245dfdff279c72d51a4b3a3bcac35663908f6cc73deab87b07b64ca7dc031",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/aB5dapCXde.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 189235
+  },
+  {
+    "sha256": "246d077f5062b068673ac1afffd061f055ac862e6bb71e6ef5316baf634c32d0",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/1YJ0KGXNKU.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 233564
+  },
+  {
+    "sha256": "ccce0d36045c3b31090e5aad002cf142ad6d96e1df61a6585b992a9817300168",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/T4LDK7SR0X.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 703410
+  },
+  {
+    "sha256": "33ef616b466371d65086246b51b04362b7332dfe185e48c2c331cd78fc4f6040",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/LApQBqioDJ.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 626372
+  },
+  {
+    "sha256": "3cdc329e7c964a34a32c6981bea2ab75df0125e79c53ef577a9e7d3472847d70",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/9S1Z75JVOM.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 521549
+  },
+  {
+    "sha256": "acee65d1b07bfe49a8e399e9c0b47d7d93d297e7fe8ed6f4d89ac2d88be29a48",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/xZksoRb976.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 161436
+  },
+  {
+    "sha256": "43c85009a0e5b6e878cae6841ccb1737e82d03d4fa3e2271820b4468dbaf400a",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/Dd5jH9nufm.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 650426
+  },
+  {
+    "sha256": "62d61d254fdbc128c41004887331078712ba3cad34efe822b9b66b049cb0c52a",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/wun8PhjByw.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 153881
+  },
+  {
+    "sha256": "5516d7e997b461fbea0088ec2c911bbd821aa9d02c1f57b20d60521593c8801e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/NL9DJBVIYU.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1922539
+  },
+  {
+    "sha256": "4c73421053b38b07eb571b1c996b5b4c9b40fa1877daf3e4e695b1d8156a6f4e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/0NVmz0b7L0.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 192765
+  },
+  {
+    "sha256": "ab51a77de1290d881d5827631cbbfd5cb73db87433bc1d182992040d7e4d174b",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/RR8T7414NV.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 297317
+  },
+  {
+    "sha256": "96c2b9d29dd83e5eb38687b99745c3838d03a2753b4bc0c2200a3582c1f2385c",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/oODH5wNXxj.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 236480
+  },
+  {
+    "sha256": "1036cf49d18e9cb6ef0f21ef94dea134153785e3247fff273095fd5998edcfd8",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/qkByHYi0jR.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 109431
+  },
+  {
+    "sha256": "0f3945693e136bd8b37dc089b2f6b92bf0edec8fff867cbda75040442d135e80",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/KHXS7B1U44.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 708176
+  },
+  {
+    "sha256": "73a0b4e7ec0030f3e6b093985b00e4c10db3ea6fc9ce4221cd3ceb9caf9ba7a1",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/J7nmwdoXTR.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 94244
+  },
+  {
+    "sha256": "9f92b277aaf206a1606a107aeec6f5d8969e4df6992fcd274302a00d465f148b",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/CFCohPPz5C.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 456618
+  },
+  {
+    "sha256": "d430b71ee8d2f0488672ca59dbae6c85985dc759d78533c64d44d976d9c55bbd",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/bm06fWt3Oy.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1038207
+  },
+  {
+    "sha256": "18fa72183100659686519ec37f128e5b7d19c4c0e3054f77071dc601c4230e1c",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/MZSHLRLER1.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 267545
+  },
+  {
+    "sha256": "1a4e9f822c3d8e9a9724b3efb9db61461d27ad2e705363c14b8739df8178dd0f",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/ulmbnPhoBQ.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1083752
+  },
+  {
+    "sha256": "2994304c014aa8b795d5be8383e57e6046c858701cb0cf7dabb952e65ba23788",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/pakqrW3f3S.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 209352
+  },
+  {
+    "sha256": "836415cc6a477ef25438cadb9f7574e4411d4634920f46dbd6ce0324ed70f8d7",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/FA3EIo8w05.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 201184
+  },
+  {
+    "sha256": "e3705291b7dc262ad348d9ecde988ed0a8aef38eab955e17043aa6504d0477a0",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/ohiYxEdwYz.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1494617
+  },
+  {
+    "sha256": "ae29a40529ee27708bbfe093f9af479a45310294b07b64779bd10806e5cccc5f",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/3zYUXIQcmA.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 119457
+  },
+  {
+    "sha256": "3c9c37f9f530860ae17940f3470fa89909f9446f2b6071bf8278b054394fd821",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/5TLJMXTVRF.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 152210
+  },
+  {
+    "sha256": "ead7203d245912ecbfc1fed2ba7fc54fcaab3f1c3d444249a094dcb7eae31daa",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/OMQI5J926Q.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 211008
+  },
+  {
+    "sha256": "28d312124f28cf5a7c3f8eb0f745ab69c88a1266797b96c1f87ddf39ba9b2de7",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/CSX8vMhbjY.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 239488
+  },
+  {
+    "sha256": "ed4cc6eac3d5681b7a0818205aada6e5d67a723926a892cc2290dd455c35093e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/3MwkAVUe4d.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 221022
+  },
+  {
+    "sha256": "eb2cadda98321a998626142477019c4e474dad8fbd7b8579b8cef0a01c996afb",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/X3oULz4IY6.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 223827
+  },
+  {
+    "sha256": "abddefad07deaf4936ae2bf308a3e1eaf41ec3479d089380748094d034c05aba",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/DEFCEB4U9S.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1109553
+  },
+  {
+    "sha256": "6d7703a0c33ec358d934311f3957156bbc66b2f87e19ebc43dcc760c3d4d14d4",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/eVSYgzYOGd.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1045689
+  },
+  {
+    "sha256": "8b53458ff6bc6bde6def4c33de32e0f026b7d469c8c4c320276bad06c0630703",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/DF6iNtXc3T.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 153938
+  },
+  {
+    "sha256": "b7c90ab463fd1c9eb57c3a68bc561f9447934bfd161cd873347c3b01074beb3a",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/TFTjusDjPe.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 143970
+  },
+  {
+    "sha256": "40f3f8704a828742ad4c94c5e14463d7757777d25064e7c102a1b1953c1aa99b",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/6GNDSETVY9.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1118939
+  },
+  {
+    "sha256": "9ee52cf1c780db5f8b12fc89cbe94cfcd61890a05776961d1e9babd8a97d0f58",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/XBQyRfME3f.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 529724
+  },
+  {
+    "sha256": "613a2213b993011d20ba7432b1ad50702152cc65491c58e63ef6178ff8a7c99c",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/BT7yWIQyPi.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 301952
+  },
+  {
+    "sha256": "011a5ad5527f5477275ff3d600d649eaf150061d34b0f776b26c7093dcbde784",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/Gmy8mWXMdK.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1093709
+  },
+  {
+    "sha256": "bd1245f2bf7bbe107f969418a81c3718075d924d3f922bfe8613eed756d5f0fb",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/KeSZ4lSKNS.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 252688
+  },
+  {
+    "sha256": "b3cf632988dd9bc309d8e44a050f90543913d8e9da7cb03636e56c40b2386f64",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/2XIa0KyxIh.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 427877
+  },
+  {
+    "sha256": "8c6ed7d7c6bb3fb570d575ee2b67129cb0473434a8b62cd455738c12c6f29460",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/TdyOBtT7nP.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 110533
+  },
+  {
+    "sha256": "51cba0f016a1dcccc167ab7d0c074c14763c5db5f0a87ac7e28c05a0fbb09730",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/5KLFDjQGy6.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 187939
+  },
+  {
+    "sha256": "ef395e8392145c550b0bba098c9ec30a746f55b1afd6d14595bb6839055bcf66",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/ZofGAgx6b9.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 302774
+  },
+  {
+    "sha256": "02b5f6bc6450309c01ad10919a8997e4cf7c3b84c3ba8d8d69a07f64d7ed1b8f",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/OH23HT37NP.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 839295
+  },
+  {
+    "sha256": "797d9e1b88e039868033062453354131b8980a0faadf9825431c7331e833b872",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/D7onqmvcmj.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 473032
+  },
+  {
+    "sha256": "a68e8550a40234247b0ad2df67d6fd8e1b2eafe2e69c8461e063e67582e143f2",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/IJJKnL5DD9.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1102184
+  },
+  {
+    "sha256": "69f95759ea02e50249685ef3efe6f21505ac4bca7fbfd2dd23cc90c4fad35d26",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/9GDGV3U5J4.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 496984
+  },
+  {
+    "sha256": "6c5ec80237b2c7c9fe4c4c3ac090aea0777e68e3af807ba79c87f77de827102e",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/IIUBVIO06D.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 323104
+  },
+  {
+    "sha256": "14dba0b43577af51cb9cd878e2905fe5535aafb8bf3b457b14af54fa029688e6",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/wvB8GQi0pR.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 337465
+  },
+  {
+    "sha256": "31550be0c64e0bb3895a1737bde342b480a3a752c3b307e880983b624302ee34",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/2UccveuycN.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 148498
+  },
+  {
+    "sha256": "1fdadc6f03dac6800df40c2d20681ded6599e071ead7b55fbf527956361ad170",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/4NVKY1C69O.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1155600
+  },
+  {
+    "sha256": "fda63f8fb529a3d57f2173449c6756be45ecd01d8e6941f625758e6b3b4ea4f7",
+    "set": "osworld-g",
+    "source": "https://raw.githubusercontent.com/xlang-ai/OSWorld-G/daa6bd8e0e629f0917ad2984df930bf0bd967540/benchmark/images/NS4vEYCV7u.png",
+    "revision": "daa6bd8e0e629f0917ad2984df930bf0bd967540",
+    "licence": "Apache-2.0 (README badge only; no licence file found)",
+    "bytes": 1130746
+  }
+]
