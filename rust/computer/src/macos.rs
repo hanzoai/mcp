@@ -33,6 +33,9 @@ use watch::Watch;
 
 /// Longest one message to an application may take.
 const TIMEOUT: f32 = 0.5;
+/// How long one step of a slider may take, and how many are worth taking.
+const STEP: Duration = Duration::from_millis(100);
+const STEPS: usize = 1000;
 /// How long a field may take to show what it was given.
 const TAKEN: Duration = Duration::from_millis(500);
 /// How long a walk is reused: while the application reports its changes, and
@@ -365,7 +368,15 @@ impl Mac {
                     .trim()
                     .parse()
                     .map_err(|_| anyhow!("a slider takes a number, not {value:?}"))?;
-                ax.set("AXValue", &CFNumber::new_f64(number))
+                let error = ax.set("AXValue", &CFNumber::new_f64(number));
+                // A page's slider may say yes and stay where it is.
+                if error == AXError::Success && slide(ax, number) {
+                    return Ok(());
+                }
+                if error == AXError::Success {
+                    bail!("the slider did not move to {number}");
+                }
+                error
             }
             Role::Field => {
                 let before = ax.string("AXValue");
@@ -549,6 +560,51 @@ impl Mac {
             }
         }
     }
+}
+
+/// Where a slider stands, once it has stopped being where it was.
+fn level(ax: &Ax, was: Option<f64>) -> Option<f64> {
+    let read = || {
+        let value = ax.attr("AXValue").ok()?;
+        value.downcast_ref::<CFNumber>().and_then(CFNumber::as_f64)
+    };
+    let started = Instant::now();
+    loop {
+        let now = read();
+        if now != was || started.elapsed() > STEP {
+            return now;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Step a slider to `number`, or to the step that reaches past it. Whether it
+/// got there.
+fn slide(ax: &Ax, number: f64) -> bool {
+    let close = |at: f64| (at - number).abs() < 1e-6;
+    let mut at = level(ax, None);
+    // One that took the value shows it within a step's time.
+    if at.is_some_and(|at| !close(at)) {
+        at = level(ax, at);
+    }
+    for _ in 0..STEPS {
+        let Some(now) = at else { return false };
+        if close(now) {
+            return true;
+        }
+        let up = now < number;
+        let action = if up { "AXIncrement" } else { "AXDecrement" };
+        if ax.perform(action) != AXError::Success {
+            return false;
+        }
+        at = level(ax, Some(now));
+        match at {
+            Some(next) if next == now => return false,
+            Some(next) if (next < number) != up => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 impl Native for Mac {
