@@ -142,10 +142,10 @@ fn zoo_is_registered_in_canonical_22_tool_surface() {
         .filter_map(Value::as_str)
         .collect();
     assert_eq!(actions.as_slice(), ZOO_ACTIONS);
-    assert_eq!(ZOO_ACTIONS.len(), 56);
+    assert_eq!(ZOO_ACTIONS.len(), 61);
     assert_eq!(actions.iter().collect::<std::collections::HashSet<_>>().len(), actions.len());
     let fields = &def["inputSchema"]["properties"];
-    for name in ["holder", "fencing_token", "weight_sha256", "gate_program", "checks", "run_id", "job_id", "history", "cursor", "gate_version", "evidence_digest"] {
+    for name in ["holder", "fencing_token", "weight_sha256", "gate_program", "checks", "run_id", "job_id", "history", "cursor", "gate_version", "evidence_digest", "agent_id", "agent_llm", "decision", "subject_digest", "claim_id", "published_claims"] {
         assert!(fields.get(name).is_some(), "missing {name}");
     }
     for name in ["certified", "bf16_gates_passed", "quant_gates_passed", "sha256_verified"] {

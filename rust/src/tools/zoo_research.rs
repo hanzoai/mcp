@@ -38,6 +38,13 @@ pub(super) fn valid_result(action: &str, row: &Value, private: bool) -> bool {
             private
                 && row["visibility"] == "private_included"
                 && row["sources"].is_object()
+                && row["summary"].is_object()
+                && row["alerts"].is_array()
+                && row["org"].as_str().is_some_and(|s| !s.is_empty())
+                && row["generated_at"].as_str().is_some_and(|s| !s.is_empty())
+                && row["agents"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(super::reports::valid_agent))
                 && row["total"].as_u64().is_some_and(|n| {
                     row["data"].as_array().is_some_and(|rows| {
                         rows.len() as u64 <= n

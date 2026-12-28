@@ -72,9 +72,14 @@ pub const ZOO_ACTIONS: &[&str] = &[
     "verifications",
     "revisions",
     "add_revision",
+    "agent_heartbeat",
+    "agent_delete",
+    "review",
+    "publish",
+    "retract",
 ];
 
-pub const ZOO_DESCRIPTION: &str = "Hanzo Zoo research workspace (/v1/zoo). Inspect model lineage, compare benchmarks, link private Science runs, track fleet and generation leases, and review release evidence. Publication and certification stay with Zoo.";
+pub const ZOO_DESCRIPTION: &str = "Hanzo Zoo research workspace (/v1/zoo). Track private agent declarations and managed work, link Science evidence and compare releases. Human IAM publishers may review, publish or retract a specific release. Zoo derives certification.";
 
 /// Full MCP tool schema for the canonical `zoo` tool.
 pub fn zoo_schema() -> Value {
@@ -87,7 +92,7 @@ pub fn zoo_schema() -> Value {
                 "action": {
                     "type": "string",
                     "enum": ZOO_ACTIONS,
-                    "description": "Zoo action. Use status for gate definitions, gates or verify for read-only release evidence, and add_revision for private Science links."
+                    "description": "Use agent_heartbeat or agent_delete for private session declarations. Read gates or verify before review. Set include_private=true for review, publish or retract."
                 },
                 "species": {
                     "type": "string",
@@ -107,7 +112,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "id": {
                     "type": "string",
-                    "description": "Resource identifier (required for model, update_model, update_gate, specimen, specimen_ancestors, specimen_descendants; optional for commons and memory_banks)"
+                    "description": "Resource ID. Use an exact model ID for update_model, update_gate, review, publish and retract."
                 },
                 "relation": {
                     "type": "string",
@@ -128,7 +133,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "status": {
                     "type": "string",
-                    "description": "Status filter (models, fleet, release_index) or target status (update_model)"
+                    "description": "Status filter, update_model lifecycle or agent_heartbeat status (active, completed, failed)."
                 },
                 "kind": {
                     "type": "string",
@@ -168,7 +173,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "eta": {
                     "type": "string",
-                    "description": "Target release ETA (update_model)"
+                    "description": "Target ETA (update_model, agent_heartbeat)"
                 },
                 "active_job_id": {
                     "type": "string",
@@ -176,7 +181,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "hardware_class": {
                     "type": "string",
-                    "description": "Hardware class label (update_model, update_gate)"
+                    "description": "Hardware class label (update_model, update_gate, agent_heartbeat)"
                 },
                 "visibility":{"type":"string","enum":["private"],"description":"Writes stay private pending independent review."},
                 "workstream":{"type":"string","description":"Active workstream for update_generation"},

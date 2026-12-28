@@ -109,7 +109,7 @@ afterEach(() => {
 });
 
 describe('zoo canonical registration & schema', () => {
-  test('registers zoo in canonical 22-tool HIP-0300 surface with all 56 actions and 10 species', () => {
+  test('registers zoo in canonical 22-tool HIP-0300 surface with all 61 actions and 10 species', () => {
     expect(CANONICAL_TOOL_NAMES).toHaveLength(22);
     expect(CANONICAL_TOOL_NAMES).toContain('zoo');
     expect(allUnifiedTools).toHaveLength(22);
@@ -119,9 +119,9 @@ describe('zoo canonical registration & schema', () => {
     ]);
     expect(ZOO_DESCENDANT_RELATIONS).toEqual(['finetune', 'adapter', 'merge', 'quantized']);
     expect(ZOO_GATE_STATUSES).toEqual(['pass', 'fail', 'running', 'pending', 'blocked', 'reported']);
-    expect(ZOO_ACTIONS).toHaveLength(56);
+    expect(ZOO_ACTIONS).toHaveLength(61);
     expect(new Set(ZOO_ACTIONS).size).toBe(ZOO_ACTIONS.length);
-    for (const field of ['phase', 'run_id', 'job_id', 'models', 'gate_version', 'artifact_revision', 'parent_checkpoint_sha256', 'holder', 'fencing_token', 'track', 'gate_program', 'weight_sha256', 'checks', 'evidence_digest']) {
+    for (const field of ['phase', 'run_id', 'job_id', 'models', 'gate_version', 'artifact_revision', 'parent_checkpoint_sha256', 'holder', 'fencing_token', 'track', 'gate_program', 'weight_sha256', 'checks', 'evidence_digest', 'agent_id', 'agent_llm', 'decision', 'subject_digest', 'claim_id', 'published_claims']) {
       expect(zooTool.inputSchema.properties).toHaveProperty(field);
     }
     for (const field of ['certified', 'bf16_gates_passed', 'quant_gates_passed', 'sha256_verified']) {

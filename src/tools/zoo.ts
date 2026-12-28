@@ -21,6 +21,11 @@
  *   updates              GET  /v1/zoo/updates
  *   models               GET  /v1/zoo/models
  *   model                GET  /v1/zoo/models/:id
+ *   agent_heartbeat      POST /v1/zoo/agents/heartbeat
+ *   agent_delete         DELETE /v1/zoo/agents/:agent_id
+ *   review               POST /v1/zoo/updates
+ *   publish              POST /v1/zoo/models/:id/publish
+ *   retract              DELETE /v1/zoo/models/:id/publish/:claim_id
  *   update_model         POST /v1/zoo/models/:id/status
  *   update_gate          POST /v1/zoo/models/:id/gates
  *   specimen             GET  /v1/zoo/specimens/:id
@@ -59,6 +64,7 @@ import {
   type ZooSpecies,
 } from './zoo-schema.js';
 
+import { auditDigest, isReport, reportRequest, REPORT_ACTIONS, validReport } from './zoo-reports.js';
 import { isGeneration, needsIAM, researchRequest, validZooResult, RESEARCH_ACTIONS, type ResearchAction } from './zoo-research.js';
 
 export { ZOO_ACTIONS, ZOO_SPECIES, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, type ZooAction, type ZooSpecies, type ZooDescendantRelation };
@@ -75,6 +81,7 @@ const ZOO_WRITE_ACTIONS = new Set<string>([
   'release',
   'audit',
   'confirm',
+  ...REPORT_ACTIONS,
 ]);
 const DESCENDANT_RELATION_SET = new Set<string>(ZOO_DESCENDANT_RELATIONS);
 const GATE_STATUS_SET = new Set<string>(ZOO_GATE_STATUSES);
@@ -153,12 +160,6 @@ function optionalFencingToken(v: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0)
     throw new Error('fencing_token must be a positive safe integer');
   return value;
-}
-
-function auditDigest(value: unknown, field: string): string {
-  const digest = nonEmptyString(value)?.toLowerCase().replace(/^sha256:/, '');
-  if (!digest || !/^[0-9a-f]{64}$/.test(digest)) throw new Error(`${field} requires a SHA-256 digest`);
-  return digest;
 }
 
 function validateSegment(raw: unknown, field: string): string {
@@ -327,7 +328,7 @@ function extractErrorMessage(body: unknown): string {
 
 async function callZoo(
   action: string,
-  method: 'GET' | 'PUT' | 'POST',
+  method: 'GET' | 'PUT' | 'POST' | 'DELETE',
   reqPath: string,
   opts: {
     token?: string;
@@ -372,7 +373,10 @@ async function callZoo(
   if (refused) return refused.result;
 
   if (res.ok) {
-    if (!validZooResult(action, parsed, method !== 'GET' || new URLSearchParams(reqPath.split('?')[1]).get('include_private') === 'true')) {
+    const valid = isReport(action)
+      ? validReport(action, reqPath, opts.body, parsed)
+      : validZooResult(action, parsed, method !== 'GET' || new URLSearchParams(reqPath.split('?')[1]).get('include_private') === 'true');
+    if (!valid) {
       return errEnvelope(action, 'UPSTREAM', 'Zoo returned an invalid response');
     }
     return okEnvelope(action, parsed);
@@ -436,6 +440,12 @@ export const zooTool: Tool = {
       }
       if ((action === 'update_model' || action === 'update_gate') && isGeneration(validateSegment(args.id, 'id'))) {
         throw new Error('An exact model ID is required');
+      }
+      if (isReport(action)) {
+        const request = reportRequest(action, args, org);
+        return await callZoo(action, request.method, request.path + qs(request.query ?? {}), {
+          token: auth.token, org, body: request.body,
+        });
       }
       if (RESEARCH_ACTIONS.includes(action as ResearchAction)) {
         const request = researchRequest(action as ResearchAction, args, org, includePrivate, validateSegment);

@@ -48,6 +48,13 @@ export function isGeneration(id: string): boolean {
   return /^zen[1-9][0-9]*$/i.test(id.trim());
 }
 
+export function validAgent(v: unknown): boolean {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const row = v as Args;
+  return row.source === 'declared' && [row.agent_id, row.last_heartbeat_at, row.updated_at, row.status]
+    .every(s => typeof s === 'string' && s.trim());
+}
+
 export function validZooResult(action: string, response: unknown, privateRead = false): boolean {
   if (!response || Array.isArray(response) || typeof response !== 'object') return false;
   const row = response as Args;
@@ -55,6 +62,9 @@ export function validZooResult(action: string, response: unknown, privateRead = 
   if ('visibility' in row && row.visibility !== (privateRead ? 'private_included' : 'public')) return false;
   if (action === 'fleet') return privateRead && row.visibility === 'private_included' &&
     Boolean(row.sources && typeof row.sources === 'object' && !Array.isArray(row.sources)) &&
+    Boolean(row.summary && typeof row.summary === 'object' && !Array.isArray(row.summary)) &&
+    typeof row.org === 'string' && row.org.length > 0 && typeof row.generated_at === 'string' && row.generated_at.length > 0 &&
+    Array.isArray(row.alerts) && Array.isArray(row.agents) && row.agents.every(validAgent) &&
     Array.isArray(row.data) && Number.isSafeInteger(row.total) && row.data.length <= Number(row.total) &&
     row.data.every(r => r?.kind === 'worker' || r?.kind === 'job');
   if (action === 'gates' && 'generation' in row) return Array.isArray(row.models);
@@ -99,7 +109,7 @@ function revision(args: Args, org?: string): Record<string, string> {
   if (args.visibility !== undefined && args.visibility !== 'private') throw new Error('revisions must be private');
   if ('certified' in args) throw new Error('certification is derived by Zoo');
   const phase = required(args, 'phase');
-  if (!fields.phase.enum.includes(phase)) throw new Error('unknown revision phase');
+  if (!['design', 'training', 'evaluation', 'review', 'archived'].includes(phase)) throw new Error('unknown revision phase');
   const card: Record<string, string> = {
     model: required(args, 'model'), family: required(args, 'family'),
     phase, summary: required(args, 'summary'), visibility: 'private',

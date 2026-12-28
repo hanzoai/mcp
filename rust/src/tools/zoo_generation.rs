@@ -56,7 +56,7 @@ fn opt_fencing_token(params: &Value) -> std::result::Result<Option<Value>, Strin
     }
 }
 
-fn audit_digest(params: &Value, key: &str) -> Result<String, String> {
+pub(super) fn audit_digest(params: &Value, key: &str) -> Result<String, String> {
     let raw = str_param(params, &[key])
         .unwrap_or_default()
         .to_ascii_lowercase();

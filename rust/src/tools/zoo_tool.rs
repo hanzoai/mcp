@@ -20,6 +20,11 @@
 //!   updates              GET  /v1/zoo/updates
 //!   models               GET  /v1/zoo/models
 //!   model                GET  /v1/zoo/models/:id
+//!   agent_heartbeat      POST /v1/zoo/agents/heartbeat
+//!   agent_delete         DELETE /v1/zoo/agents/:agent_id
+//!   review               POST /v1/zoo/updates
+//!   publish              POST /v1/zoo/models/:id/publish
+//!   retract              DELETE /v1/zoo/models/:id/publish/:claim_id
 //!   update_model         POST /v1/zoo/models/:id/status
 //!   update_gate          POST /v1/zoo/models/:id/gates
 //!   specimen             GET  /v1/zoo/specimens/:id
@@ -40,6 +45,8 @@ use generation::{
     build_audit, build_claim, build_confirm, build_post_update, build_release, build_renew,
     build_update_generation,
 };
+#[path = "zoo_reports.rs"]
+mod reports;
 #[path = "zoo_research.rs"]
 mod research;
 
@@ -371,8 +378,8 @@ impl ZooTool {
         if !query.is_empty() {
             req = req.query(query);
         }
-        if let Some(b) = body {
-            req = req.json(&b);
+        if let Some(b) = &body {
+            req = req.json(b);
         }
 
         let resp = match req.send().await {
@@ -407,7 +414,12 @@ impl ZooTool {
             }
         };
         let parsed = serde_json::from_str::<Value>(&text).unwrap_or_default();
-        if (200..300).contains(&status) && !research::valid_result(action, &parsed, private) {
+        let valid = if reports::handles(action) {
+            reports::valid_result(action, path, body.as_ref(), &parsed)
+        } else {
+            research::valid_result(action, &parsed, private)
+        };
+        if (200..300).contains(&status) && !valid {
             return Ok(failed(envelope_err(
                 "zoo",
                 action,
@@ -528,18 +540,19 @@ impl MCPTool for ZooTool {
             include_private = Some(true);
         }
 
-        let is_write = matches!(
-            action,
-            "update_generation"
-                | "post_update"
-                | "update_model"
-                | "update_gate"
-                | "claim"
-                | "renew"
-                | "release"
-                | "audit"
-                | "confirm"
-        );
+        let is_write = reports::handles(action)
+            || matches!(
+                action,
+                "update_generation"
+                    | "post_update"
+                    | "update_model"
+                    | "update_gate"
+                    | "claim"
+                    | "renew"
+                    | "release"
+                    | "audit"
+                    | "confirm"
+            );
         let (base_url, token, explicit_org, header_org) = match self.resolve_context(
             &params,
             is_write || research::needs_iam(action) || include_private == Some(true),
@@ -572,6 +585,9 @@ impl MCPTool for ZooTool {
         }
         let mut query: Vec<(&'static str, String)> = Vec::new();
         let req = match action {
+            kind if reports::handles(kind) => {
+                reports::request(kind, &params, explicit_org.as_deref(), &mut query)
+            }
             "overview" => {
                 push_scope_query(&mut query, explicit_org.as_deref(), include_private);
                 Ok((Method::GET, "/v1/zoo/overview".to_string(), None))

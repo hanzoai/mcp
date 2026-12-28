@@ -49,9 +49,18 @@
       "training",
       "evaluation",
       "review",
-      "archived"
+      "archived",
+      "train",
+      "distill",
+      "quantize",
+      "gate",
+      "bench",
+      "audit",
+      "eval",
+      "idle",
+      "blocked"
     ],
-    "description": "Phase of a private model revision. Does not grant release approval."
+    "description": "Revision stage (design, training, evaluation, review, archived) or declared heartbeat phase (train, distill, quantize, gate, bench, audit, eval, idle, blocked)."
   },
   "page": {
     "type": "integer",
@@ -77,7 +86,7 @@
   },
   "job_id": {
     "type": "string",
-    "description": "Existing Science or compute job referenced by a lease or private revision. Never submits work."
+    "description": "Existing job ID for a private declaration, lease or revision. A declaration alone does not establish execution."
   },
   "artifact_revision": {
     "type": "string",
@@ -126,7 +135,7 @@
   },
   "ttl_seconds": {
     "type": "integer",
-    "description": "Lease duration in seconds (claim, renew)"
+    "description": "Lease duration (claim, renew) or heartbeat lifetime up to 3600 seconds (default 300)."
   },
   "force": {
     "type": "boolean",
@@ -189,5 +198,148 @@
     "type": "string",
     "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
     "description": "Digest of reviewed evidence from a private ready or confirmed audit. Required for both confirmation and revocation."
+  },
+  "agent_id": {
+    "type": "string",
+    "description": "Stable declaration ID for this IAM subject in the selected project.",
+    "pattern": "^[A-Za-z0-9][A-Za-z0-9.:_-]{0,127}$"
+  },
+  "session_name": {
+    "type": "string",
+    "description": "Private session label. Omit prompts and credentials."
+  },
+  "agent_harness": {
+    "type": "string",
+    "description": "Declared controller harness.",
+    "enum": [
+      "antigravity",
+      "claude",
+      "codex",
+      "hanzo-agent",
+      "custom"
+    ]
+  },
+  "agent_llm": {
+    "type": "string",
+    "description": "Controller model as reported by the agent."
+  },
+  "machine_id": {
+    "type": "string",
+    "description": "Declared machine label. Managed execution is verified separately."
+  },
+  "gpu_backend": {
+    "type": "string",
+    "description": "Reported compute backend.",
+    "enum": [
+      "metal",
+      "cuda",
+      "rocm",
+      "vulkan",
+      "cpu"
+    ]
+  },
+  "target_model": {
+    "type": "string",
+    "description": "Model under development. Supply target_model or phase on a heartbeat."
+  },
+  "study_id": {
+    "type": "string",
+    "description": "Associated Science study ID."
+  },
+  "step_current": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 9007199254740991,
+    "description": "Current step reported by the agent."
+  },
+  "step_total": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 9007199254740991,
+    "description": "Declared total steps, or zero if unknown."
+  },
+  "last_metric": {
+    "type": "string",
+    "description": "Short private metric label from this session."
+  },
+  "decision": {
+    "type": "string",
+    "description": "Independent review of one exact release. Approval does not publish it.",
+    "enum": [
+      "approve",
+      "revoke"
+    ]
+  },
+  "subject_digest": {
+    "type": "string",
+    "description": "Release subject digest from private gates or verify. Required for review and publish.",
+    "pattern": "^([Ss][Hh][Aa]256:)?[0-9a-fA-F]{64}$"
+  },
+  "message": {
+    "type": "string",
+    "description": "Optional private release review note."
+  },
+  "published_summary": {
+    "type": "string",
+    "description": "Reviewed plain text up to 640 bytes. An empty string clears it."
+  },
+  "publish_gate_receipts": {
+    "type": "boolean",
+    "description": "Explicitly show or withhold gate receipts for this reviewed release."
+  },
+  "published_claims": {
+    "type": "array",
+    "maxItems": 32,
+    "description": "Complete replacement list of public claims. An empty list clears claims.",
+    "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Existing Zoo claim ID, when supplied.",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "label": {
+          "type": "string",
+          "description": "Exact benchmark / metric label in Science."
+        },
+        "value": {
+          "type": "string",
+          "description": "Exact measured value as a decimal string."
+        },
+        "track": {
+          "type": "string",
+          "description": "Public evaluation track.",
+          "enum": [
+            "weight_only",
+            "architecture",
+            "efficiency",
+            "safety"
+          ]
+        },
+        "methodology": {
+          "type": "string",
+          "description": "Reviewed plain-text protocol up to 480 bytes."
+        },
+        "receipt_ref": {
+          "type": "string",
+          "description": "SHA-256 of the current public Science receipt.",
+          "pattern": "^([Ss][Hh][Aa]256:)?[0-9a-fA-F]{64}$"
+        }
+      },
+      "required": [
+        "label",
+        "value",
+        "track",
+        "methodology",
+        "receipt_ref"
+      ]
+    }
+  },
+  "claim_id": {
+    "type": "string",
+    "description": "Exact claim ID to withdraw, or all to withdraw the entire publication.",
+    "pattern": "^(all|[0-9a-f]{64})$"
   }
 }
