@@ -128,9 +128,11 @@ impl Room {
         let turn = jobs(&effects).last().map(|j| j.turn);
         let mut events = told(effects);
         if let Some(turn) = turn {
-            events.extend(told(
-                self.core.transcribed(turn, text.to_string(), self.now),
-            ));
+            events.extend(told(self.core.transcribed(
+                turn,
+                text.to_string(),
+                self.now,
+            )));
         }
         events
     }

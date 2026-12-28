@@ -161,11 +161,12 @@ where
 {
     let channels = usize::from(config.channels.max(1));
     let lost = to.clone();
+    let mut channel = 0;
     Ok(device.build_input_stream(
         config,
         move |data: &[S], _: &cpal::InputCallbackInfo| {
             let frames: Vec<f32> = data.iter().map(|s| f32::from_sample_(*s)).collect();
-            let _ = to.send(Signal::Sound(mono(&frames, channels)).into());
+            let _ = to.send(Signal::Sound(choose(&frames, channels, &mut channel)).into());
         },
         move |error: cpal::Error| {
             if !matches!(
@@ -179,21 +180,21 @@ where
     )?)
 }
 
-/// One channel from many. An interface's idle inputs would thin out the one the
-/// microphone is on, so only channels within 20 dB of the loudest are mixed.
-fn mono(frames: &[f32], channels: usize) -> Vec<f32> {
+/// The one channel the microphone is on. An interface has idle inputs, and a
+/// mean over all of them would thin the voice out. `current` is kept until
+/// another is 6 dB louder, so two that hear alike do not take turns.
+fn choose(frames: &[f32], channels: usize, current: &mut usize) -> Vec<f32> {
     let mut power = vec![0.0f32; channels];
     for frame in frames.chunks_exact(channels) {
         for (p, s) in power.iter_mut().zip(frame) {
             *p += s * s;
         }
     }
-    let floor = power.iter().copied().fold(0.0, f32::max) / 100.0;
-    let live: Vec<usize> = (0..channels).filter(|&c| power[c] >= floor).collect();
-    frames
-        .chunks_exact(channels)
-        .map(|f| live.iter().map(|&c| f[c]).sum::<f32>() / live.len().max(1) as f32)
-        .collect()
+    let loudest = (0..channels).fold(0, |a, b| if power[b] > power[a] { b } else { a });
+    if power[loudest] > 4.0 * power[*current] {
+        *current = loudest;
+    }
+    frames.chunks_exact(channels).map(|f| f[*current]).collect()
 }
 
 /// Loudness in dB under full scale, from -120.
@@ -239,9 +240,12 @@ mod tests {
     }
 
     #[test]
-    fn one_live_channel_of_many_is_heard_whole() {
-        assert_eq!(mono(&[0.5, 0.0, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0], 4), [0.5, -0.5]);
-        assert_eq!(mono(&[0.4, 0.2, -0.4, -0.2], 2), [0.3, -0.3]);
+    fn the_live_channel_of_many_is_heard_alone() {
+        let mut channel = 0;
+        let frames = [0.0, 0.0, 0.5, 0.0, 0.0, 0.0, -0.5, 0.0];
+        assert_eq!(choose(&frames, 4, &mut channel), [0.5, -0.5]);
+        // One barely louder does not take over.
+        assert_eq!(choose(&[0.0, 0.0, 0.4, 0.5], 4, &mut channel), [0.4]);
     }
 
     #[test]

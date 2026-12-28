@@ -77,7 +77,10 @@ fn an_echo_is_taken_out_in_pieces_of_any_size() {
     for piece in [160, 777, 1600] {
         let out = clean(&mut Echo::default(), &microphone, &played, piece);
         let share = left(&out, &microphone, 2 * HZ);
-        assert!(share < 0.01, "pieces of {piece}: {share} of the echo is left");
+        assert!(
+            share < 0.01,
+            "pieces of {piece}: {share} of the echo is left"
+        );
     }
 }
 
@@ -97,7 +100,10 @@ fn a_voice_over_an_echo_is_kept_however_low_the_microphone() {
         let said: Vec<f32> = voice.iter().map(|v| v * gain).collect();
         let kept = power(&out[span]) / power(&said);
         let before = power(&out[8 * HZ..9 * HZ]) / power(&said);
-        assert!(kept > 0.4 && kept > 20.0 * before, "gain {gain}: {kept} kept, {before} echo");
+        assert!(
+            kept > 0.4 && kept > 20.0 * before,
+            "gain {gain}: {kept} kept, {before} echo"
+        );
     }
 }
 

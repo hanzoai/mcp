@@ -2,8 +2,13 @@
 
 Hears and speaks on the device. Text goes in to be spoken, text comes out as heard.
 
-- `session::Voice` is the whole thing: `on(Settings)`, `hold`, `say`, `ask`, `busy`, `names`; events on a channel.
+- `session::Voice` is the whole thing: `start(Settings)`, `stop`, `hold`, `say`, `hush`, `ask`, `busy`,
+  `names`, `state`; events on a channel. `Early` is heard so far, `Said` is final and goes to `Pilot::ask`.
 - `session::Core` is everything but the devices and models threads, so it runs on recorded sound.
+- While a reply plays, or in wake mode without the phrase, only stop, yes and no are taken (a yes
+  heard over a reply is not). Speech cuts the reply; the request is said after. Over speakers a
+  reply heard back must never be carried out. After a request in wake mode another needs no phrase
+  for 8 s.
 - A yes or no is an answer or nothing. Whether a spoken yes may allow a step is the caller's
   `aloud`, which it takes from the pilot's rules. The pilot has no such rule yet, so pass `false`
   for every step it calls Final.

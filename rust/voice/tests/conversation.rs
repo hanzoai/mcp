@@ -26,7 +26,10 @@ fn our_own_words_are_no_request() {
     let wrong = taken(&[
         ("Done, opened the browser.", "Done, opened the browser."),
         ("Done, opened the browser.", "opened the browser"),
-        ("The page is about the history of the river ferry.", "the page is about a history of river ferry"),
+        (
+            "The page is about the history of the river ferry.",
+            "the page is about a history of river ferry",
+        ),
         (LONG, "Letters from the bank."),
         (LONG, "three letters from the bank"),
     ]);
@@ -56,7 +59,7 @@ fn a_reply_decoded_late_is_still_known() {
 }
 
 #[test]
-fn over_a_reply_a_request_counts() {
+fn over_a_reply_speech_cuts_it_and_only_the_short_words_are_taken() {
     let mut room = Room::new();
     for heard in [
         "Open Notes",
@@ -73,8 +76,9 @@ fn over_a_reply_a_request_counts() {
             effects.iter().any(|e| matches!(e, Effect::Quiet)),
             "the reply is not cut for {heard}"
         );
+        // Its words are not taken: over speakers they may be the reply's own.
         let events = room.write(effects, heard);
-        assert_eq!(requests(&events), [heard]);
+        assert!(requests(&events).is_empty(), "{events:?}");
     }
     room.core.speaking(true);
     assert!(room.say("Stop.").contains(&Event::Stop));
@@ -84,7 +88,11 @@ fn over_a_reply_a_request_counts() {
 fn a_stop_at_the_end_of_an_echo_still_stops() {
     let mut room = Room::new();
     let mut wrong = Vec::new();
-    for heard in ["the page is about stop", "Done. Open browser. Stop.", "the letters are stop"] {
+    for heard in [
+        "the page is about stop",
+        "Done. Open browser. Stop.",
+        "the letters are stop",
+    ] {
         room.core.speaking(true);
         let events = room.say(heard);
         if !events.contains(&Event::Stop) {
@@ -107,10 +115,16 @@ fn over_speakers_only_the_short_words_are_taken() {
 #[test]
 fn the_same_words_count_when_no_reply_plays() {
     let mut room = Room::new();
-    assert_eq!(requests(&room.say("opened the browser")), ["opened the browser"]);
+    assert_eq!(
+        requests(&room.say("opened the browser")),
+        ["opened the browser"]
+    );
     room.core.speaking(true);
     room.core.speaking(false);
-    assert_eq!(requests(&room.say("opened the browser")), ["opened the browser"]);
+    assert_eq!(
+        requests(&room.say("opened the browser")),
+        ["opened the browser"]
+    );
 }
 
 #[test]
@@ -120,13 +134,22 @@ fn a_transcript_of_an_earlier_pause_is_never_the_request() {
     let mut effects = room.hear(&quiet(500));
     effects.extend(room.hear(sentence()));
     effects.extend(room.hear(&quiet(220)));
-    let early = jobs(&effects).last().expect("a transcript at the pause").turn;
+    let early = jobs(&effects)
+        .last()
+        .expect("a transcript at the pause")
+        .turn;
     let mut rest = room.hear(sentence());
-    assert!(told_ref(&rest).contains(&Event::Discard), "the pause was too long");
+    assert!(
+        told_ref(&rest).contains(&Event::Discard),
+        "the pause was too long"
+    );
     rest.extend(room.hear(&quiet(800)));
     assert!(!jobs(&rest).is_empty(), "nothing to transcribe at the end");
     let events = told(room.core.transcribed(early, "delete the".into(), room.now));
-    assert!(requests(&events).is_empty(), "the cut off words became the request: {events:?}");
+    assert!(
+        requests(&events).is_empty(),
+        "the cut off words became the request: {events:?}"
+    );
 }
 
 fn told_ref(effects: &[Effect]) -> Vec<Event> {
@@ -152,7 +175,10 @@ fn pressing_the_key_again_drops_what_came_before() {
     let effects = room.core.hold(false, room.now).unwrap();
     let job = jobs(&effects);
     assert_eq!(job.len(), 1);
-    assert!(job[0].sound.len() <= short.len() + 512, "sound from before the key is in it");
+    assert!(
+        job[0].sound.len() <= short.len() + 512,
+        "sound from before the key is in it"
+    );
 }
 
 #[test]
@@ -174,7 +200,7 @@ fn the_size_of_the_pieces_does_not_change_what_is_heard() {
     let heard = |chunk: usize, offset: usize| {
         let mut room = Room::new();
         let mut sound = quiet(500);
-        sound.extend(std::iter::repeat(0.0).take(offset));
+        sound.extend(std::iter::repeat_n(0.0, offset));
         sound.extend_from_slice(sentence());
         sound.extend(quiet(800));
         let mut effects = Vec::new();
@@ -186,10 +212,18 @@ fn the_size_of_the_pieces_does_not_change_what_is_heard() {
     for offset in [0, 320, 640, 960, 1280] {
         let small = heard(320, offset);
         for chunk in [160, 777, 1600] {
-            assert!(heard(chunk, offset) == small, "pieces of {chunk}, offset {offset}");
+            assert!(
+                heard(chunk, offset) == small,
+                "pieces of {chunk}, offset {offset}"
+            );
         }
         // The first word is in it: nearly all of the sentence, plus the lead.
-        assert!(small.len() >= sentence().len() * 9 / 10, "{} of {}", small.len(), sentence().len());
+        assert!(
+            small.len() >= sentence().len() * 9 / 10,
+            "{} of {}",
+            small.len(),
+            sentence().len()
+        );
     }
 }
 

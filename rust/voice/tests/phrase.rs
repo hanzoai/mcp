@@ -20,7 +20,9 @@ fn talk_in_the_room_starts_nothing() {
     assert!(jobs(&effects).is_empty(), "room talk is transcribed");
     let events = room.write(effects, "Click Search.");
     assert!(
-        !events.iter().any(|e| matches!(e, Event::Early(_) | Event::Said(_) | Event::Woke)),
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Early(_) | Event::Said(_) | Event::Woke)),
         "{events:?}"
     );
 }
@@ -28,11 +30,13 @@ fn talk_in_the_room_starts_nothing() {
 #[test]
 fn the_phrase_and_the_request_in_one_breath() {
     let mut room = Room::with(true);
-    let events = say(&mut room, "Hey Hanzo, click search.", "Hey Hanzo, click Search.");
+    let events = say(
+        &mut room,
+        "Hey Hanzo, click search.",
+        "Hey Hanzo, click Search.",
+    );
     assert!(events.contains(&Event::Woke), "not woken: {events:?}");
     assert_eq!(requests(&events), ["click Search."]);
-    let next = say(&mut room, "Click add one.", "Click Add One.");
-    assert!(requests(&next).is_empty(), "{next:?}");
 }
 
 #[test]
@@ -53,7 +57,11 @@ fn the_phrase_a_pause_then_the_request() {
 #[test]
 fn a_follow_up_needs_no_phrase() {
     let mut room = Room::with(true);
-    let first = say(&mut room, "Hey Hanzo, click search.", "Hey Hanzo, click Search.");
+    let first = say(
+        &mut room,
+        "Hey Hanzo, click search.",
+        "Hey Hanzo, click Search.",
+    );
     assert_eq!(requests(&first), ["click Search."]);
     let next = say(&mut room, "Click add one.", "Click Add One.");
     assert_eq!(requests(&next), ["Click Add One."]);
@@ -82,7 +90,10 @@ fn stop_and_no_need_no_phrase() {
 #[test]
 fn a_no_with_more_after_it_is_a_no_and_no_new_request() {
     let events = asked("No, click Search.");
-    assert!(events.contains(&Event::Answer(Answer::Refuse(1))), "{events:?}");
+    assert!(
+        events.contains(&Event::Answer(Answer::Refuse(1))),
+        "{events:?}"
+    );
     assert!(requests(&events).is_empty(), "{events:?}");
 }
 
@@ -93,7 +104,10 @@ fn longer_talk_over_a_question_is_no_answer_and_no_request() {
         "Yes, and then we went home.",
     ] {
         let events = asked(talk);
-        assert!(requests(&events).is_empty(), "room talk became a request: {events:?}");
+        assert!(
+            requests(&events).is_empty(),
+            "room talk became a request: {events:?}"
+        );
     }
 }
 

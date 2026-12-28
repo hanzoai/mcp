@@ -53,8 +53,17 @@ fn the_lead_in_is_the_sound_right_before_the_start() {
 
 #[test]
 fn the_lead_in_never_repeats_the_turn_before() {
-    let (_, ended) = run(&[(20, 0.2, 0.9), (10, 0.001, 0.0), (20, 0.2, 0.9), (10, 0.001, 0.0)]);
+    let (_, ended) = run(&[
+        (20, 0.2, 0.9),
+        (10, 0.001, 0.0),
+        (20, 0.2, 0.9),
+        (10, 0.001, 0.0),
+    ]);
     assert_eq!(ended.len(), 2);
     let total: usize = ended.iter().map(Vec::len).sum();
-    assert!(total <= 60 * FRAME, "{total} samples from {} heard", 60 * FRAME);
+    assert!(
+        total <= 60 * FRAME,
+        "{total} samples from {} heard",
+        60 * FRAME
+    );
 }

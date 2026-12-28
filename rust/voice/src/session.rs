@@ -4,7 +4,10 @@
 
 use std::{
     path::PathBuf,
-    sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        mpsc::{channel, Receiver, RecvTimeoutError, Sender},
+        Arc, Mutex, MutexGuard,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -25,7 +28,7 @@ use crate::{
     Language, RATE,
 };
 
-/// How long after the wake phrase alone the request may follow.
+/// How long after the wake phrase, or a request, another may follow without it.
 const AWAKE: Duration = Duration::from_secs(8);
 
 /// While a reply plays, sound the canceller lowered by more than this (dB) is
@@ -72,6 +75,20 @@ pub enum Event {
     },
     /// Something failed that is not the microphone.
     Failed(String),
+}
+
+/// What voice is doing now, for the mic sign.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum State {
+    /// The microphone is closed.
+    #[default]
+    Idle,
+    /// The microphone is open.
+    Listening,
+    /// A reply is being spoken.
+    Speaking,
+    /// The microphone cannot be heard.
+    Refused(Refusal),
 }
 
 /// A transcript asked for and the sound it is to be made from.
@@ -274,7 +291,7 @@ impl Core {
                     early: false,
                     wanted,
                     woke: false,
-                    direct: self.held || awake,
+                    direct: self.held || (awake && !self.speaking),
                     over: self.speaking && !self.held,
                 });
                 effects.push(Effect::Tell(Event::Started));
@@ -425,8 +442,7 @@ impl Core {
             return;
         }
         let whole = read(self.language, &text);
-        let stop = whole == Some(Word::Stop)
-            || (pending.overheard && stops(self.language, &text));
+        let stop = whole == Some(Word::Stop) || (pending.overheard && stops(self.language, &text));
         if stop {
             return self.stop(effects);
         }
@@ -440,7 +456,13 @@ impl Core {
             (None, Some(Word::No)) => Some(Word::No),
             (None, Some(_)) => return,
             (None, None) if pending.overheard => None,
-            (None, None) => return effects.push(Effect::Tell(Event::Said(text))),
+            (None, None) => {
+                // The next request may follow without the phrase.
+                if self.wake.is_some() {
+                    self.awake = Some(now + AWAKE);
+                }
+                return effects.push(Effect::Tell(Event::Said(text)));
+            }
         };
         // A yes or no is an answer or nothing, never a request.
         let began = pending.began.unwrap_or(now);
@@ -490,13 +512,16 @@ impl From<Signal> for FromMic {
 /// Voice switched on. Dropping it switches it off and closes the devices.
 pub struct Voice {
     to: Sender<Message>,
+    state: Arc<Mutex<State>>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Voice {
     /// Loads the models and starts. With `settings.wake` the microphone opens
-    /// now; otherwise when the key goes down.
-    pub fn on(settings: Settings) -> Result<(Voice, Receiver<Event>)> {
+    /// now; otherwise when the key goes down. `Event::Early` is what has been
+    /// heard so far, `Event::Said` the request: give it to `Pilot::ask`, as
+    /// typed words are.
+    pub fn start(settings: Settings) -> Result<(Voice, Receiver<Event>)> {
         let ear = Ear::new(&settings.models, settings.language)?;
         let mouth = Mouth::new(&settings.models, settings.language)?;
         let vad = Vad::new(&settings.models.join("vad/silero_vad.onnx"))?;
@@ -508,12 +533,15 @@ impl Voice {
         let (to, from) = channel();
         let (events, told) = channel();
         let inner = to.clone();
-        let thread = thread::Builder::new()
-            .name("voice".into())
-            .spawn(move || Running::new(settings, core, ear, mouth, inner, events).run(from))?;
+        let state = Arc::new(Mutex::new(State::default()));
+        let shown = state.clone();
+        let thread = thread::Builder::new().name("voice".into()).spawn(move || {
+            Running::new(settings, core, ear, mouth, inner, events, shown).run(from)
+        })?;
         Ok((
             Voice {
                 to,
+                state,
                 thread: Some(thread),
             },
             told,
@@ -549,9 +577,22 @@ impl Voice {
     }
 
     /// Stops speaking and drops the open question.
-    pub fn stop(&self) {
+    pub fn hush(&self) {
         self.send(Command::Stop);
     }
+
+    pub fn state(&self) -> State {
+        lock(&self.state).clone()
+    }
+
+    /// Closes the microphone and the speaker.
+    pub fn stop(self) {}
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Drop for Voice {
@@ -580,12 +621,13 @@ struct Running {
     core: Core,
     to: Sender<Message>,
     events: Sender<Event>,
+    state: Arc<Mutex<State>>,
     jobs: Sender<(Job, Vec<String>)>,
     replies: Sender<(u64, String)>,
     names: Vec<String>,
     open: Option<Open>,
     captures: u64,
-    refused: bool,
+    refusal: Option<Refusal>,
     retry: Option<Instant>,
     deaf: Deaf,
     speaker: Option<Speaker>,
@@ -605,6 +647,7 @@ impl Running {
         mouth: Mouth,
         to: Sender<Message>,
         events: Sender<Event>,
+        state: Arc<Mutex<State>>,
     ) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         let (jobs, queue) = channel::<(Job, Vec<String>)>();
@@ -637,12 +680,13 @@ impl Running {
             core,
             to,
             events,
+            state,
             jobs,
             replies,
             names: Vec::new(),
             open: None,
             captures: 0,
-            refused: false,
+            refusal: None,
             retry: None,
             deaf: Deaf::default(),
             speaker: None,
@@ -656,6 +700,17 @@ impl Running {
 
     fn tell(&self, event: Event) {
         let _ = self.events.send(event);
+    }
+
+    fn show(&self) {
+        let speaking = self.making > 0 || self.speaker.as_ref().is_some_and(Speaker::playing);
+        let mut state = lock(&self.state);
+        *state = match (&self.refusal, speaking, &self.open) {
+            (Some(refusal), ..) => State::Refused(refusal.clone()),
+            (None, true, _) => State::Speaking,
+            (None, false, Some(_)) => State::Listening,
+            (None, false, None) => State::Idle,
+        };
     }
 
     fn listening(&self) -> bool {
@@ -688,7 +743,7 @@ impl Running {
                 self.retry = None;
                 self.deaf = Deaf::default();
                 self.tell(Event::Listening(true));
-                if std::mem::take(&mut self.refused) {
+                if self.refusal.take().is_some() {
                     self.tell(Event::Back);
                 }
             }
@@ -705,7 +760,7 @@ impl Running {
 
     fn lost(&mut self, refusal: Refusal) {
         self.close();
-        if !std::mem::replace(&mut self.refused, true) {
+        if self.refusal.replace(refusal.clone()).is_none() {
             self.tell(Event::Refused(refusal));
         }
         self.retry = Some(Instant::now() + RETRY);
@@ -770,6 +825,7 @@ impl Running {
     fn run(mut self, from: Receiver<Message>) {
         use std::sync::atomic::Ordering;
         self.open();
+        self.show();
         loop {
             // Waits for something to happen; wakes on its own only while a
             // microphone is open or awaited.
@@ -822,10 +878,10 @@ impl Running {
                             open.last = now;
                             let sound = open.resampler.push(&sound);
                             if self.deaf.hears(&sound, 3 * RATE as usize) {
-                                self.refused = true;
+                                self.refusal = Some(Refusal::Silent);
                                 self.tell(Event::Refused(Refusal::Silent));
-                            } else if self.refused && level(&sound) > -100.0 {
-                                self.refused = false;
+                            } else if self.refusal.is_some() && level(&sound) > -100.0 {
+                                self.refusal = None;
                                 self.tell(Event::Back);
                             }
                             self.metered += sound.len();
@@ -891,8 +947,10 @@ impl Running {
             if self.retry.is_some_and(|at| Instant::now() >= at) {
                 self.open();
             }
+            self.show();
         }
         self.close();
+        self.show();
     }
 }
 

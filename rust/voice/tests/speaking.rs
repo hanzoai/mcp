@@ -15,8 +15,14 @@ use support::{models, spoken};
 fn a_reply_is_cut_only_where_a_sentence_ends() {
     let cases: [(&str, &[&str]); 4] = [
         (" \n  \r\n ", &[]),
-        ("你好。可以吗？好了！\n下一行", &["你好。", "可以吗？", "好了！", "下一行"]),
-        ("Dr. Lee paid $3.14. Done?!\nNext.", &["Dr. Lee paid $3.14.", "Done?!", "Next."]),
+        (
+            "你好。可以吗？好了！\n下一行",
+            &["你好。", "可以吗？", "好了！", "下一行"],
+        ),
+        (
+            "Dr. Lee paid $3.14. Done?!\nNext.",
+            &["Dr. Lee paid $3.14.", "Done?!", "Next."],
+        ),
         (
             "Try e.g. U.S. English. 然后用 v2.0.4。OK!",
             &["Try e.g. U.S. English.", "然后用 v2.0.4。", "OK!"],
@@ -74,22 +80,34 @@ fn chinese_and_english_both_make_sound() {
 #[test]
 fn a_voice_that_does_not_exist_is_refused() {
     let mouth = Mouth::new(&models(), Language::En).unwrap();
-    let manner = Manner { voice: VOICES, ..Manner::default() };
+    let manner = Manner {
+        voice: VOICES,
+        ..Manner::default()
+    };
     assert!(mouth.say("Hello.", manner).is_err());
 }
 
 #[test]
 fn a_voice_with_a_file_missing_or_empty_is_refused() {
     let scratch = std::env::temp_dir().join(format!("hanzo-voice-{}", std::process::id()));
-    let refused = |dir: &Path| Mouth::new(dir, Language::En).is_err() && Mouth::new(dir, Language::Zh).is_err();
+    let refused = |dir: &Path| {
+        Mouth::new(dir, Language::En).is_err() && Mouth::new(dir, Language::Zh).is_err()
+    };
     fs::create_dir_all(&scratch).unwrap();
     assert!(refused(&scratch), "an empty folder is taken for a voice");
     let files: [(&str, &[&str]); 2] = [
         (
             "supertonic3",
-            &["unicode_indexer.bin", "voice.bin", "duration_predictor.int8.onnx"],
+            &[
+                "unicode_indexer.bin",
+                "voice.bin",
+                "duration_predictor.int8.onnx",
+            ],
         ),
-        ("kokoro", &["tokens.txt", "lexicon-zh.txt", "voices.bin", "model.onnx"]),
+        (
+            "kokoro",
+            &["tokens.txt", "lexicon-zh.txt", "voices.bin", "model.onnx"],
+        ),
     ];
     for (folder, names) in files {
         fs::create_dir_all(scratch.join(folder)).unwrap();
