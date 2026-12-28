@@ -1,0 +1,304 @@
+//! AT-SPI2 over D-Bus: the calls, one control, and a walk of a window.
+
+use crate::{Element, Rect, Role};
+use anyhow::{anyhow, Context, Result};
+use futures_util::future::{join, join4, join_all};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::time::Duration;
+use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue};
+
+const NODES: usize = 4000;
+const DEPTH: usize = 40;
+const WAIT: Duration = Duration::from_millis(1500);
+/// Ids stay inside 53 bits so a JSON client reads them exactly.
+pub(super) const ID: u64 = (1 << 53) - 1;
+
+pub(super) const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+pub(super) const COMPONENT: &str = "org.a11y.atspi.Component";
+pub(super) const TEXT: &str = "org.a11y.atspi.Text";
+pub(super) const EDITABLE: &str = "org.a11y.atspi.EditableText";
+pub(super) const VALUE: &str = "org.a11y.atspi.Value";
+pub(super) const ACTION: &str = "org.a11y.atspi.Action";
+pub(super) const SELECTION: &str = "org.a11y.atspi.Selection";
+pub(super) const APPLICATION: &str = "org.a11y.atspi.Application";
+
+/// AtspiRole numbers this backend tells apart.
+pub(super) const FRAME: u32 = 23;
+pub(super) const TABS: u32 = 38;
+pub(super) const PASSWORD: u32 = 40;
+pub(super) const SLIDER: u32 = 51;
+pub(super) const SPIN: u32 = 52;
+pub(super) const TERMINAL: u32 = 60;
+
+/// AtspiStateType bit numbers.
+const CHECKED: u32 = 4;
+const ENABLED: u32 = 8;
+pub(super) const FOCUSED: u32 = 12;
+const PRESSED: u32 = 20;
+const SENSITIVE: u32 = 24;
+const SHOWING: u32 = 25;
+const INDETERMINATE: u32 = 32;
+const CHECKABLE: u32 = 41;
+
+/// An accessible object: its owner on the bus and its path there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Node {
+    pub bus: String,
+    pub path: String,
+}
+
+impl Node {
+    pub fn id(&self) -> u64 {
+        hashed(self)
+    }
+}
+
+pub(super) fn hashed(value: &impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish() & ID
+}
+
+pub(super) struct State(pub Vec<u32>);
+
+impl State {
+    pub fn has(&self, bit: u32) -> bool {
+        self.0.get((bit / 32) as usize).is_some_and(|w| w & (1 << (bit % 32)) != 0)
+    }
+
+    /// Whether a control that is on or off is on.
+    fn on(&self, role: u32) -> Option<bool> {
+        let two = matches!(role, 7 | 8 | 44 | 45 | 62) || self.has(CHECKABLE);
+        (two && !self.has(INDETERMINATE)).then(|| self.has(CHECKED) || self.has(PRESSED))
+    }
+}
+
+/// An object reference as a property holds it.
+pub(super) struct Ref(String, OwnedObjectPath);
+
+impl Ref {
+    pub fn node(self) -> Node {
+        Node { bus: self.0, path: self.1.to_string() }
+    }
+}
+
+impl TryFrom<OwnedValue> for Ref {
+    type Error = zbus::zvariant::Error;
+    fn try_from(v: OwnedValue) -> std::result::Result<Self, Self::Error> {
+        let (bus, path) = <(String, OwnedObjectPath)>::try_from(v)?;
+        Ok(Self(bus, path))
+    }
+}
+
+/// One method call with a bound on how long the other side may take.
+pub(super) async fn call<B, R>(
+    bus: &zbus::Connection,
+    to: (&str, &str),
+    interface: &str,
+    method: &str,
+    body: &B,
+) -> Result<R>
+where
+    B: serde::Serialize + DynamicType,
+    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+{
+    let reply = bus.call_method(Some(to.0), to.1, Some(interface), method, body);
+    let late = async {
+        async_io::Timer::after(WAIT).await;
+        Err(zbus::Error::Failure("the application did not answer".into()))
+    };
+    let m = futures_util::future::select(Box::pin(reply), Box::pin(late)).await.factor_first().0?;
+    Ok(m.body().deserialize::<R>()?)
+}
+
+/// The accessibility bus.
+#[derive(Clone)]
+pub(super) struct Bus(pub zbus::Connection);
+
+impl Bus {
+    pub async fn open() -> Result<Self> {
+        let session = zbus::Connection::session().await?;
+        let address: String =
+            call(&session, ("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus", "GetAddress", &()).await?;
+        Ok(Self(zbus::connection::Builder::address(address.as_str())?.build().await?))
+    }
+
+    pub async fn call<B, R>(&self, n: &Node, interface: &str, method: &str, body: &B) -> Result<R>
+    where
+        B: serde::Serialize + DynamicType,
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    {
+        call(&self.0, (&n.bus, &n.path), interface, method, body).await
+    }
+
+    pub async fn read<T>(&self, n: &Node, interface: &str, name: &str) -> Result<T>
+    where
+        T: TryFrom<OwnedValue>,
+        T::Error: std::fmt::Display,
+    {
+        let v: OwnedValue = self.call(n, "org.freedesktop.DBus.Properties", "Get", &(interface, name)).await?;
+        T::try_from(v).map_err(|e| anyhow!("{name}: {e}"))
+    }
+
+    pub async fn write(&self, n: &Node, interface: &str, name: &str, value: zbus::zvariant::Value<'_>) -> Result<()> {
+        self.call(n, "org.freedesktop.DBus.Properties", "Set", &(interface, name, value)).await
+    }
+
+    pub async fn children(&self, n: &Node) -> Result<Vec<Node>> {
+        let list: Vec<(String, OwnedObjectPath)> = self.call(n, ACCESSIBLE, "GetChildren", &()).await?;
+        Ok(list.into_iter().map(|(bus, path)| Node { bus, path: path.to_string() }).collect())
+    }
+
+    pub async fn apps(&self) -> Result<Vec<Node>> {
+        let root = Node { bus: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/accessible/root".into() };
+        self.children(&root).await.context("the accessibility registry is not answering")
+    }
+
+    pub async fn pid(&self, bus: &str) -> u32 {
+        let dbus = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
+        call(&self.0, dbus, "org.freedesktop.DBus", "GetConnectionUnixProcessID", &(bus,)).await.unwrap_or(0)
+    }
+
+    pub async fn role(&self, n: &Node) -> Result<u32> {
+        self.call(n, ACCESSIBLE, "GetRole", &()).await
+    }
+
+    pub async fn state(&self, n: &Node) -> Result<State> {
+        Ok(State(self.call(n, ACCESSIBLE, "GetState", &()).await?))
+    }
+
+    pub async fn parent(&self, n: &Node) -> Result<Node> {
+        Ok(self.read::<Ref>(n, ACCESSIBLE, "Parent").await?.node())
+    }
+
+    pub async fn element(&self, n: &Node, window: u64, pid: u32) -> Result<(u32, Element)> {
+        let role = self.role(n);
+        let name = self.read::<String>(n, ACCESSIBLE, "Name");
+        let state = self.state(n);
+        let place = self.call::<_, (i32, i32, i32, i32)>(n, COMPONENT, "GetExtents", &(0u32,));
+        let (role, name, state, place) = join4(role, name, state, place).await;
+        let role = role?;
+        let state = state.unwrap_or(State(Vec::new()));
+        let (x, y, w, h) = place.unwrap_or_default();
+        Ok((
+            role,
+            Element {
+                id: n.id(),
+                role: kind(role),
+                name: name.unwrap_or_default(),
+                value: None,
+                rect: Rect { x, y, w, h },
+                window,
+                pid,
+                enabled: state.has(SENSITIVE) || state.has(ENABLED),
+                focused: state.has(FOCUSED),
+                showing: state.has(SHOWING) && w > 0 && h > 0,
+                secret: role == PASSWORD,
+                on: state.on(role),
+                within: Vec::new(),
+            },
+        ))
+    }
+
+    /// Breadth first, each level asked at once, so a walk costs its depth in
+    /// round trips and not its size. Each control carries the names of what
+    /// holds it. `all` goes into branches that are not on the screen.
+    pub async fn walk(&self, top: Node, window: u64, pid: u32, all: bool) -> Vec<(Node, u32, Element)> {
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
+        let mut level: Vec<(Node, Vec<String>)> = vec![(top, Vec::new())];
+        for _ in 0..DEPTH {
+            level.retain(|(n, _)| seen.insert(n.clone()));
+            level.truncate(NODES.saturating_sub(out.len()));
+            if level.is_empty() {
+                break;
+            }
+            let read = join_all(level.iter().map(|(n, within)| async move {
+                let (e, c) = join(self.element(n, window, pid), self.children(n)).await;
+                (n.clone(), within.clone(), e, c.unwrap_or_default())
+            }))
+            .await;
+            level = Vec::new();
+            for (n, within, e, children) in read {
+                let Ok((role, mut e)) = e else { continue };
+                e.within = within;
+                // A hidden branch holds nothing a person can see, but a
+                // background tab still holds a terminal.
+                let open = all || e.showing || out.len() < 3 || e.role == Role::Other;
+                if open && e.role != Role::Terminal {
+                    let mut inner = e.within.clone();
+                    if holds(role) && !e.name.is_empty() {
+                        inner.push(e.name.clone());
+                    }
+                    level.extend(children.into_iter().map(|c| (c, inner.clone())));
+                }
+                out.push((n, role, e));
+            }
+        }
+        out
+    }
+
+    pub async fn string(&self, n: &Node, tail: usize) -> Result<String> {
+        let count: i32 = self.read(n, TEXT, "CharacterCount").await?;
+        let from = count.saturating_sub(i32::try_from(tail).unwrap_or(i32::MAX)).max(0);
+        self.call(n, TEXT, "GetText", &(from, count)).await
+    }
+}
+
+/// Roles whose name says where the controls inside them are: groups, rows,
+/// lists, tables, forms, dialogs, tool bars, menus.
+fn holds(role: u32) -> bool {
+    matches!(role, 16 | 20 | 31 | 32 | 33 | 37 | 39 | 41 | 55 | 63 | 65 | 85 | 87 | 90 | 91 | 99 | 109 | 110)
+}
+
+fn kind(role: u32) -> Role {
+    match role {
+        43 | 62 => Role::Button,
+        88 => Role::Link,
+        11 | 40 | 61 | 79 => Role::Field,
+        7 | 8 => Role::Check,
+        44 | 45 => Role::Radio,
+        33 | 34 => Role::Menu,
+        32 | 35 | 91 | 56 => Role::Item,
+        37 => Role::Tab,
+        51 | 52 => Role::Slider,
+        26 | 27 => Role::Image,
+        29 | 73 | 83 | 116 => Role::Text,
+        60 => Role::Terminal,
+        _ => Role::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_fit_a_json_number() {
+        for i in 0..1000 {
+            assert!(Node { bus: ":1.2".into(), path: format!("/a/{i}") }.id() <= ID);
+        }
+    }
+
+    #[test]
+    fn state_bits_cross_words() {
+        let s = State(vec![1 << 12, 1]);
+        assert!(s.has(FOCUSED) && s.has(32) && !s.has(SHOWING) && !s.has(99));
+    }
+
+    #[test]
+    fn only_two_state_controls_are_on_or_off() {
+        let set = |bits: &[u32]| {
+            let mut w = vec![0u32; 2];
+            bits.iter().for_each(|b| w[(b / 32) as usize] |= 1 << (b % 32));
+            State(w)
+        };
+        assert_eq!(set(&[]).on(43), None);
+        assert_eq!(set(&[]).on(7), Some(false));
+        assert_eq!(set(&[CHECKED]).on(8), Some(true));
+        assert_eq!(set(&[PRESSED]).on(62), Some(true));
+        assert_eq!(set(&[CHECKABLE, CHECKED]).on(35), Some(true));
+        assert_eq!(set(&[CHECKED, INDETERMINATE]).on(7), None);
+    }
+}
