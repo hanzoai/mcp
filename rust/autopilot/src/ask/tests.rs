@@ -84,7 +84,12 @@ fn serve(bus: &Bus, server: Server) -> zbus::blocking::Connection {
         .unwrap()
 }
 
-fn put(press: Option<&'static str>, can: &[&str], always: bool, wait: u64) -> Result<Answer, String> {
+fn put(
+    press: Option<&'static str>,
+    can: &[&str],
+    always: bool,
+    wait: u64,
+) -> Result<Answer, String> {
     let bus = Bus::start();
     let (shown, _seen) = channel();
     let _server = serve(

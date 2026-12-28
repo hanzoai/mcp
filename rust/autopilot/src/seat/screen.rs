@@ -201,10 +201,7 @@ pub fn jpeg(shot: &Shot) -> Result<Vec<u8>> {
     let small;
     let (mut pixels, mut w, mut h) = (&shot.rgba[..], shot.w, shot.h);
     if long > EDGE {
-        (w, h) = (
-            (shot.w * EDGE / long).max(1),
-            (shot.h * EDGE / long).max(1),
-        );
+        (w, h) = ((shot.w * EDGE / long).max(1), (shot.h * EDGE / long).max(1));
         let from = ImageRef::new(shot.w, shot.h, &shot.rgba, PixelType::U8x4)?;
         let mut to = Image::new(w, h, PixelType::U8x4);
         Resizer::new().resize(&from, &mut to, &ResizeOptions::new().use_alpha(false))?;

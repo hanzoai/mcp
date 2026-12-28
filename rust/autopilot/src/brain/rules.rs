@@ -140,6 +140,9 @@ pub(super) struct Past {
     last: Option<Done>,
     /// The controls a question was asked about.
     asked: Vec<u64>,
+    /// The part being read and the one read before it.
+    now: String,
+    before: String,
 }
 
 impl Past {
@@ -192,6 +195,24 @@ impl Past {
             found.iter().max_by_key(|e| e.rect.x).copied()
         } else {
             described(&low, &found, screen)
+        }
+    }
+
+    fn hear(&mut self, part: &str) {
+        if self.now != part {
+            self.before = std::mem::replace(&mut self.now, part.to_string());
+        }
+    }
+
+    pub fn before(&self) -> &str {
+        &self.before
+    }
+
+    /// The application the last act opened.
+    pub fn opened(&self) -> Option<String> {
+        match self.last.as_ref()?.acts.as_slice() {
+            [Act::Open { target }] if !target.contains("://") => Some(target.clone()),
+            _ => None,
         }
     }
 
@@ -259,7 +280,16 @@ pub(super) fn keys(chord: &[&str]) -> Act {
 /// A key or chord by name: `enter`, `ctrl+shift+t`, or a key's own name in any
 /// language.
 fn chord(text: &str) -> Option<Vec<String>> {
-    let text = lang::plain(text);
+    let mut text = lang::plain(text);
+    // "la tecla Intro", "klawisz Escape", "the escape key".
+    for lead in lang::all("w.key_lead") {
+        if let Some(rest) = text.strip_prefix(&format!("{lead} ")) {
+            text = rest.to_string();
+        }
+    }
+    if let Some(rest) = text.strip_suffix(" key") {
+        text = rest.to_string();
+    }
     for key in [
         "enter",
         "escape",
@@ -299,7 +329,7 @@ fn chord(text: &str) -> Option<Vec<String>> {
                 f
             }
             c if c.chars().count() == 1
-                && (!out.is_empty() || c.chars().all(|d| d.is_ascii_digit())) =>
+                && (!out.is_empty() || !c.chars().all(char::is_alphabetic)) =>
             {
                 c
             }
@@ -310,7 +340,27 @@ fn chord(text: &str) -> Option<Vec<String>> {
     const HELD: [&str; 5] = ["ctrl", "super", "cmd", "alt", "shift"];
     let at = |k: &String| HELD.iter().position(|h| h == k).unwrap_or(HELD.len());
     out.sort_by_key(at);
-    out.iter().any(|k| at(k) == HELD.len()).then_some(out)
+    (out.iter().filter(|k| at(k) == HELD.len()).count() == 1).then_some(out)
+}
+
+/// Keys said one after another with no control to press: "7, 8 and 9".
+fn several(said: &str) -> Option<Vec<String>> {
+    let mut text = lang::plain(&said.replace([',', '，', '、'], " "));
+    for joint in lang::all("w.join").chain(lang::all("w.and")) {
+        text = text.replace(&format!(" {} ", joint.trim()), " ");
+    }
+    let keys: Vec<String> = text
+        .split_whitespace()
+        .flat_map(|w| {
+            if w.chars().all(|c| c.is_ascii_digit()) {
+                w.chars().map(String::from).collect()
+            } else {
+                vec![w.to_string()]
+            }
+        })
+        .collect();
+    ((2..=20).contains(&keys.len()) && keys.iter().all(|k| k.chars().all(|c| c.is_ascii_digit())))
+        .then_some(keys)
 }
 
 fn unquote(text: &str) -> &str {
@@ -345,11 +395,35 @@ fn area(r: Rect) -> i64 {
 }
 
 /// Visible controls with a name, passwords excluded, disabled ones included.
-fn shown(screen: &Screen) -> impl Iterator<Item = &Element> {
+pub(super) fn shown(screen: &Screen) -> impl Iterator<Item = &Element> {
     screen
         .elements
         .iter()
         .filter(|e| e.showing && !e.secret && !e.name.trim().is_empty())
+}
+
+/// The web address a text is, when it is one.
+fn address(text: &str) -> Option<String> {
+    if text.contains("://") {
+        return (!text.contains(' ')).then(|| text.to_string());
+    }
+    let host = text.split('/').next().unwrap_or_default();
+    let known = host.rsplit_once('.').is_some_and(|(name, end)| {
+        !name.is_empty() && lang::is("w.domain", &end.to_ascii_lowercase())
+    });
+    (known && !text.contains(' ') && text.is_ascii()).then(|| format!("https://{text}"))
+}
+
+/// A part without its full stop. A mark standing alone is the thing named:
+/// "press !".
+fn sentence(part: &str) -> &str {
+    let part = part.trim();
+    let text = part.trim_end_matches(['.', '!', '。', '！']);
+    if text.ends_with(' ') {
+        part
+    } else {
+        text
+    }
 }
 
 fn field(e: &Element) -> bool {
@@ -369,7 +443,7 @@ impl Cx<'_> {
             .unwrap_or_default()
     }
 
-    fn act(&mut self, acts: Vec<Act>, why: String) -> Out {
+    pub(super) fn act(&mut self, acts: Vec<Act>, why: String) -> Out {
         self.past.last = Some(Done {
             acts: acts.clone(),
             peers: Vec::new(),
@@ -383,7 +457,7 @@ impl Cx<'_> {
         }
     }
 
-    fn press(&mut self, e: &Element, peers: Vec<u64>, switch: bool) -> Out {
+    pub(super) fn press(&mut self, e: &Element, peers: Vec<u64>, switch: bool) -> Out {
         let pressed = e.name.clone();
         // A menu's own command, open or not, is pressed; a row on the screen is
         // clicked.
@@ -409,7 +483,7 @@ impl Cx<'_> {
     }
 
     /// Several controls fit: one short question.
-    fn which(&mut self, found: &[&Element]) -> Out {
+    pub(super) fn which(&mut self, found: &[&Element]) -> Out {
         self.past.asked = found.iter().map(|e| e.id).collect();
         let first = found.first().map(|e| e.name.trim()).unwrap_or_default();
         let same = found
@@ -484,6 +558,13 @@ impl Cx<'_> {
                 if let Some(out) = sequence(said).and_then(|keys| self.pads(&keys)) {
                     return out;
                 }
+                if let Some(keys) = several(said) {
+                    let acts = keys
+                        .into_iter()
+                        .map(|k| Act::Keys { chord: vec![k] })
+                        .collect();
+                    return self.act(acts, format!("Press {}.", said.trim()));
+                }
                 if let Some(chord) = chord(said) {
                     return self.act(vec![Act::Keys { chord }], format!("Press {}.", said.trim()));
                 }
@@ -505,7 +586,48 @@ impl Cx<'_> {
             .copied()
             .filter(|e| self.eyes.on(e).is_some())
             .collect();
-        let pool = if stated.is_empty() { &found } else { &stated };
+        // "Show Bluetooth in menu bar" is about the thing, not the thing.
+        let about = |e: &&Element| {
+            let label = find::label(&e.name);
+            label.starts_with("show ") || label.starts_with("hide ")
+        };
+        let asked = want.bare.starts_with("show ");
+        let mut pool = if stated.is_empty() {
+            found.clone()
+        } else {
+            stated.clone()
+        };
+        pool.retain(|e| asked || !about(e));
+        // A switch without a name of its own is named by the text on its line.
+        if stated.is_empty() {
+            let line = pool.iter().find(|e| e.role == Role::Text).and_then(|text| {
+                let middle = text.rect.center().1;
+                screen.elements.iter().find(|e| {
+                    matches!(e.role, Role::Check | Role::Radio)
+                        && e.enabled
+                        && e.showing
+                        && e.name.trim().is_empty()
+                        && e.rect.y <= middle
+                        && middle < e.rect.y + e.rect.h
+                })
+            });
+            if let Some(e) = line {
+                pool = vec![e];
+            }
+        }
+        if pool.is_empty() {
+            if let Some((first, rest)) = self.pair_of(said) {
+                let kind = if on { "on" } else { "off" };
+                return match self.switch(&first, on) {
+                    Out::Act { plan, .. } => Out::Act {
+                        plan,
+                        then: Some(lang::phrase(self.lang, kind, &rest)),
+                    },
+                    Out::Say(_) => self.switch(&rest, on),
+                    out => out,
+                };
+            }
+        }
         let e = match pool.as_slice() {
             [e] => *e,
             // "turn on the radio" of an application that is not open opens it.
@@ -625,6 +747,28 @@ impl Cx<'_> {
         }
     }
 
+    /// Who a message is to and, where said, its subject, each typed into the
+    /// field a mail form has for it.
+    fn letter(&mut self, to: &str, subject: &str) -> Out {
+        let screen = self.screen;
+        let mut acts = Vec::new();
+        for (field_name, text) in [("w.field_to", to), ("w.field_subject", subject)] {
+            if text.is_empty() {
+                continue;
+            }
+            let found = shown(screen)
+                .find(|e| e.enabled && field(e) && lang::is(field_name, &find::label(&e.name)));
+            let Some(e) = found else {
+                return Out::Unknown { question: false };
+            };
+            acts.push(Act::Reach { element: e.id });
+            acts.push(Act::Type {
+                text: unquote(text).into(),
+            });
+        }
+        self.act(acts, "Fill in the message.".into())
+    }
+
     fn scroll(&mut self, up: bool, lines: i32) -> Out {
         let Some(window) = &self.screen.window else {
             return Out::Unknown { question: false };
@@ -641,7 +785,7 @@ impl Cx<'_> {
         )
     }
 
-    fn open(&mut self, said: &str) -> Out {
+    pub(super) fn open(&mut self, said: &str) -> Out {
         let want = name(said, self.lang);
         let screen = self.screen;
         let windows: Vec<_> = screen
@@ -674,34 +818,37 @@ impl Cx<'_> {
         match found.as_slice() {
             // Some languages open what English turns on.
             [e] if self.eyes.on(e).is_some() => return self.switch(said, true),
-            [e] if e.enabled && want.role != Some("app") => {
+            // An application's own name means the application, not a link.
+            [e] if e.enabled
+                && want.role != Some("app")
+                && !(e.role == Role::Link && self.installed(&want.bare)) =>
+            {
                 return self.press(e, Vec::new(), false)
             }
             [] | [_] => {}
-            many => return self.which(many),
+            // "open the archive" goes to the place, not the command of the name.
+            many => {
+                let places: Vec<&Element> = many
+                    .iter()
+                    .copied()
+                    .filter(|e| e.enabled && matches!(e.role, Role::Item | Role::Link | Role::Tab))
+                    .collect();
+                return match places.as_slice() {
+                    [e] => {
+                        let why = format!("Open \"{}\".", e.name);
+                        self.act(vec![Act::Press { element: e.id }], why)
+                    }
+                    _ => self.which(many),
+                };
+            }
         }
         if matches!(want.role, Some("tab" | "page" | "link" | "menu")) {
             return Out::Missing(want);
         }
         let mut target = unquote(said).trim().to_string();
-        let web = !target.contains(' ')
-            && target.contains('.')
-            && target.is_ascii()
-            && target.rsplit('.').next().is_some_and(|end| {
-                matches!(
-                    end.split('/').next(),
-                    Some(
-                        "com" | "org" | "net" | "io" | "ai" | "dev" | "app" | "co" | "edu" | "gov"
-                    )
-                )
-            })
-            || target.contains("://");
-        if web {
-            if !target.contains("://") {
-                target = format!("https://{target}");
-            }
-            let why = format!("Open {target}.");
-            return self.act(vec![Act::Open { target }], why);
+        if let Some(address) = address(&target) {
+            let why = format!("Open {address}.");
+            return self.act(vec![Act::Open { target: address }], why);
         }
         let installed = {
             let mut apps = self
@@ -737,6 +884,19 @@ impl Cx<'_> {
                 }
                 let why = format!("Open {target}.");
                 self.act(vec![Act::Open { target }], why)
+            }
+            // "the pull request about dark mode" may be on the screen in other
+            // words: a model can tell.
+            [] if shown(screen).any(|e| {
+                let label = find::label(&e.name);
+                label
+                    .split(' ')
+                    .filter(|w| w.len() > 3 && lang::plain(&want.said).split(' ').any(|s| s == *w))
+                    .count()
+                    >= 2
+            }) =>
+            {
+                Out::Unknown { question: false }
             }
             [] => Out::No(self.say("m.noapp", &[("x", &want.said)])),
             many => {
@@ -791,6 +951,15 @@ impl Cx<'_> {
     }
 
     /// Whether no installed application could be listed.
+    /// Whether an application goes by exactly this name.
+    fn installed(&self, name: &str) -> bool {
+        let mut apps = self
+            .apps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        apps.get_or_insert_with(Apps::system).called(name)
+    }
+
     fn installed_nothing(&self) -> bool {
         let mut apps = self
             .apps
@@ -814,6 +983,18 @@ impl Cx<'_> {
             !apps.get_or_insert_with(Apps::system).find(&want).is_empty()
         };
         found || self.pair(said).is_some()
+    }
+
+    /// "Wi-Fi and Bluetooth" as two controls on the screen.
+    fn pair_of(&self, said: &str) -> Option<(String, String)> {
+        let there =
+            |name_: &str| !find::matches(&name(name_, self.lang), shown(self.screen)).is_empty();
+        lang::all("w.and")
+            .chain(lang::all("w.join"))
+            .find_map(|joint| {
+                let (first, rest) = said.split_once(&format!(" {} ", joint.trim()))?;
+                (there(first) && there(rest)).then(|| (first.to_string(), rest.to_string()))
+            })
     }
 
     /// "the calculator and the terminal" as its first name and the rest.
@@ -904,7 +1085,21 @@ impl Cx<'_> {
         Some(self.act(acts, why))
     }
 
+    /// A window placed by the application's own command for it.
+    fn place_window(&mut self, at: &str) -> Out {
+        let want = name(at, self.lang);
+        self.hidden(&want)
+            .unwrap_or_else(|| Out::No(self.say("m.nochord", &[])))
+    }
+
     fn shortcut(&mut self, what: &str) -> Out {
+        let menu = self.eyes.menu().unwrap_or_default();
+        let means = |e: &&Element| lang::meanings(&find::label(&e.name)).contains(&what);
+        let own: Vec<&Element> = menu.iter().filter(|e| e.enabled).filter(means).collect();
+        if let [e] = own.as_slice() {
+            let why = format!("Choose \"{}\".", e.name);
+            return self.act(vec![Act::Press { element: e.id }], why);
+        }
         let terminal = self
             .screen
             .window
@@ -1158,7 +1353,53 @@ impl Cx<'_> {
     /// The command of this name in a menu that is not open.
     fn hidden(&mut self, want: &Name) -> Option<Out> {
         let menu = self.eyes.menu().unwrap_or_default();
-        let found = find::matches(want, menu.iter().filter(|e| e.enabled));
+        let mut found = find::matches(want, menu.iter().filter(|e| e.enabled));
+        // A word that means different things in different applications.
+        if lang::is("w.vague", &want.bare) {
+            return None;
+        }
+        // A closed menu is not on the screen: its command is taken only by its
+        // own name or meaning, never by a likeness.
+        let meant = lang::meanings(&want.bare);
+        found.retain(|e| {
+            let label = find::label(&e.name);
+            label == want.bare || lang::meanings(&label).iter().any(|m| meant.contains(m))
+        });
+        if found.is_empty() {
+            // "export as PDF" is PDF under Export As: every word said is in the
+            // command or the menus it is in, and the command's words were said.
+            let words = |text: &str| -> Vec<String> {
+                find::label(text).split(' ').map(str::to_string).collect()
+            };
+            let said = words(&want.bare);
+            found = menu
+                .iter()
+                .filter(|e| e.enabled)
+                .filter(|e| {
+                    let own = words(&e.name);
+                    let mut path = own.clone();
+                    for holder in self.eyes.within(e) {
+                        path.extend(words(&holder));
+                    }
+                    let extra = |at: usize| {
+                        let w = said[at].as_str();
+                        let next = said.get(at + 1);
+                        let before = at.checked_sub(1).map(|i| said[i].as_str());
+                        // "this file" and "the page" are what is open; "the
+                        // file" is some file, and no command of this one.
+                        path.iter().any(|p| p == w)
+                            || lang::is("w.menus", w) && before != Some("the")
+                            || lang::is("w.article", w)
+                                && (w != "the" || next.is_none_or(|n| n != "file"))
+                            || matches!(w, "document" | "file" | "page")
+                                && (before == Some("this") || w == "page")
+                    };
+                    own.iter().all(|w| said.contains(w))
+                        && said.len() > own.len()
+                        && (0..said.len()).all(extra)
+                })
+                .collect();
+        }
         let [e] = found.as_slice() else {
             return None;
         };
@@ -1220,7 +1461,7 @@ impl Cx<'_> {
         match self.open(said) {
             Out::Act { plan, .. } => Out::Act {
                 plan,
-                then: Some(lang::phrase(self.lang, "quit", "")),
+                then: lang::chord("quit", false).map(|c| format!("keys {}", c.join("+"))),
             },
             Out::Say(_) => self.shortcut("quit"),
             out => out,
@@ -1317,6 +1558,13 @@ impl Cx<'_> {
             "press" => self.named_press(x),
             "write" | "enter" => {
                 let what = unquote(r.slot('t'));
+                let low = lang::plain(what);
+                if lang::list(r.lang, "w.draft")
+                    .iter()
+                    .any(|w| low.starts_with(&format!("{w} ")))
+                {
+                    return Out::Unknown { question: false };
+                }
                 let screen = self.screen;
                 let hidden =
                     |e: &Element| e.focused && (e.secret || field(e) && secretive(&e.name));
@@ -1360,6 +1608,7 @@ impl Cx<'_> {
                 out => out,
             },
             "set" => self.set(r.slot('f'), r.slot('v')),
+            "letter" => self.letter(r.slot('f'), r.slot('v')),
             "on" => self.switch(x, true),
             "off" => self.switch(x, false),
             "up" => self.scroll(true, lines),
@@ -1368,6 +1617,8 @@ impl Cx<'_> {
             "show" => self.show(x),
             "caret" => self.caret(x),
             "compose" => self.named_press("compose"),
+            "place" => self.place_window(x),
+            "center" => self.place_window("center"),
             "clear" => {
                 let key = ["all clear", "clear", "c", "ac"].iter().find_map(|k| {
                     shown(self.screen).find(|e| e.enabled && find::label(&e.name) == *k)
@@ -1405,7 +1656,20 @@ impl Cx<'_> {
                 for article in ["a ", "an "] {
                     query = query.strip_prefix(article).unwrap_or(query);
                 }
-                if let Some(out) = self.search_here(query) {
+                let low = lang::plain(text);
+                let online = lang::all("w.online").any(|w| low.contains(w));
+                for suffix in lang::all("w.online") {
+                    if let Some(rest) = query.strip_suffix(suffix) {
+                        query = rest.trim_end();
+                    }
+                }
+                let asked = lang::plain(query);
+                let linked = shown(self.screen)
+                    .find(|e| e.role == Role::Link && find::label(&e.name) == asked);
+                if let Some(e) = linked {
+                    return self.press(e, Vec::new(), false);
+                }
+                if let Some(out) = self.search_here(query).filter(|_| !online) {
                     return out;
                 }
                 let target = lang::search(query);
@@ -1430,10 +1694,29 @@ impl Cx<'_> {
                     },
                 }
             }
+            "reply" => Out::Unknown { question: false },
+            "closein" => {
+                let low = lang::plain(x);
+                let front = self.screen.window.as_ref();
+                if front.is_some_and(|w| called(w, &name(x, self.lang).bare))
+                    || lang::is("w.demonstrative", &low)
+                    || lang::is("w.article", &low)
+                {
+                    self.shortcut("closewindow")
+                } else {
+                    self.named_press(text)
+                }
+            }
             "reads" => {
                 let want = name(x, self.lang);
                 if self.secret(&want) {
                     return Out::No(self.say("m.secret", &[]));
+                }
+                // "read me my notes" asks to be told what is there; "read
+                // more" is something to press.
+                let mine = lang::plain(text).split(' ').any(|w| lang::is("w.mine", w));
+                if mine {
+                    return Out::Unknown { question: true };
                 }
                 let screen = self.screen;
                 match find::matches(&want, shown(screen)).as_slice() {
@@ -1442,7 +1725,7 @@ impl Cx<'_> {
                         let value: String = value.chars().take(500).collect();
                         Out::Say(self.say("m.says", &[("x", e.name.trim()), ("v", &value)]))
                     }
-                    [] => Out::Unknown { question: true },
+                    [] => Out::Unknown { question: false },
                     many => self.which(many),
                 }
             }
@@ -1484,8 +1767,25 @@ impl Cx<'_> {
                 .unwrap_or(Out::Unknown { question: true }),
             "undo_key" => self.shortcut("undo"),
             what @ ("back" | "forward" | "reload") => self.page(what),
-            // Every other kind is a shortcut by its own name.
-            what => self.shortcut(what),
+            // Every other kind is a shortcut by its own name, unless the
+            // application has a button of exactly the words said.
+            what => {
+                let bare = |words: &str| {
+                    words
+                        .split(' ')
+                        .filter(|w| !matches!(*w, "the" | "this" | "a"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let said = bare(&lang::plain(text));
+                let own = shown(self.screen).find(|e| {
+                    e.enabled && e.role == Role::Button && bare(&find::label(&e.name)) == said
+                });
+                match own {
+                    Some(e) => self.press(e, Vec::new(), false),
+                    None => self.shortcut(what),
+                }
+            }
         }
     }
 
@@ -1494,11 +1794,40 @@ impl Cx<'_> {
         if let Some(out) = self.picked(text) {
             return out;
         }
+        // Only where a field of that name is here.
+        if let Some((what, field_name)) = lang::into_field(text) {
+            let want = name(field_name, self.lang);
+            let fields: Vec<&Element> = shown(self.screen).filter(|e| field(e)).collect();
+            return if preferred(&want, &fields).is_empty() {
+                Out::Missing(want)
+            } else {
+                self.write(field_name, what, false)
+            };
+        }
         // "continue?" asks about a button; it does not press it.
         if lang::asks(text) {
+            let want = name(&lang::trimmed(text), self.lang);
+            if want.said.len() < text.len() {
+                if let Some(out) = self.hidden(&want) {
+                    return out;
+                }
+            }
             return Out::Unknown { question: true };
         }
-        let want = name(text, self.lang);
+        // "openfoobar.com" on its own may be a verb that lost its space.
+        let low = text.to_ascii_lowercase();
+        let glued = (low.starts_with("open") || low.starts_with("visit"))
+            && !["openai.", "opentable.", "open."]
+                .iter()
+                .any(|own| low.starts_with(own));
+        if let Some(target) = address(text).filter(|_| !glued || low.contains("://")) {
+            let why = format!("Open {target}.");
+            return self.act(vec![Act::Open { target }], why);
+        }
+        let want = name(
+            &lang::trimmed(text.trim_end_matches(['?', '？'])),
+            self.lang,
+        );
         let screen = self.screen;
         let found: Vec<&Element> = find::matches(&want, shown(screen).filter(|e| e.enabled))
             .into_iter()
@@ -1531,7 +1860,7 @@ impl Cx<'_> {
         let (_, window) = names.iter().find(|(n, _)| *n == name)?;
         self.lang = tongue;
         if screen.window.as_ref().is_some_and(|w| w.id == window.id) {
-            return Some(self.read(&rest));
+            return Some(self.stated(&rest));
         }
         let why = format!("Switch to {}.", window.app);
         Some(
@@ -1545,7 +1874,28 @@ impl Cx<'_> {
         )
     }
 
+    /// What the rules make of one part: what it says, and failing that what it
+    /// points back at or implies.
     pub fn read(&mut self, part: &str) -> Out {
+        self.past.hear(part);
+        let out = self.stated(part);
+        match out {
+            Out::Unknown { .. } | Out::Missing(_) | Out::Ask(_) if self.row(part).is_some() => {
+                self.row(part).unwrap_or(out)
+            }
+            Out::Unknown { .. } | Out::Missing(_) | Out::No(_) => self
+                .referred(part)
+                .or_else(|| self.implied(part))
+                .unwrap_or(out),
+            // Looking in the page is not looking for a letter or a meeting.
+            _ if lang::read(part).is_some_and(|r| r.kind == "find_text") => {
+                self.implied(part).unwrap_or(out)
+            }
+            out => out,
+        }
+    }
+
+    fn stated(&mut self, part: &str) -> Out {
         if let Some(out) = self.elsewhere(part) {
             return out;
         }
@@ -1572,12 +1922,11 @@ impl Cx<'_> {
                 {
                     return Out::Unknown { question: true };
                 }
-                let text = part.trim().trim_end_matches(['.', '!', '。', '！']);
-                self.kind(&request, text)
+                self.kind(&request, sentence(part))
             }
             None => {
                 self.lang = lang::guess(part);
-                self.bare(part.trim().trim_end_matches(['.', '!', '。', '！']))
+                self.bare(sentence(part))
             }
         }
     }

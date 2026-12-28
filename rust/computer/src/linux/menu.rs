@@ -13,12 +13,25 @@ const MENUS: &str = "org.gtk.Menus";
 const ACTIONS: &str = "org.gtk.Actions";
 const DEPTH: usize = 12;
 
+/// One entry of a `com.canonical.dbusmenu` layout: its id, properties and entries.
+type Raw = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+
 /// What an id stands for, and so how it is pressed.
 #[derive(Clone, Debug)]
 pub(super) enum Handle {
-    Node(Node),
-    Item { bus: String, path: String, item: i32 },
-    Action { bus: String, path: String, name: String, target: Option<std::sync::Arc<OwnedValue>> },
+    /// A control, and what its application's places are off by.
+    Node(Node, (i32, i32)),
+    Item {
+        bus: String,
+        path: String,
+        item: i32,
+    },
+    Action {
+        bus: String,
+        path: String,
+        name: String,
+        target: Option<std::sync::Arc<OwnedValue>>,
+    },
 }
 
 /// Where a window says its menus are.
@@ -105,8 +118,7 @@ fn layout(value: &Value<'_>) -> Option<Layout> {
 
 async fn fetch(session: &zbus::Connection, to: (&str, &str)) -> Result<Layout> {
     let body = (0i32, -1i32, Vec::<&str>::new());
-    let (_, root): (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>)) =
-        a11y::call(session, to, DBUSMENU, "GetLayout", &body).await?;
+    let (_, root): (u32, Raw) = a11y::call(session, to, DBUSMENU, "GetLayout", &body).await?;
     Ok(Layout { id: root.0, props: root.1, children: root.2.iter().filter_map(|c| layout(c)).collect() })
 }
 
@@ -263,7 +275,7 @@ pub(super) async fn press(session: &zbus::Connection, handle: &Handle) -> Result
             let body = (name.as_str(), target, HashMap::<&str, Value<'_>>::new());
             a11y::call(session, (bus, path), ACTIONS, "Activate", &body).await
         }
-        Handle::Node(_) => bail!("not an exported command"),
+        Handle::Node(..) => bail!("not an exported command"),
     }
 }
 

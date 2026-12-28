@@ -142,7 +142,12 @@ pub(super) fn near(a: &str, b: &str) -> bool {
     }
     let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
     let ending = shared >= 4 && shared + 2 >= la.max(lb);
-    let slip = if la >= 9 { 2 } else { usize::from(la >= 5) };
+    // Four letters allow one slip, when the first is right: "scar" is "star".
+    let slip = if la >= 9 {
+        2
+    } else {
+        usize::from(la >= 5 || a.chars().next() == b.chars().next())
+    };
     ending || (slip > 0 && la.abs_diff(lb) <= slip && edits(a, b) <= slip)
 }
 
@@ -322,7 +327,15 @@ pub(super) fn rank<'a>(part: &str, elements: &'a [Element]) -> (Vec<&'a Element>
             (score, e)
         })
         .collect();
-    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    // Among equals, a control unlike the others says more than one of a
+    // hundred alike, so it stays within what a model is shown.
+    let shape =
+        |e: &Element| -> String { e.name.chars().filter(|c| !c.is_ascii_digit()).collect() };
+    let mut alike = std::collections::HashMap::<String, usize>::new();
+    for (_, e) in &scored {
+        *alike.entry(shape(e)).or_default() += 1;
+    }
+    scored.sort_by_key(|(score, e)| (std::cmp::Reverse(*score), alike[&shape(e)]));
     let any = scored.first().is_some_and(|(score, _)| *score > 0);
     (scored.into_iter().map(|(_, e)| e).collect(), any)
 }

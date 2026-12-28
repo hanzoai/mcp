@@ -138,7 +138,10 @@ fn inline(line: &str) -> Option<String> {
     );
     let after = after.trim().strip_prefix('?').unwrap_or(after).trim();
     let marker = after.trim_end_matches([':', '?']).to_ascii_lowercase();
-    let ends = matches!(marker.as_str(), "" | "[y/n]" | "(y/n)" | "[yes/no]" | "(yes/no)");
+    let ends = matches!(
+        marker.as_str(),
+        "" | "[y/n]" | "(y/n)" | "[yes/no]" | "(yes/no)"
+    );
     (asks && ends && !command.trim().is_empty()).then(|| command.to_string())
 }
 

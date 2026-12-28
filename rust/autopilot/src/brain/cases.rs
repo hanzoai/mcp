@@ -763,7 +763,9 @@ fn a_goal_no_rule_covers_asks_the_model_once_a_look() {
                 .is_some_and(|s| s.starts_with("You plan"))
             {
                 // Zen writes the parts before the work and judges the part after.
-                super::stub::chat(json!({"done": true, "parts": [], "wait": "nothing", "name": "", "seconds": 0}))
+                super::stub::chat(
+                    json!({"done": true, "parts": [], "wait": "nothing", "name": "", "seconds": 0}),
+                )
             } else {
                 let turn = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 super::stub::chat(json!({"id": if turn == 0 { "c1" } else { "done" }}))

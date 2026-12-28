@@ -437,10 +437,7 @@ pub fn hold_on(
         .name("seat".into())
         .spawn(move || {
             zapd::block_on(async {
-                tokio::join!(
-                    provide(theirs.clone(), ended.clone()),
-                    offer(theirs, ended)
-                );
+                tokio::join!(provide(theirs.clone(), ended.clone()), offer(theirs, ended));
             })
         })?;
     // The first word-reading must not be a request's wait. It ends by itself.

@@ -605,6 +605,7 @@ fn a_chromium_page_is_described_and_driven() -> Result<()> {
     assert_eq!(express.on, Some(true));
     assert!(express.within.iter().any(|w| w == "Delivery"), "{:?}", express.within);
     let (x, y) = express.rect.center();
+    assert_eq!(desk.over(x, y)?, Some(window.id), "{x},{y} of {:?}", window.rect);
     desk.act(&Act::Click { x, y, button: Button::Left, count: 1 })?;
     titled(desk.as_mut(), "express:false");
     let off = control(desk.as_mut(), window.id, "Express off", |e| e.name == "Express" && e.on == Some(false));
@@ -642,8 +643,9 @@ fn wait_wakes_for_changes_and_sleeps_without_them() -> Result<()> {
     let woke = t.elapsed();
     change.join().expect("thread")?;
     assert!(woke >= Duration::from_millis(140) && woke < Duration::from_millis(600), "{woke:?}");
+    desk.act(&Act::Move { x: 500, y: 500 })?;
     while desk.wait(Duration::from_millis(300))? {}
-    run("xdotool", &["mousemove", "900", "900"]);
+    run("xdotool", &["mousemove_relative", "100", "100"]);
     assert!(desk.wait(Duration::from_secs(2))?, "the person moved");
     Ok(())
 }
@@ -655,7 +657,7 @@ fn our_input_is_not_the_persons_and_anyone_elses_is() -> Result<()> {
     let pane = Pane::new("idle", PANE, false, false)?;
     pane.focus()?;
     // Another client's XTEST input, which is how a remote desktop types.
-    run("xdotool", &["mousemove", "500", "500"]);
+    run("xdotool", &["mousemove_relative", "60", "40"]);
     std::thread::sleep(Duration::from_millis(100));
     assert!(desk.idle()? < Duration::from_millis(500), "{:?}", desk.idle()?);
     std::thread::sleep(Duration::from_millis(1200));
@@ -678,6 +680,15 @@ fn our_input_is_not_the_persons_and_anyone_elses_is() -> Result<()> {
     std::thread::sleep(Duration::from_millis(100));
     assert!(desk.idle()? > Duration::from_millis(2000), "our own input counted: {:?}", desk.idle()?);
     run("xdotool", &["key", "a"]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(desk.idle()? < Duration::from_millis(500), "{:?}", desk.idle()?);
+    // A pointer that only drifts is not the person taking over; one moved on is.
+    desk.act(&Act::Move { x: 300, y: 300 })?;
+    std::thread::sleep(Duration::from_millis(700));
+    run("xdotool", &["mousemove_relative", "10", "6"]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(desk.idle()? > Duration::from_millis(700), "drift counted: {:?}", desk.idle()?);
+    run("xdotool", &["mousemove_relative", "50", "0"]);
     std::thread::sleep(Duration::from_millis(100));
     assert!(desk.idle()? < Duration::from_millis(500), "{:?}", desk.idle()?);
     Ok(())
@@ -710,7 +721,7 @@ fn a_lost_watcher_is_replaced() -> Result<()> {
     std::thread::sleep(Duration::from_millis(1200));
     assert!(desk.idle()? > Duration::from_millis(800));
     desk.act(&Act::Move { x: 300, y: 300 })?;
-    run("xdotool", &["mousemove", "700", "700"]);
+    run("xdotool", &["mousemove_relative", "100", "100"]);
     std::thread::sleep(Duration::from_millis(100));
     assert!(desk.idle()? < Duration::from_millis(500), "the new watcher hears nothing: {:?}", desk.idle()?);
     Ok(())
@@ -763,5 +774,238 @@ fn a_wayland_session_is_refused_by_name() -> Result<()> {
         assert!(why.contains("Wayland"), "{why}");
     }
     assert!(desk.windows().is_ok() && desk.screens().is_ok());
+    Ok(())
+}
+
+/// An application of our own on the accessibility bus: a window holding one
+/// button, whose name we change, saying so or not.
+mod fake {
+    use std::sync::{Arc, Mutex};
+    use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
+
+    pub const FRAME: &str = "/org/a11y/atspi/accessible/frame";
+    pub const BUTTON: &str = "/org/a11y/atspi/accessible/button";
+    const ROOT: &str = "/org/a11y/atspi/accessible/root";
+
+    pub struct Object {
+        pub role: u32,
+        pub name: Arc<Mutex<String>>,
+        children: Vec<&'static str>,
+    }
+
+    #[zbus::interface(name = "org.a11y.atspi.Accessible")]
+    impl Object {
+        #[zbus(property)]
+        fn name(&self) -> String {
+            self.name.lock().unwrap().clone()
+        }
+        fn get_role(&self) -> u32 {
+            self.role
+        }
+        /// Enabled, sensitive, showing and visible.
+        fn get_state(&self) -> Vec<u32> {
+            vec![1 << 8 | 1 << 24 | 1 << 25 | 1 << 30, 0]
+        }
+        fn get_children(&self, #[zbus(connection)] c: &zbus::Connection) -> Vec<(String, OwnedObjectPath)> {
+            let me = c.unique_name().map(ToString::to_string).unwrap_or_default();
+            let path = |p: &str| ObjectPath::try_from(p).expect("path").into();
+            self.children.iter().map(|p| (me.clone(), path(p))).collect()
+        }
+    }
+
+    pub struct Component(pub (i32, i32, i32, i32));
+
+    #[zbus::interface(name = "org.a11y.atspi.Component")]
+    impl Component {
+        fn get_extents(&self, _coord: u32) -> (i32, i32, i32, i32) {
+            self.0
+        }
+    }
+
+    pub struct App {
+        connection: zbus::Connection,
+        button: Arc<Mutex<String>>,
+    }
+
+    impl App {
+        pub fn new(title: &str, place: (i32, i32, i32, i32)) -> anyhow::Result<Self> {
+            let button = Arc::new(Mutex::new("before".to_owned()));
+            let object = |role, name: &Arc<Mutex<String>>, children| Object { role, name: name.clone(), children };
+            let fixed = |s: &str| Arc::new(Mutex::new(s.to_owned()));
+            let connection = async_io::block_on(async {
+                let session = zbus::Connection::session().await?;
+                let bus = ("org.a11y.Bus", "/org/a11y/bus");
+                let address: String = session
+                    .call_method(Some(bus.0), bus.1, Some("org.a11y.Bus"), "GetAddress", &())
+                    .await?
+                    .body()
+                    .deserialize()?;
+                let connection = zbus::connection::Builder::address(address.as_str())?
+                    .serve_at(ROOT, object(75, &fixed("fake"), vec![FRAME]))?
+                    .serve_at(FRAME, object(23, &fixed(title), vec![BUTTON]))?
+                    .serve_at(FRAME, Component(place))?
+                    .serve_at(BUTTON, object(43, &button, vec![]))?
+                    .serve_at(BUTTON, Component((place.0 + 10, place.1 + 10, 80, 30)))?
+                    .build()
+                    .await?;
+                let me = connection.unique_name().map(ToString::to_string).unwrap_or_default();
+                connection
+                    .call_method(
+                        Some("org.a11y.atspi.Registry"),
+                        ROOT,
+                        Some("org.a11y.atspi.Socket"),
+                        "Embed",
+                        &((me, ObjectPath::try_from(ROOT)?),),
+                    )
+                    .await?;
+                anyhow::Ok(connection)
+            })?;
+            Ok(Self { connection, button })
+        }
+
+        pub fn rename(&self, to: &str) {
+            *self.button.lock().unwrap() = to.to_owned();
+        }
+
+        /// Says the button's name changed.
+        pub fn tell(&self) -> anyhow::Result<()> {
+            let body =
+                ("accessible-name", 0i32, 0i32, Value::new(0i32), std::collections::HashMap::<&str, Value>::new());
+            let signal = self.connection.emit_signal(
+                None::<&str>,
+                BUTTON,
+                "org.a11y.atspi.Event.Object",
+                "PropertyChange",
+                &body,
+            );
+            Ok(async_io::block_on(signal)?)
+        }
+    }
+}
+
+fn button(desk: &mut dyn Native, window: u64) -> Result<String> {
+    let tree = desk.look(Some(window))?;
+    Ok(tree.elements.into_iter().find(|e| e.role == Role::Button).context("no button")?.name)
+}
+
+fn served(title: &str, at: Rect, desk: &mut dyn Native) -> Result<(Pane, fake::App, u64)> {
+    let pane = Pane::new(title, at, true, true)?;
+    let pid = pane.atom("_NET_WM_PID")?;
+    pane.x.change_property32(PropMode::REPLACE, pane.window, pid, AtomEnum::CARDINAL, &[std::process::id()])?;
+    pane.title(title)?;
+    let window = titled(desk, title);
+    let r = window.rect;
+    let app = fake::App::new(title, (r.x, r.y, r.w, r.h))?;
+    Ok((pane, app, window.id))
+}
+
+#[test]
+#[ignore = "needs a private desktop"]
+fn a_tree_is_kept_only_for_an_application_that_tells_of_changes() -> Result<()> {
+    let mut desk = desk();
+    // One that never says anything is read afresh every time.
+    let (_one, silent, window) = served("silent", PANE, desk.as_mut())?;
+    assert_eq!(button(desk.as_mut(), window)?, "before");
+    silent.rename("after");
+    assert_eq!(button(desk.as_mut(), window)?, "after");
+    drop(silent);
+
+    // One that does is served from memory until it says something changed.
+    let at = Rect { x: 480, ..PANE };
+    let (_two, telling, window) = served("telling", at, desk.as_mut())?;
+    telling.tell()?;
+    // Read once nothing has been typed for a moment.
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(button(desk.as_mut(), window)?, "before");
+    telling.rename("unsaid");
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let began = Instant::now();
+        assert_eq!(button(desk.as_mut(), window)?, "before", "it was not served from memory");
+        times.push(began.elapsed());
+    }
+    times.sort();
+    println!("unchanged look: median {:?}, p95 {:?}", times[100], times[190]);
+    telling.rename("after");
+    telling.tell()?;
+    expect(desk.as_mut(), "the new name", |d| button(d, window).ok().filter(|n| n == "after"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a private desktop"]
+fn what_one_connection_types_the_next_look_of_another_shows() -> Result<()> {
+    let mut typing = desk();
+    let mut reading = desk();
+    let _zenity = Run::new("zenity", &["--entry", "--title=seen", "--text=Name"]);
+    let window = titled(reading.as_mut(), "seen");
+    let field = control(reading.as_mut(), window.id, "the field", |e| e.role == Role::Field);
+    let there = typing.look(Some(window.id))?.elements.into_iter().find(|e| e.role == Role::Field);
+    typing.act(&Act::Reach { element: there.context("no field")?.id })?;
+    // Settled, and so held in memory, before anything is typed.
+    std::thread::sleep(Duration::from_millis(700));
+    reading.look(Some(window.id))?;
+    let value = |desk: &mut dyn Native| -> Result<Option<String>> {
+        Ok(desk.look(Some(window.id))?.elements.into_iter().find(|e| e.id == field.id).and_then(|e| e.value))
+    };
+    assert_eq!(value(reading.as_mut())?.as_deref(), Some(""));
+    typing.act(&Act::Type { text: "hello".into() })?;
+    assert_eq!(value(reading.as_mut())?.as_deref(), Some("hello"));
+    // And by another program.
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(value(reading.as_mut())?.as_deref(), Some("hello"));
+    run("xdotool", &["type", " there"]);
+    assert_eq!(value(reading.as_mut())?.as_deref(), Some("hello there"));
+    Ok(())
+}
+
+fn watchers() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .filter(|t| {
+            t.as_ref().is_ok_and(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c == "watch\n"))
+        })
+        .count()
+}
+
+#[test]
+#[ignore = "needs a private desktop"]
+fn a_dropped_desk_leaves_no_watcher() -> Result<()> {
+    // The thread ends just after the desk is gone.
+    let gone = || {
+        let end = Instant::now() + Duration::from_secs(2);
+        while watchers() > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        watchers()
+    };
+    assert_eq!(gone(), 0, "an earlier desk left one");
+    let desk = desk();
+    assert_eq!(watchers(), 1);
+    drop(desk);
+    assert_eq!(gone(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a private desktop with a window manager"]
+fn a_click_lands_on_a_gtk4_control() -> Result<()> {
+    let mut desk = desk();
+    let mut zenity = Run::new("zenity", &["--question", "--title=clicked", "--text=Press yes"]);
+    let window = titled(desk.as_mut(), "clicked");
+    let yes = control(desk.as_mut(), window.id, "Yes", |e| e.role == Role::Button && e.name == "Yes");
+    let (x, y) = yes.rect.center();
+    assert_eq!(desk.over(x, y)?, Some(window.id), "{:?} in {:?}", yes.rect, window.rect);
+    desk.act(&Act::Click { x, y, button: Button::Left, count: 1 })?;
+    let end = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = zenity.0.try_wait()? {
+            break status;
+        }
+        assert!(Instant::now() < end, "the click did not land at {:?}", yes.rect);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
     Ok(())
 }

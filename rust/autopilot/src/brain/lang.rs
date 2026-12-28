@@ -299,9 +299,10 @@ pub(super) fn chord(shortcut: &str, terminal: bool) -> Option<Vec<String>> {
 
 /// The address of the results page for `query`.
 pub(super) fn search(query: &str) -> String {
+    let (site, query) = site(query);
     let page = book()
         .chords
-        .get("web")
+        .get(site)
         .and_then(|row| row.first())
         .copied()
         .unwrap_or_default();
@@ -316,6 +317,72 @@ pub(super) fn search(query: &str) -> String {
         }
     }
     page.replace("{q}", &escaped)
+}
+
+/// "Berlin in the city field": the text and the field it goes into.
+pub(super) fn into_field(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim().trim_end_matches('.');
+    let low = text.to_ascii_lowercase();
+    if !low.ends_with(" field") && !low.ends_with(" box") {
+        return None;
+    }
+    [" in the ", " into the "].iter().find_map(|joint| {
+        let at = low.rfind(joint)?;
+        Some((&text[..at], &text[at + joint.len()..]))
+    })
+}
+
+/// An address as it is written: "dot com" is ".com", and a verb that lost its
+/// space is given it back where what follows is surely a site.
+fn spaced(request: &str) -> String {
+    let mut text = request.to_string();
+    for end in ["com", "org", "net"] {
+        text = text.replace(&format!(" dot {end}"), &format!(".{end}"));
+    }
+    let Some((verb, rest)) = ["open", "visit"].iter().find_map(|verb| {
+        let head = text.get(..verb.len())?;
+        head.eq_ignore_ascii_case(verb)
+            .then(|| (*verb, &text[verb.len()..]))
+    }) else {
+        return text;
+    };
+    let low = rest.to_ascii_lowercase();
+    let site = low.split(['.', '/']).next().unwrap_or_default();
+    let sure = is("w.known_sites", site) && low[site.len()..].starts_with('.');
+    if sure {
+        format!("{verb} {rest}")
+    } else {
+        text
+    }
+}
+
+/// The site a search names, "cats on youtube", and what is left to look for.
+fn site(query: &str) -> (&str, &str) {
+    for name in [
+        "youtube",
+        "google",
+        "github",
+        "wikipedia",
+        "amazon",
+        "arxiv",
+    ] {
+        for on in all("w.site_on") {
+            let tail = format!(" {on} {name}");
+            let head = format!("{on} {name} ");
+            let at = query.len().saturating_sub(tail.len());
+            if query.is_char_boundary(at) && query[at..].eq_ignore_ascii_case(&tail) {
+                return (name, &query[..at]);
+            }
+            if query.is_char_boundary(head.len())
+                && query
+                    .get(..head.len())
+                    .is_some_and(|q| q.eq_ignore_ascii_case(&head))
+            {
+                return (name, &query[head.len()..]);
+            }
+        }
+    }
+    ("web", query)
 }
 
 /// The language a text is written in, when its script or its words say.
@@ -456,8 +523,26 @@ fn literal(kind: &str) -> bool {
     )
 }
 
+/// `text` without the polite words before it.
+fn led(mut text: &str) -> &str {
+    loop {
+        let low = folded(text);
+        let Some(lead) = all("w.lead").find(|w| {
+            low.strip_prefix(*w)
+                .is_some_and(|r| r.starts_with([' ', ',']) && !r.trim().is_empty())
+        }) else {
+            return text;
+        };
+        let skip = text
+            .char_indices()
+            .nth(lead.chars().count())
+            .map_or(text.len(), |(i, _)| i);
+        text = text[skip..].trim_start_matches([' ', ',']);
+    }
+}
+
 /// `text` without the polite words around it.
-fn trimmed(text: &str) -> String {
+pub(super) fn trimmed(text: &str) -> String {
     let mut out = text.to_string();
     loop {
         let fold = folded(&out);
@@ -601,12 +686,62 @@ pub fn heard(text: &str) -> Said {
     Said::Request
 }
 
+/// Letters some keyboards and recognisers send in two parts, put together.
+pub(super) fn composed(text: &str) -> String {
+    const ACCENTS: &[(char, &str, &str)] = &[
+        ('\u{301}', "aeioucnszAEIOUCNSZ", "áéíóúćńśźÁÉÍÓÚĆŃŚŹ"),
+        ('\u{303}', "nN", "ñÑ"),
+        ('\u{300}', "aeuAEU", "àèùÀÈÙ"),
+        ('\u{302}', "aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+        ('\u{308}', "uU", "üÜ"),
+        ('\u{307}', "zZ", "żŻ"),
+        ('\u{328}', "aeAE", "ąęĄĘ"),
+        ('\u{327}', "cC", "çÇ"),
+    ];
+    let mut out: Vec<char> = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        let last = out.last().copied();
+        let joined = last.and_then(|p| {
+            let at =
+                |base: u32, len: u32, c: char| (c as u32).checked_sub(base).filter(|i| *i < len);
+            // Hangul: a leading consonant and a vowel, then an ending.
+            if let (Some(l), Some(v)) = (at(0x1100, 19, p), at(0x1161, 21, c)) {
+                return char::from_u32(0xac00 + (l * 21 + v) * 28);
+            }
+            if let (Some(lv), Some(t)) = (at(0xac00, 11172, p), at(0x11a7, 28, c)) {
+                if lv % 28 == 0 && t > 0 {
+                    return char::from_u32(p as u32 + t);
+                }
+            }
+            let (_, bases, whole) = ACCENTS.iter().find(|(mark, ..)| *mark == c)?;
+            whole.chars().nth(bases.chars().position(|b| b == p)?)
+        });
+        match joined {
+            Some(j) => {
+                out.pop();
+                out.push(j);
+            }
+            None => out.push(c),
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// What kind of request this is, or `None` when no pattern covers it.
 pub(super) fn read(text: &str) -> Option<Request> {
-    let text = stopped(text);
+    let put = composed(text);
+    let whole = put.trim();
+    let text = stopped(&put);
     let raw = exact(text);
+    // Text to be typed keeps its own full stop and polite words.
     if raw.as_ref().is_some_and(|r| literal(r.kind)) {
-        return raw;
+        return exact(whole).filter(|r| literal(r.kind)).or(raw);
+    }
+    let led = led(whole);
+    if led != whole {
+        if let Some(found) = exact(led).filter(|r| literal(r.kind)) {
+            return Some(found);
+        }
     }
     let short = trimmed(text);
     if short != text {
@@ -620,7 +755,8 @@ pub(super) fn read(text: &str) -> Option<Request> {
     // A verb heard one letter wrong.
     let (first, rest) = short.split_once(' ')?;
     let said = folded(first);
-    if said.chars().count() < 4 {
+    // "there's" is not "where's" misheard: a shortened word is as written.
+    if said.chars().count() < 4 || !meanings(&said).is_empty() || said.contains(['\'', '’']) {
         return None;
     }
     let verb = book().patterns.iter().find_map(|p| match p.segs.first() {
@@ -679,15 +815,34 @@ pub(super) fn asks(text: &str) -> bool {
         return false;
     }
     let low = folded(&trimmed(text));
+    // "can you tell me" is itself the question, before the polite words go.
+    let whole = folded(text);
     let opens = all("w.asks").any(|w| {
-        low.strip_prefix(w)
-            .is_some_and(|r| r.is_empty() || r.starts_with([' ', '?', '\'']))
+        let both: &[&String] = if w.contains(' ') {
+            &[&low, &whole]
+        } else {
+            &[&low]
+        };
+        both.iter().any(|said| {
+            said.strip_prefix(w)
+                .is_some_and(|r| r.is_empty() || r.starts_with([' ', '?', '\'']))
+        })
     });
-    if opens || all("w.asking").any(|w| low.contains(w)) || low.starts_with('¿') {
+    if opens || all("w.asking").any(|w| low.contains(w)) || low.starts_with('¿') && worded.is_none()
+    {
         return true;
     }
     let marked = text.ends_with(['?', '？']);
+    // "could you duplicate this file?" asks for the doing; "can you tell me"
+    // asks to be told.
+    let politely = all("w.polite").any(|w| {
+        folded(text)
+            .strip_prefix(w)
+            .and_then(|r| r.strip_prefix(' '))
+            .is_some_and(|r| !all("w.tell").any(|t| r.starts_with(t)))
+    });
     marked
+        && !politely
         && matches!(
             worded,
             None | Some(
@@ -734,7 +889,22 @@ fn begins(text: &str) -> bool {
 
 /// Drops what the speaker took back: "click Next, no, Back" is "click Back".
 pub(super) fn corrected(request: &str) -> String {
+    // "Actually, open Notes" takes back nothing that was said.
+    let request = match request.split_once(',') {
+        Some((first, rest)) if is("w.correct_lead", &plain(first)) => rest.trim(),
+        _ => request,
+    };
     let low: Vec<char> = request.chars().map(fold).collect();
+    // A marker after a comma with nothing behind it breaks off a whole command.
+    let tail = plain(request);
+    if all("w.correct").any(|m| {
+        let m = m.trim_matches([',', '，', ' ']);
+        tail.strip_suffix(m)
+            .and_then(|r| r.trim_end().strip_suffix([',', '，']))
+            .is_some_and(|r| read(r).is_some_and(|r| !literal(r.kind)))
+    }) {
+        return String::new();
+    }
     if read(request).is_some_and(|r| matches!(r.kind, "actually" | "other" | "tell" | "answer")) {
         return request.to_string();
     }
@@ -747,13 +917,39 @@ pub(super) fn corrected(request: &str) -> String {
                 .find(|&i| low[i..].starts_with(&marker))?;
             Some((at, at + marker.len()))
         })
-        .max_by_key(|(a, b)| (b - a, *a));
+        .max_by_key(|(a, b)| (b - a, *a))
+        // "turn on wifi no turn it off": a bare "no" before a new command.
+        .or_else(|| {
+            let marker: Vec<char> = " no ".chars().collect();
+            let at = (1..low.len().saturating_sub(marker.len()))
+                .rev()
+                .find(|&i| low[i..].starts_with(&marker))?;
+            let head: String = chars[..at].iter().collect();
+            let rest: String = chars[at + marker.len()..].iter().collect();
+            (begins(&rest) && read(&head).is_some_and(|r| !literal(r.kind)))
+                .then_some((at, at + marker.len()))
+        });
     let Some((end, next)) = cut else {
         return request.to_string();
     };
     let before: String = chars[..end].iter().collect();
     let after: String = chars[next..].iter().collect();
-    let after = after.trim_matches([' ', ',', '，']);
+    let mut after = after.trim_matches([' ', ',', '，', '.']);
+    for lead in all("w.instead") {
+        if folded(after).starts_with(&format!("{lead} ")) {
+            after = after[after
+                .char_indices()
+                .nth(lead.chars().count() + 1)
+                .map_or(0, |(i, _)| i)..]
+                .trim();
+        }
+    }
+    if let Some(rest) = folded(after).strip_suffix(" instead") {
+        after = &after[..after
+            .char_indices()
+            .nth(rest.chars().count())
+            .map_or(after.len(), |(i, _)| i)];
+    }
     let quotes = before.chars().map(fold).filter(|&c| c == '"').count();
     if after.is_empty() || quotes % 2 == 1 {
         return request.to_string();
@@ -761,22 +957,53 @@ pub(super) fn corrected(request: &str) -> String {
     if is("w.cancel", &plain(after)) {
         return String::new();
     }
+    // It is the last thing said that is taken back.
+    let mut parts = split(&before);
+    let last = parts.pop().unwrap_or_default();
+    // What came before it stays as it was written.
+    let kept = before.rfind(&last).map_or("", |at| &before[..at]);
+    let kept = kept.to_string();
+    let before = last;
     let Some(earlier) = read(&before) else {
         return request.to_string();
     };
     if literal(earlier.kind) && earlier.kind != "set" {
         return request.to_string();
     }
-    if read(after).is_some_and(|r| r.kind != "pick") {
-        return after.to_string();
+    // "click Reply, no, Forward": one word after a name is another name, even
+    // where it is also a command.
+    let renamed = earlier.kind == "press" && !after.contains(' ');
+    if !renamed && read(after).is_some_and(|r| r.kind != "pick") {
+        return format!("{kept}{after}");
+    }
+    // "on, no, off": the state changes and the name stays.
+    if matches!(earlier.kind, "on" | "off") {
+        let state = plain(after);
+        // "turn wifi on, no, off" keeps its own wording.
+        for (said, other) in [(" on", " off"), (" off", " on")] {
+            if let Some(head) = before.strip_suffix(said) {
+                if state == other.trim() {
+                    return format!("{kept}{head}{other}");
+                }
+            }
+        }
+        for (kind, list) in [("on", "w.on"), ("off", "w.off")] {
+            if is(list, &state) {
+                return format!("{kept}{}", phrase(earlier.lang, kind, earlier.slot('x')));
+            }
+        }
     }
     // The verb carries over to the new name.
     let name = earlier.slot('x');
     match before.rfind(name) {
         Some(at) if !name.is_empty() => {
-            format!("{}{after}{}", &before[..at], &before[at + name.len()..])
+            format!(
+                "{kept}{}{after}{}",
+                &before[..at],
+                &before[at + name.len()..]
+            )
         }
-        _ => after.to_string(),
+        _ => format!("{kept}{after}"),
     }
 }
 
@@ -883,7 +1110,7 @@ fn placed(part: String) -> Vec<String> {
 /// Splits a compound request into its parts. Quoted text is never split, and a
 /// message for an agent is taken whole.
 pub fn split(request: &str) -> Vec<String> {
-    let mut rest = corrected(request.trim());
+    let mut rest = corrected(&spaced(composed(request).trim()));
     // A sound made while thinking, or a request taken back, asks for nothing.
     let said = plain(&rest);
     if is("w.filler", &said) || is("w.cancel", &said) {
@@ -896,7 +1123,7 @@ pub fn split(request: &str) -> Vec<String> {
             rest = rest.replace(&format!("{linked} "), &format!("{plain}; "));
         }
     }
-    loop {
+    'parts: loop {
         if read(&rest).is_some_and(|r| matches!(r.kind, "tell" | "answer" | "actually" | "other")) {
             break;
         }
@@ -928,6 +1155,29 @@ pub fn split(request: &str) -> Vec<String> {
                     }
                     let after: String = chars[i + with.len()..].iter().collect();
                     let after = after.trim();
+                    let before: String = chars[..i].iter().collect();
+                    // "abre Safari y Notas": the verb is said once.
+                    if key == "w.and" && !after.is_empty() && !begins(after) {
+                        let named = || applications().any(|a| a == plain(after));
+                        let carried = read(&before).filter(|r| match r.kind {
+                            "open" => named(),
+                            "on" | "off" => after.split(' ').count() <= 2,
+                            _ => false,
+                        });
+                        if let Some(said) = carried {
+                            parts.push(before);
+                            rest = phrase(said.lang, said.kind, after);
+                            continue 'parts;
+                        }
+                    }
+                    // "Oak Road in the street field and Berlin in the city field".
+                    if key == "w.and"
+                        && read(&before).is_some_and(|r| r.kind == "write_in")
+                        && into_field(after).is_some()
+                    {
+                        cut = Some((i, i + with.len()));
+                        break 'scan;
+                    }
                     if !after.is_empty() && (sure || begins(after)) {
                         cut = Some((i, i + with.len()));
                         break 'scan;
@@ -942,6 +1192,13 @@ pub fn split(request: &str) -> Vec<String> {
         rest = chars[next..].iter().collect::<String>().trim().to_string();
     }
     parts.push(rest);
+    // "Please, open it" asks one thing: the polite word is not a request.
+    if parts.len() > 1 {
+        parts.retain(|p| {
+            let said = plain(p);
+            !is("w.lead", &said) && !is("w.filler", &said)
+        });
+    }
     parts
         .into_iter()
         .map(|p| p.trim().trim_end_matches([',', '，', ';']).to_string())

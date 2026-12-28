@@ -249,6 +249,10 @@ impl Core {
             run.goal.last = detail.to_string();
             run.looks = 0;
         });
+        // Nothing is read once the last act asked for has been sent.
+        if self.goals.get(&id).is_some_and(|r| r.goal.spent()) {
+            self.end(id, Status::Done, detail);
+        }
     }
 
     /// A step did not work. A quick request ends there; in long work, twice for
