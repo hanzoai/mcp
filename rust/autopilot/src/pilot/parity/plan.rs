@@ -133,14 +133,14 @@ fn a_command_in_a_closed_menu_is_chosen() {
         ),
         ("Delete note", "Delete Note", true),
     ] {
-        let mut d = with(&[(20, Role::Item, name)]);
-        d.element(20).expect("item").showing = false;
+        let mut d = with(&[(70, Role::Item, name)]);
+        d.element(70).expect("item").showing = false;
         let r = rig(d, Mode::Autopilot);
         r.say(request);
         if held {
-            assert_eq!(r.held().step.acts, [press(20)], "{request}");
+            assert_eq!(r.held().step.acts, [press(70)], "{request}");
         } else {
-            assert_eq!(r.sent(), [press(20)], "{request}");
+            assert_eq!(r.sent(), [press(70)], "{request}");
         }
     }
 }
