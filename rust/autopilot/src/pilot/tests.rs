@@ -505,11 +505,11 @@ fn starts_in_manual_and_only_proposes() {
 fn a_compound_request_is_planned_part_by_part() {
     let r = rig(desk());
     r.pilot.set_mode(Mode::Autopilot);
-    r.pilot.ask("open notes and add 2 and 2");
+    r.pilot.ask("open hanzo.ai and add 2 and 2");
     assert!(r.ran().1);
     assert!(r.ran().1);
     let mut want = vec![Act::Open {
-        target: "notes".into(),
+        target: "https://hanzo.ai".into(),
     }];
     want.extend(presses(&[3, 11, 3, 12]));
     assert_eq!(r.desk.sent(), want);
