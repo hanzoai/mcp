@@ -172,7 +172,7 @@ fn main() -> anyhow::Result<()> {
     let stubbed = support::arg("stub").is_some();
     let local = match stubbed {
         true => vision::stub(10, 10)?,
-        false => support::HANZOD.into(),
+        false => support::arg("model").unwrap_or_else(|| support::HANZOD.into()),
     };
     report.asks(&local);
     let brain = Brain::new(Config {

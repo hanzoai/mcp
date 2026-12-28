@@ -86,7 +86,7 @@ fn main() -> anyhow::Result<()> {
     let stubbed = support::arg("stub").is_some();
     let local = match stubbed {
         true => vision::stub(i64::from((target[0] + target[2]) / 2), i64::from((target[1] + target[3]) / 2))?,
-        false => support::HANZOD.into(),
+        false => support::arg("model").unwrap_or_else(|| support::HANZOD.into()),
     };
     report.asks(&local);
     let brain = Brain::new(Config {
