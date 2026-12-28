@@ -6,6 +6,8 @@
 //! over its unix socket as `browser/chrome-test`, answers every ROUTE with the
 //! method and params it decoded, and plays the page engine for `snapshot`.
 
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Duration;
