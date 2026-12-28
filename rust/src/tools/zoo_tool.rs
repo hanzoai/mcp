@@ -4,104 +4,71 @@
 //! `enso`, `sekai`, `jin`, `satori`, `zoo`, `search`, `guard`, `agents`) over
 //! `/v1/zoo/*`:
 //!
-//!   overview          GET  /v1/zoo/overview
-//!   families          GET  /v1/zoo/families
-//!   family            GET  /v1/zoo/families/:family
-//!   generation        GET  /v1/zoo/families/:family/generations/:gen
-//!   update_generation PUT  /v1/zoo/families/:family/generations/:gen
-//!   post_update       POST /v1/zoo/families/:family/generations/:gen/updates
-//!   updates           GET  /v1/zoo/updates
-//!   models            GET  /v1/zoo/models
-//!   model             GET  /v1/zoo/models/:id
-//!   runs              GET  /v1/zoo/runs
-//!   datasets          GET  /v1/zoo/datasets
-//!   commons           GET  /v1/zoo/commons or /v1/zoo/commons/:id
-//!   memory_banks      GET  /v1/zoo/memory-banks or /v1/zoo/memory-banks/:id
-//!   federated         GET  /v1/zoo/federated
-//!   chain             GET  /v1/zoo/chain
-//!   health            GET  /v1/zoo/health
-//!   dashboard_url     local { dashboard_url, stream_url }
+//!   overview             GET  /v1/zoo/overview
+//!   families             GET  /v1/zoo/families
+//!   family               GET  /v1/zoo/families/:family
+//!   generations          GET  /v1/zoo/generations
+//!   generation           GET  /v1/zoo/generations/:gen or /v1/zoo/families/:family/generations/:gen
+//!   update_generation    PUT  /v1/zoo/families/:family/generations/:gen
+//!   post_update          POST /v1/zoo/families/:family/generations/:gen/updates
+//!   claim                POST /v1/zoo/families/:family/generations/:gen/claim
+//!   renew                POST /v1/zoo/families/:family/generations/:gen/renew
+//!   release              POST /v1/zoo/families/:family/generations/:gen/release
+//!   release_index        GET  /v1/zoo/release-index
+//!   audit                POST /v1/zoo/families/:family/generations/:gen/audits
+//!   confirm              POST /v1/zoo/families/:family/generations/:gen/confirm
+//!   updates              GET  /v1/zoo/updates
+//!   models               GET  /v1/zoo/models
+//!   model                GET  /v1/zoo/models/:id
+//!   update_model         POST /v1/zoo/models/:id/status
+//!   update_gate          POST /v1/zoo/models/:id/gates
+//!   specimen             GET  /v1/zoo/specimens/:id
+//!   specimen_ancestors   GET  /v1/zoo/specimens/:id/ancestors
+//!   specimen_descendants GET  /v1/zoo/specimens/:id/descendants
+//!   runs                 GET  /v1/zoo/runs
+//!   datasets             GET  /v1/zoo/datasets
+//!   commons              GET  /v1/zoo/commons or /v1/zoo/commons/:id
+//!   memory_banks         GET  /v1/zoo/memory-banks or /v1/zoo/memory-banks/:id
+//!   federated            GET  /v1/zoo/federated
+//!   chain                GET  /v1/zoo/chain
+//!   health               GET  /v1/zoo/health
+//!   dashboard_url        local { dashboard_url, realtime: { protocol: "zap", endpoint, ws_endpoint, subjects: { public, private } } }
 
 use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::Method;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
+use super::zoo_builders::{
+    build_audit, build_claim, build_confirm, build_post_update, build_release, build_renew,
+    build_update_gate_payload, build_update_generation, build_update_model_payload, opt_bool,
+    opt_u64, str_param, validate_descendant_relation, validate_org, validate_segment,
+};
+use super::zoo_schema::{zoo_schema, ZOO_DESCRIPTION};
 use super::{envelope_err, envelope_ok};
 use crate::hanzo_api::{self, HanzoApi, NO_KEY};
 use crate::{MCPTool, ToolResult};
 
-/// The 10 canonical AI species in the Hanzo Model Zoo.
-pub const ZOO_SPECIES: &[&str] = &[
-    "zen", "kai", "enso", "sekai", "jin", "satori", "zoo", "search", "guard", "agents",
-];
+pub use super::zoo_schema::{
+    ZOO_ACTIONS, ZOO_DESCENDANT_RELATIONS, ZOO_GATE_STATUSES, ZOO_SPECIES,
+};
 
-/// All 17 actions supported by the `zoo` tool.
-pub const ZOO_ACTIONS: &[&str] = &[
-    "overview",
-    "families",
-    "family",
-    "generation",
-    "update_generation",
-    "post_update",
-    "updates",
-    "models",
-    "model",
-    "runs",
-    "datasets",
-    "commons",
-    "memory_banks",
-    "federated",
-    "chain",
-    "health",
-    "dashboard_url",
-];
+const DEFAULT_ZOO_ORG: &str = "hanzo";
 
-fn encode_segment(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn validate_segment(raw: &str, field: &str) -> std::result::Result<String, String> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return Err(format!("{field} required"));
-    }
-    if s.len() > 256
-        || s.contains('/')
-        || s.contains('\\')
-        || s.contains('?')
-        || s.contains('#')
-        || s.contains("..")
-        || s.chars().any(char::is_whitespace)
+fn http_to_ws_base(base: &str) -> String {
+    if base
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
     {
-        return Err(format!("invalid {field} {raw:?}"));
-    }
-    Ok(encode_segment(s))
-}
-
-fn validate_org(raw: &str) -> std::result::Result<String, String> {
-    let org = raw.trim();
-    if org.is_empty() {
-        return Err("org cannot be empty".into());
-    }
-    if org.len() > 128
-        || !org
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        format!("wss://{}", &base[8..])
+    } else if base
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
     {
-        return Err(format!(
-            "invalid org slug {raw:?}: use letters, digits, '.', '_', or '-'"
-        ));
+        format!("ws://{}", &base[7..])
+    } else {
+        base.to_string()
     }
-    Ok(org.to_string())
 }
 
 fn join_url(base: &str, path: &str) -> String {
@@ -110,62 +77,6 @@ fn join_url(base: &str, path: &str) -> String {
         base.trim_end_matches('/'),
         path.trim_start_matches('/')
     )
-}
-
-fn str_param<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    for k in keys {
-        if let Some(s) = params
-            .get(*k)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(s);
-        }
-    }
-    None
-}
-
-fn opt_bool(params: &Value, key: &str) -> std::result::Result<Option<bool>, String> {
-    let Some(v) = params.get(key) else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
-    }
-    if let Some(b) = v.as_bool() {
-        return Ok(Some(b));
-    }
-    if let Some(s) = v.as_str() {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" => return Ok(Some(true)),
-            "false" | "0" => return Ok(Some(false)),
-            _ => {}
-        }
-    }
-    Err(format!("{key} must be a boolean"))
-}
-
-fn opt_u64(params: &Value, key: &str) -> std::result::Result<Option<u64>, String> {
-    let Some(v) = params.get(key) else {
-        return Ok(None);
-    };
-    if v.is_null() {
-        return Ok(None);
-    }
-    if let Some(n) = v.as_u64() {
-        return Ok(Some(n));
-    }
-    if let Some(s) = v.as_str() {
-        let t = s.trim();
-        if t.is_empty() {
-            return Ok(None);
-        }
-        if let Ok(n) = t.parse::<u64>() {
-            return Ok(Some(n));
-        }
-    }
-    Err(format!("{key} must be a non-negative integer"))
 }
 
 fn extract_error_message(body: &Value, raw_text: &str) -> String {
@@ -238,155 +149,7 @@ impl ZooTool {
     }
 
     pub fn schema() -> Value {
-        json!({
-            "name": "zoo",
-            "description": "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation (PUT), post_update (POST), updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ZOO_ACTIONS,
-                        "description": "Zoo action: overview | families | family | generation | update_generation | post_update | updates | models | model | runs | datasets | commons | memory_banks | federated | chain | health | dashboard_url"
-                    },
-                    "species": {
-                        "type": "string",
-                        "description": "AI species filter or family alias (zen, kai, enso, sekai, jin, satori, zoo, search, guard, agents)"
-                    },
-                    "family": {
-                        "type": "string",
-                        "description": "Model family / species slug (e.g. zen, kai, enso, sekai, jin, satori, zoo, search, guard, agents)"
-                    },
-                    "generation": {
-                        "type": "string",
-                        "description": "Generation identifier (e.g. zen7, zen8, kai-1)"
-                    },
-                    "gen": {
-                        "type": "string",
-                        "description": "Alias for generation"
-                    },
-                    "id": {
-                        "type": "string",
-                        "description": "Resource identifier (required for model; optional for commons and memory_banks)"
-                    },
-                    "org": {
-                        "type": "string",
-                        "description": "Optional organization slug (forwarded as X-Org-Id header and query/body scope)"
-                    },
-                    "include_private": {
-                        "type": "boolean",
-                        "description": "Include private/internal species, generations, models, runs, or updates (requires auth)"
-                    },
-                    "q": {
-                        "type": "string",
-                        "description": "Free-text search query (families, models)"
-                    },
-                    "status": {
-                        "type": "string",
-                        "description": "Model status filter (models)"
-                    },
-                    "kind": {
-                        "type": "string",
-                        "description": "Update kind filter (updates) or update kind to post (post_update)"
-                    },
-                    "study": {
-                        "type": "string",
-                        "description": "Study filter (runs)"
-                    },
-                    "system": {
-                        "type": "string",
-                        "description": "System filter (runs)"
-                    },
-                    "benchmark": {
-                        "type": "string",
-                        "description": "Benchmark filter (runs)"
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Maximum number of records to return (updates, runs)"
-                    },
-                    "cursor": {
-                        "type": "string",
-                        "description": "Pagination cursor (runs)"
-                    },
-                    "stage": {
-                        "type": "string",
-                        "description": "Generation lifecycle stage (update_generation)"
-                    },
-                    "summary": {
-                        "type": "string",
-                        "description": "Generation summary text (update_generation)"
-                    },
-                    "owner": {
-                        "type": "string",
-                        "description": "Generation owner handle/team (update_generation)"
-                    },
-                    "visibility": {
-                        "type": "string",
-                        "description": "Visibility scope: public | private | internal (update_generation, post_update)"
-                    },
-                    "bf16_gates_passed": {
-                        "type": "integer",
-                        "description": "Number of BF16 master gates passed (update_generation)"
-                    },
-                    "quant_gates_passed": {
-                        "type": "integer",
-                        "description": "Number of quantized/QAT gates passed (update_generation)"
-                    },
-                    "gate_total": {
-                        "type": "integer",
-                        "description": "Total gate checks in the release program (update_generation)"
-                    },
-                    "gate_program": {
-                        "type": "string",
-                        "description": "Gate verification program identifier, e.g. hanzo-gate (update_generation)"
-                    },
-                    "sha256_verified": {
-                        "type": "boolean",
-                        "description": "Whether release artifact SHA-256 checksums are verified (update_generation)"
-                    },
-                    "blockers": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Active release blockers (update_generation)"
-                    },
-                    "formats": {
-                        "type": ["array", "object"],
-                        "items": {},
-                        "description": "Serving formats list or format map (update_generation)"
-                    },
-                    "links": {
-                        "type": "object",
-                        "description": "Key-value reference links such as repo, hf, paper, dashboard (update_generation)"
-                    },
-                    "notes": {
-                        "type": "string",
-                        "description": "Additional engineering notes (update_generation)"
-                    },
-                    "title": {
-                        "type": "string",
-                        "description": "Status update headline (post_update)"
-                    },
-                    "body": {
-                        "type": "string",
-                        "description": "Status update markdown/text body (post_update)"
-                    },
-                    "metrics": {
-                        "type": "object",
-                        "description": "Structured metrics payload for the update (post_update)"
-                    },
-                    "commit_sha": {
-                        "type": "string",
-                        "description": "Associated git commit SHA (post_update)"
-                    },
-                    "receipt_url": {
-                        "type": "string",
-                        "description": "Verification receipt or Science artifact URL (post_update)"
-                    }
-                },
-                "required": ["action"]
-            }
-        })
+        zoo_schema()
     }
 
     fn resolve_base_url(&self) -> String {
@@ -397,12 +160,34 @@ impl ZooTool {
         }
     }
 
+    fn resolve_realtime_org(&self, params: &Value) -> std::result::Result<String, String> {
+        if let Some(raw) = params.get("org").and_then(Value::as_str) {
+            if !raw.trim().is_empty() {
+                return validate_org(raw);
+            }
+        }
+        let fallback = if let Some(cfg) = &self.override_cfg {
+            cfg.default_org.clone()
+        } else {
+            std::env::var("HANZO_ORG").ok()
+        };
+        if let Some(raw) = fallback
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return validate_org(&raw);
+        }
+        Ok(DEFAULT_ZOO_ORG.to_string())
+    }
+
     fn resolve_context(
         &self,
         params: &Value,
         require_auth: bool,
-    ) -> std::result::Result<(String, Option<String>, Option<String>, Option<String>), (&'static str, String)>
-    {
+    ) -> std::result::Result<
+        (String, Option<String>, Option<String>, Option<String>),
+        (&'static str, String),
+    > {
         let explicit_org = match params.get("org").and_then(Value::as_str) {
             Some(raw) if !raw.trim().is_empty() => {
                 Some(validate_org(raw).map_err(|e| ("INVALID_ARGS", e))?)
@@ -452,6 +237,7 @@ impl ZooTool {
         Ok((base_url, token, explicit_org, header_org))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn call_zoo(
         &self,
         action: &str,
@@ -482,7 +268,14 @@ impl ZooTool {
 
         let resp = match req.send().await {
             Ok(r) => r,
-            Err(e) => return Ok(ToolResult::ok(envelope_err("zoo", action, "UPSTREAM", e.to_string()))),
+            Err(e) => {
+                return Ok(ToolResult::ok(envelope_err(
+                    "zoo",
+                    action,
+                    "UPSTREAM",
+                    e.to_string(),
+                )))
+            }
         };
         let status = resp.status().as_u16();
         if status == 401 {
@@ -495,7 +288,14 @@ impl ZooTool {
         }
         let text = match resp.text().await {
             Ok(t) => t,
-            Err(e) => return Ok(ToolResult::ok(envelope_err("zoo", action, "UPSTREAM", e.to_string()))),
+            Err(e) => {
+                return Ok(ToolResult::ok(envelope_err(
+                    "zoo",
+                    action,
+                    "UPSTREAM",
+                    e.to_string(),
+                )))
+            }
         };
         let parsed = if text.trim().is_empty() {
             Value::Null
@@ -546,7 +346,7 @@ impl MCPTool for ZooTool {
     }
 
     fn description(&self) -> &str {
-        "Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation, post_update, updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url."
+        ZOO_DESCRIPTION
     }
 
     fn parameters(&self) -> Value {
@@ -575,14 +375,29 @@ impl MCPTool for ZooTool {
         };
 
         if action == "dashboard_url" {
+            let org = match self.resolve_realtime_org(&params) {
+                Ok(o) => o,
+                Err(e) => {
+                    return Ok(ToolResult::ok(envelope_err("zoo", action, "INVALID_ARGS", e)));
+                }
+            };
             let api_base = self.resolve_base_url();
             let base = api_base.trim_end_matches('/');
+            let ws_base = http_to_ws_base(base);
             return Ok(ToolResult::ok(envelope_ok(
                 "zoo",
                 action,
                 json!({
                     "dashboard_url": format!("{base}/v1/zoo/dashboard"),
-                    "stream_url": format!("{base}/v1/zoo/stream"),
+                    "realtime": {
+                        "protocol": "zap",
+                        "endpoint": format!("{base}/v1/zap"),
+                        "ws_endpoint": format!("{ws_base}/v1/ws"),
+                        "subjects": {
+                            "public": format!("t-{org}-zoo.public"),
+                            "private": format!("t-{org}-zoo.private"),
+                        }
+                    }
                 }),
             )));
         }
@@ -592,7 +407,18 @@ impl MCPTool for ZooTool {
             Err(e) => return Ok(ToolResult::ok(envelope_err("zoo", action, "INVALID_ARGS", e))),
         };
 
-        let is_write = matches!(action, "update_generation" | "post_update");
+        let is_write = matches!(
+            action,
+            "update_generation"
+                | "post_update"
+                | "claim"
+                | "renew"
+                | "release"
+                | "audit"
+                | "confirm"
+                | "update_model"
+                | "update_gate"
+        );
         let (base_url, token, explicit_org, header_org) =
             match self.resolve_context(&params, is_write || include_private == Some(true)) {
                 Ok(v) => v,
@@ -627,119 +453,61 @@ impl MCPTool for ZooTool {
                     (Method::GET, format!("/v1/zoo/families/{fam}"), None)
                 })
             }
+            "generations" => {
+                push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                Ok((Method::GET, "/v1/zoo/generations".to_string(), None))
+            }
             "generation" => {
-                let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
-                let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
-                validate_segment(fam_raw, "family").and_then(|fam| {
+                let fam_val = params.get("family").or_else(|| params.get("species"));
+                let has_fam = match fam_val {
+                    None | Some(Value::Null) => false,
+                    Some(Value::String(s)) => !s.trim().is_empty(),
+                    Some(_) => true,
+                };
+                if has_fam {
+                    let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
+                    let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
+                    validate_segment(fam_raw, "family").and_then(|fam| {
+                        validate_segment(gen_raw, "generation").map(|gen| {
+                            push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                            (
+                                Method::GET,
+                                format!("/v1/zoo/families/{fam}/generations/{gen}"),
+                                None,
+                            )
+                        })
+                    })
+                } else {
+                    let gen_raw = str_param(&params, &["generation", "gen", "id"]).unwrap_or("");
                     validate_segment(gen_raw, "generation").map(|gen| {
                         push_scope_query(&mut query, explicit_org.as_deref(), include_private);
-                        (
-                            Method::GET,
-                            format!("/v1/zoo/families/{fam}/generations/{gen}"),
-                            None,
-                        )
+                        (Method::GET, format!("/v1/zoo/generations/{gen}"), None)
                     })
-                })
+                }
             }
-            "update_generation" => {
-                let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
-                let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
-                (|| -> std::result::Result<(Method, String, Option<Value>), String> {
-                    let fam = validate_segment(fam_raw, "family")?;
-                    let gen = validate_segment(gen_raw, "generation")?;
-                    let mut body = Map::new();
-                    if let Some(ref o) = explicit_org {
-                        body.insert("org".into(), json!(o));
-                    }
-                    for field in ["stage", "summary", "owner", "visibility", "gate_program", "notes"] {
-                        if let Some(v) = params.get(field) {
-                            if !v.is_null() {
-                                let s = v
-                                    .as_str()
-                                    .ok_or_else(|| format!("{field} must be a string"))?;
-                                body.insert(field.into(), json!(s));
-                            }
-                        }
-                    }
-                    for field in ["bf16_gates_passed", "quant_gates_passed", "gate_total"] {
-                        if let Some(n) = opt_u64(&params, field)? {
-                            body.insert(field.into(), json!(n));
-                        }
-                    }
-                    if let Some(b) = opt_bool(&params, "sha256_verified")? {
-                        body.insert("sha256_verified".into(), json!(b));
-                    }
-                    if let Some(v) = params.get("blockers") {
-                        if !v.is_null() {
-                            let arr = v
-                                .as_array()
-                                .ok_or_else(|| "blockers must be an array of strings".to_string())?;
-                            if !arr.iter().all(Value::is_string) {
-                                return Err("blockers must be an array of strings".into());
-                            }
-                            body.insert("blockers".into(), Value::Array(arr.clone()));
-                        }
-                    }
-                    if let Some(v) = params.get("formats") {
-                        if !v.is_null() {
-                            if !v.is_array() && !v.is_object() {
-                                return Err("formats must be an array or object".into());
-                            }
-                            body.insert("formats".into(), v.clone());
-                        }
-                    }
-                    if let Some(v) = params.get("links") {
-                        if !v.is_null() {
-                            if !v.is_object() {
-                                return Err("links must be an object".into());
-                            }
-                            body.insert("links".into(), v.clone());
-                        }
-                    }
-                    let update_keys = body.keys().filter(|k| k.as_str() != "org").count();
-                    if update_keys == 0 {
-                        return Err("update_generation requires at least one updatable field".into());
-                    }
-                    Ok((
-                        Method::PUT,
-                        format!("/v1/zoo/families/{fam}/generations/{gen}"),
-                        Some(Value::Object(body)),
-                    ))
-                })()
-            }
-            "post_update" => {
-                let fam_raw = str_param(&params, &["family", "species"]).unwrap_or("");
-                let gen_raw = str_param(&params, &["generation", "gen"]).unwrap_or("");
-                (|| -> std::result::Result<(Method, String, Option<Value>), String> {
-                    let fam = validate_segment(fam_raw, "family")?;
-                    let gen = validate_segment(gen_raw, "generation")?;
-                    let mut body = Map::new();
-                    if let Some(ref o) = explicit_org {
-                        body.insert("org".into(), json!(o));
-                    }
-                    for field in ["kind", "title", "body", "commit_sha", "receipt_url", "visibility"] {
-                        if let Some(s) = str_param(&params, &[field]) {
-                            body.insert(field.into(), json!(s));
-                        }
-                    }
-                    if let Some(v) = params.get("metrics") {
-                        if !v.is_null() {
-                            if !v.is_object() {
-                                return Err("metrics must be an object".into());
-                            }
-                            body.insert("metrics".into(), v.clone());
-                        }
-                    }
-                    if !body.contains_key("title") && !body.contains_key("body") {
-                        return Err("post_update requires title or body".into());
-                    }
-                    Ok((
-                        Method::POST,
-                        format!("/v1/zoo/families/{fam}/generations/{gen}/updates"),
-                        Some(Value::Object(body)),
-                    ))
-                })()
-            }
+            "update_generation" => build_update_generation(&params, explicit_org.as_deref()),
+            "post_update" => build_post_update(&params, explicit_org.as_deref()),
+            "claim" => build_claim(&params, explicit_org.as_deref()),
+            "renew" => build_renew(&params, explicit_org.as_deref()),
+            "release" => build_release(&params, explicit_org.as_deref()),
+            "release_index" => opt_bool(&params, "confirmed").map(|confirmed| {
+                if let Some(s) = str_param(&params, &["species"]) {
+                    query.push(("species", s.to_string()));
+                }
+                if let Some(f) = str_param(&params, &["family"]) {
+                    query.push(("family", f.to_string()));
+                }
+                if let Some(st) = str_param(&params, &["status"]) {
+                    query.push(("status", st.to_string()));
+                }
+                if let Some(c) = confirmed {
+                    query.push(("confirmed", c.to_string()));
+                }
+                push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                (Method::GET, "/v1/zoo/release-index".to_string(), None)
+            }),
+            "audit" => build_audit(&params, explicit_org.as_deref()),
+            "confirm" => build_confirm(&params, explicit_org.as_deref()),
             "updates" => opt_u64(&params, "limit").map(|limit| {
                 if let Some(s) = str_param(&params, &["species"]) {
                     query.push(("species", s.to_string()));
@@ -777,6 +545,50 @@ impl MCPTool for ZooTool {
                 validate_segment(raw, "id").map(|id| {
                     push_scope_query(&mut query, explicit_org.as_deref(), include_private);
                     (Method::GET, format!("/v1/zoo/models/{id}"), None)
+                })
+            }
+            "update_model" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").and_then(|id| {
+                    build_update_model_payload(&params)
+                        .map(|body| (Method::POST, format!("/v1/zoo/models/{id}/status"), Some(body)))
+                })
+            }
+            "update_gate" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").and_then(|id| {
+                    build_update_gate_payload(&params)
+                        .map(|body| (Method::POST, format!("/v1/zoo/models/{id}/gates"), Some(body)))
+                })
+            }
+            "specimen" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").map(|id| {
+                    push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                    (Method::GET, format!("/v1/zoo/specimens/{id}"), None)
+                })
+            }
+            "specimen_ancestors" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").map(|id| {
+                    push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                    (Method::GET, format!("/v1/zoo/specimens/{id}/ancestors"), None)
+                })
+            }
+            "specimen_descendants" => {
+                let raw = str_param(&params, &["id"]).unwrap_or("");
+                validate_segment(raw, "id").and_then(|id| {
+                    validate_descendant_relation(&params).map(|rel| {
+                        if let Some(r) = rel {
+                            query.push(("relation", r));
+                        }
+                        push_scope_query(&mut query, explicit_org.as_deref(), include_private);
+                        (
+                            Method::GET,
+                            format!("/v1/zoo/specimens/{id}/descendants"),
+                            None,
+                        )
+                    })
                 })
             }
             "runs" => opt_u64(&params, "limit").map(|limit| {

@@ -9,7 +9,7 @@ Guidance for AI agents working in this repo.
 - **Location**: `San Francisco, CA` (do not share street addresses publicly).
 
 ## What this is
-The Rust and TypeScript servers advertise the same 21 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
+The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
 2. `shell` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
@@ -28,7 +28,7 @@ The Rust and TypeScript servers advertise the same 21 HIP-0300 tools. Both accep
 15. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
 16. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
 17. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
-18. `research` — Hanzo Science & Research `/v1/science` + `/v1/research` + `/v1/flow/namespaces/runs` (`FLOW_EVENTS_PATH = "/v1/flow/events"`) + `/v1/fleet/workers` + `/v1/ask` (`runs`, `studies`, `status`, `ledger`, `machines`, `jobs`, `schedule`, `compare`, `correlate`, `dispatch`, `cancel`, `scientists`, `start`, `artifacts`, `candidates`, `search`)
+18. `research` — source-cited web research: one `query` to `/v1/ask`; `science` — Hanzo Science (`run`, `record`, `start`, `runs`, `status`, `cancel`, `machines`, `live`, `scientists`, `studies`, `hypotheses`, `ledger`, `evidence`, `artifacts`, `candidates`, `compare`, `correlate`, `evaluations`, `lineage`, `replicate`, `release_status`)
 19. `rsi` — Pure-Rust `hanzo-rsi` Recursive Self-Improvement toolkit enforcing HIP-0369 §14 immutable safety boundaries (`corpus`, `probe`, `edit`, `quant`, `memory`, `harness`, `eval`)
 20. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
 21. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
@@ -159,20 +159,16 @@ no verb is refused in one line that names the right one (`tools::no_verb`:
 | identities | `auth list [--json]` | | `auth list` | `[{key, owner, subject, expiry, active, live}]` |
 | make one active | `auth switch ID` | | `auth switch` (machine), `auth use` (this process, MCP only) | |
 | sign in / out, token | `auth login`, `auth logout`, `auth token` | | refused, naming the CLI verb | |
-| runs, studies | `science runs`, `science studies` | `runs`, `studies` | `research runs`, `research studies` | `{data, total, ...}` |
-| one id | `science status ID` | `status ID` | `research status id=` | `{kind: run\|study\|job, id, data}` |
-| cloud evidence | `science ledger` | `ledger` | `research ledger` | `{data, total}` |
-| machines | `science machines` | `machines` | `research machines` | `{count, data}` |
-| GPU jobs | `science jobs`, `science jobs cancel ID` | `jobs`, `jobs cancel`, `jobs submit` | `research jobs` (`list`, `cancel`, `submit`) | `{namespace, count, data}` |
-| recurring jobs | | `schedule list\|create\|describe\|trigger\|pause\|resume\|delete` | `research schedule` (same subactions) | |
-| create | `science start program\|study\|hypothesis\|run` | `post` | `research start` | |
-| managed job | `science dispatch`, `science cancel ID` | `dispatch`, `cancel ID` | `research dispatch`, `research cancel` | the receipt |
+| runs | `science runs` | | `science runs` | server's answer |
+| start | `science run` | | `science run` | the run |
+| one run | | | `science status id=` | server's answer |
+| stop | `science cancel ID` | | `science cancel` | server's answer |
+| machines | `science machines` | | `science machines` | `{count, data}` |
+| evidence | `science ledger` | `ledger` | `science ledger` | `{data, total}` |
 
-`dispatch` is the managed Science job (`POST /v1/research/dispatch`) on every surface; `ledger` is the
-cloud evidence (`/v1/research/evidence`) on every surface; the local write-ahead log is `hanzo-research
-sync`. `limit` takes the first N items of a list. The CLI's `--json` output equals the MCP `data`; the
-MCP wraps it in `{ok, data, error, meta}`. `machines` here lists `/v1/fleet/workers` only; the CLI
-also merges the linked agent targets. Flow runs and schedules route through `/v1/flow/namespaces/runs/{activities,schedules}` with `FLOW_EVENTS_PATH = "/v1/flow/events"`. Release coupling: this MCP shells `hanzo auth list --json`, which
+`limit` takes the first N items of a list. The MCP wraps the server's answer in `{ok, data, error, meta}`;
+a waiting run says why in that answer. An old action name is refused with the new one in one line.
+Release coupling: this MCP shells `hanzo auth list --json`, which
 only a CLI released with the verb change answers, and an MCP released before it calls `auth list -o json`,
 which that CLI refuses: release the two together.
 
@@ -382,7 +378,19 @@ controller's `{status: "error", msg, code}` read the same. A 401 is
 `signed out — sign in` (code `SIGNED_OUT`), never the status or the server's body. Any other non-2xx
 stays `<status>: <sentence>` (in Rust, the `UPSTREAM` envelope).
 
-## `research` — one door, one mode
+## `science` — one door for runs
+
+`science` (Rust `rust/src/tools/science_tool.rs`, TypeScript `src/tools/science.ts`) starts every build, test,
+bench, eval, train and serve at `POST /v1/science/runs` with `dispatch: true`; `target` is a device id or a
+name that cloud resolves. `record` files a finished bench, eval or train at the same route without `dispatch`
+(cloud refuses a finished build, test or serve). `start` registers an experiment, which neither does; a study is
+`studies`. `live` joins `/v1/research/scientists/live`, machines and runs. `scientists` groups a study's runs by
+the `by` declaration on the ledger row, which `/v1/science/runs` does not take, so `record`ed runs list as
+unattributed. Evidence, experiments, evaluations, claims, artifacts, candidates, compare, correlate and release
+decisions stay on `/v1/research`.
+Rust also stamps the agent's model, harness and host (`rust/src/tools/attribution.rs`) on writes.
+
+## `research` — one door, one question
 
 `research` (Rust `rust/src/tools/cloud_web.rs`) is POST `/v1/ask` with
 `mode: "research"` and `Accept: text/event-stream`. Deep research is a MODE of
@@ -392,10 +400,9 @@ tool reads a stream and folds it, it does not re-implement the loop.
 
 The frames are the `@hanzo/ai` `SearchEvent` union verbatim —
 `status | sources | text | follow_ups | done | error`, data-only JSON that
-self-describes via `type`. Two rules the wire depends on:
+self-describes via `type`. One rule the wire depends on:
 
 - the terminal `data: [DONE]` is an OpenAI-convention marker, NOT an event
-- `deep` is `research`'s retired name; the server resolves it, and so do we
 
 `web_search`, `web_read` and `research` are the same web capability at three
 depths (a snippet, a page, a report), so `ToolsConfig::web_search` governs all
@@ -650,8 +657,9 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 A grouped row counts once per Python tool it names. `npx` and `uvx` are
 `exec` of the argv they build, with no shell and a two-minute auto-background,
 so a package server lands in `exec ps` / `exec logs`; in Rust a backgrounded
-exec now keeps draining its output to a log and records its exit, where
-before its pipes were dropped with the wait. Not in Python: TS
+exec drains output to a log and records its exit. Rust `shell logs` counts
+all lines while retaining at most the last 4 MiB of log bytes. It reports
+`truncated` when that window omits part of the requested tail. Not in Python: TS
 `code_*`, `tracker_*`, `kai_*`; Rust `code_*`, `web_search`, `web_read`,
 `research`, `system`. Rust's `search` alias of fs is gone: `fs action=search_text`
 is the one search. Recount after closing a gap and update both numbers.

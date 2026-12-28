@@ -541,22 +541,19 @@ impl ExecTool {
         // If log file exists, read it
         if let Some(ref log_file) = info.log_file {
             if log_file.exists() {
-                let content = tokio::fs::read_to_string(log_file).await?;
-                let lines: Vec<&str> = content.lines().collect();
-                let total_lines = lines.len();
+                let path = log_file.clone();
                 let tail = args.tail.unwrap_or(100);
-                let output = if total_lines > tail {
-                    lines[total_lines - tail..].join("\n")
-                } else {
-                    content
-                };
+                let (output, total_lines, truncated) = tokio::task::spawn_blocking(move || {
+                    log_tail(std::fs::File::open(path)?, tail, KEEP)
+                }).await??;
 
                 return Ok(json!({
                     "proc_id": proc_id,
                     "output": output,
                     "running": info.running,
                     "exit_code": info.exit_code,
-                    "total_lines": total_lines
+                    "total_lines": total_lines,
+                    "truncated": truncated
                 }));
             }
         }
@@ -594,6 +591,46 @@ impl ExecTool {
 
 /// Output a caller still waiting gets back inline; the log keeps all of it.
 const KEEP: usize = 4 << 20;
+
+/// Count lines in a snapshot, retaining only the final byte window. A running
+/// command may append while we read, so stop at the original end of the file.
+fn log_tail(
+    mut file: impl std::io::Read + std::io::Seek,
+    tail: usize,
+    limit: usize,
+) -> std::io::Result<(String, usize, bool)> {
+    let len = file.seek(std::io::SeekFrom::End(0))?;
+    file.rewind()?;
+    let keep = len.min(limit as u64) as usize;
+    let mut prefix = len - keep as u64;
+    let mut buf = [0u8; 32 * 1024];
+    let mut lines = 0;
+    let mut boundary = true;
+    while prefix > 0 {
+        let n = prefix.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])?;
+        lines += buf[..n].iter().filter(|&&b| b == b'\n').count();
+        boundary = buf[n - 1] == b'\n';
+        prefix -= n as u64;
+    }
+    let mut bytes = vec![0; keep];
+    file.read_exact(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let available = text.lines().count();
+    let total = lines + available;
+    let truncated = tail.min(total) > available.saturating_sub(usize::from(!boundary));
+    if total <= tail {
+        return Ok((text.into_owned(), total, truncated));
+    }
+    let mut out = String::new();
+    for (i, line) in text.lines().skip(available.saturating_sub(tail)).enumerate() {
+        if i != 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    Ok((out, total, truncated))
+}
 
 /// The longest line a progress notification carries, in characters.
 const PROGRESS_LINE: usize = 200;
@@ -757,6 +794,35 @@ mod tests {
     #[cfg(unix)]
     fn reap(marker: &str) {
         let _ = std::process::Command::new("pkill").args(["-9", "-f", marker]).status();
+    }
+
+    #[test]
+    fn log_tail_preserves_line_endings_and_counts() {
+        for text in ["", "\n", "a\n", "a\r\n\r\nb", "a\n\nb\n", "α\nβ"] {
+            let lines: Vec<_> = text.lines().collect();
+            for tail in 0..=lines.len() + 1 {
+                let want = if tail < lines.len() {
+                    lines[lines.len() - tail..].join("\n")
+                } else {
+                    text.to_string()
+                };
+                let got = log_tail(std::io::Cursor::new(text), tail, KEEP).unwrap();
+                assert_eq!(got, (want, lines.len(), false), "{text:?}, tail={tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn log_tail_bounds_large_lines_and_flags_only_missing_requested_bytes() {
+        let text = format!("{}\nabc\nend\n", "x".repeat(100_000));
+        let read = |tail, limit| log_tail(std::io::Cursor::new(&text), tail, limit).unwrap();
+        assert_eq!(read(1, 5), ("end".into(), 3, false));
+        assert_eq!(read(2, 8), ("abc\nend".into(), 3, false));
+        assert_eq!(read(2, 6), ("c\nend".into(), 3, true));
+        assert_eq!(read(3, 8), ("abc\nend\n".into(), 3, true));
+        assert_eq!(read(0, 1), (String::new(), 3, false));
+        let invalid = log_tail(std::io::Cursor::new(b"\xff\nok"), 2, 4).unwrap();
+        assert_eq!(invalid, ("�\nok".into(), 2, false));
     }
 
     #[test]

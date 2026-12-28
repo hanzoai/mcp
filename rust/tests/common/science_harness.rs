@@ -1,14 +1,10 @@
 #![allow(dead_code)]
-//! `research` end-to-end tests against loopback stand-in servers for:
-//! - `/v1/ask` (deep cited SSE synthesis)
-//! - `/v1/research/candidates` (Model Zoo specimen lineage, frontier, create, qualify, retract)
-//! - `/v1/research/compare` (side-by-side paired run delta comparison)
-//! - `/v1/flow/namespaces/runs` + `/v1/fleet/workers` (unified runs queue, schedules & fleet workers)
+//! Loopback stand-in servers for the `science` and `research` tool tests.
 
 use std::collections::HashMap;
 
 use hanzo_mcp::hanzo_api::HanzoApi;
-use hanzo_mcp::tools::ResearchTool;
+use hanzo_mcp::tools::ScienceTool;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -25,10 +21,6 @@ pub async fn env_guard() -> tokio::sync::MutexGuard<'static, ()> {
         .lock()
         .await
 }
-
-pub const DEV_A: &str = "dev_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-pub const DEV_B: &str = "dev_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-pub const SRC_C: &str = "src_cccccccccccccccccccccccccccccccc";
 
 /// One request as the stand-in server saw it.
 #[derive(Debug, Clone)]
@@ -140,9 +132,9 @@ pub async fn serve_json(responses: Vec<(u16, Value)>) -> (String, JoinHandle<Vec
     (base, task)
 }
 
-pub fn tool_for(base: &str, key: &str) -> ResearchTool {
+pub fn tool_for(base: &str, key: &str) -> ScienceTool {
     let api = HanzoApi::from_env_override_for_test(base, Some(key));
-    ResearchTool::with_api(api)
+    ScienceTool::with_api(api)
 }
 
 pub trait TestApiExt {
@@ -161,4 +153,3 @@ impl TestApiExt for HanzoApi {
         HanzoApi::from_env()
     }
 }
-

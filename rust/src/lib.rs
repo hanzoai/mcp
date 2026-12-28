@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 //! Hanzo MCP Server - Rust implementation (HIP-0300)
 //!
-//! Canonical 22-tool orthogonal HIP-0300 surface ("one and one way to do everything"),
+//! Canonical 23-tool orthogonal HIP-0300 surface ("one and one way to do everything"),
 //! mirrored 1-to-1 across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`), and Python (`hanzo-mcp`).
 
 pub mod broker;
@@ -98,7 +98,7 @@ pub struct ToolWrapper<T> {
     pub schema: Value,
 }
 
-/// The 22 orthogonal canonical HIP-0300 tools advertised by `tools/list`, in fixed order.
+/// The 23 orthogonal canonical HIP-0300 tools advertised by `tools/list`, in fixed order.
 /// One and only one tool per domain across Rust, TypeScript, and Python.
 pub const CANONICAL_TOOLS: &[&str] = &[
     "fs",
@@ -119,6 +119,7 @@ pub const CANONICAL_TOOLS: &[&str] = &[
     "tracker",
     "coding",
     "research",
+    "science",
     "rsi",
     "skills",
     "zoo",
@@ -338,6 +339,7 @@ impl ToolRegistry {
         self.register(Box::new(tools::TrackerTool::new()));
         self.register(Box::new(tools::CodingTool::new()));
         self.register(Box::new(tools::ResearchTool::new()));
+        self.register(Box::new(tools::ScienceTool::new()));
         self.register(Box::new(tools::RsiTool::new()));
         self.register(Box::new(tools::SkillsTool::new()));
         self.register(Box::new(tools::ZooTool::new()));
@@ -379,7 +381,7 @@ impl ToolRegistry {
         self.tools.get(name)
     }
 
-    /// Listed tool names (sorted). Default is the 22 canonical HIP-0300 tools, plus any custom
+    /// Listed tool names (sorted). Default is the 23 canonical HIP-0300 tools, plus any custom
     /// tool registered outside `CANONICAL_TOOLS` and `LEGACY_ALIASES`.
     pub fn list(&self) -> Vec<String> {
         if let Some(allow) = &self.allow {
@@ -609,7 +611,7 @@ impl ToolRegistry {
     }
 
     /// Get tool definitions for MCP `tools/list`.
-    /// By default (`--tools` unset), advertises ONLY the 22 canonical HIP-0300 tools in fixed order!
+    /// By default (`--tools` unset), advertises ONLY the 23 canonical HIP-0300 tools in fixed order!
     pub fn get_definitions(&self) -> Vec<Value> {
         self.definitions_cached().to_vec()
     }

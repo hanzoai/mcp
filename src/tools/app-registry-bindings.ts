@@ -3,7 +3,7 @@
  */
 
 import { CRM_ACTIONS } from './crm.js';
-import { RESEARCH_ACTIONS, SCIENCE_RESEARCH_ACTIONS } from './research.js';
+import { SCIENCE_ACTIONS } from './science.js';
 
 export interface CanonicalToolBinding {
   tool: string;
@@ -454,17 +454,17 @@ export const APP_RUNTIME_BINDINGS: Record<string, AppRuntimeBinding> = {
   // ── Suite 11: Science & Engineering ──────────────────────────────────────
   research: {
     coverage: 'live',
-    canonical_tools: [{ tool: 'research', transport: 'cloud', actions: RESEARCH_ACTIONS }],
+    canonical_tools: [{ tool: 'science', transport: 'cloud', actions: SCIENCE_ACTIONS }],
     fleet_subsystems: ['research'],
     required_entitlement: 'cloud',
-    honesty_note: 'Backed by canonical research tool (/v1/research + /v1/ask) and typed cloud research subsystem.',
+    honesty_note: 'Backed by the science tool (evidence), the research tool (cited questions) and typed cloud research subsystem.',
   },
   science: {
     coverage: 'live',
-    canonical_tools: [{ tool: 'research', transport: 'cloud', actions: SCIENCE_RESEARCH_ACTIONS }],
+    canonical_tools: [{ tool: 'science', transport: 'cloud', actions: SCIENCE_ACTIONS }],
     fleet_subsystems: ['research', 'experiment', 'benchmark'],
     required_entitlement: 'cloud',
-    honesty_note: 'Backed by existing Research API (/v1/research: candidates, lineage, evaluations, replicate, evidence, release_status) plus experiment and benchmark subsystems.',
+    honesty_note: 'Backed by the science tool (/v1/science runs and registers, /v1/research evidence) plus experiment and benchmark subsystems.',
   },
   train: {
     coverage: 'live',

@@ -17,7 +17,7 @@ const execAsync = promisify(exec);
 
 const CANONICAL_NAMES = [
   'fs', 'exec', 'code', 'git', 'fetch', 'workspace', 'browser', 'computer', 'ui',
-  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'skills', 'hanzo',
+  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'science', 'skills', 'hanzo',
 ];
 
 function envelope(data: any, action: string) {
@@ -211,7 +211,8 @@ export const workspaceTool: Tool = {
               tasks: 'Local private session todo list (~/.hanzo/todos.json): list, add, update, complete, clear',
               tracker: 'Cloud /v1/tracker boards & issues: boards, issues, create, update',
               coding: 'Cloud /v1/agent/coding autonomous runs: start, progress, changes, artifacts, tree, blob, steer, pull, merge, stop',
-              research: 'Hanzo Science /v1/research & cited synthesis: studies, runs, start, status, ledger, artifacts, search, candidates, lineage, evaluations, replicate, evidence, release_status',
+              research: 'Source-cited web research: one question',
+              science: 'Hanzo Science: run, record, start, runs, status, cancel, machines, live, scientists, studies, hypotheses, ledger, evidence, artifacts, candidates, compare, correlate, evaluations, lineage, replicate, release_status',
               skills: 'Hanzo Skills search, detection & SKILL.md installer: search, detect, get, install, list',
               hanzo: 'Unified Hanzo Cloud platform router: apps (99-app discovery/launch), auth, iam, kms/vault, connectors, crm, platform, compute, billing, s3, social, 120+ services',
             },
@@ -220,7 +221,7 @@ export const workspaceTool: Tool = {
 
         case 'schema': {
           return envelope({
-            message: 'Use workspace(action="help") for canonical 22-tool summaries or workspace(action="app_info", app_id="<id>") for app operation schemas.',
+            message: 'Use workspace(action="help") for canonical 23-tool summaries or workspace(action="app_info", app_id="<id>") for app operation schemas.',
           }, 'schema');
         }
 

@@ -20,7 +20,7 @@ import { ToolResult } from '../types/index.js';
 import appCatalogJson from './app-catalog.json';
 import fleetCatalogJson from './catalog.json';
 import { resolveHanzoApiBase, resolveHanzoToken } from './hanzo-auth.js';
-import { SCIENCE_RESEARCH_ACTIONS } from './research.js';
+import { SCIENCE_ACTIONS } from './science.js';
 import {
   APP_RUNTIME_BINDINGS,
   classifyAccess,
@@ -446,16 +446,20 @@ export async function getAppInfo(args: Record<string, any> = {}) {
   const scienceApi =
     app.id === 'research' || app.id === 'science'
       ? {
-          tool: 'research',
-          api_base: `${resolveHanzoApiBase()}/v1/research`,
-          actions: [...SCIENCE_RESEARCH_ACTIONS],
+          tool: 'science',
+          api_base: `${resolveHanzoApiBase()}/v1/science`,
+          actions: [...SCIENCE_ACTIONS],
           endpoints: {
+            runs: '/v1/science/runs',
+            machines: '/v1/science/machines',
+            studies: '/v1/science/studies',
+            hypotheses: '/v1/science/hypotheses',
+            ledger: '/v1/research/evidence',
             candidates: '/v1/research/candidates',
-            lineage: '/v1/research/evidence/:id/dependents',
+            experiments: '/v1/research/experiments',
             evaluations: '/v1/research/evaluations',
-            replicate: '/v1/research/claims/:id/replicate',
-            evidence: '/v1/research/evidence',
-            release_status: '/v1/research/decisions',
+            claims: '/v1/research/claims',
+            decisions: '/v1/research/decisions',
           },
         }
       : undefined;
@@ -822,15 +826,15 @@ export async function getAppCoverage() {
     total_fleet_subsystems_available: Object.keys(FLEET_CATALOG).length,
     total_bound_operations: totalBoundOperations,
     science_research_api: {
-      tool: 'research',
-      actions: [...SCIENCE_RESEARCH_ACTIONS],
+      tool: 'science',
+      actions: [...SCIENCE_ACTIONS],
       fleet_subsystem: 'research',
       fleet_operations: FLEET_CATALOG.research?.ops.length ?? 0,
     },
     honesty_guarantee: {
       advertises_unimplemented_tools: false,
       placeholder_tools_registered: 0,
-      top_level_canonical_tool_count: 22,
+      top_level_canonical_tool_count: 23,
     },
   };
 }

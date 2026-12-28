@@ -100,7 +100,7 @@ try {
   // 2
   const CANONICAL = [
     "fs", "shell", "repl", "code", "git", "fetch", "workspace", "browser", "computer", "ui",
-    "kai", "think", "plan", "memory", "tasks", "tracker", "coding", "research", "rsi", "skills", "hanzo",
+    "kai", "think", "plan", "memory", "tasks", "tracker", "coding", "research", "science", "rsi", "skills", "zoo", "hanzo",
   ];
   const list = await call("tools/list", {});
   if (!Array.isArray(list?.tools) || list.tools.length !== CANONICAL.length) {

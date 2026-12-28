@@ -5,23 +5,35 @@
  * (`zen` 1-8, `kai`, `enso`, `sekai`, `jin`, `satori`, `zoo`, `search`,
  * `guard`, `agents`) via `/v1/zoo/*`:
  *
- *   overview          GET  /v1/zoo/overview
- *   families          GET  /v1/zoo/families
- *   family            GET  /v1/zoo/families/:family
- *   generation        GET  /v1/zoo/families/:family/generations/:gen
- *   update_generation PUT  /v1/zoo/families/:family/generations/:gen
- *   post_update       POST /v1/zoo/families/:family/generations/:gen/updates
- *   updates           GET  /v1/zoo/updates
- *   models            GET  /v1/zoo/models
- *   model             GET  /v1/zoo/models/:id
- *   runs              GET  /v1/zoo/runs
- *   datasets          GET  /v1/zoo/datasets
- *   commons           GET  /v1/zoo/commons or /v1/zoo/commons/:id
- *   memory_banks      GET  /v1/zoo/memory-banks or /v1/zoo/memory-banks/:id
- *   federated         GET  /v1/zoo/federated
- *   chain             GET  /v1/zoo/chain
- *   health            GET  /v1/zoo/health
- *   dashboard_url     local { dashboard_url, stream_url }
+ *   overview             GET  /v1/zoo/overview
+ *   families             GET  /v1/zoo/families
+ *   family               GET  /v1/zoo/families/:family
+ *   generations          GET  /v1/zoo/generations
+ *   generation           GET  /v1/zoo/generations/:gen or /v1/zoo/families/:family/generations/:gen
+ *   update_generation    PUT  /v1/zoo/families/:family/generations/:gen
+ *   post_update          POST /v1/zoo/families/:family/generations/:gen/updates
+ *   claim                POST /v1/zoo/families/:family/generations/:gen/claim
+ *   renew                POST /v1/zoo/families/:family/generations/:gen/renew
+ *   release              POST /v1/zoo/families/:family/generations/:gen/release
+ *   release_index        GET  /v1/zoo/release-index
+ *   audit                POST /v1/zoo/families/:family/generations/:gen/audits
+ *   confirm              POST /v1/zoo/families/:family/generations/:gen/confirm
+ *   updates              GET  /v1/zoo/updates
+ *   models               GET  /v1/zoo/models
+ *   model                GET  /v1/zoo/models/:id
+ *   update_model         POST /v1/zoo/models/:id/status
+ *   update_gate          POST /v1/zoo/models/:id/gates
+ *   specimen             GET  /v1/zoo/specimens/:id
+ *   specimen_ancestors   GET  /v1/zoo/specimens/:id/ancestors
+ *   specimen_descendants GET  /v1/zoo/specimens/:id/descendants
+ *   runs                 GET  /v1/zoo/runs
+ *   datasets             GET  /v1/zoo/datasets
+ *   commons              GET  /v1/zoo/commons or /v1/zoo/commons/:id
+ *   memory_banks         GET  /v1/zoo/memory-banks or /v1/zoo/memory-banks/:id
+ *   federated            GET  /v1/zoo/federated
+ *   chain                GET  /v1/zoo/chain
+ *   health               GET  /v1/zoo/health
+ *   dashboard_url        local { dashboard_url, realtime: { protocol: "zap", endpoint, ws_endpoint, subjects: { public, private } } }
  */
 
 import { Tool, ToolResult } from '../types/index.js';
@@ -35,46 +47,53 @@ import {
   SignedOut,
 } from './hanzo-auth.js';
 import { refusal } from './refusal.js';
+import {
+  ZOO_ACTIONS,
+  ZOO_DESCENDANT_RELATIONS,
+  ZOO_GATE_STATUSES,
+  ZOO_INPUT_SCHEMA,
+  ZOO_SPECIES,
+  ZOO_TOOL_DESCRIPTION,
+  type ZooAction,
+  type ZooDescendantRelation,
+  type ZooGateStatus,
+  type ZooSpecies,
+} from './zoo-schema.js';
 
-export const ZOO_SPECIES = [
-  'zen',
-  'kai',
-  'enso',
-  'sekai',
-  'jin',
-  'satori',
-  'zoo',
-  'search',
-  'guard',
-  'agents',
-] as const;
-
-export type ZooSpecies = (typeof ZOO_SPECIES)[number];
-
-export const ZOO_ACTIONS = [
-  'overview',
-  'families',
-  'family',
-  'generation',
-  'update_generation',
-  'post_update',
-  'updates',
-  'models',
-  'model',
-  'runs',
-  'datasets',
-  'commons',
-  'memory_banks',
-  'federated',
-  'chain',
-  'health',
-  'dashboard_url',
-] as const;
-
-export type ZooAction = (typeof ZOO_ACTIONS)[number];
+export {
+  ZOO_ACTIONS,
+  ZOO_DESCENDANT_RELATIONS,
+  ZOO_GATE_STATUSES,
+  ZOO_SPECIES,
+  type ZooAction,
+  type ZooDescendantRelation,
+  type ZooGateStatus,
+  type ZooSpecies,
+};
 
 const ZOO_ACTION_SET = new Set<string>(ZOO_ACTIONS);
+const DESCENDANT_RELATION_SET = new Set<string>(ZOO_DESCENDANT_RELATIONS);
+const GATE_STATUS_SET = new Set<string>(ZOO_GATE_STATUSES);
+const GATE_ID_RE = /^G([1-9]|1[0-2])$/;
+const ZOO_WRITE_ACTIONS = new Set<string>([
+  'update_generation',
+  'post_update',
+  'claim',
+  'renew',
+  'release',
+  'audit',
+  'confirm',
+  'update_model',
+  'update_gate',
+]);
 const ORG_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const DEFAULT_ZOO_ORG = 'hanzo';
+
+function httpToWsBase(base: string): string {
+  if (/^https:\/\//i.test(base)) return `wss://${base.slice('https://'.length)}`;
+  if (/^http:\/\//i.test(base)) return `ws://${base.slice('http://'.length)}`;
+  return base;
+}
 
 function okEnvelope(action: string, data: unknown): ToolResult {
   return {
@@ -133,6 +152,30 @@ function optionalNonNegInt(v: unknown, field: string): number | undefined {
   return n;
 }
 
+function optionalNonNegNumber(v: unknown, field: string): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.trim()) : Number.NaN;
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`${field} must be a non-negative number`);
+  }
+  return n;
+}
+
+function optionalFencingToken(v: unknown): number | string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || !Number.isInteger(v) || v < 0) {
+      throw new Error('fencing_token must be a non-negative integer or non-empty string');
+    }
+    return v;
+  }
+  if (typeof v === 'string') {
+    const s = v.trim();
+    return s ? s : undefined;
+  }
+  throw new Error('fencing_token must be a non-negative integer or non-empty string');
+}
+
 function validateSegment(raw: unknown, field: string): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
   if (!s) throw new Error(`${field} required`);
@@ -157,6 +200,106 @@ function resolveOrg(raw: unknown): string | undefined {
     throw new Error(`invalid org slug ${JSON.stringify(raw)}: use letters, digits, '.', '_', or '-'`);
   }
   return s;
+}
+
+function validateDescendantRelation(raw: unknown): ZooDescendantRelation | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    throw new Error(`relation must be one of: ${ZOO_DESCENDANT_RELATIONS.join(', ')}`);
+  }
+  const s = raw.trim().toLowerCase();
+  if (!s) return undefined;
+  if (!DESCENDANT_RELATION_SET.has(s)) {
+    throw new Error(`relation must be one of: ${ZOO_DESCENDANT_RELATIONS.join(', ')}`);
+  }
+  return s as ZooDescendantRelation;
+}
+
+function buildUpdateModelPayload(args: Record<string, any>): Record<string, unknown> {
+  if (args.certified !== undefined && args.certified !== null) {
+    throw new Error('certified cannot be set directly; certification is strictly derived server-side from G1..G12 receipts');
+  }
+  const payload: Record<string, unknown> = {};
+  for (const field of ['status', 'owner', 'eta', 'active_job_id', 'hardware_class', 'notes', 'summary'] as const) {
+    if (args[field] !== undefined && args[field] !== null) {
+      if (typeof args[field] !== 'string') throw new Error(`${field} must be a string`);
+      payload[field] = args[field];
+    }
+  }
+  if (args.blockers !== undefined && args.blockers !== null) {
+    if (!Array.isArray(args.blockers) || !args.blockers.every((x: unknown) => typeof x === 'string')) {
+      throw new Error('blockers must be an array of strings');
+    }
+    payload.blockers = args.blockers;
+  }
+  if (Object.keys(payload).length === 0) {
+    throw new Error('update_model requires at least one updatable field');
+  }
+  return payload;
+}
+
+function buildUpdateGatePayload(args: Record<string, any>): Record<string, unknown> {
+  if (args.certified !== undefined && args.certified !== null) {
+    throw new Error('certified cannot be set directly; certification is strictly derived server-side from G1..G12 receipts');
+  }
+  const format = nonEmptyString(args.format);
+  if (!format) {
+    throw new Error('format required (e.g. bf16, nvfp4, mlx-4bit, gguf-ptq1_0)');
+  }
+  if (!Array.isArray(args.gates) || args.gates.length === 0) {
+    throw new Error('gates must be a non-empty array of G1..G12 gate results');
+  }
+  const gates = args.gates.map((entry: unknown, idx: number) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`gates[${idx}] must be an object`);
+    }
+    const g = entry as Record<string, unknown>;
+    if (g.certified !== undefined && g.certified !== null) {
+      throw new Error('certified cannot be set directly; certification is strictly derived server-side from G1..G12 receipts');
+    }
+    const gateRaw = typeof g.gate === 'string' ? g.gate.trim().toUpperCase() : '';
+    if (!GATE_ID_RE.test(gateRaw)) {
+      throw new Error(`gates[${idx}].gate must be G1..G12`);
+    }
+    const statusRaw = typeof g.status === 'string' ? g.status.trim().toLowerCase() : '';
+    if (!GATE_STATUS_SET.has(statusRaw)) {
+      throw new Error(`gates[${idx}].status must be one of: ${ZOO_GATE_STATUSES.join(', ')}`);
+    }
+    const out: Record<string, unknown> = { gate: gateRaw, status: statusRaw };
+    if (g.score !== undefined && g.score !== null) {
+      if (typeof g.score !== 'number' || !Number.isFinite(g.score)) {
+        throw new Error(`gates[${idx}].score must be a finite number`);
+      }
+      out.score = g.score;
+    }
+    if (g.receipt_ref !== undefined && g.receipt_ref !== null) {
+      if (typeof g.receipt_ref !== 'string') throw new Error(`gates[${idx}].receipt_ref must be a string`);
+      const ref = g.receipt_ref.trim();
+      if (ref) out.receipt_ref = ref;
+    }
+    if (g.detail !== undefined && g.detail !== null) {
+      if (typeof g.detail !== 'string') throw new Error(`gates[${idx}].detail must be a string`);
+      const detail = g.detail.trim();
+      if (detail) out.detail = detail;
+    }
+    return out;
+  });
+
+  const payload: Record<string, unknown> = { format, gates };
+  for (const field of ['label', 'role', 'gate_binary', 'checkpoint_sha256', 'hardware_class', 'hf_repo'] as const) {
+    if (args[field] !== undefined && args[field] !== null) {
+      if (typeof args[field] !== 'string') throw new Error(`${field} must be a string`);
+      const v = args[field].trim();
+      if (v) payload[field] = v;
+    }
+  }
+  const noteRaw = args.note ?? args.notes;
+  if (noteRaw !== undefined && noteRaw !== null) {
+    if (typeof noteRaw !== 'string') throw new Error('note must be a string');
+    const v = noteRaw.trim();
+    if (v) payload.note = v;
+  }
+  return payload;
 }
 
 function qs(params: Record<string, string | number | boolean | undefined>): string {
@@ -241,156 +384,21 @@ async function callZoo(
   return errEnvelope(action, 'UPSTREAM', `${res.status}: ${extractErrorMessage(parsed, text)}`);
 }
 
+function copyNonEmptyStrings(
+  args: Record<string, any>,
+  target: Record<string, unknown>,
+  fields: readonly string[],
+): void {
+  for (const field of fields) {
+    const val = nonEmptyString(args[field]);
+    if (val !== undefined) target[field] = val;
+  }
+}
+
 export const zooTool: Tool = {
   name: 'zoo',
-  description:
-    'Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species (zen 1-8, kai, enso, sekai, jin, satori, zoo, search, guard, agents): overview, families, family, generation, update_generation (PUT), post_update (POST), updates, models, model, runs, datasets, commons, memory_banks, federated, chain, health, dashboard_url.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      action: {
-        type: 'string',
-        enum: [...ZOO_ACTIONS],
-        description:
-          'Zoo action: overview | families | family | generation | update_generation | post_update | updates | models | model | runs | datasets | commons | memory_banks | federated | chain | health | dashboard_url',
-      },
-      species: {
-        type: 'string',
-        description: `AI species filter or family alias (${ZOO_SPECIES.join(', ')})`,
-      },
-      family: {
-        type: 'string',
-        description: 'Model family / species slug (e.g. zen, kai, enso, sekai, jin, satori, zoo, search, guard, agents)',
-      },
-      generation: {
-        type: 'string',
-        description: 'Generation identifier (e.g. zen7, zen8, kai-1)',
-      },
-      gen: {
-        type: 'string',
-        description: 'Alias for generation',
-      },
-      id: {
-        type: 'string',
-        description: 'Resource identifier (required for model; optional for commons and memory_banks)',
-      },
-      org: {
-        type: 'string',
-        description: 'Optional organization slug (forwarded as X-Org-Id header and query/body scope)',
-      },
-      include_private: {
-        type: 'boolean',
-        description: 'Include private/internal species, generations, models, runs, or updates (requires auth)',
-      },
-      q: {
-        type: 'string',
-        description: 'Free-text search query (families, models)',
-      },
-      status: {
-        type: 'string',
-        description: 'Model status filter (models)',
-      },
-      kind: {
-        type: 'string',
-        description: 'Update kind filter (updates) or update kind to post (post_update, e.g. milestone, gate, benchmark, release, blocker, note)',
-      },
-      study: {
-        type: 'string',
-        description: 'Study filter (runs)',
-      },
-      system: {
-        type: 'string',
-        description: 'System filter (runs)',
-      },
-      benchmark: {
-        type: 'string',
-        description: 'Benchmark filter (runs)',
-      },
-      limit: {
-        type: 'integer',
-        description: 'Maximum number of records to return (updates, runs)',
-      },
-      cursor: {
-        type: 'string',
-        description: 'Pagination cursor (runs)',
-      },
-      stage: {
-        type: 'string',
-        description: 'Generation lifecycle stage (update_generation)',
-      },
-      summary: {
-        type: 'string',
-        description: 'Generation summary text (update_generation)',
-      },
-      owner: {
-        type: 'string',
-        description: 'Generation owner handle/team (update_generation)',
-      },
-      visibility: {
-        type: 'string',
-        description: 'Visibility scope: public | private | internal (update_generation, post_update)',
-      },
-      bf16_gates_passed: {
-        type: 'integer',
-        description: 'Number of BF16 master gates passed (update_generation)',
-      },
-      quant_gates_passed: {
-        type: 'integer',
-        description: 'Number of quantized/QAT gates passed (update_generation)',
-      },
-      gate_total: {
-        type: 'integer',
-        description: 'Total gate checks in the release program (update_generation)',
-      },
-      gate_program: {
-        type: 'string',
-        description: 'Gate verification program identifier, e.g. hanzo-gate (update_generation)',
-      },
-      sha256_verified: {
-        type: 'boolean',
-        description: 'Whether release artifact SHA-256 checksums are verified (update_generation)',
-      },
-      blockers: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Active release blockers (update_generation)',
-      },
-      formats: {
-        type: ['array', 'object'],
-        items: {},
-        description: 'Serving formats list or format map (update_generation)',
-      },
-      links: {
-        type: 'object',
-        description: 'Key-value reference links such as repo, hf, paper, dashboard (update_generation)',
-      },
-      notes: {
-        type: 'string',
-        description: 'Additional engineering notes (update_generation)',
-      },
-      title: {
-        type: 'string',
-        description: 'Status update headline (post_update)',
-      },
-      body: {
-        type: 'string',
-        description: 'Status update markdown/text body (post_update)',
-      },
-      metrics: {
-        type: 'object',
-        description: 'Structured metrics payload for the update (post_update)',
-      },
-      commit_sha: {
-        type: 'string',
-        description: 'Associated git commit SHA (post_update)',
-      },
-      receipt_url: {
-        type: 'string',
-        description: 'Verification receipt or Science artifact URL (post_update)',
-      },
-    },
-    required: ['action'],
-  },
+  description: ZOO_TOOL_DESCRIPTION,
+  inputSchema: ZOO_INPUT_SCHEMA,
   handler: async (args: Record<string, any> = {}): Promise<ToolResult> => {
     const action = typeof args?.action === 'string' ? args.action.trim() : '';
     if (!ZOO_ACTION_SET.has(action)) {
@@ -398,10 +406,25 @@ export const zooTool: Tool = {
     }
 
     if (action === 'dashboard_url') {
+      let realtimeOrg: string;
+      try {
+        realtimeOrg = resolveOrg(args?.org) ?? resolveOrg(process.env.HANZO_ORG) ?? DEFAULT_ZOO_ORG;
+      } catch (e: any) {
+        return errEnvelope(action, 'INVALID_ARGS', e.message);
+      }
       const apiBase = resolveHanzoApiBase();
+      const wsBase = httpToWsBase(apiBase);
       return okEnvelope(action, {
         dashboard_url: `${apiBase}/v1/zoo/dashboard`,
-        stream_url: `${apiBase}/v1/zoo/stream`,
+        realtime: {
+          protocol: 'zap',
+          endpoint: `${apiBase}/v1/zap`,
+          ws_endpoint: `${wsBase}/v1/ws`,
+          subjects: {
+            public: `t-${realtimeOrg}-zoo.public`,
+            private: `t-${realtimeOrg}-zoo.private`,
+          },
+        },
       });
     }
 
@@ -414,7 +437,7 @@ export const zooTool: Tool = {
       return errEnvelope(action, 'INVALID_ARGS', e.message);
     }
 
-    const isWrite = action === 'update_generation' || action === 'post_update';
+    const isWrite = ZOO_WRITE_ACTIONS.has(action);
     const auth = resolveAuth(isWrite || includePrivate === true);
     if (!auth.ok) {
       return errEnvelope(action, auth.code, auth.message);
@@ -454,13 +477,35 @@ export const zooTool: Tool = {
           );
         }
 
-        case 'generation': {
-          const fam = validateSegment(args.family ?? args.species, 'family');
-          const gen = validateSegment(args.generation ?? args.gen, 'generation');
+        case 'generations':
           return await callZoo(
             action,
             'GET',
-            `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}${qs({
+            `/v1/zoo/generations${qs({ org, include_private: includePrivate })}`,
+            { token: auth.token, org },
+          );
+
+        case 'generation': {
+          const famRaw = args.family ?? args.species;
+          const hasFam = famRaw !== undefined && famRaw !== null && (typeof famRaw !== 'string' || famRaw.trim().length > 0);
+          if (hasFam) {
+            const fam = validateSegment(famRaw, 'family');
+            const gen = validateSegment(args.generation ?? args.gen, 'generation');
+            return await callZoo(
+              action,
+              'GET',
+              `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}${qs({
+                org,
+                include_private: includePrivate,
+              })}`,
+              { token: auth.token, org },
+            );
+          }
+          const gen = validateSegment(args.generation ?? args.gen ?? args.id, 'generation');
+          return await callZoo(
+            action,
+            'GET',
+            `/v1/zoo/generations/${encodeURIComponent(gen)}${qs({
               org,
               include_private: includePrivate,
             })}`,
@@ -480,6 +525,13 @@ export const zooTool: Tool = {
               payload[field] = args[field];
             }
           }
+          if (args.holder !== undefined && args.holder !== null) {
+            if (typeof args.holder !== 'string') throw new Error('holder must be a string');
+            const holder = args.holder.trim();
+            if (holder) payload.holder = holder;
+          }
+          const fencingToken = optionalFencingToken(args.fencing_token);
+          if (fencingToken !== undefined) payload.fencing_token = fencingToken;
           for (const field of ['bf16_gates_passed', 'quant_gates_passed', 'gate_total'] as const) {
             const val = optionalNonNegInt(args[field], field);
             if (val !== undefined) payload[field] = val;
@@ -504,7 +556,9 @@ export const zooTool: Tool = {
             }
             payload.links = args.links;
           }
-          const updateKeyCount = Object.keys(payload).filter((k) => k !== 'org').length;
+          const updateKeyCount = Object.keys(payload).filter(
+            (k) => k !== 'org' && k !== 'fencing_token' && k !== 'holder',
+          ).length;
           if (updateKeyCount === 0) {
             throw new Error('update_generation requires at least one updatable field');
           }
@@ -521,10 +575,7 @@ export const zooTool: Tool = {
           const gen = validateSegment(args.generation ?? args.gen, 'generation');
           const payload: Record<string, unknown> = {};
           if (org !== undefined) payload.org = org;
-          for (const field of ['kind', 'title', 'body', 'commit_sha', 'receipt_url', 'visibility'] as const) {
-            const val = nonEmptyString(args[field]);
-            if (val !== undefined) payload[field] = val;
-          }
+          copyNonEmptyStrings(args, payload, ['kind', 'title', 'body', 'commit_sha', 'receipt_url', 'visibility']);
           if (args.metrics !== undefined) {
             if (typeof args.metrics !== 'object' || args.metrics === null || Array.isArray(args.metrics)) {
               throw new Error('metrics must be an object');
@@ -538,6 +589,139 @@ export const zooTool: Tool = {
             action,
             'POST',
             `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}/updates`,
+            { token: auth.token, org, body: payload },
+          );
+        }
+
+        case 'claim': {
+          const fam = validateSegment(args.family ?? args.species, 'family');
+          const gen = validateSegment(args.generation ?? args.gen, 'generation');
+          const payload: Record<string, unknown> = {};
+          if (org !== undefined) payload.org = org;
+          copyNonEmptyStrings(args, payload, ['holder', 'work', 'node', 'job_id', 'track']);
+          const ttlSeconds = optionalNonNegInt(args.ttl_seconds, 'ttl_seconds');
+          if (ttlSeconds !== undefined) payload.ttl_seconds = ttlSeconds;
+          const force = optionalBool(args.force, 'force');
+          if (force !== undefined) payload.force = force;
+          return await callZoo(
+            action,
+            'POST',
+            `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}/claim`,
+            { token: auth.token, org, body: payload },
+          );
+        }
+
+        case 'renew': {
+          const fam = validateSegment(args.family ?? args.species, 'family');
+          const gen = validateSegment(args.generation ?? args.gen, 'generation');
+          const fencingToken = optionalFencingToken(args.fencing_token);
+          if (fencingToken === undefined) {
+            throw new Error('renew requires fencing_token');
+          }
+          const payload: Record<string, unknown> = { fencing_token: fencingToken };
+          if (org !== undefined) payload.org = org;
+          copyNonEmptyStrings(args, payload, ['holder', 'work', 'job_id', 'track']);
+          const ttlSeconds = optionalNonNegInt(args.ttl_seconds, 'ttl_seconds');
+          if (ttlSeconds !== undefined) payload.ttl_seconds = ttlSeconds;
+          return await callZoo(
+            action,
+            'POST',
+            `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}/renew`,
+            { token: auth.token, org, body: payload },
+          );
+        }
+
+        case 'release': {
+          const fam = validateSegment(args.family ?? args.species, 'family');
+          const gen = validateSegment(args.generation ?? args.gen, 'generation');
+          const payload: Record<string, unknown> = {};
+          if (org !== undefined) payload.org = org;
+          copyNonEmptyStrings(args, payload, ['holder', 'track']);
+          const fencingToken = optionalFencingToken(args.fencing_token);
+          if (fencingToken !== undefined) payload.fencing_token = fencingToken;
+          const force = optionalBool(args.force, 'force');
+          if (force !== undefined) payload.force = force;
+          return await callZoo(
+            action,
+            'POST',
+            `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}/release`,
+            { token: auth.token, org, body: payload },
+          );
+        }
+
+        case 'release_index': {
+          const confirmed = optionalBool(args.confirmed, 'confirmed');
+          return await callZoo(
+            action,
+            'GET',
+            `/v1/zoo/release-index${qs({
+              species: nonEmptyString(args.species),
+              family: nonEmptyString(args.family),
+              status: nonEmptyString(args.status),
+              confirmed,
+              org,
+              include_private: includePrivate,
+            })}`,
+            { token: auth.token, org },
+          );
+        }
+
+        case 'audit': {
+          const fam = validateSegment(args.family ?? args.species, 'family');
+          const gen = validateSegment(args.generation ?? args.gen, 'generation');
+          const artifactKey = nonEmptyString(args.artifact_key);
+          if (!artifactKey) throw new Error('artifact_key required');
+          const weightSha256 = nonEmptyString(args.weight_sha256);
+          if (!weightSha256) throw new Error('weight_sha256 required');
+          const payload: Record<string, unknown> = {
+            artifact_key: artifactKey,
+            weight_sha256: weightSha256,
+          };
+          if (org !== undefined) payload.org = org;
+          copyNonEmptyStrings(args, payload, ['format', 'hf_repo', 'hf_revision', 'gate_program', 'track']);
+          const hfMatch = optionalBool(args.hf_sha256_match, 'hf_sha256_match');
+          if (hfMatch !== undefined) payload.hf_sha256_match = hfMatch;
+          for (const field of ['gates_passed', 'gates_total'] as const) {
+            const val = optionalNonNegInt(args[field], field);
+            if (val !== undefined) payload[field] = val;
+          }
+          for (const field of ['decode_tok_s', 'ttft_ms', 'peak_vram_gib'] as const) {
+            const val = optionalNonNegNumber(args[field], field);
+            if (val !== undefined) payload[field] = val;
+          }
+          if (args.checks !== undefined && args.checks !== null) {
+            if (typeof args.checks !== 'object') {
+              throw new Error('checks must be an array or object');
+            }
+            payload.checks = args.checks;
+          }
+          return await callZoo(
+            action,
+            'POST',
+            `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}/audits`,
+            { token: auth.token, org, body: payload },
+          );
+        }
+
+        case 'confirm': {
+          const fam = validateSegment(args.family ?? args.species, 'family');
+          const gen = validateSegment(args.generation ?? args.gen, 'generation');
+          const artifactKey = nonEmptyString(args.artifact_key);
+          if (!artifactKey) throw new Error('artifact_key required');
+          const weightSha256 = nonEmptyString(args.weight_sha256);
+          if (!weightSha256) throw new Error('weight_sha256 required');
+          const payload: Record<string, unknown> = {
+            artifact_key: artifactKey,
+            weight_sha256: weightSha256,
+          };
+          if (org !== undefined) payload.org = org;
+          const confirmed = optionalBool(args.confirmed, 'confirmed');
+          if (confirmed !== undefined) payload.confirmed = confirmed;
+          copyNonEmptyStrings(args, payload, ['note']);
+          return await callZoo(
+            action,
+            'POST',
+            `/v1/zoo/families/${encodeURIComponent(fam)}/generations/${encodeURIComponent(gen)}/confirm`,
             { token: auth.token, org, body: payload },
           );
         }
@@ -580,6 +764,63 @@ export const zooTool: Tool = {
             action,
             'GET',
             `/v1/zoo/models/${encodeURIComponent(id)}${qs({ org, include_private: includePrivate })}`,
+            { token: auth.token, org },
+          );
+        }
+
+        case 'update_model': {
+          const id = validateSegment(args.id, 'id');
+          const payload = buildUpdateModelPayload(args);
+          return await callZoo(
+            action,
+            'POST',
+            `/v1/zoo/models/${encodeURIComponent(id)}/status`,
+            { token: auth.token, org, body: payload },
+          );
+        }
+
+        case 'update_gate': {
+          const id = validateSegment(args.id, 'id');
+          const payload = buildUpdateGatePayload(args);
+          return await callZoo(
+            action,
+            'POST',
+            `/v1/zoo/models/${encodeURIComponent(id)}/gates`,
+            { token: auth.token, org, body: payload },
+          );
+        }
+
+        case 'specimen': {
+          const id = validateSegment(args.id, 'id');
+          return await callZoo(
+            action,
+            'GET',
+            `/v1/zoo/specimens/${encodeURIComponent(id)}${qs({ org, include_private: includePrivate })}`,
+            { token: auth.token, org },
+          );
+        }
+
+        case 'specimen_ancestors': {
+          const id = validateSegment(args.id, 'id');
+          return await callZoo(
+            action,
+            'GET',
+            `/v1/zoo/specimens/${encodeURIComponent(id)}/ancestors${qs({ org, include_private: includePrivate })}`,
+            { token: auth.token, org },
+          );
+        }
+
+        case 'specimen_descendants': {
+          const id = validateSegment(args.id, 'id');
+          const relation = validateDescendantRelation(args.relation);
+          return await callZoo(
+            action,
+            'GET',
+            `/v1/zoo/specimens/${encodeURIComponent(id)}/descendants${qs({
+              relation,
+              org,
+              include_private: includePrivate,
+            })}`,
             { token: auth.token, org },
           );
         }
