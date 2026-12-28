@@ -19,9 +19,8 @@ use ::windows::Win32::System::Threading::{
 use ::windows::Win32::UI::Shell::ShellExecuteW;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE,
-    SW_SHOWNORMAL, WS_EX_TOOLWINDOW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, SW_SHOWNORMAL, WS_EX_TOOLWINDOW,
 };
 use anyhow::{anyhow, bail, Result};
 use std::ffi::c_void;
@@ -86,14 +85,13 @@ pub fn class(window: HWND) -> String {
     String::from_utf16_lossy(&buffer[..n.max(0) as usize])
 }
 
+/// Windows keeps another process's title itself: this sends it no message, so
+/// a hung one is listed like any other.
 fn title(window: HWND) -> String {
-    // SAFETY: the buffer is one longer than the reported length.
-    unsafe {
-        let n = GetWindowTextLengthW(window).max(0) as usize;
-        let mut buffer = vec![0u16; n + 1];
-        let n = GetWindowTextW(window, &mut buffer).max(0) as usize;
-        String::from_utf16_lossy(&buffer[..n])
-    }
+    let mut buffer = [0u16; 512];
+    // SAFETY: the buffer length is passed with it.
+    let n = unsafe { GetWindowTextW(window, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..n.max(0) as usize])
 }
 
 fn program(pid: u32) -> String {

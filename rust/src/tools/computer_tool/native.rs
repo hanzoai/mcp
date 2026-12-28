@@ -3,7 +3,7 @@
 //! what it does not add is refused by name.
 
 use anyhow::{anyhow, Context, Result};
-use hanzo_computer::{Act, Button, Native, Rect, Tree, Window};
+use hanzo_computer::{Act, Button, Native, Rect, Shape, Tree, Window};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -15,6 +15,10 @@ fn absent<T>(what: &str) -> Result<T> {
         "{what} is not supported on this system: native desktop control has no operation for it"
     ))
 }
+
+/// Linux does keys, drags and windows with acts; macOS and Windows still
+/// through [`Extra`].
+const ACTS: bool = cfg!(target_os = "linux");
 
 pub trait Extra: Default + Send + Sync {
     fn platform_info(&self) -> PlatformInfo;
@@ -112,6 +116,17 @@ impl<P: Extra> Control<P> {
         self.with(|n| n.act(&act))
     }
 
+    /// One act on the window a title means. False when none matches.
+    fn on_window(&self, title: &str, act: impl FnOnce(&Window) -> Act) -> Result<bool> {
+        self.with(|n| {
+            let windows = n.windows()?;
+            match named(&windows, title) {
+                Some(w) => n.act(&act(w)).map(|()| true),
+                None => Ok(false),
+            }
+        })
+    }
+
     fn png(&self, rect: Option<Rect>) -> Result<Vec<u8>> {
         let shot = self.with(|n| n.shot(rect))?;
         let mut out = Vec::new();
@@ -170,10 +185,11 @@ impl<P: Extra> NativeControl for Control<P> {
 
     fn drag(&self, start_x: i32, start_y: i32, end_x: i32, end_y: i32, name: &str) -> Result<()> {
         let (from, to) = ((start_x, start_y), (end_x, end_y));
-        match button(name) {
-            Button::Left => self.send(Act::Drag { from, to }),
-            _ => self.platform.drag(from, to, name),
+        let button = button(name);
+        if button != Button::Left && !ACTS {
+            return self.platform.drag(from, to, name);
         }
+        self.send(Act::Drag { from, to, button })
     }
 
     fn scroll(&self, amount: i32, x: Option<i32>, y: Option<i32>) -> Result<()> {
@@ -185,15 +201,26 @@ impl<P: Extra> NativeControl for Control<P> {
             x,
             y,
             lines: amount,
+            across: 0,
         })
     }
 
     fn key_down(&self, key: &str) -> Result<()> {
-        self.platform.key(key, true)
+        if !ACTS {
+            return self.platform.key(key, true);
+        }
+        self.send(Act::Hold {
+            chord: vec![key.to_string()],
+        })
     }
 
     fn key_up(&self, key: &str) -> Result<()> {
-        self.platform.key(key, false)
+        if !ACTS {
+            return self.platform.key(key, false);
+        }
+        self.send(Act::Release {
+            chord: vec![key.to_string()],
+        })
     }
 
     fn press(&self, key: &str) -> Result<()> {
@@ -258,33 +285,58 @@ impl<P: Extra> NativeControl for Control<P> {
     }
 
     fn focus_window(&self, title: &str) -> Result<bool> {
-        self.with(|n| {
-            let windows = n.windows()?;
-            match named(&windows, title) {
-                Some(w) => n.act(&Act::Focus { window: w.id }).map(|()| true),
-                None => Ok(false),
-            }
-        })
+        self.on_window(title, |w| Act::Focus { window: w.id })
     }
 
     fn minimize_window(&self, title: &str) -> Result<bool> {
-        self.platform.minimize_window(title)
+        if !ACTS {
+            return self.platform.minimize_window(title);
+        }
+        self.on_window(title, |w| Act::Shape {
+            window: w.id,
+            shape: Shape::Minimized,
+        })
     }
 
     fn maximize_window(&self, title: &str) -> Result<bool> {
-        self.platform.maximize_window(title)
+        if !ACTS {
+            return self.platform.maximize_window(title);
+        }
+        self.on_window(title, |w| Act::Shape {
+            window: w.id,
+            shape: Shape::Maximized,
+        })
     }
 
     fn resize_window(&self, title: &str, width: i32, height: i32) -> Result<bool> {
-        self.platform.resize_window(title, width, height)
+        if !ACTS {
+            return self.platform.resize_window(title, width, height);
+        }
+        self.on_window(title, |w| Act::Place {
+            window: w.id,
+            rect: Rect {
+                w: width,
+                h: height,
+                ..w.rect
+            },
+        })
     }
 
     fn move_window(&self, title: &str, x: i32, y: i32) -> Result<bool> {
-        self.platform.move_window(title, x, y)
+        if !ACTS {
+            return self.platform.move_window(title, x, y);
+        }
+        self.on_window(title, |w| Act::Place {
+            window: w.id,
+            rect: Rect { x, y, ..w.rect },
+        })
     }
 
     fn close_window(&self, title: &str) -> Result<bool> {
-        self.platform.close_window(title)
+        if !ACTS {
+            return self.platform.close_window(title);
+        }
+        self.on_window(title, |w| Act::Close { window: w.id })
     }
 
     fn open_app(&self, app: &str) -> Result<bool> {

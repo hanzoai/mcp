@@ -1,7 +1,5 @@
 //! Linux. Everything goes through `hanzo-computer` (AT-SPI, XTEST, EWMH,
-//! GetImage). Its contract has no operation for holding a single key, dragging
-//! with the right or middle button, or minimizing, maximizing, resizing, moving
-//! and closing a window, so those are refused.
+//! GetImage).
 
 use std::collections::HashMap;
 

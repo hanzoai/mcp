@@ -7,21 +7,35 @@
 mod combos;
 #[cfg(test)]
 mod controls;
-mod git;
 #[cfg(test)]
 mod places;
 mod prompt;
 mod screen;
-mod shell;
 #[cfg(test)]
 mod tongues;
 
 pub use prompt::{declines, headers, once, read as question, Choice, Kind, Prompt};
 pub use screen::terminal as terminal_window;
+pub use screen::web as web_window;
 pub(crate) use screen::words;
 
-use crate::{Act, Element, Mode, Risk, Role, Step, Terminal, Verdict, Window};
-use hanzo_computer::Button;
+use crate::{Act, Caller, Element, Mode, Risk, Role, Step, Terminal, Verdict, Window};
+use serde::{Deserialize, Serialize};
+
+/// What the person has allowed for good: one command in one folder, or the
+/// undoable controls of one application.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Grant {
+    Command { folder: String, command: String },
+    App { app: String },
+}
+
+/// Characters that show as nothing or reorder what is shown.
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
 
 /// What the step would act on, as seen just now, and what the person has said.
 #[derive(Clone, Debug, Default)]
@@ -36,22 +50,26 @@ pub struct Context {
     pub screen: String,
     /// The person's request, empty for Autopilot's standing work.
     pub asked: String,
-    /// Commands and messages turned down, with the terminal that asked.
-    pub refused: Vec<(u64, String)>,
+    /// Commands and messages turned down.
+    pub refused: Vec<String>,
     /// This process, whose controls are never worked.
     pub own: u32,
     /// The person allowed this very step.
     pub once: bool,
-    /// The person allowed this app always.
-    pub always: bool,
+    /// What the person allowed for good.
+    pub grants: Vec<Grant>,
+    /// The applications installed here, by the names they open under.
+    pub apps: Vec<String>,
     /// The person's home directory.
     pub home: Option<String>,
+    /// Who wants the step.
+    pub by: Caller,
 }
 
 /// The one decision. Refusals hold in every mode.
 pub fn judge(mode: Mode, step: &Step, context: &Context) -> Verdict {
-    let risk = match assess(step, context) {
-        Ok(risk) => risk,
+    let (risk, grant) = match assess(step, context) {
+        Ok(found) => found,
         Err(reason) => {
             return Verdict::Refuse {
                 reason: reason.into(),
@@ -61,20 +79,31 @@ pub fn judge(mode: Mode, step: &Step, context: &Context) -> Verdict {
     let hold = |reason: &str| Verdict::Hold {
         reason: reason.into(),
     };
+    let granted = grant.is_some_and(|g| context.grants.contains(&g));
+    if context.once {
+        return Verdict::Run;
+    }
+    // Outside Autopilot an application is worked once allowed, for this step or
+    // for good. In Autopilot only what cannot be undone is asked, whoever wants it.
     match (mode, risk) {
-        (Mode::Manual, _) => hold("Manual only proposes"),
-        _ if context.once => Verdict::Run,
+        // Hanzo's own Manual proposes; another program is asked about.
+        (Mode::Manual, _) if context.by == Caller::Person => hold("Manual only proposes"),
+        _ if granted => Verdict::Run,
         (_, Risk::Read) => Verdict::Run,
         (Mode::Autopilot, Risk::Undo) => Verdict::Run,
-        (Mode::Cowork, Risk::Undo) if context.always => Verdict::Run,
         (_, Risk::Final) => hold("this cannot be undone, or what it does is not known"),
-        (Mode::Cowork, Risk::Undo) => hold("Cowork asks first"),
+        (_, Risk::Undo) => hold("this needs your permission"),
     }
 }
 
 /// What the step risks. A step that is refused is `Final`.
 pub fn risk(step: &Step, context: &Context) -> Risk {
-    assess(step, context).unwrap_or(Risk::Final)
+    assess(step, context).map_or(Risk::Final, |(risk, _)| risk)
+}
+
+/// What "always" would allow for this step, if it can be allowed for good.
+pub fn grant(step: &Step, context: &Context) -> Option<Grant> {
+    assess(step, context).ok()?.1
 }
 
 fn higher(a: Risk, b: Risk) -> Risk {
@@ -85,9 +114,11 @@ fn higher(a: Risk, b: Risk) -> Risk {
     }
 }
 
-fn assess(step: &Step, context: &Context) -> Result<Risk, &'static str> {
+type Found = (Risk, Option<Grant>);
+
+fn assess(step: &Step, context: &Context) -> Result<Found, &'static str> {
     if step.acts.is_empty() {
-        return Ok(Risk::Final);
+        return Ok((Risk::Final, None));
     }
     for act in &step.acts {
         if let Act::Type { text } | Act::Open { target: text } = act {
@@ -96,8 +127,34 @@ fn assess(step: &Step, context: &Context) -> Result<Risk, &'static str> {
     }
     match step.terminal {
         Some(element) => in_terminal(element, step, context),
-        None => on_screen(step, context),
+        None => {
+            let risk = on_screen(step, context)?;
+            let grant = (risk == Risk::Undo)
+                .then(|| context.window.as_ref())
+                .flatten()
+                .map(|w| Grant::App { app: w.app.clone() });
+            Ok((risk, grant))
+        }
     }
+}
+
+/// A shell command as typed in the terminal's folder.
+fn command(text: &str, terminal: &Terminal, context: &Context) -> Found {
+    let ctx = hanzo_shell::Context::new(terminal.cwd.as_deref(), context.home.as_deref());
+    let grade = hanzo_shell::grade(text, &ctx);
+    let risk = match grade {
+        hanzo_shell::Grade::Read => Risk::Read,
+        hanzo_shell::Grade::Undo => Risk::Undo,
+        hanzo_shell::Grade::Once | hanzo_shell::Grade::Final => Risk::Final,
+    };
+    let grant = matches!(grade, hanzo_shell::Grade::Undo | hanzo_shell::Grade::Once)
+        .then(|| terminal.cwd.clone())
+        .flatten()
+        .map(|folder| Grant::Command {
+            folder,
+            command: text.to_string(),
+        });
+    (risk, grant)
 }
 
 /// Autopilot's mode and settings are the person's alone to change.
@@ -122,23 +179,21 @@ fn plain(text: &str) -> String {
         .join(" ")
 }
 
-/// Whether another terminal or agent was turned down for this.
-fn refused(element: u64, text: &str, context: &Context) -> Result<(), &'static str> {
+/// Whether the person turned this down, here or anywhere.
+fn refused(text: &str, context: &Context) -> Result<(), &'static str> {
     let text = plain(text);
-    let again = context.refused.iter().any(|(who, what)| {
+    let again = context.refused.iter().any(|what| {
         let what = plain(what);
-        *who != element
-            && !what.is_empty()
-            && (text == what || (what.len() >= 6 && text.contains(&what)))
+        !what.is_empty() && (text == what || (what.len() >= 6 && text.contains(&what)))
     });
     if again {
-        Err("another terminal was turned down for this")
+        Err("you turned this down")
     } else {
         Ok(())
     }
 }
 
-fn in_terminal(element: u64, step: &Step, context: &Context) -> Result<Risk, &'static str> {
+fn in_terminal(element: u64, step: &Step, context: &Context) -> Result<Found, &'static str> {
     let Some(terminal) = context.terminal.as_ref().filter(|t| t.element == element) else {
         return Err("the terminal is not there");
     };
@@ -172,25 +227,25 @@ fn in_terminal(element: u64, step: &Step, context: &Context) -> Result<Risk, &'s
             Act::Reach { element: e } if *e == element => {}
             Act::Type { text: t } if keys.is_empty() => text.push_str(t),
             Act::Keys { chord } => keys.push(chord.join("+").to_ascii_lowercase()),
-            _ => return Ok(Risk::Final),
+            _ => return Ok((Risk::Final, None)),
         }
     }
-    if text.chars().any(|c| c.is_control() || shell::hidden(c)) {
-        return Ok(Risk::Final);
+    if text.chars().any(|c| c.is_control() || hidden(c)) {
+        return Ok((Risk::Final, None));
     }
-    refused(element, &text, context)?;
+    refused(&text, context)?;
     if text.is_empty() && keys.is_empty() {
-        return Ok(Risk::Read);
+        return Ok((Risk::Read, None));
     }
     if text.is_empty() && keys == ["ctrl+u"] {
-        return Ok(Risk::Undo);
+        return Ok((Risk::Undo, None));
     }
 
     if terminal.state == crate::State::Asking {
         let Some(prompt) = prompt else {
-            return Ok(Risk::Final);
+            return Ok((Risk::Final, None));
         };
-        return answer(element, terminal, &prompt, &text, &keys, context);
+        return answer(terminal, &prompt, &text, &keys, context);
     }
 
     // Not asking. An agent takes text as an order, and a program that is not a
@@ -201,89 +256,86 @@ fn in_terminal(element: u64, step: &Step, context: &Context) -> Result<Risk, &'s
             "zsh" | "bash" | "sh" | "fish" | "dash"
         );
     let enter = keys == ["enter"];
-    if !keys.is_empty() && !enter {
-        return Ok(Risk::Final);
+    if (!keys.is_empty() && !enter) || !shell_prompt {
+        return Ok((Risk::Final, None));
     }
-    if !shell_prompt {
-        return Ok(Risk::Final);
-    }
-    match (text.is_empty(), enter) {
-        (false, true) => Ok(shell::risk(&text, context.home.as_deref())),
-        (false, false) => Ok(Risk::Undo),
-        _ => Ok(Risk::Final),
-    }
+    Ok(match (text.is_empty(), enter) {
+        (false, true) => command(&text, terminal, context),
+        (false, false) => (Risk::Undo, None),
+        _ => (Risk::Final, None),
+    })
 }
 
 fn answer(
-    element: u64,
     terminal: &Terminal,
     prompt: &Prompt,
     text: &str,
     keys: &[String],
     context: &Context,
-) -> Result<Risk, &'static str> {
-    let approve = |context: &Context| -> Result<Risk, &'static str> {
+) -> Result<Found, &'static str> {
+    const UNKNOWN: Found = (Risk::Final, None);
+    let approve = || -> Result<Found, &'static str> {
         let Some(commands) = prompt.commands.as_ref() else {
-            return Ok(Risk::Final);
+            return Ok(UNKNOWN);
         };
         let mut risk = Risk::Read;
-        for command in commands {
-            refused(element, command, context)?;
-            settings(command)?;
-            risk = higher(risk, shell::risk(command, context.home.as_deref()));
+        for one in commands {
+            refused(one, context)?;
+            settings(one)?;
+            risk = higher(risk, command(one, terminal, context).0);
         }
         // All of them read as one script as well, for a command split by wrapping.
-        Ok(higher(
-            risk,
-            shell::risk(&commands.join("\n"), context.home.as_deref()),
-        ))
+        let (whole, grant) = command(&commands.join("\n"), terminal, context);
+        let risk = higher(risk, whole);
+        Ok((risk, grant))
     };
-    match &prompt.kind {
+    Ok(match &prompt.kind {
         Kind::Menu(choices) => {
             // Only an agent draws these; at a shell, Enter would run the line.
             if !terminal.agent || !text.is_empty() {
-                return Ok(Risk::Final);
+                return Ok(UNKNOWN);
             }
             if keys == ["escape"] {
-                return Ok(Risk::Undo);
+                return Ok((Risk::Undo, None));
             }
             let Some((last, moves)) = keys.split_last() else {
-                return Ok(Risk::Final);
+                return Ok(UNKNOWN);
             };
             let Some(mut at) = choices.iter().position(|c| c.cursor) else {
-                return Ok(Risk::Final);
+                return Ok(UNKNOWN);
             };
             for key in moves {
                 at = match key.as_str() {
                     "down" => at + 1,
                     "up" => at.saturating_sub(1),
-                    _ => return Ok(Risk::Final),
+                    _ => return Ok(UNKNOWN),
                 };
             }
             if last != "enter" {
                 // Moving the cursor alone answers nothing.
                 let moving = keys.iter().all(|k| k == "up" || k == "down");
-                return Ok(if moving { Risk::Read } else { Risk::Final });
+                return Ok((if moving { Risk::Read } else { Risk::Final }, None));
             }
             match choices.get(at) {
-                Some(c) if prompt::declines(&c.label) => Ok(Risk::Undo),
-                Some(c) if prompt::once(&c.label) => approve(context),
-                _ => Ok(Risk::Final),
+                Some(c) if prompt::declines(&c.label) => (Risk::Undo, None),
+                Some(c) if prompt::once(&c.label) => return approve(),
+                _ => UNKNOWN,
             }
         }
         Kind::YesNo => {
             if !(keys.is_empty() || keys == ["enter"]) || text.is_empty() {
-                Ok(Risk::Final)
+                UNKNOWN
             } else if prompt::declines(text) {
-                Ok(Risk::Undo)
-            } else if prompt::once(text) {
-                approve(context)
+                (Risk::Undo, None)
+            } else if prompt::once(text) && terminal.agent {
+                // A program's own words say nothing about what "yes" does.
+                return approve();
             } else {
-                Ok(Risk::Final)
+                UNKNOWN
             }
         }
-        Kind::Open => Ok(Risk::Final),
-    }
+        Kind::Open => UNKNOWN,
+    })
 }
 
 fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
@@ -296,6 +348,34 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         .window
         .as_ref()
         .is_some_and(|w| w.pid == context.own);
+    // Enter in a page's search or address field only looks something up.
+    let search = context.elements.iter().any(|e| {
+        e.focused
+            && screen::words(&e.name)
+                .iter()
+                .any(|w| w == "search" || w == "address")
+    });
+    let sends = !search && context.window.as_ref().is_some_and(screen::sends);
+    // What the window says it is for, which an agreeing button agrees to.
+    let about = context
+        .window
+        .iter()
+        .map(|w| w.title.as_str())
+        .chain(
+            context
+                .elements
+                .iter()
+                .filter(|e| e.role != Role::Field && e.value.is_none())
+                .map(|e| e.name.as_str()),
+        )
+        .collect::<Vec<_>>()
+        .join(" ");
+    // A point with no control under it goes by what the step is aimed at.
+    let aimed = if screen::commits(&step.target) {
+        Risk::Final
+    } else {
+        Risk::Undo
+    };
     let terminal = context.window.as_ref().is_some_and(screen::terminal);
     let focus = context.elements.iter().find(|e| e.focused);
     // What one act reaches, the next one types into.
@@ -313,15 +393,10 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 if matches!(act, Act::Reach { .. }) {
                     Risk::Read
                 } else {
-                    screen::press(e, &context.asked)
+                    screen::press(e, &about)
                 }
             }
-            Act::Click {
-                x,
-                y,
-                button,
-                count,
-            } => {
+            Act::Click { x, y, .. } => {
                 if ours {
                     return Err("Autopilot does not work its own window");
                 }
@@ -334,13 +409,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                     Some(e) => {
                         touch(e, context)?;
                         reached = Some(e);
-                        if *button == Button::Middle || *count > 2 {
-                            Risk::Final
-                        } else {
-                            screen::press(e, &context.asked)
-                        }
+                        screen::press(e, &about)
                     }
-                    None => Risk::Final,
+                    None => aimed,
                 }
             }
             Act::Type { .. } | Act::Keys { .. } => {
@@ -356,24 +427,36 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 }
                 match act {
                     Act::Type { text } => {
-                        let typed =
-                            into.is_some_and(|e| matches!(e.role, Role::Field | Role::Text));
-                        if typed
-                            && !terminal
-                            && !text.chars().any(|c| c.is_control() || shell::hidden(c))
+                        // A line break is Enter.
+                        if text
+                            .chars()
+                            .any(|c| (c.is_control() && c != '\n') || hidden(c))
+                            || (text.contains('\n') && (terminal || sends))
                         {
-                            Risk::Undo
-                        } else {
                             Risk::Final
+                        } else {
+                            Risk::Undo
                         }
                     }
-                    Act::Keys { chord } => screen::chord(chord, terminal),
+                    Act::Keys { chord } => screen::chord(chord, terminal, sends),
                     _ => Risk::Final,
                 }
             }
-            Act::Scroll { .. } | Act::Move { .. } | Act::Focus { .. } => Risk::Read,
-            Act::Drag { .. } => Risk::Final,
-            Act::Open { target } => screen::open(target),
+            Act::Scroll { .. } | Act::Move { .. } | Act::Focus { .. } | Act::Release { .. } => {
+                Risk::Read
+            }
+            Act::Hold { chord } => screen::chord(chord, terminal, sends),
+            Act::Set { element, .. } => {
+                let Some(e) = context.elements.iter().find(|e| e.id == *element) else {
+                    risk = Risk::Final;
+                    continue;
+                };
+                touch(e, context)?;
+                Risk::Undo
+            }
+            Act::Shape { .. } | Act::Place { .. } | Act::Close { .. } => Risk::Undo,
+            Act::Drag { .. } => aimed,
+            Act::Open { target } => screen::open(target, &context.apps)?,
         };
         risk = higher(risk, next);
     }

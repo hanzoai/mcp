@@ -23,6 +23,8 @@ fn is_ident(s: &str) -> bool {
 pub(crate) fn secretive(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     upper.split('_').any(|w| matches!(w, "KEY" | "TOKEN" | "SECRET" | "PASSWORD" | "PASSWD" | "CREDENTIAL" | "CREDENTIALS" | "CREDS" | "APIKEY" | "BEARER" | "COOKIE" | "PASSPHRASE" | "PRIVKEY"))
+        // An address of a store carries its password.
+        || (upper.split('_').any(|w| matches!(w, "URL" | "URI" | "DSN")) && upper.split('_').any(|w| matches!(w, "DATABASE" | "DB" | "REDIS" | "MONGO" | "MONGODB" | "POSTGRES" | "AMQP" | "DSN")))
         && !matches!(upper.as_str(), "SSH_AUTH_SOCK" | "KEYMAP" | "GPG_TTY" | "XDG_SESSION_TOKEN")
 }
 
@@ -30,6 +32,11 @@ impl Walker<'_> {
     pub(crate) fn builtin(&mut self, name: &str, args: &[Val], io: &Io, st: &mut State) -> Option<Out> {
         if INERT.contains(&name) {
             return Some(Out::default());
+        }
+        // These read a name, and bash runs what stands in its subscript, quoted or not.
+        let names = matches!(name, "printf" | "test" | "[" | "[[" | "read" | "unset" | "declare" | "typeset" | "export" | "local" | "readonly" | "let" | "wait" | "getopts" | "mapfile" | "readarray");
+        if names && args.iter().any(|a| a.s.contains('[') && (a.s.contains("$(") || a.s.contains('`'))) {
+            self.ask(Kind::Code, format!("{name} evaluates the command in a subscript"));
         }
         match name {
             "echo" => Some(self.echo(args, io, st)),
@@ -231,6 +238,9 @@ impl Walker<'_> {
             if let Some(n) = rest.get(1).and_then(|v| v.exact()) {
                 if n.eq_ignore_ascii_case("HANZO_AGENT_EXEC") || n.eq_ignore_ascii_case("HANZO_AGENT_PARENT") {
                     self.deny(Kind::Privilege, format!("overwrites {n}, the agent execution marker"));
+                }
+                if let Some(value) = rest.get(2) {
+                    super::env_name(self, n, std::slice::from_ref(value));
                 }
                 st.forget(n);
             }

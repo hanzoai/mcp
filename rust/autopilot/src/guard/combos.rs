@@ -90,6 +90,8 @@ fn controls_of_the_system_that_commit_wait() {
             focused: false,
             showing: true,
             secret: false,
+            on: None,
+            within: Vec::new(),
         };
         let press = Act::Press { element: 1 };
         if waits("Finder", vec![element], press) != *expected {
@@ -117,6 +119,8 @@ fn button(role: Role, name: &str) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 

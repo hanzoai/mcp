@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::{Rect, Source, State};
+use hanzo_computer::Button;
 
 fn element(role: Role, name: &str) -> Element {
     Element {
@@ -23,6 +24,8 @@ fn element(role: Role, name: &str) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 

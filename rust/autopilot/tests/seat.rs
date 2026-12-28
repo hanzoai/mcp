@@ -1,0 +1,304 @@
+//! One seat on a real router, over a desktop that only records.
+
+#![cfg(unix)]
+
+use anyhow::Result;
+use hanzo_autopilot::ask::{Answer, Ask, Question, Reply};
+use hanzo_autopilot::brain::{Brain, Config};
+use hanzo_autopilot::memory::Store;
+use hanzo_autopilot::pilot::{Parts, Scan};
+use hanzo_autopilot::seat::{self, encode, Seat};
+use hanzo_autopilot::{Act, Element, Mode, Native, Rect, Role, Terminal, Tree, Window};
+use hanzo_computer::Shot;
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use zapd::frame::{self, Descriptor, Frame};
+
+/// How long anything here may take before the test says it is stuck.
+const HUNG: Duration = Duration::from_secs(60);
+
+const RECT: Rect = Rect {
+    x: 0,
+    y: 0,
+    w: 100,
+    h: 100,
+};
+
+#[derive(Clone, Default)]
+struct Desk(Arc<Mutex<Vec<Act>>>);
+
+fn element(id: u64, role: Role, name: &str) -> Element {
+    Element {
+        id,
+        role,
+        name: name.into(),
+        value: None,
+        rect: RECT,
+        window: 1,
+        pid: 100,
+        enabled: true,
+        focused: false,
+        showing: true,
+        secret: false,
+        on: None,
+        within: Vec::new(),
+    }
+}
+
+fn window() -> Window {
+    Window {
+        id: 1,
+        pid: 100,
+        app: "calculator".into(),
+        title: "calculator".into(),
+        rect: RECT,
+        focused: true,
+    }
+}
+
+impl Native for Desk {
+    fn menu(&mut self, _: Option<u64>) -> Result<Vec<Element>> {
+        Ok(Vec::new())
+    }
+
+    fn read(&mut self, _: Option<hanzo_autopilot::Rect>) -> Result<Vec<hanzo_computer::Word>> {
+        Ok(Vec::new())
+    }
+
+    fn screens(&mut self) -> Result<Vec<hanzo_computer::Screen>> {
+        Ok(Vec::new())
+    }
+
+    fn over(&mut self, _: i32, _: i32) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    // It cannot say what changed, so everything is read again.
+    fn wait(&mut self, _: Duration) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn windows(&mut self) -> Result<Vec<Window>> {
+        Ok(vec![window()])
+    }
+    fn look(&mut self, _: Option<u64>) -> Result<Tree> {
+        let presses = self.0.lock().unwrap().len();
+        Ok(Tree {
+            window: window(),
+            elements: vec![
+                element(3, Role::Button, "7"),
+                element(4, Role::Text, &format!("pressed {presses}")),
+            ],
+        })
+    }
+    fn terminals(&mut self) -> Result<Vec<Element>> {
+        Ok(Vec::new())
+    }
+    fn text(&mut self, _: u64, _: usize) -> Result<String> {
+        Ok(String::new())
+    }
+    fn act(&mut self, act: &Act) -> Result<()> {
+        self.0.lock().unwrap().push(act.clone());
+        Ok(())
+    }
+    fn shot(&mut self, _: Option<Rect>) -> Result<Shot> {
+        Ok(Shot {
+            w: 1,
+            h: 1,
+            rgba: vec![0; 4],
+        })
+    }
+    fn screen(&mut self) -> Result<(i32, i32)> {
+        Ok((100, 100))
+    }
+    fn pointer(&mut self) -> Result<(i32, i32)> {
+        Ok((0, 0))
+    }
+    fn idle(&mut self) -> Result<Duration> {
+        Ok(Duration::from_secs(3600))
+    }
+}
+
+struct Nothing;
+
+impl Scan for Nothing {
+    fn scan(&mut self, _: &mut dyn Native) -> Result<Vec<Terminal>> {
+        Ok(Vec::new())
+    }
+}
+
+struct Put {
+    window: bool,
+    asked: Mutex<Sender<(Question, Reply)>>,
+}
+
+impl Ask for Put {
+    fn window(&self) -> bool {
+        self.window
+    }
+    fn ask(&self, question: Question, reply: Reply) -> Result<(), String> {
+        let _ = self.asked.lock().unwrap().send((question, reply));
+        Ok(())
+    }
+}
+
+type Asked = Receiver<(Question, Reply)>;
+
+fn hold(desk: &Desk, store: PathBuf, window: bool) -> Result<(Seat, Asked)> {
+    let (asked, questions) = channel();
+    let desk = desk.clone();
+    let seat = seat::hold(
+        move || {
+            Ok(Parts {
+                native: Box::new(desk),
+                watch: Box::new(Nothing),
+                store: Store::open(&store, 30)?,
+                brain: Brain::new(Config {
+                    local: "http://127.0.0.1:1".into(),
+                    ..Config::default()
+                })?,
+                apps: Vec::new(),
+            })
+        },
+        Box::new(Put {
+            window,
+            asked: Mutex::new(asked),
+        }),
+    )?;
+    Ok((seat, questions))
+}
+
+fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + HUNG;
+    loop {
+        if let Some(found) = ready() {
+            return found;
+        }
+        assert!(Instant::now() < end, "stuck waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn call(node: &zapd::Node, action: &str, args: Value) -> Value {
+    until(action, || {
+        zapd::block_on(seat::call(node, action, &args, Duration::from_secs(10)))
+            .ok()
+            .flatten()
+    })
+}
+
+/// A client on the router's socket that asked for events.
+fn listen() -> UnixStream {
+    let mut stream = UnixStream::connect(zapd::socket_path()).expect("router");
+    stream.set_read_timeout(Some(HUNG)).unwrap();
+    let hello = Frame::new(
+        frame::HELLO,
+        "cli/listener",
+        "",
+        frame::encode_hello(&Descriptor {
+            role: frame::ROLE_CONSUMER,
+            brand: "hanzo".into(),
+            caps: Vec::new(),
+            attrs: Vec::new(),
+        }),
+    );
+    stream.write_all(&hello.encode()).unwrap();
+    let route = Frame::new(
+        frame::ROUTE,
+        "cli/listener",
+        seat_id(),
+        encode("events", &[("args".into(), "{}".into())]),
+    );
+    stream.write_all(&route.encode()).unwrap();
+    stream
+}
+
+fn seat_id() -> String {
+    static NODE: std::sync::OnceLock<zapd::Node> = std::sync::OnceLock::new();
+    let node = NODE.get_or_init(|| {
+        zapd::Node::join("cli/finder", frame::ROLE_CONSUMER, "hanzo", &[])
+    });
+    until("the seat", || {
+        zapd::block_on(seat::find(node)).ok().flatten()
+    })
+}
+
+/// The next frame of the given type.
+fn next(stream: &mut UnixStream, typ: u8) -> Frame {
+    loop {
+        let mut head = [0; 4];
+        stream.read_exact(&mut head).expect("frame");
+        let mut body = vec![0; u32::from_le_bytes(head) as usize];
+        stream.read_exact(&mut body).expect("frame");
+        let whole = [head.to_vec(), body].concat();
+        let frame = zapd::block_on(Frame::read(&mut whole.as_slice()))
+            .expect("read")
+            .expect("a frame");
+        if frame.typ == typ {
+            return frame;
+        }
+    }
+}
+
+#[test]
+fn one_seat_answers_the_login() {
+    let home = tempfile::tempdir().unwrap();
+    let run = tempfile::tempdir().unwrap();
+    // Before any thread of this process exists: the only test in this file.
+    std::env::set_var("HOME", home.path());
+    std::env::set_var("XDG_RUNTIME_DIR", run.path());
+    let store = home.path().join("autopilot.db");
+    let desk = Desk::default();
+
+    let (seat, questions) = hold(&desk, store.clone(), false).expect("the seat");
+    assert!(
+        hold(&desk, store.clone(), false).is_err(),
+        "a second holder got the seat"
+    );
+
+    let node = zapd::Node::join("cli/test", frame::ROLE_CONSUMER, "hanzo", &[]);
+    let status = call(&node, "status", json!({}));
+    assert_eq!(status["data"]["mode"], "manual", "{status}");
+
+    let raise = call(&node, "mode", json!({"value": "autopilot"}));
+    assert_eq!(raise["ok"], false, "{raise}");
+    let allow = call(&node, "answer", json!({"step": 1, "allow": true}));
+    assert_eq!(allow["ok"], false, "{allow}");
+    let unknown = call(&node, "shutdown", json!({}));
+    assert_eq!(unknown["ok"], false, "{unknown}");
+
+    let mut listener = listen();
+    next(&mut listener, frame::RESPONSE);
+
+    // Another program's act waits for the person, who allows it once.
+    let sent = call(&node, "ask", json!({"text": "press 7"}));
+    assert_eq!(sent["ok"], true, "{sent}");
+    let (question, reply) = questions.recv_timeout(HUNG).expect("a question");
+    assert_eq!(question.app, "calculator");
+    assert!(desk.0.lock().unwrap().is_empty());
+    let event = next(&mut listener, frame::EVENT);
+    serde_json::from_slice::<Value>(&event.payload).expect("an event is JSON");
+    reply.send(Answer::Once);
+    until("the press", || desk.0.lock().unwrap().first().cloned());
+    assert_eq!(desk.0.lock().unwrap()[0], Act::Press { element: 3 });
+
+    // The app takes the seat, and the saved mode goes with the store.
+    seat.set_mode(Mode::Cowork);
+    until("the mode", || (seat.mode() == Mode::Cowork).then_some(()));
+    let (app, _asked) = hold(&desk, store.clone(), true).expect("the app takes over");
+    let status = call(&node, "status", json!({}));
+    assert_eq!(status["data"]["mode"], "cowork", "{status}");
+    let leave = call(&node, "leave", json!({}));
+    assert_eq!(leave["ok"], false, "{leave}");
+    assert_eq!(call(&node, "stop", json!({}))["ok"], true);
+    drop(app);
+    drop(seat);
+
+    let (again, _asked) = hold(&desk, store, false).expect("the seat is free again");
+    drop(again);
+}

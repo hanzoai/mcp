@@ -1,8 +1,10 @@
 //! Rules the macOS and Windows halves share. No platform calls, so the tests in
 //! `tests/pure.rs` run them on any host.
 
-use std::collections::HashMap;
+use crate::{Element, Rect, Role};
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// An element or window id from a process and the platform's own identity
@@ -62,6 +64,7 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
 }
 
 /// UTF-16 units in runs of at most `max` (at least 2), never splitting a pair.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn chunks(text: &str, max: usize) -> Vec<Vec<u16>> {
     let max = max.max(2);
     let mut out = Vec::new();
@@ -112,34 +115,190 @@ pub fn target(text: &str) -> Target {
     }
 }
 
-/// Values that stay good for a short while, so that back-to-back reads of one
-/// window do not walk it twice. Any act clears it.
+/// Values that stay good until a stated time, so that reading an unchanged
+/// window again does not walk it again.
 pub struct Cache<K, V> {
-    ttl: Duration,
-    map: HashMap<K, (Instant, V)>,
+    map: HashMap<K, Entry<V>>,
+}
+
+struct Entry<V> {
+    /// [`Changes::stamp`] from before the value was read.
+    stamp: u64,
+    until: Instant,
+    value: V,
 }
 
 impl<K: Eq + Hash, V: Clone> Cache<K, V> {
-    pub fn new(ttl: Duration) -> Self {
+    pub fn new() -> Self {
         Self {
-            ttl,
             map: HashMap::new(),
         }
     }
-    pub fn get(&self, key: &K, now: Instant) -> Option<V> {
+    /// The value and the stamp it was put with, while it has not expired.
+    pub fn get(&self, key: &K, now: Instant) -> Option<(u64, V)> {
         self.map
             .get(key)
-            .filter(|(at, _)| now.saturating_duration_since(*at) < self.ttl)
-            .map(|(_, v)| v.clone())
+            .filter(|e| now < e.until)
+            .map(|e| (e.stamp, e.value.clone()))
     }
-    pub fn put(&mut self, key: K, value: V, now: Instant) {
-        let ttl = self.ttl;
-        self.map
-            .retain(|_, (at, _)| now.saturating_duration_since(*at) < ttl);
-        self.map.insert(key, (now, value));
+    pub fn put(&mut self, key: K, value: V, stamp: u64, now: Instant, ttl: Duration) {
+        self.map.retain(|_, e| now < e.until);
+        let until = now + ttl;
+        self.map.insert(
+            key,
+            Entry {
+                stamp,
+                until,
+                value,
+            },
+        );
     }
     pub fn clear(&mut self) {
         self.map.clear();
+    }
+}
+
+/// What the event listeners have seen, numbered so a reader can ask whether
+/// anything happened since it looked.
+#[derive(Default)]
+pub struct Changes {
+    state: Mutex<Seen>,
+    woken: Condvar,
+}
+
+#[derive(Default)]
+struct Seen {
+    at: u64,
+    /// The last change in each process.
+    by_pid: HashMap<u32, u64>,
+    /// The person's last use of the mouse or keyboard.
+    person: u64,
+}
+
+impl Changes {
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        // A panic while counting leaves counts that are still usable.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// A window, control or text of this process changed.
+    pub fn changed(&self, pid: u32) {
+        let mut seen = self.seen();
+        seen.at += 1;
+        let at = seen.at;
+        seen.by_pid.insert(pid, at);
+        self.woken.notify_all();
+    }
+    /// The person used the mouse or keyboard.
+    pub fn person(&self) {
+        let mut seen = self.seen();
+        seen.at += 1;
+        seen.person = seen.at;
+        self.woken.notify_all();
+    }
+    pub fn stamp(&self) -> u64 {
+        self.seen().at
+    }
+    /// Neither the process nor the person has done anything since `stamp`.
+    pub fn quiet(&self, pid: u32, stamp: u64) -> bool {
+        let seen = self.seen();
+        seen.person <= stamp && seen.by_pid.get(&pid).is_none_or(|&at| at <= stamp)
+    }
+    /// Sleeps until something has happened since `stamp`; false when `within`
+    /// passed first.
+    pub fn wait(&self, stamp: u64, within: Duration) -> bool {
+        let (seen, _) = self
+            .woken
+            .wait_timeout_while(self.seen(), within, |s| s.at <= stamp)
+            .unwrap_or_else(PoisonError::into_inner);
+        seen.at > stamp
+    }
+}
+
+/// The text that names a switch with no name of its own: of the texts before it
+/// on its line, the nearest.
+pub fn line_label<'a>(
+    control: Rect,
+    texts: impl Iterator<Item = (&'a str, Rect)>,
+) -> Option<&'a str> {
+    let middle = control.center().1;
+    texts
+        .filter(|(_, r)| r.x < control.x && (r.center().1 - middle).abs() <= (control.h / 2).max(6))
+        .max_by_key(|(_, r)| r.x + r.w)
+        .map(|(text, _)| text)
+}
+
+/// Give each switch that has no name the text before it on its line, among
+/// those held by the same things.
+pub fn label_switches(elements: &mut [Element]) {
+    for at in 0..elements.len() {
+        let (before, rest) = elements.split_at_mut(at);
+        let switch = &mut rest[0];
+        if !switch.name.is_empty() || switch.on.is_none() {
+            continue;
+        }
+        let texts = before
+            .iter()
+            .filter(|t| t.role == Role::Text && t.within == switch.within)
+            .map(|t| (t.name.as_str(), t.rect));
+        if let Some(name) = line_label(switch.rect, texts) {
+            switch.name = name.to_string();
+        }
+    }
+}
+
+/// Which applications or windows are listened to. Each is asked once, and one
+/// that refused is asked again only after it comes to the front, so no call
+/// ever waits on it twice.
+#[derive(Default)]
+pub struct Subscriptions<K> {
+    /// True once it has taken the subscription.
+    asked: HashMap<K, bool>,
+    refused: HashSet<K>,
+    front: Option<K>,
+}
+
+impl<K: Copy + Eq + Hash> Subscriptions<K> {
+    /// Whether to subscribe now; it counts as asked from here on.
+    pub fn want(&mut self, key: K) -> bool {
+        if self.refused.contains(&key) || self.asked.contains_key(&key) {
+            return false;
+        }
+        self.asked.insert(key, false);
+        true
+    }
+    pub fn answered(&mut self, key: K, took: bool) {
+        // One forgotten meanwhile stays forgotten.
+        if let Some(state) = self.asked.get_mut(&key) {
+            if took {
+                *state = true;
+            } else {
+                self.asked.remove(&key);
+                self.refused.insert(key);
+            }
+        }
+    }
+    pub fn heard(&self, key: K) -> bool {
+        self.asked.get(&key) == Some(&true)
+    }
+    /// Nothing is listened to or about to be.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn none(&self) -> bool {
+        self.asked.is_empty()
+    }
+    pub fn front(&mut self, key: K) {
+        if self.front != Some(key) {
+            self.front = Some(key);
+            self.refused.remove(&key);
+        }
+    }
+    /// Forget those that are gone, and hand them back.
+    pub fn keep(&mut self, alive: impl Fn(K) -> bool) -> Vec<K> {
+        self.refused.retain(|&k| alive(k));
+        let gone: Vec<K> = self.asked.keys().copied().filter(|&k| !alive(k)).collect();
+        for key in &gone {
+            self.asked.remove(key);
+        }
+        gone
     }
 }
 

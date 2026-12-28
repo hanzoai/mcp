@@ -2,12 +2,18 @@
 
 use super::act::{appeared, empty_line};
 use super::*;
+use crate::apps::App;
 use crate::brain::stub::Stub;
 use crate::brain::Config;
 use crate::memory::Store;
+use crate::Caller;
 use crate::{Act, Element, Rect, Risk, Role, Source, State, Verdict, Window};
 use hanzo_computer::{Shot, Tree};
 use serde_json::json;
+
+/// A wait this long is a hang. What a test waits for is an event or a state,
+/// never a length of time, so a slow machine changes nothing.
+const HUNG: Duration = Duration::from_secs(60);
 
 const PROMPT: &str = "z@dgx:~/work$ ";
 
@@ -90,6 +96,8 @@ fn element(id: u64, role: Role, name: &str) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 
@@ -225,6 +233,27 @@ impl Fake {
 }
 
 impl Native for Fake {
+    fn menu(&mut self, _: Option<u64>) -> Result<Vec<Element>> {
+        Ok(Vec::new())
+    }
+
+    fn read(&mut self, _: Option<crate::Rect>) -> Result<Vec<hanzo_computer::Word>> {
+        Ok(Vec::new())
+    }
+
+    fn screens(&mut self) -> Result<Vec<hanzo_computer::Screen>> {
+        Ok(Vec::new())
+    }
+
+    fn over(&mut self, _: i32, _: i32) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    // It cannot say what changed, so everything is read again.
+    fn wait(&mut self, _: Duration) -> Result<bool> {
+        Ok(true)
+    }
+
     fn windows(&mut self) -> Result<Vec<Window>> {
         Ok(self.desk().windows())
     }
@@ -261,7 +290,11 @@ impl Native for Fake {
     fn act(&mut self, act: &Act) -> Result<()> {
         let slow = {
             let mut desk = self.desk();
-            desk.sent.push(act.clone());
+            // Text arrives a character at a time; it is one Type here.
+            match (desk.sent.last_mut(), act) {
+                (Some(Act::Type { text }), Act::Type { text: more }) => text.push_str(more),
+                _ => desk.sent.push(act.clone()),
+            }
             if !desk.deaf {
                 desk.apply(act);
             }
@@ -362,6 +395,10 @@ fn rig_with(desk: Desk, local: &str, habits: &[(&str, &str)]) -> Rig {
                 watch: Box::new(theirs),
                 store,
                 brain: Brain::new(config)?,
+                apps: vec![App {
+                    name: "Notes".into(),
+                    id: "notes".into(),
+                }],
             })
         },
         pace,
@@ -382,7 +419,7 @@ fn rig(desk: Desk) -> Rig {
 
 impl Rig {
     fn until<T>(&self, what: &str, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + HUNG;
         let mut seen = Vec::new();
         while let Ok(event) = self
             .events
@@ -455,10 +492,13 @@ fn starts_in_manual_and_only_proposes() {
     let (step, verdict) = r.proposed();
     assert!(matches!(verdict, Verdict::Hold { .. }));
     assert_eq!((step.risk, step.source.clone()), (Risk::Undo, Source::Rule));
-    r.pilot.answer(step.id, true, false);
-    assert!(r.said().contains("Manual only proposes"));
+    r.quiet();
     assert!(r.desk.sent().is_empty());
     assert_eq!(r.pilot.snapshot().pending.len(), 1);
+    // Manual asks; the person's yes is a yes.
+    r.pilot.answer(step.id, true, false);
+    assert_eq!(r.ran(), (step.id, true, "done".into()));
+    assert_eq!(r.desk.sent(), presses(&[8]));
 }
 
 #[test]
@@ -515,7 +555,7 @@ fn stop_takes_effect_before_the_next_act() {
     let r = rig(d);
     r.pilot.set_mode(Mode::Autopilot);
     r.pilot.ask("add 1234 and 5678");
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HUNG;
     while r.desk.sent().is_empty() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -569,7 +609,7 @@ fn it_yields_to_the_person() {
 
 #[test]
 fn autopilot_answers_a_safe_prompt_from_habit_and_from_a_model() {
-    let question = menu("cargo test");
+    let question = menu("ls -la");
     let r = rig_with(
         with(Tab::agent(50, question.clone())),
         NONE,
@@ -604,13 +644,14 @@ fn a_final_prompt_waits_for_the_person_and_a_refusal_spreads() {
     assert!(matches!(verdict, Verdict::Hold { .. }));
     r.quiet();
     assert!(r.desk.sent().is_empty());
-    let first = r
-        .pilot
-        .snapshot()
-        .pending
+    // Both are proposed before either is answered. A second look at one keeps
+    // its number, so the number from the event still names what is held.
+    let other = r.proposed().0;
+    let held = [step, other];
+    let first = held
         .iter()
-        .find(|p| p.step.terminal == Some(50))
-        .map(|p| p.step.id)
+        .find(|s| s.terminal == Some(50))
+        .map(|s| s.id)
         .expect("held");
     r.pilot.answer(first, false, false);
     assert!(!r.ran().1);
@@ -643,7 +684,7 @@ fn allowing_a_held_prompt_runs_it_once() {
 
 #[test]
 fn a_question_that_changed_is_not_answered() {
-    let question = menu("cargo test");
+    let question = menu("mkdir out");
     let r = rig_with(
         with(Tab::agent(50, question.clone())),
         NONE,
@@ -673,7 +714,7 @@ fn a_question_that_changed_is_not_answered() {
 
 #[test]
 fn a_change_during_the_step_stops_it() {
-    let question = menu("cargo test");
+    let question = menu("ls -la");
     let r = rig(with(Tab::agent(50, question)));
     r.pilot.ask("answer claude with yes");
     let (step, _) = r.proposed();
@@ -794,4 +835,173 @@ fn reading_back() {
         "y",
         false
     ));
+}
+
+#[test]
+fn always_is_one_command_in_one_folder_and_can_be_taken_back() {
+    let question = menu("cargo test");
+    let mut d = with(Tab::agent(50, question.clone()));
+    d.tabs.push(Tab::agent(51, menu("cargo build")));
+    let stub = Stub::hanzod("zen7", json!({"answer": "yes"}));
+    let r = rig_with(d, &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let held = |r: &Rig, terminal: u64| {
+        let end = Instant::now() + HUNG;
+        loop {
+            let found = r
+                .pilot
+                .snapshot()
+                .pending
+                .into_iter()
+                .find(|p| p.step.terminal == Some(terminal));
+            if let Some(pending) = found {
+                return pending;
+            }
+            assert!(Instant::now() < end, "nothing held for {terminal}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let first = held(&r, 50);
+    let Some(Grant::Command { command, .. }) = first.grant.clone() else {
+        panic!("no grant offered: {first:?}");
+    };
+    assert_eq!(command, "cargo test");
+    r.pilot.answer(first.step.id, true, true);
+    assert!(r.ran().1);
+    assert_eq!(
+        r.pilot.snapshot().grants,
+        first.grant.clone().into_iter().collect::<Vec<_>>()
+    );
+    // Another command is still asked about.
+    held(&r, 51);
+    // The same question is new only once the pilot has seen it gone.
+    let end = Instant::now() + HUNG;
+    while r
+        .pilot
+        .snapshot()
+        .terminals
+        .iter()
+        .any(|t| t.element == 50 && t.question.is_some())
+    {
+        assert!(Instant::now() < end, "the question stayed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The same command in the same folder runs.
+    if let Some(tab) = r.desk.desk().tab(50) {
+        tab.output = "again".into();
+        tab.question = Some(question);
+    }
+    r.until("a run", |e| match e {
+        Event::Proposed {
+            step,
+            verdict: Verdict::Run,
+        } if step.terminal == Some(50) => Some(()),
+        _ => None,
+    });
+    r.pilot.forget(first.grant.expect("grant"));
+    assert!(r.pilot.snapshot().grants.is_empty());
+}
+
+#[test]
+fn stop_ends_typing_between_two_characters() {
+    let mut d = with(Tab::shell(60));
+    d.slow = Duration::from_millis(30);
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot
+        .ask("run echo abcdefghijklmnopqrstuvwxyz in terminal 1");
+    let typed = |r: &Rig| {
+        r.desk
+            .sent()
+            .iter()
+            .find_map(|a| match a {
+                Act::Type { text } => Some(text.len()),
+                _ => None,
+            })
+            .unwrap_or(0)
+    };
+    let end = Instant::now() + HUNG;
+    while typed(&r) < 3 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let start = Instant::now();
+    r.pilot.stop();
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "stop waited for the text"
+    );
+    let count = typed(&r);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(typed(&r), count);
+    assert!(count < 31, "{count}");
+    assert!(!r.desk.sent().contains(&keys("enter")));
+}
+
+#[test]
+fn a_held_step_keeps_its_number_until_its_question_changes() {
+    let question = menu("rm -rf build");
+    let stub = Stub::hanzod("zen7", json!({"answer": "yes"}));
+    let r = rig_with(with(Tab::agent(50, question)), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let first = r.proposed().0.id;
+    // A change of mode looks at every question again.
+    r.pilot.set_mode(Mode::Cowork);
+    assert_eq!(r.proposed().0.id, first);
+    if let Some(tab) = r.desk.desk().tab(50) {
+        tab.question = Some(menu("rm -rf build > log"));
+    }
+    let next = r.proposed().0.id;
+    assert_ne!(next, first);
+    r.pilot.answer(first, true, false);
+    assert!(r.said().contains("no longer waiting"));
+    assert!(r.desk.sent().is_empty());
+}
+
+#[test]
+fn a_redirect_is_not_the_cursor() {
+    let asked = |q: &str| super::run::same(&Some(q.into()));
+    assert_eq!(
+        asked("Run?\n❯ 1. Yes\n  2. No"),
+        asked("Run?\n  1. Yes\n❯ 2. No")
+    );
+    assert_ne!(asked("cat a x"), asked("cat a > x"));
+    assert_ne!(asked("cat a\n> x"), asked("cat a\nx"));
+}
+
+#[test]
+fn a_question_from_any_door_gets_words_and_nothing_else() {
+    // A stand-in model that answers every question with a press.
+    let stub = Stub::hanzod("zen7", json!({"id": "c1", "found": true, "x": 5, "y": 5}));
+    let r = rig_with(desk(), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    let doors = [
+        Caller::Person,
+        Caller::Agent {
+            name: "mcp/box/p1".into(),
+        },
+        Caller::Agent {
+            name: "cli/box/p2".into(),
+        },
+        Caller::Remote {
+            person: "z".into(),
+            device: "phone".into(),
+        },
+    ];
+    // Each asks something else, so no answer is one remembered.
+    for (i, door) in doors.into_iter().enumerate() {
+        let asked = stub.chats().len();
+        r.pilot.ask_by(
+            door.clone(),
+            format!("why is the total on page {i} so high?"),
+        );
+        r.until("a reply", |e| match e {
+            Event::Proposed { step, .. } => panic!("{door:?} got a card: {step:?}"),
+            Event::Reply { text } => Some(text.clone()),
+            _ => None,
+        });
+        assert!(stub.chats().len() > asked, "{door:?}: no model was asked");
+        assert!(r.desk.sent().is_empty(), "{door:?}");
+        assert!(r.pilot.snapshot().pending.is_empty(), "{door:?}");
+    }
 }

@@ -1,13 +1,17 @@
 //! What the pilot's thread does: plan, check, act, verify.
 
 use super::act::DEEP;
-use super::{lock, Pace, Parts, Pending, Shared};
-use crate::brain::{self, Plan, Screen, Thought};
-use crate::guard::{self, Context, Kind, Prompt};
-use crate::{Act, Element, Event, Mode, Rect, Risk, Role, Step, Terminal, Verdict};
+use super::{lock, Command, Pace, Parts, Pending, Shared};
+use crate::apps;
+use crate::ask::{Answer, Ask, Question, Reply};
+use crate::brain::{Eyes, Goal, Next, Plan, Screen, STEPS};
+use crate::guard::{self, Context, Grant, Kind, Prompt};
+use crate::{Act, Caller, Element, Event, Mode, Native, Rect, Risk, Role, Step, Terminal, Verdict};
 use anyhow::Result;
+use hanzo_computer::Shot;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,13 +27,21 @@ pub(super) struct Job {
     pub(super) step: Step,
     /// The request as the person put it; empty for standing work.
     pub(super) asked: String,
-    /// Parts of the request still to do after this step.
-    pub(super) rest: VecDeque<String>,
+    /// The request this step is part of; empty for standing work.
+    pub(super) goal: Goal,
     /// Acts the request has used.
     pub(super) used: usize,
     /// Acts of this step already sent.
     pub(super) done: usize,
     pub(super) once: bool,
+    /// What a step that worked is reported as.
+    pub(super) detail: &'static str,
+    /// Who wants it.
+    pub(super) by: Caller,
+    /// The mode it was started or allowed in; lowering the mode ends it.
+    pub(super) mode: Mode,
+    /// What "always" would allow.
+    pub(super) grant: Option<Grant>,
     pub(super) epoch: u64,
     /// Input newer than this is the person taking over.
     pub(super) since: Instant,
@@ -40,12 +52,15 @@ pub(super) struct Job {
 #[derive(Clone, Default)]
 pub(super) struct Seen {
     pub(super) terminal: Option<Terminal>,
+    /// The application the step lands in.
+    pub(super) app: String,
     pub(super) window: Option<u64>,
     pub(super) elements: Vec<Element>,
 }
 
 pub(super) enum End {
-    Done(String),
+    /// It worked: the request it was part of, and what to report.
+    Done(Goal, &'static str),
     Failed(String),
     /// The person is using the computer.
     Yield(Box<Job>),
@@ -53,16 +68,36 @@ pub(super) enum End {
     Stopped,
 }
 
+/// What the brain may look at beyond the controls.
+struct Sight<'a> {
+    native: &'a mut dyn Native,
+    rect: Option<Rect>,
+}
+
+impl Eyes for Sight<'_> {
+    fn shot(&mut self) -> Result<Shot> {
+        self.native.shot(self.rect)
+    }
+
+    fn pointer(&mut self) -> Option<(i32, i32)> {
+        self.native.pointer().ok()
+    }
+}
+
 pub(super) struct Core {
     pub(super) parts: Parts,
     pub(super) shared: Arc<Shared>,
     pub(super) pace: Pace,
+    /// Where held steps are put before the person.
+    ask: Option<Arc<dyn Ask>>,
+    /// Where their answers come back.
+    back: Sender<Command>,
     next: u64,
     held: HashMap<u64, Job>,
     /// Autopilot's jobs waiting for a quiet spell.
     pub(super) waiting: VecDeque<Job>,
-    refused: Vec<(u64, String)>,
-    always: HashSet<String>,
+    refused: Vec<String>,
+    grants: Vec<Grant>,
     /// Steps that did not work.
     failed: HashSet<String>,
     rates: HashMap<u64, VecDeque<Instant>>,
@@ -74,13 +109,20 @@ pub(super) struct Core {
 }
 
 /// The question without the cursor, so moving it does not look like a new one.
+/// Only the mark before a numbered choice is the cursor; anywhere else the same
+/// character is part of what is being asked.
 pub(super) fn same(question: &Option<String>) -> String {
-    question
-        .as_deref()
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !matches!(c, '❯' | '›' | '>') && !c.is_whitespace())
-        .collect()
+    let mut out = String::new();
+    for line in question.as_deref().unwrap_or("").lines() {
+        let line = line.trim_start_matches([' ', '│', '┃', '║']);
+        let line = match line.strip_prefix(['❯', '›', '>']) {
+            Some(rest) if rest.trim_start().starts_with(|c: char| c.is_ascii_digit()) => rest,
+            _ => line,
+        };
+        out.extend(line.chars().filter(|c| !c.is_whitespace()));
+        out.push('\n');
+    }
+    out
 }
 
 fn key(step: &Step, question: &Option<String>) -> String {
@@ -91,11 +133,12 @@ fn key(step: &Step, question: &Option<String>) -> String {
 fn said(step: &Step, terminal: &Terminal) -> Option<String> {
     let prompt: Prompt = guard::question(terminal.question.as_deref()?);
     if let Some(Act::Type { text }) = step.acts.iter().find(|a| matches!(a, Act::Type { .. })) {
-        return Some(match text.as_str() {
-            "y" => "yes".into(),
-            "n" => "no".into(),
-            other => other.into(),
-        });
+        // Only a yes or a no is worth remembering; anything else is typed text.
+        return match text.as_str() {
+            "y" | "yes" => Some("yes".into()),
+            "n" | "no" => Some("no".into()),
+            _ => None,
+        };
     }
     let chords: Vec<&[String]> = step
         .acts
@@ -133,23 +176,69 @@ fn said(step: &Step, terminal: &Terminal) -> Option<String> {
 }
 
 impl Core {
-    pub(super) fn new(parts: Parts, shared: Arc<Shared>, pace: Pace) -> Core {
-        Core {
+    pub(super) fn new(
+        parts: Parts,
+        shared: Arc<Shared>,
+        pace: Pace,
+        ask: Option<Arc<dyn Ask>>,
+        back: Sender<Command>,
+    ) -> Core {
+        let Parts {
+            native,
+            watch,
+            store,
+            brain,
+            apps,
+        } = parts;
+        let parts = Parts {
+            native: Box::new(super::view::View::new(native)),
+            watch,
+            store,
+            brain,
+            apps,
+        };
+        let mut core = Core {
             parts,
             shared,
             pace,
+            ask,
+            back,
             next: 0,
             held: HashMap::new(),
             waiting: VecDeque::new(),
             refused: Vec::new(),
-            always: HashSet::new(),
+            grants: Vec::new(),
             failed: HashSet::new(),
             rates: HashMap::new(),
             handled: HashMap::new(),
             shown: Vec::new(),
             complaint: None,
             retry: Instant::now(),
+        };
+        match core.parts.store.get("mode") {
+            Ok(Some(mode)) => {
+                // Anything unreadable there leaves Manual.
+                lock(&core.shared.state).mode = serde_json::from_str(&mode).unwrap_or_default();
+            }
+            Ok(None) => {}
+            Err(e) => core.pause(format!("the settings could not be read: {e}")),
         }
+        core
+    }
+
+    /// Refuses what is still held, as the seat moves on.
+    pub(super) fn quit(&mut self) {
+        let held: Vec<u64> = self.held.keys().copied().collect();
+        for step in held {
+            self.emit(Event::Ran {
+                step,
+                ok: false,
+                detail: "the seat moved to another program".into(),
+                ms: 0,
+            });
+        }
+        self.held.clear();
+        lock(&self.shared.state).pending.clear();
     }
 
     pub(super) fn mode(&self) -> Mode {
@@ -188,6 +277,12 @@ impl Core {
         if let Err(e) = self.parts.store.log(&Event::Mode { mode }) {
             self.pause(format!("the history could not be written: {e}"));
         }
+        let kept = serde_json::to_string(&mode)
+            .map_err(anyhow::Error::from)
+            .and_then(|m| self.parts.store.set("mode", &m));
+        if let Err(e) = kept {
+            self.pause(format!("the mode could not be saved: {e}"));
+        }
         // What waited on Autopilot waits on the person now, and the other way
         // round a question is looked at afresh.
         self.waiting.clear();
@@ -199,6 +294,11 @@ impl Core {
         self.waiting.clear();
         self.handled.clear();
         self.moded(Mode::Manual);
+    }
+
+    pub(super) fn forget(&mut self, grant: &Grant) {
+        self.grants.retain(|g| g != grant);
+        lock(&self.shared.state).grants.clone_from(&self.grants);
     }
 
     pub(super) fn scan(&mut self) -> Result<Vec<Terminal>> {
@@ -249,12 +349,21 @@ impl Core {
         terminal: Option<&Terminal>,
         asked: &str,
         once: bool,
+        by: &Caller,
     ) -> Result<Context> {
         let native = &mut self.parts.native;
         let windows = native.windows()?;
         let mut context = Context {
-            asked: asked.to_string(),
+            // Only the person's own words say what they meant.
+            asked: if *by == Caller::Person {
+                asked.to_string()
+            } else {
+                String::new()
+            },
+            by: by.clone(),
             refused: self.refused.clone(),
+            grants: self.grants.clone(),
+            apps: self.parts.apps.iter().map(|a| a.id.clone()).collect(),
             own: std::process::id(),
             once,
             home: std::env::var("HOME").ok(),
@@ -270,7 +379,6 @@ impl Core {
             context.window = windows.into_iter().find(|w| Some(w.id) == window);
             context.screen = native.text(t.element, DEEP)?;
             context.terminal = Some(t.clone());
-            context.always = self.always.contains(&t.program);
         } else {
             match native.look(None) {
                 Ok(tree) => {
@@ -279,33 +387,33 @@ impl Core {
                 }
                 Err(_) => context.window = windows.into_iter().find(|w| w.focused),
             }
-            context.always = context
-                .window
-                .as_ref()
-                .is_some_and(|w| self.always.contains(&w.app));
         }
         Ok(context)
     }
 
-    pub(super) fn ask(&mut self, text: &str, at: Instant, epoch: u64) {
+    pub(super) fn ask(&mut self, by: Caller, text: &str, at: Instant, epoch: u64) {
         if !self.live(epoch) {
             return;
         }
         lock(&self.shared.state).paused = None;
         self.failed.clear();
-        self.request(brain::split(text).into(), text.to_string(), 0, at, epoch);
+        self.request(Goal::new(text), text.to_string(), by, 0, at, epoch);
     }
 
-    /// Plans and carries out the parts of a request until one has to wait.
+    /// Carries a request on, a step at a time on a new look, until it is done,
+    /// stuck or has to wait. Every request from every caller comes here, so
+    /// there is one way from a person's words to a model.
     pub(super) fn request(
         &mut self,
-        mut parts: VecDeque<String>,
+        mut goal: Goal,
         asked: String,
+        by: Caller,
         mut used: usize,
         since: Instant,
         epoch: u64,
     ) {
-        while let Some(part) = parts.pop_front() {
+        // A look that finds nothing to do counts too, so this always ends.
+        for _ in 0..2 * STEPS {
             if !self.live(epoch) {
                 return;
             }
@@ -313,18 +421,24 @@ impl Core {
                 Ok(screen) => screen,
                 Err(e) => return self.reply(format!("The screen could not be read: {e}")),
             };
-            let thought = {
+            let next = {
                 let Parts { brain, native, .. } = &mut self.parts;
                 let rect = screen.window.as_ref().map(|w| w.rect);
-                brain.plan(&part, &screen, &mut || native.shot(rect))
+                let mut sight = Sight {
+                    native: native.as_mut(),
+                    rect,
+                };
+                goal.next(brain, &screen, &mut sight)
             };
-            let plan = match thought {
-                Ok(Thought::Act(plan)) => plan,
-                Ok(Thought::Say(text)) => {
+            let plan = match next {
+                Ok(Next::Act(plan)) => plan,
+                Ok(Next::Say(text)) => {
                     self.reply(text);
                     continue;
                 }
-                Ok(Thought::Ask(text)) => return self.reply(text),
+                Ok(Next::Look) => continue,
+                Ok(Next::Done(_)) => return,
+                Ok(Next::Ask(text) | Next::Stuck(text)) => return self.reply(text),
                 Err(e) => return self.reply(e.to_string()),
             };
             if !self.live(epoch) {
@@ -338,15 +452,17 @@ impl Core {
             }
             let job = self.job(plan, &screen, asked.clone(), since, epoch);
             let job = Job {
-                rest: std::mem::take(&mut parts),
+                by: by.clone(),
+                goal,
                 used,
                 ..job
             };
             match self.put(job) {
-                Some(rest) => parts = rest,
+                Some(on) => goal = on,
                 None => return,
             }
         }
+        self.reply("That did not get anywhere; nothing more was done.");
     }
 
     pub(super) fn job(
@@ -371,6 +487,14 @@ impl Core {
                 .map(|e| e.id)
                 .filter(|id| screen.terminals.iter().any(|t| t.element == *id));
         }
+        // An application is opened under its own id, never as a bare program name.
+        for act in &mut plan.acts {
+            if let Act::Open { target } = act {
+                if let Some(app) = apps::find(&self.parts.apps, target) {
+                    target.clone_from(&app.id);
+                }
+            }
+        }
         let terminal = plan
             .terminal
             .and_then(|id| screen.terminals.iter().find(|t| t.element == id))
@@ -385,7 +509,16 @@ impl Core {
             risk: Risk::Final,
             source: plan.source,
         };
+        let app = terminal
+            .as_ref()
+            .and_then(|t| screen.elements.iter().find(|e| e.id == t.element))
+            .map(|e| e.window)
+            .and_then(|w| screen.windows.iter().find(|x| x.id == w))
+            .or(screen.window.as_ref())
+            .map(|w| w.app.clone())
+            .unwrap_or_default();
         let seen = Seen {
+            app,
             terminal,
             window: screen.window.as_ref().map(|w| w.id),
             elements: screen.elements.clone(),
@@ -393,20 +526,24 @@ impl Core {
         Job {
             step,
             asked,
-            rest: VecDeque::new(),
+            goal: Goal::default(),
             used: 0,
             done: 0,
             once: false,
+            detail: "done",
+            by: Caller::Person,
+            mode: self.mode(),
+            grant: None,
             epoch,
             since,
             seen,
         }
     }
 
-    /// Judges a new step, then runs, holds or refuses it. Returns what is left
-    /// of the request when it ran.
-    pub(super) fn put(&mut self, mut job: Job) -> Option<VecDeque<String>> {
-        let context = match self.context(job.seen.terminal.as_ref(), &job.asked, false) {
+    /// Judges a new step, then runs, holds or refuses it. Returns the request
+    /// it was part of when it ran.
+    pub(super) fn put(&mut self, mut job: Job) -> Option<Goal> {
+        let context = match self.context(job.seen.terminal.as_ref(), &job.asked, false, &job.by) {
             Ok(context) => context,
             Err(e) => {
                 self.reply(format!("The screen could not be read: {e}"));
@@ -414,7 +551,24 @@ impl Core {
             }
         };
         job.step.risk = guard::risk(&job.step, &context);
+        job.grant = guard::grant(&job.step, &context);
         let verdict = guard::judge(self.mode(), &job.step, &context);
+        // A second look at what is already held keeps its number, so the
+        // person's answer to it is never lost to a look made meanwhile.
+        if let Some(element) = job.step.terminal {
+            let question = |j: &Job| j.seen.terminal.as_ref().and_then(|t| t.question.clone());
+            let held = self.held.values().find(|h| {
+                h.step.terminal == Some(element)
+                    && h.step.acts == job.step.acts
+                    && h.asked == job.asked
+                    && question(h) == question(&job)
+            });
+            if let Some(held) = held {
+                job.step.id = held.step.id;
+            }
+            // Whatever was held for this terminal is now judged again.
+            self.drop_held(|h| h.step.terminal == Some(element));
+        }
         self.emit(Event::Proposed {
             step: job.step.clone(),
             verdict: verdict.clone(),
@@ -434,15 +588,87 @@ impl Core {
     }
 
     fn hold(&mut self, job: Job, reason: String) {
-        // One held step for each terminal.
-        if let Some(element) = job.step.terminal {
-            self.drop_held(|held| held.step.terminal == Some(element));
-        }
-        lock(&self.shared.state).pending.push(Pending {
+        let pending = Pending {
             step: job.step.clone(),
             reason,
-        });
+            grant: job.grant.clone(),
+        };
+        lock(&self.shared.state).pending.push(pending.clone());
+        // Its own idle proposals are not worth a question in Manual.
+        let unasked = job.asked.is_empty() && self.mode() == Mode::Manual;
+        let app = job.seen.app.clone();
+        let (by, epoch) = (job.by.clone(), job.epoch);
         self.held.insert(job.step.id, job);
+        if !unasked {
+            self.question(
+                Question {
+                    caller: by,
+                    app,
+                    pending,
+                },
+                epoch,
+            );
+        }
+    }
+
+    /// Puts a held step before the person. Where it cannot be shown, the step
+    /// is refused with the reason.
+    fn question(&mut self, question: Question, epoch: u64) {
+        let Some(ask) = self.ask.clone() else {
+            return;
+        };
+        let id = question.pending.step.id;
+        let window = ask.window();
+        // One system question at a time; the rest wait in `status`.
+        if !window && self.shared.asking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let back = self.back.clone();
+        let shared = self.shared.clone();
+        let reply = Reply::new(move |answer| {
+            if !window {
+                shared.asking.store(false, Ordering::SeqCst);
+            }
+            let command = match answer {
+                Answer::Silence => Command::Silence { step: id, epoch },
+                _ => Command::Answer {
+                    step: id,
+                    allow: answer != Answer::No,
+                    always: answer == Answer::Always,
+                    at: Instant::now(),
+                    epoch,
+                },
+            };
+            // A pilot that has gone has nothing left to answer.
+            let _ = back.send(command);
+        });
+        if let Err(why) = ask.ask(question, reply) {
+            if !window {
+                self.shared.asking.store(false, Ordering::SeqCst);
+            }
+            self.drop_held(|job| job.step.id == id);
+            self.emit(Event::Ran {
+                step: id,
+                ok: false,
+                detail: why.clone(),
+                ms: 0,
+            });
+            self.reply(format!("Not done: {why}."));
+        }
+    }
+
+    /// Nobody answered: the step goes, and nothing is learned from it.
+    pub(super) fn silence(&mut self, id: u64, epoch: u64) {
+        if !self.live(epoch) || !self.held.contains_key(&id) {
+            return;
+        }
+        self.drop_held(|job| job.step.id == id);
+        self.emit(Event::Ran {
+            step: id,
+            ok: false,
+            detail: "nobody answered".into(),
+            ms: 0,
+        });
     }
 
     pub(super) fn drop_held(&mut self, gone: impl Fn(&Job) -> bool) {
@@ -482,8 +708,7 @@ impl Core {
         if let Some(q) = &terminal.question {
             what = guard::question(q).commands.unwrap_or_default();
         }
-        self.refused
-            .extend(what.into_iter().map(|w| (terminal.element, w)));
+        self.refused.extend(what);
         let extra = self.refused.len().saturating_sub(REFUSALS);
         self.refused.drain(..extra);
     }
@@ -506,10 +731,6 @@ impl Core {
         if !self.live(epoch) {
             return;
         }
-        if allow && self.mode() == Mode::Manual {
-            return self
-                .reply("Manual only proposes. Switch to Cowork or Autopilot to have it run.");
-        }
         let Some(mut job) = self.held.remove(&id) else {
             return self.reply("That step is no longer waiting.");
         };
@@ -527,22 +748,16 @@ impl Core {
                 ms: 0,
             });
         }
-        if always {
-            let app = job
-                .seen
-                .terminal
-                .as_ref()
-                .map(|t| t.program.clone())
-                .or_else(|| {
-                    let windows = self.parts.native.windows().unwrap_or_default();
-                    windows
-                        .into_iter()
-                        .find(|w| Some(w.id) == job.seen.window)
-                        .map(|w| w.app)
-                });
-            self.always.extend(app);
+        if let Some(grant) = job
+            .grant
+            .clone()
+            .filter(|g| always && !self.grants.contains(g))
+        {
+            self.grants.push(grant);
+            lock(&self.shared.state).grants.clone_from(&self.grants);
         }
         job.once = true;
+        job.mode = self.mode();
         job.since = at;
         job.epoch = epoch;
         let taught = job
@@ -550,17 +765,19 @@ impl Core {
             .terminal
             .clone()
             .and_then(|t| said(&job.step, &t).map(|a| (t, a)));
-        let (asked, used) = (job.asked.clone(), job.used);
-        if let Some(rest) = self.go(job) {
+        let (asked, used, by) = (job.asked.clone(), job.used, job.by.clone());
+        if let Some(goal) = self.go(job) {
             if let Some((terminal, answer)) = taught {
                 self.learn(&terminal, &answer);
             }
-            self.request(rest, asked, used, at, epoch);
+            if !asked.is_empty() {
+                self.request(goal, asked, by, used, at, epoch);
+            }
         }
     }
 
-    /// Runs a job to its end. Returns what is left of the request when it worked.
-    pub(super) fn go(&mut self, job: Job) -> Option<VecDeque<String>> {
+    /// Runs a job to its end. Returns the request it was part of when it worked.
+    pub(super) fn go(&mut self, job: Job) -> Option<Goal> {
         let question = job.seen.terminal.as_ref().and_then(|t| t.question.clone());
         let id = job.step.id;
         let tried = key(&job.step, &question);
@@ -581,18 +798,17 @@ impl Core {
             times.push_back(Instant::now());
         }
         let start = Instant::now();
-        let rest = job.rest.clone();
         let end = self.run(job);
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         match end {
-            End::Done(detail) => {
+            End::Done(goal, detail) => {
                 self.emit(Event::Ran {
                     step: id,
                     ok: true,
-                    detail,
+                    detail: detail.into(),
                     ms,
                 });
-                Some(rest)
+                Some(goal)
             }
             End::Failed(detail) => {
                 self.failed.insert(tried);

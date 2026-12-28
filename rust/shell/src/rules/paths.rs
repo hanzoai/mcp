@@ -34,6 +34,13 @@ impl Walker<'_> {
         if s.secret == Some("an ssh key") && s.touchy == Some("the ssh authorized keys") {
             return;
         }
+        // A pattern over /proc, or over the root's own names, can reach a process's environment.
+        let root = |p: &str| p.split('/').nth(1).is_some_and(|c| c == "proc" || c.contains(['*', '?', '[']));
+        let from = if v.s.starts_with('/') { String::new() } else { format!("{}/", st.cwd.as_deref().unwrap_or("")) };
+        if v.glob && root(&crate::path::normalize(&format!("{from}{}", v.s))) {
+            self.ask(Kind::Credential, format!("{what} files a pattern picks under /proc: {shown}"));
+            return;
+        }
         if let Some(secret) = s.secret {
             // A certificate and a key share the extension, and an aws config may hold either
             // a region or a key: a person decides.

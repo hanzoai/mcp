@@ -7,14 +7,18 @@ mod run;
 mod stand;
 #[cfg(test)]
 mod tests;
+mod view;
 
+use crate::apps::App;
+use crate::ask::Ask;
 use crate::brain::Brain;
-use crate::memory::Store;
+use crate::guard::Grant;
+use crate::memory::{Record, Store};
 use crate::terminals::Watch;
-use crate::{Event, Mode, Native, Step, Terminal};
+use crate::{Caller, Event, Mode, Native, Step, Terminal};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -37,6 +41,8 @@ pub struct Parts {
     pub watch: Box<dyn Scan>,
     pub store: Store,
     pub brain: Brain,
+    /// What `open` may be given; `apps::installed()`.
+    pub apps: Vec<App>,
 }
 
 /// How long it waits.
@@ -68,6 +74,8 @@ impl Default for Pace {
 pub struct Pending {
     pub step: Step,
     pub reason: String,
+    /// What "always" would allow; nothing when it cannot be allowed for good.
+    pub grant: Option<Grant>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +85,8 @@ pub struct Snapshot {
     pub cloud: bool,
     pub terminals: Vec<Terminal>,
     pub pending: Vec<Pending>,
+    /// What the person has allowed for good.
+    pub grants: Vec<Grant>,
     /// Why nothing is happening, when something should be.
     pub paused: Option<String>,
 }
@@ -90,6 +100,11 @@ struct Shared {
     gate: Mutex<()>,
     /// Advanced by `stop`; work begun before is dropped.
     epoch: AtomicU64,
+    /// The seat is being let go: the act in hand is the last.
+    leaving: AtomicBool,
+    /// The system's question is on the screen: nothing is sent while it is,
+    /// so the engine cannot answer it.
+    asking: AtomicBool,
 }
 
 /// A thread that panicked left plain data behind, so the lock is still good.
@@ -105,6 +120,7 @@ impl Shared {
 
 enum Command {
     Ask {
+        by: Caller,
         text: String,
         at: Instant,
         epoch: u64,
@@ -116,7 +132,17 @@ enum Command {
         at: Instant,
         epoch: u64,
     },
+    /// The question ran out of time.
+    Silence {
+        step: u64,
+        epoch: u64,
+    },
+    History {
+        limit: usize,
+        reply: Sender<Result<Vec<Record>>>,
+    },
     Cloud(bool),
+    Forget(Grant),
     Mode(Mode),
     Stopped,
     Quit,
@@ -125,31 +151,50 @@ enum Command {
 pub struct Pilot {
     commands: Sender<Command>,
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Pilot {
-    /// Starts in Manual. `build` runs on the pilot's thread.
+    /// Starts in the mode last chosen, Manual at first. `build` runs on the
+    /// pilot's thread.
     pub fn start(build: impl FnOnce() -> Result<Parts> + Send + 'static) -> Result<Pilot> {
         Pilot::paced(build, Pace::default())
+    }
+
+    /// A pilot that puts what it holds before the person through `ask`.
+    pub(crate) fn seated(
+        build: impl FnOnce() -> Result<Parts> + Send + 'static,
+        ask: Arc<dyn Ask>,
+    ) -> Result<Pilot> {
+        Pilot::begin(build, Some(ask), Pace::default())
     }
 
     pub fn paced(
         build: impl FnOnce() -> Result<Parts> + Send + 'static,
         pace: Pace,
     ) -> Result<Pilot> {
+        Pilot::begin(build, None, pace)
+    }
+
+    fn begin(
+        build: impl FnOnce() -> Result<Parts> + Send + 'static,
+        ask: Option<Arc<dyn Ask>>,
+        pace: Pace,
+    ) -> Result<Pilot> {
         let shared = Arc::new(Shared::default());
         let (commands, inbox) = channel();
         let (ready, built) = channel();
         let theirs = shared.clone();
+        let back = commands.clone();
         let thread =
             std::thread::Builder::new()
                 .name("autopilot".into())
                 .spawn(move || match build() {
                     Ok(parts) => {
                         lock(&theirs.state).cloud = parts.brain.cloud();
+                        let core = run::Core::new(parts, theirs, pace, ask, back);
                         let _ = ready.send(Ok(()));
-                        serve(run::Core::new(parts, theirs, pace), &inbox);
+                        serve(core, &inbox);
                     }
                     Err(e) => {
                         let _ = ready.send(Err(e));
@@ -161,7 +206,7 @@ impl Pilot {
         Ok(Pilot {
             commands,
             shared,
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         })
     }
 
@@ -187,8 +232,14 @@ impl Pilot {
     }
 
     pub fn ask(&self, text: impl Into<String>) {
+        self.ask_by(Caller::Person, text);
+    }
+
+    /// A request on behalf of `by`, which is held to what `by` may do.
+    pub fn ask_by(&self, by: Caller, text: impl Into<String>) {
         let epoch = self.shared.epoch.load(Ordering::SeqCst);
         self.send(Command::Ask {
+            by,
             text: text.into(),
             at: Instant::now(),
             epoch,
@@ -207,6 +258,12 @@ impl Pilot {
         });
     }
 
+    /// Takes back something allowed for good.
+    pub fn forget(&self, grant: Grant) {
+        lock(&self.shared.state).grants.retain(|g| *g != grant);
+        self.send(Command::Forget(grant));
+    }
+
     /// Once this returns no further event is sent to the desktop, and the mode
     /// is Manual.
     pub fn stop(&self) {
@@ -223,6 +280,26 @@ impl Pilot {
             reason: "stopped".into(),
         });
         self.send(Command::Stopped);
+    }
+
+    /// What happened, newest first.
+    pub fn history(&self, limit: usize) -> Result<Vec<Record>> {
+        let (reply, records) = channel();
+        self.send(Command::History { limit, reply });
+        records
+            .recv()
+            .map_err(|_| anyhow!("Autopilot is not running"))?
+    }
+
+    /// Ends the pilot after the act in hand. Steps still held are refused and
+    /// the chosen mode stays for whoever takes over.
+    pub fn leave(&self) {
+        self.shared.leaving.store(true, Ordering::SeqCst);
+        self.send(Command::Quit);
+        if let Some(thread) = lock(&self.thread).take() {
+            // A panic there has been reported by the failed sends.
+            let _ = thread.join();
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -247,11 +324,8 @@ impl Pilot {
 
 impl Drop for Pilot {
     fn drop(&mut self) {
-        self.stop();
-        self.send(Command::Quit);
-        if let Some(thread) = self.thread.take() {
-            // A panic there has been reported by the failed sends.
-            let _ = thread.join();
+        if lock(&self.thread).is_some() {
+            self.leave();
         }
     }
 }
@@ -260,8 +334,18 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
     let mut next = Instant::now();
     loop {
         match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(Command::Ask { text, at, epoch }) => core.ask(&text, at, epoch),
+            Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return core.quit(),
+            Ok(Command::Silence { step, epoch }) => core.silence(step, epoch),
+            Ok(Command::History { limit, reply }) => {
+                // The caller may have stopped waiting.
+                let _ = reply.send(core.parts.store.recent(limit));
+            }
+            Ok(Command::Ask {
+                by,
+                text,
+                at,
+                epoch,
+            }) => core.ask(by, &text, at, epoch),
             Ok(Command::Answer {
                 step,
                 allow,
@@ -270,6 +354,7 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 epoch,
             }) => core.answer(step, allow, always, at, epoch),
             Ok(Command::Cloud(on)) => core.cloud(on),
+            Ok(Command::Forget(grant)) => core.forget(&grant),
             Ok(Command::Mode(mode)) => core.moded(mode),
             Ok(Command::Stopped) => core.stopped(),
             Err(RecvTimeoutError::Timeout) => {}

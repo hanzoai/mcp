@@ -25,6 +25,8 @@ pub(super) fn control(id: u64, role: Role, name: &str) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 

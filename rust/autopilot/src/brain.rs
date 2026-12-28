@@ -48,7 +48,8 @@ mod tests;
 mod tongues;
 
 pub use goal::{Goal, Next, STEPS};
-pub use lang::split;
+#[cfg(test)]
+use lang::split;
 pub use model::{Config, Model, Models, Token, CLOUD, CLOUD_NOTICE, LOCAL};
 pub use terminal::reply;
 
@@ -132,15 +133,6 @@ pub trait Eyes {
     }
 }
 
-/// Eyes that only take pictures.
-struct Pictures<'a>(&'a mut dyn FnMut() -> Result<Shot>);
-
-impl Eyes for Pictures<'_> {
-    fn shot(&mut self) -> Result<Shot> {
-        (self.0)()
-    }
-}
-
 /// A thread that panicked left plain data behind, so the lock is still good.
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -213,9 +205,10 @@ impl Brain {
         (out, tongue, switch)
     }
 
-    /// One part of a request, decided on this look. Rules first; a model is
-    /// asked once, and only when they cannot.
-    pub fn think(&self, part: &str, screen: &Screen, eyes: &mut dyn Eyes) -> Result<Thought> {
+    /// One part decided on one look, for the tables of cases. A request is
+    /// carried out by `Goal` alone.
+    #[cfg(test)]
+    fn think(&self, part: &str, screen: &Screen, eyes: &mut dyn Eyes) -> Result<Thought> {
         let (out, tongue, _) = self.decide(part, screen, eyes);
         match out {
             rules::Out::Act { plan, .. } => Ok(Thought::Act(plan)),
@@ -228,16 +221,6 @@ impl Brain {
                 self.guess(part, screen, eyes, tongue)
             }
         }
-    }
-
-    /// `think` with eyes that only take pictures.
-    pub fn plan(
-        &self,
-        part: &str,
-        screen: &Screen,
-        shot: &mut dyn FnMut() -> Result<Shot>,
-    ) -> Result<Thought> {
-        self.think(part, screen, &mut Pictures(shot))
     }
 
     /// The model's reading of a part no rule covered: a choice among the
@@ -326,6 +309,10 @@ impl Brain {
         screen: &Screen,
         candidates: &[&Element],
     ) -> Result<Option<Option<Plan>>> {
+        // Screen order, not rank: the same window is then the same beginning for
+        // every request, which a model's prefix cache keeps.
+        let mut candidates = candidates.to_vec();
+        candidates.sort_by_key(|e| (e.rect.y, e.rect.x, e.id));
         let ids: Vec<String> = (1..=candidates.len()).map(|i| format!("c{i}")).collect();
         let list: String = candidates
             .iter()

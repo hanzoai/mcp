@@ -26,6 +26,8 @@ fn element(id: u64, role: Role, name: &str, x: i32, y: i32) -> Element {
         focused: false,
         showing: true,
         secret: false,
+        on: None,
+        within: Vec::new(),
     }
 }
 
@@ -203,7 +205,21 @@ fn table(rows: &[(&str, &str)]) {
             menu: vec![element(100, Role::Item, "Export", 0, 0)],
             ..Look::default()
         };
-        let got = think(&brain, &screen, &mut look, request);
+        // Going back is a page's command, so it is asked in a browser.
+        let mut shown = desk();
+        if *expected == "@back" {
+            shown.window.as_mut().expect("window").app = "Firefox".into();
+        }
+        let got = think(
+            &brain,
+            if *expected == "@back" {
+                &shown
+            } else {
+                &screen
+            },
+            &mut look,
+            request,
+        );
         if !got.starts_with(&here(expected)) {
             wrong.push(format!("{request:?}: wanted {expected:?}, got {got:?}"));
         }
@@ -239,7 +255,6 @@ fn english() {
         ("copy", "@copy"),
         ("paste it", "@paste"),
         ("open a new tab", "@newtab"),
-        ("go back", "@back"),
         ("maximize the window", "@maximize"),
         ("move the window to the left", "@lefthalf"),
         ("is bluetooth on?", "say Bluetooth is on."),
@@ -782,6 +797,76 @@ const ASKED: &[&str] = &[
     "pulsa guardar",
 ];
 
+/// The same requests in each language, for timing the rules.
+const TIMED: &[(&str, &[&str])] = &[
+    (
+        "en",
+        &[
+            "press save",
+            "turn on wifi",
+            "type hello into search",
+            "scroll down",
+            "open calculator",
+            "press enter",
+        ],
+    ),
+    (
+        "zh",
+        &[
+            "点击保存",
+            "打开wifi",
+            "在search输入hello",
+            "向下滚动",
+            "打开calculator",
+            "按回车",
+        ],
+    ),
+    (
+        "fr",
+        &[
+            "clique sur enregistrer",
+            "active le wifi",
+            "tape hello dans search",
+            "fais défiler vers le bas",
+            "ouvre calculator",
+            "appuie sur entrée",
+        ],
+    ),
+    (
+        "ko",
+        &[
+            "저장 눌러",
+            "wifi 켜",
+            "search에 hello 입력해",
+            "아래로 스크롤",
+            "calculator 열어",
+            "엔터 눌러",
+        ],
+    ),
+    (
+        "pl",
+        &[
+            "kliknij zapisz",
+            "włącz wifi",
+            "wpisz hello w search",
+            "przewiń w dół",
+            "otwórz calculator",
+            "naciśnij enter",
+        ],
+    ),
+    (
+        "es",
+        &[
+            "pulsa guardar",
+            "activa el wifi",
+            "escribe hello en search",
+            "baja",
+            "abre calculator",
+            "pulsa intro",
+        ],
+    ),
+];
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -838,30 +923,36 @@ fn the_rules_decide_within_five_milliseconds_on_500_controls() {
         )
     }));
     assert_eq!(screen.elements.len(), 500);
-    let mut times = Vec::new();
-    for _ in 0..if cfg!(debug_assertions) { 4 } else { 200 } {
-        for request in ASKED {
-            let mut look = Look::default();
-            let start = Instant::now();
-            brain.think(request, &screen, &mut look).expect(request);
-            times.push(start.elapsed());
-            assert_eq!(look.shots, 0, "{request}");
+    for (language, requests) in TIMED {
+        let mut times = Vec::new();
+        for _ in 0..if cfg!(debug_assertions) { 4 } else { 200 } {
+            for request in *requests {
+                let mut look = Look::default();
+                let start = Instant::now();
+                brain.think(request, &screen, &mut look).expect(request);
+                times.push(start.elapsed());
+                assert_eq!(look.shots, 0, "{request}");
+            }
         }
+        times.sort_unstable();
+        let at = |p: usize| times[(times.len() - 1) * p / 100];
+        println!(
+            "rules over 500 controls, {language}: n={} p50 {:?} p95 {:?} max {:?}",
+            times.len(),
+            at(50),
+            at(95),
+            at(100)
+        );
+        for request in *requests {
+            let got = think(&brain, &screen, &mut Look::default(), request);
+            println!("  {request} -> {got}");
+        }
+        assert!(
+            cfg!(debug_assertions) || at(95).as_millis() < 5,
+            "{language}: p95 {:?}",
+            at(95)
+        );
     }
-    times.sort_unstable();
-    let at = |p: usize| times[(times.len() - 1) * p / 100];
-    println!(
-        "rules over 500 controls: n={} p50 {:?} p95 {:?} max {:?}",
-        times.len(),
-        at(50),
-        at(95),
-        at(100)
-    );
-    assert!(
-        cfg!(debug_assertions) || at(95).as_millis() < 5,
-        "p95 {:?}",
-        at(95)
-    );
 }
 
 /// gnome-calculator 46's basic keypad as read over AT-SPI: every key is a push
@@ -1160,4 +1251,64 @@ fn a_command_worded_politely_still_acts() {
             "{request}: {got}"
         );
     }
+}
+
+#[test]
+fn one_verb_over_two_applications_opens_each() {
+    let (brain, _apps) = brain();
+    for (request, rest) in [
+        ("open calculator and firefox", "open firefox"),
+        ("打开计算器和firefox", "打开firefox"),
+        ("ouvre la calculatrice et firefox", "ouvre firefox"),
+        ("abre la calculadora y firefox", "abre firefox"),
+        ("otwórz kalkulator i firefox", "otwórz firefox"),
+    ] {
+        let (out, _, _) = brain.decide(request, &desk(), &mut Look::default());
+        let rules::Out::Act { plan, then } = out else {
+            panic!("{request}: not an act");
+        };
+        assert_eq!(act(&plan.acts[0]), "open gnome-calculator", "{request}");
+        assert_eq!(
+            then.map(|t| lang::folded(&t)),
+            Some(lang::folded(rest)),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn an_application_that_is_not_installed_is_not_opened() {
+    let (brain, _apps) = brain();
+    for request in [
+        "open quillwort",
+        "open calculator and quillwort",
+        "打开quillwort",
+    ] {
+        let got = think(&brain, &desk(), &mut Look::default(), request);
+        assert!(!got.starts_with("open"), "{request}: {got}");
+    }
+}
+
+#[test]
+fn a_page_command_needs_an_application_with_pages() {
+    let (brain, _apps) = brain();
+    let mut editor = desk();
+    editor.window.as_mut().expect("window").app = "gedit".into();
+    for request in [
+        "reload the page",
+        "go back",
+        "go forward",
+        "刷新",
+        "recharge la page",
+    ] {
+        let got = think(&brain, &editor, &mut Look::default(), request);
+        assert!(
+            got.starts_with("say") && got.contains("gedit"),
+            "{request}: {got}"
+        );
+    }
+    let mut browser = desk();
+    browser.window.as_mut().expect("window").app = "Firefox".into();
+    let got = think(&brain, &browser, &mut Look::default(), "go back");
+    assert_eq!(got, here("@back"));
 }

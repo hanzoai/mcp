@@ -20,6 +20,12 @@ pub(super) struct Apps {
     watch: watch::Watch,
 }
 
+impl Apps {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
 /// Menus nest applications one or two folders down.
 const DEPTH: u8 = 3;
 
@@ -77,13 +83,13 @@ impl Apps {
         if self.watch.changed() {
             self.read();
         }
-        if want.bare.is_empty() {
+        if want.bare.is_empty() || lang::is("w.article", &want.bare) {
             return Vec::new();
         }
         let meant = lang::meanings(&want.bare);
         let tier =
             |app: &App| -> Option<u8> {
-                if app.keys.iter().any(|k| *k == want.bare) {
+                if app.keys.contains(&want.bare) {
                     return Some(0);
                 }
                 if app
@@ -94,12 +100,27 @@ impl Apps {
                     return Some(1);
                 }
                 // "calculator" is the application called "GNOME Calculator".
+                // Two letters are too little to be part of a name.
+                if want.bare.chars().count() == 2 && want.bare.is_ascii() {
+                    return None;
+                }
                 if app.keys.iter().any(|k| {
                     k.split(' ').any(|w| w == want.bare) || k.replace(' ', "") == want.bare
                 }) {
                     return Some(2);
                 }
-                app.keys.iter().any(|k| near(&want.bare, k)).then_some(3)
+                // Every word said is a word of the name: "t3 code".
+                let holds = |k: &String| {
+                    want.bare.len() >= 3
+                        && want
+                            .bare
+                            .split(' ')
+                            .all(|w| k.split([' ', '-']).any(|h| h == w))
+                };
+                if app.keys.iter().any(holds) {
+                    return Some(3);
+                }
+                app.keys.iter().any(|k| near(&want.bare, k)).then_some(4)
             };
         let best = self.list.iter().filter_map(tier).min();
         self.list
@@ -420,7 +441,7 @@ mod watch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::super::find::name;
     use super::*;
@@ -440,7 +461,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_index_follows_the_directory() {
         let home = tempfile::tempdir().expect("dir");

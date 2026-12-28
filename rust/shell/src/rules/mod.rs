@@ -71,6 +71,9 @@ pub(crate) fn getopt(args: &[Val], with_val: &str, long_val: &[&str]) -> Opts {
                 Some(k) => (&rest[..k], Some(&rest[k + 1..])),
                 None => (rest, None),
             };
+            // GNU programs and git take any start of a long option for the option.
+            let whole = (name.len() > 1 && !long_val.contains(&name)).then(|| long_val.iter().find(|l| l.starts_with(name))).flatten();
+            let name = whole.copied().unwrap_or(name);
             o.longs.push(name.to_string());
             if let Some(v) = inline {
                 o.vals.push((name.to_string(), Val::lit(v)));

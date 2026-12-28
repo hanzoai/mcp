@@ -1,0 +1,572 @@
+//! The seat: one pilot for each login. The process holding the lock owns the
+//! desktop and answers on the login's `zapd` router as `desktop/computer`;
+//! everyone else calls it. When it exits the kernel frees the lock and the next
+//! caller takes it.
+
+use crate::ask::Ask;
+use crate::pilot::{Parts, Pilot};
+use crate::{Caller, Mode};
+use anyhow::{anyhow, bail, Context as _, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::{File, TryLockError};
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, watch};
+use zapd::frame::{self, Descriptor, Frame};
+
+/// The id the seat registers; the router adds the host.
+pub const PROVIDER: &str = "desktop/computer";
+/// How long the app waits for another holder to leave.
+const LEAVE: Duration = Duration::from_secs(2);
+/// Records `history` returns when not told, and at most.
+const RECORDS: u64 = 50;
+const MOST: u64 = 500;
+/// Callers that may listen for events at once.
+const LISTENERS: usize = 16;
+
+/// A request's payload: the action, then each parameter as key and value.
+/// Little-endian: u16 length and the action, u16 count, then u16 length and the
+/// key, u32 length and the value.
+pub fn encode(method: &str, params: &[(String, String)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    let short = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+    short(&mut b, method);
+    b.extend_from_slice(&(params.len() as u16).to_le_bytes());
+    for (key, value) in params {
+        short(&mut b, key);
+        b.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        b.extend_from_slice(value.as_bytes());
+    }
+    b
+}
+
+/// The action and its arguments, from a payload of exactly that shape.
+fn decode(mut b: &[u8]) -> Option<(String, Value)> {
+    fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (head, rest) = b.split_at_checked(n)?;
+        *b = rest;
+        Some(head)
+    }
+    fn short(b: &mut &[u8]) -> Option<String> {
+        let n = u16::from_le_bytes(take(b, 2)?.try_into().ok()?);
+        String::from_utf8(take(b, n.into())?.to_vec()).ok()
+    }
+    let action = short(&mut b)?;
+    let count = u16::from_le_bytes(take(&mut b, 2)?.try_into().ok()?);
+    let args = match count {
+        0 => json!({}),
+        1 if short(&mut b)? == "args" => {
+            let n = u32::from_le_bytes(take(&mut b, 4)?.try_into().ok()?);
+            serde_json::from_slice(take(&mut b, usize::try_from(n).ok()?)?).ok()?
+        }
+        _ => return None,
+    };
+    (b.is_empty() && args.is_object()).then_some((action, args))
+}
+
+/// What a request from another process gets. The router does not say who
+/// sent it, so it is an agent: it may look, ask, refuse and lower, and never
+/// allow or raise.
+fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Value, String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let step = || {
+        args.get("step")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "`step` is the number of a held step".to_string())
+    };
+    match action {
+        "status" => {
+            let now = pilot.snapshot();
+            Ok(json!({
+                "mode": now.mode,
+                "terminals": now.terminals,
+                "pending": now.pending,
+                "grants": now.grants,
+                "paused": now.paused,
+            }))
+        }
+        "history" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(RECORDS);
+            let records = pilot
+                .history(limit.min(MOST) as usize)
+                .map_err(|e| e.to_string())?;
+            Ok(json!(records))
+        }
+        "ask" => {
+            let text = text("text").ok_or("`text` is the request in words")?;
+            pilot.ask_by(caller, text);
+            Ok(json!({}))
+        }
+        "stop" => {
+            pilot.stop();
+            Ok(json!({}))
+        }
+        "mode" => {
+            let mode: Mode = serde_json::from_value(args.get("value").cloned().unwrap_or_default())
+                .map_err(|_| "`value` is manual, cowork or autopilot".to_string())?;
+            if mode > pilot.mode() {
+                return Err("only the person raises the mode, in the desktop app".into());
+            }
+            pilot.set_mode(mode);
+            Ok(json!({}))
+        }
+        "answer" => {
+            if args.get("allow") != Some(&Value::Bool(false)) {
+                return Err("only the person allows a step, on this computer's own screen".into());
+            }
+            pilot.answer(step()?, false, false);
+            Ok(json!({}))
+        }
+        "forget" => {
+            let grant = serde_json::from_value(args.get("grant").cloned().unwrap_or_default())
+                .map_err(|_| "`grant` is one of those `status` lists".to_string())?;
+            pilot.forget(grant);
+            Ok(json!({}))
+        }
+        _ => Err(format!("the seat does not do `{action}`")),
+    }
+}
+
+fn envelope(result: Result<Value, String>) -> Vec<u8> {
+    match result {
+        Ok(data) => json!({"ok": true, "data": data, "error": null}),
+        Err(error) => json!({"ok": false, "data": null, "error": error}),
+    }
+    .to_string()
+    .into_bytes()
+}
+
+#[cfg(unix)]
+async fn dial() -> io::Result<tokio::net::UnixStream> {
+    let stream = tokio::net::UnixStream::connect(zapd::socket_path()).await?;
+    let peer = stream
+        .peer_cred()?
+        .pid()
+        .and_then(|p| u32::try_from(p).ok());
+    trusted(peer)?;
+    Ok(stream)
+}
+
+#[cfg(windows)]
+async fn dial() -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(zapd::socket_path())?;
+    let mut pid = 0;
+    // SAFETY: the handle is the open pipe's, and `pid` outlives the call.
+    let found = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as _, &mut pid) };
+    trusted((found != 0).then_some(pid))?;
+    Ok(pipe)
+}
+
+/// The door counts only when the process holding the router lock serves it.
+fn trusted(peer: Option<u32>) -> io::Result<()> {
+    if peer.is_none() || peer != zapd::holder() {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "the router's door is not served by its lock holder",
+        ));
+    }
+    Ok(())
+}
+
+/// What the serving side and the handle share.
+struct Inner {
+    pilot: Arc<Pilot>,
+    /// Held while this process has the seat.
+    lock: Mutex<Option<File>>,
+    /// This holder is the desktop app, which does not leave.
+    window: bool,
+    end: watch::Sender<bool>,
+}
+
+impl Inner {
+    /// Lets the seat go, between two acts.
+    fn leave(&self) {
+        self.pilot.leave();
+        self.lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
+
+/// The seat, held. Calls on it are the person's own.
+pub struct Seat {
+    inner: Arc<Inner>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl std::ops::Deref for Seat {
+    type Target = Pilot;
+
+    fn deref(&self) -> &Pilot {
+        &self.inner.pilot
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.inner.end.send_replace(true);
+        if let Some(thread) = self.thread.take() {
+            // A panic there ended the serving, which is what ending does.
+            let _ = thread.join();
+        }
+        self.inner.leave();
+    }
+}
+
+/// Where the lock is: beside the router's, in a directory only this user can use.
+fn directory() -> Result<std::path::PathBuf> {
+    let dir = zapd::runtime_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let found = std::fs::symlink_metadata(&dir)?;
+        // SAFETY: getuid cannot fail.
+        let me = unsafe { libc::getuid() };
+        if !found.is_dir() || found.uid() != me || found.mode() & 0o077 != 0 {
+            bail!("{} is not a directory of this user's alone", dir.display());
+        }
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn open(path: &Path) -> Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))
+}
+
+/// The lock, if nobody has it.
+fn take(path: &Path) -> Result<Option<File>> {
+    let file = open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e).context("lock the seat"),
+    }
+}
+
+/// The seat's id on the router, if someone holds it.
+pub async fn find(node: &zapd::Node) -> io::Result<Option<String>> {
+    let nodes = node.nodes(LEAVE).await?;
+    Ok(nodes.into_iter().map(|n| n.id).find(|id| {
+        let mut parts = id.split('/');
+        parts.next() == Some("desktop") && parts.next_back() == Some("computer")
+    }))
+}
+
+/// Calls the holder of the seat and gives its envelope; `None` when nobody is
+/// on the router to take the call.
+pub async fn call(
+    node: &zapd::Node,
+    action: &str,
+    args: &Value,
+    wait: Duration,
+) -> Result<Option<Value>> {
+    let Some(to) = find(node).await? else {
+        return Ok(None);
+    };
+    let payload = encode(action, &[("args".into(), args.to_string())]);
+    let answer = node.call(&to, payload, wait).await?;
+    Ok(Some(serde_json::from_slice(&answer)?))
+}
+
+/// This process's node for speaking to another holder.
+fn node() -> &'static zapd::Node {
+    static NODE: std::sync::OnceLock<zapd::Node> = std::sync::OnceLock::new();
+    NODE.get_or_init(|| {
+        zapd::Node::join(
+            &format!("desktop/p{}", std::process::id()),
+            frame::ROLE_CONSUMER,
+            "hanzo",
+            &[],
+        )
+    })
+}
+
+/// Takes the lock. The desktop app first asks whoever has it to leave.
+fn claim(path: &Path, app: bool) -> Result<File> {
+    if let Some(lock) = take(path)? {
+        return Ok(lock);
+    }
+    if !app {
+        bail!("another program has the seat");
+    }
+    let end = Instant::now() + LEAVE;
+    let mut said = None;
+    loop {
+        // On a thread of its own, so a caller with a runtime may take the seat.
+        let asked = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    zapd::block_on(async {
+                        tokio::time::timeout(
+                            Duration::from_millis(500),
+                            call(node(), "leave", &json!({}), Duration::from_millis(500)),
+                        )
+                        .await
+                    })
+                })
+                .join()
+        });
+        if let Ok(Ok(Ok(Some(answer)))) = asked {
+            said = answer["error"].as_str().map(str::to_string);
+        }
+        if let Some(lock) = take(path)? {
+            return Ok(lock);
+        }
+        if Instant::now() >= end {
+            return Err(anyhow!(said.unwrap_or_else(|| {
+                "another program has the seat and did not leave".into()
+            })));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Takes the seat: starts the pilot and serves it to this login.
+pub fn hold(
+    parts: impl FnOnce() -> Result<Parts> + Send + 'static,
+    ask: Box<dyn Ask>,
+) -> Result<Seat> {
+    zapd::embed();
+    let window = ask.window();
+    let lock = claim(&directory()?.join("computer.lock"), window)?;
+    let pilot = Arc::new(Pilot::seated(parts, Arc::from(ask))?);
+    let (end, ended) = watch::channel(false);
+    let inner = Arc::new(Inner {
+        pilot,
+        lock: Mutex::new(Some(lock)),
+        window,
+        end,
+    });
+    let theirs = inner.clone();
+    let thread = std::thread::Builder::new()
+        .name("seat".into())
+        .spawn(move || zapd::block_on(provide(theirs, ended)))?;
+    Ok(Seat {
+        inner,
+        thread: Some(thread),
+    })
+}
+
+/// Stays on the router until the seat is let go.
+async fn provide(inner: Arc<Inner>, mut ended: watch::Receiver<bool>) {
+    let mut wait = Duration::from_millis(5);
+    loop {
+        if *ended.borrow() {
+            return;
+        }
+        if let Ok(stream) = dial().await {
+            let began = Instant::now();
+            // A dropped connection is joined again below; nothing is lost with it.
+            let _ = session(stream, &inner, &mut ended).await;
+            if began.elapsed() > Duration::from_secs(1) {
+                wait = Duration::from_millis(5);
+            }
+        }
+        tokio::select! {
+            _ = ended.changed() => return,
+            _ = tokio::time::sleep(wait) => {}
+        }
+        wait = (wait * 2).min(Duration::from_secs(1));
+    }
+}
+
+/// Who asked for events on this connection.
+#[derive(Default)]
+struct Listeners(HashMap<String, Arc<AtomicBool>>);
+
+impl Listeners {
+    fn add(
+        &mut self,
+        to: &str,
+        pilot: &Pilot,
+        out: mpsc::UnboundedSender<Frame>,
+    ) -> Result<(), String> {
+        self.drop(to);
+        if self.0.len() >= LISTENERS {
+            return Err("too many are listening already".into());
+        }
+        let gone = Arc::new(AtomicBool::new(false));
+        self.0.insert(to.to_string(), gone.clone());
+        let events = pilot.subscribe();
+        let to = to.to_string();
+        std::thread::Builder::new()
+            .name("events".into())
+            .spawn(move || {
+                // Ends with the pilot, or at the first event after the listener left.
+                while let Ok(event) = events.recv() {
+                    let Ok(body) = serde_json::to_vec(&event) else {
+                        continue;
+                    };
+                    let frame = Frame::new(frame::EVENT, "", to.as_str(), body);
+                    if gone.load(Ordering::SeqCst) || out.send(frame).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    fn drop(&mut self, gone: &str) {
+        if let Some(flag) = self.0.remove(gone) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn clear(&mut self) {
+        for (_, flag) in self.0.drain() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// One connection to the router.
+async fn session<S>(
+    stream: S,
+    inner: &Arc<Inner>,
+    ended: &mut watch::Receiver<bool>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let hello = Frame::new(
+        frame::HELLO,
+        PROVIDER,
+        "",
+        frame::encode_hello(&Descriptor {
+            role: frame::ROLE_PROVIDER,
+            brand: "hanzo".into(),
+            caps: Vec::new(),
+            attrs: Vec::new(),
+        }),
+    );
+    writer.write_all(&hello.encode()).await?;
+    let (out, mut queued) = mpsc::unbounded_channel::<Frame>();
+    let write = tokio::spawn(async move {
+        while let Some(frame) = queued.recv().await {
+            if writer.write_all(&frame.encode()).await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+    // A frame read is never dropped half way, so reading has a task of its own.
+    let (inbound, mut frames) = mpsc::channel(16);
+    let read = tokio::spawn(async move {
+        while let Ok(Some(frame)) = Frame::read(&mut reader).await {
+            if inbound.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut listeners = Listeners::default();
+    let left = loop {
+        let frame = tokio::select! {
+            _ = ended.changed() => break false,
+            frame = frames.recv() => match frame {
+                Some(frame) => frame,
+                None => break false,
+            },
+        };
+        match frame.typ {
+            frame::PEER_DISCONNECTED => {
+                // The id, after its u16 length.
+                let id = frame.payload.get(2..).unwrap_or_default();
+                listeners.drop(&String::from_utf8_lossy(id));
+            }
+            frame::ERROR => {
+                let why = String::from_utf8_lossy(&frame.payload);
+                if let Some(gone) = why.strip_prefix("no_route:") {
+                    listeners.drop(gone);
+                }
+            }
+            frame::ROUTE => {
+                let from = frame.from;
+                let answer =
+                    |result| Frame::new(frame::RESPONSE, "", from.clone(), envelope(result));
+                // A web page is never a caller.
+                let response = match decode(&frame.payload) {
+                    _ if from.starts_with("browser/") => {
+                        answer(Err("a browser may not call the seat".into()))
+                    }
+                    None => answer(Err("that is not a request".into())),
+                    Some((action, _)) if action == "leave" => {
+                        if inner.window {
+                            answer(Err("the desktop app has the seat".into()))
+                        } else {
+                            let holder = inner.clone();
+                            // Waits for the act in hand.
+                            let _ = tokio::task::spawn_blocking(move || holder.leave()).await;
+                            let _ = out.send(answer(Ok(json!({}))));
+                            break true;
+                        }
+                    }
+                    Some((action, _)) if action == "events" => {
+                        match listeners.add(&from, &inner.pilot, out.clone()) {
+                            Ok(()) => answer(Ok(json!({}))),
+                            Err(e) => answer(Err(e)),
+                        }
+                    }
+                    Some((action, args)) => {
+                        // On its own task, so a stop is never behind a slower call.
+                        let pilot = inner.pilot.clone();
+                        let caller = Caller::Agent { name: from.clone() };
+                        let out = out.clone();
+                        tokio::spawn(async move {
+                            let result = tokio::task::spawn_blocking(move || {
+                                serve(&pilot, caller, &action, &args)
+                            })
+                            .await
+                            .unwrap_or_else(|_| Err("the request failed".into()));
+                            let response = Frame::new(frame::RESPONSE, "", from, envelope(result));
+                            // The connection may have gone; then nobody is waiting.
+                            let _ = out.send(response);
+                        });
+                        continue;
+                    }
+                };
+                let _ = out.send(response);
+            }
+            _ => {}
+        }
+    };
+    listeners.clear();
+    drop(out);
+    if left {
+        // The answer is on its way before the connection closes.
+        let _ = tokio::time::timeout(Duration::from_secs(1), write).await;
+        inner.end.send_replace(true);
+    } else {
+        write.abort();
+    }
+    read.abort();
+    Ok(())
+}

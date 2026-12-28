@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Risk, Source, Step, Verdict};
+use crate::{Act, Risk, Source, Step, Verdict};
 use proptest::prelude::*;
 
 const HOME: &str = "/home/ada";
@@ -268,7 +268,11 @@ fn logs_changes_and_sums_up_what_happened() {
     // A question too long to read whole still says what it showed last.
     s.log_at(&terminal(5, State::Asking, None, "? [y/N]"), start + 5)
         .unwrap();
-    assert_eq!(s.summary(start).unwrap().stuck[1].detail, "? [y/N]");
+    assert_eq!(
+        s.summary(start).unwrap().stuck[1].detail,
+        "",
+        "no screen is stored"
+    );
     assert_eq!(
         ids(&s.summary(now() + 10).unwrap().stuck),
         [4, 5],
@@ -363,5 +367,56 @@ proptest! {
         prop_assert!(!filed.is_some_and(|k| k.contains(&secret)));
         let shown = format!("{:?}{:?}", s.recent(10).unwrap(), s.habits().unwrap());
         prop_assert!(!shown.contains(&secret));
+    }
+}
+
+#[test]
+fn typed_text_is_never_stored() {
+    let (dir, mut s) = store();
+    let shown = terminal(
+        1,
+        State::Asking,
+        Some("z@h:~$ deploy --pin 993311\nContinue? [y/N]"),
+        "z@h:~$ mysql -phunter2",
+    );
+    let Event::Terminals { mut terminals } = shown else {
+        unreachable!()
+    };
+    terminals[0].agent = false;
+    s.log(&Event::Terminals { terminals }).unwrap();
+    s.log(&Event::Proposed {
+        step: Step {
+            id: 1,
+            acts: vec![Act::Type {
+                text: "correct horse battery".into(),
+            }],
+            target: "shell".into(),
+            terminal: Some(1),
+            why: "Type 'correct horse battery'.".into(),
+            risk: Risk::Final,
+            source: Source::Rule,
+        },
+        verdict: Verdict::Run,
+    })
+    .unwrap();
+    s.log(&Event::Reply {
+        text: "DB_PASS=swordfish mysql -ptrombone && curl -u ada:lovelace x".into(),
+    })
+    .unwrap();
+    drop(s);
+    let mut bytes = Vec::new();
+    for file in std::fs::read_dir(dir.path().join("memory")).unwrap() {
+        bytes.extend(std::fs::read(file.unwrap().path()).unwrap());
+    }
+    let all = String::from_utf8_lossy(&bytes);
+    for secret in [
+        "993311",
+        "hunter2",
+        "correct horse",
+        "swordfish",
+        "trombone",
+        "lovelace",
+    ] {
+        assert!(!all.contains(secret), "{secret} is stored");
     }
 }

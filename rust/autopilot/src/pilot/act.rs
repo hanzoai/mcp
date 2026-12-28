@@ -4,12 +4,35 @@ use super::lock;
 use super::run::{same, Core, End, Job};
 use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
-use crate::{Act, Element, State, Verdict};
+use crate::{Act, Element, Rect, State, Verdict};
 use anyhow::{anyhow, bail, Result};
+use hanzo_computer::Shot;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Input this close before a request is the person pressing Enter on it.
 const GRACE: Duration = Duration::from_millis(300);
+/// How long without a change before changed text has settled.
+const HOLDS: Duration = Duration::from_millis(30);
+/// Between looks where no change is reported.
+const AGAIN: Duration = Duration::from_millis(40);
+/// How long a scroll has to show before the page counts as at its end.
+const END: Duration = Duration::from_millis(250);
+
+/// More than one pixel in a thousand differs, which a blinking caret does not.
+fn differs(a: &Shot, b: &Shot) -> bool {
+    if (a.w, a.h) != (b.w, b.h) {
+        return true;
+    }
+    let changed = a
+        .rgba
+        .chunks_exact(4)
+        .zip(b.rgba.chunks_exact(4))
+        .filter(|(x, y)| x != y)
+        .count();
+    changed * 1000 > a.w as usize * a.h as usize
+}
+
 /// How much of a terminal is read.
 pub(super) const DEEP: usize = 8000;
 
@@ -105,13 +128,39 @@ impl Core {
         Ok(idle < since.elapsed().saturating_sub(GRACE))
     }
 
-    /// Sends one act, unless stopped, the mode no longer allows it, or the
-    /// person took over. The check and the send are one under the gate.
+    /// Sends one act. Text goes a character at a time, so Stop, a change of
+    /// mode and the person's own typing all end it between two of them.
     fn send(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Sent> {
+        let Act::Type { text } = act else {
+            return self.one(job, act, context);
+        };
+        for (at, c) in text.chars().enumerate() {
+            match self.one(job, &Act::Type { text: c.into() }, context)? {
+                Sent::Yes => {}
+                Sent::Person if at > 0 => {
+                    bail!("you took over partway through the typing; the rest was not typed")
+                }
+                other => return Ok(other),
+            }
+        }
+        Ok(Sent::Yes)
+    }
+
+    /// Sends one event, unless stopped, the mode no longer allows it, or the
+    /// person took over. The check and the send are one under the gate.
+    fn one(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Sent> {
         let shared = self.shared.clone();
+        // While the system's question is up nothing is sent, so no act can
+        // press its buttons.
+        while shared.asking.load(Ordering::SeqCst) && self.live(job.epoch) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _gate = lock(&shared.gate);
         if !self.live(job.epoch) {
             return Ok(Sent::Stopped);
+        }
+        if self.mode() < job.mode {
+            bail!("no longer allowed: the mode was lowered");
         }
         match guard::judge(self.mode(), &job.step, context) {
             Verdict::Run => {}
@@ -154,9 +203,9 @@ impl Core {
                     bail!("the cursor is not where it was put; nothing was chosen");
                 }
             }
-            return self.context(Some(seen), &job.asked, job.once);
+            return self.context(Some(seen), &job.asked, job.once, &job.by);
         }
-        let context = self.context(None, &job.asked, job.once)?;
+        let context = self.context(None, &job.asked, job.once, &job.by)?;
         let window = context.window.as_ref().map(|w| w.id);
         let opens = job
             .step
@@ -196,19 +245,29 @@ impl Core {
         }
         let windows = native.windows()?;
         let tree = native.look(None).ok();
-        Ok(format!("{windows:?}{tree:?}"))
+        // Typing changes a field's text, which the controls may not carry.
+        let text = tree
+            .as_ref()
+            .and_then(|t| t.elements.iter().find(|e| e.focused && !e.secret))
+            .and_then(|e| native.text(e.id, DEEP).ok());
+        Ok(format!("{windows:?}{tree:?}{text:?}"))
     }
 
-    /// Waits until the screen has changed from `before` and holds still, or the
-    /// time is up.
-    fn settle(&mut self, job: &Job, before: &str, limit: Duration) -> Result<Option<String>> {
+    /// Waits for the screen to differ from `before`, and with `still` for it
+    /// to hold. The platform's change events wake it; `None` when the time is up.
+    fn settle(
+        &mut self,
+        job: &Job,
+        before: &str,
+        limit: Duration,
+        still: bool,
+    ) -> Result<Option<String>> {
         let start = Instant::now();
         let mut last: Option<String> = None;
-        let mut pause = Duration::from_millis(2);
         loop {
             let now = self.picture(job)?;
             if now != before {
-                if last.as_ref() == Some(&now) || start.elapsed() >= limit {
+                if !still || last.as_ref() == Some(&now) || start.elapsed() >= limit {
                     return Ok(Some(now));
                 }
                 last = Some(now);
@@ -216,9 +275,30 @@ impl Core {
             if start.elapsed() >= limit || !self.live(job.epoch) {
                 return Ok(last);
             }
-            // The platform gives no change events, so look again, ever less often.
-            std::thread::sleep(pause);
-            pause = (pause * 2).min(Duration::from_millis(40));
+            // A change of text holds once nothing more is reported for a moment.
+            let pause = if last.is_some() { HOLDS } else { AGAIN };
+            self.parts.native.wait(pause)?;
+        }
+    }
+
+    /// Whether the window looks different from `before`, by more than a caret.
+    fn moved(
+        &mut self,
+        job: &Job,
+        rect: Option<Rect>,
+        before: &Shot,
+        limit: Duration,
+    ) -> Result<bool> {
+        let start = Instant::now();
+        loop {
+            let now = self.parts.native.shot(rect)?;
+            if differs(before, &now) {
+                return Ok(true);
+            }
+            if start.elapsed() >= limit || !self.live(job.epoch) {
+                return Ok(false);
+            }
+            self.parts.native.wait(AGAIN)?;
         }
     }
 
@@ -233,7 +313,7 @@ impl Core {
 
     pub(super) fn run(&mut self, mut job: Job) -> End {
         match self.steps(&mut job) {
-            Ok(Sent::Yes) => End::Done("done".into()),
+            Ok(Sent::Yes) => End::Done(std::mem::take(&mut job.goal), job.detail),
             Ok(Sent::Stopped) => End::Stopped,
             Ok(Sent::Person) => {
                 // Half-typed text is left as it is: clearing it would fight the person.
@@ -258,6 +338,9 @@ impl Core {
             if !self.live(job.epoch) {
                 return Ok(Sent::Stopped);
             }
+            if self.shared.leaving.load(Ordering::SeqCst) {
+                return Ok(Sent::Stopped);
+            }
             if self.person(job.since)? {
                 return Ok(Sent::Person);
             }
@@ -280,6 +363,13 @@ impl Core {
                     bail!("something is already typed there; nothing was sent");
                 }
             }
+            let scrolls = matches!(act, Act::Scroll { .. });
+            let window = context.window.as_ref().map(|w| w.rect);
+            let picture = if scrolls {
+                Some(self.parts.native.shot(window)?)
+            } else {
+                None
+            };
             match self.send(job, &act, &context)? {
                 Sent::Yes => job.done += 1,
                 other => return Ok(other),
@@ -290,7 +380,7 @@ impl Core {
                 self.pace.settle
             };
             match &act {
-                Act::Move { .. } => {}
+                Act::Move { .. } | Act::Hold { .. } | Act::Release { .. } => {}
                 Act::Focus { window } => {
                     let start = Instant::now();
                     while !self
@@ -317,7 +407,7 @@ impl Core {
                 }
                 Act::Type { text } if terminal.is_some() => {
                     let after = self
-                        .settle(job, &before, limit)?
+                        .settle(job, &before, limit, true)?
                         .unwrap_or_else(|| before.clone());
                     let shell = job
                         .seen
@@ -340,9 +430,21 @@ impl Core {
                     }
                     typed_as = Some(after);
                 }
+                Act::Scroll { .. } => {
+                    typed_as = None;
+                    let Some(picture) = picture else {
+                        continue;
+                    };
+                    // A page that does not move within a moment is at its end.
+                    job.detail = if self.moved(job, window, &picture, END.min(limit))? {
+                        "the page moved"
+                    } else {
+                        "already at the end"
+                    };
+                }
                 _ => {
                     typed_as = None;
-                    if self.settle(job, &before, limit)?.is_none() {
+                    if self.settle(job, &before, limit, false)?.is_none() {
                         if !self.live(job.epoch) {
                             return Ok(Sent::Stopped);
                         }
