@@ -572,6 +572,8 @@ fn words_are_read_from_pixels_where_they_are() -> Result<()> {
     let text = "--text=Harbour lights 4821\nQuiet morning, Oslo";
     let _zenity = Run::new("zenity", &["--info", "--title=reading", "--width=420", text]);
     let window = titled(desk.as_mut(), "reading");
+    // What is read is what is on the screen, so nothing may lie over it.
+    run("xdotool", &["search", "--name", "^reading$", "windowactivate", "--sync"]);
     let label = control(desk.as_mut(), window.id, "the label", |e| e.name.starts_with("Harbour"));
     let began = Instant::now();
     let words = desk.read(Some(window.rect))?;
