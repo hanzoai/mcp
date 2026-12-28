@@ -150,19 +150,6 @@ impl Mac {
         .ok_or_else(|| anyhow!("no such window"))
     }
 
-    fn find(&mut self, window: Option<u64>) -> Result<u64> {
-        let windows = self.refresh();
-        match window {
-            Some(id) => windows.iter().find(|w| w.id == id),
-            None => windows
-                .iter()
-                .find(|w| w.focused)
-                .or_else(|| windows.first()),
-        }
-        .map(|w| w.id)
-        .ok_or_else(|| anyhow!("no such window"))
-    }
-
     /// Walk a window, waking a browser's page tree if it has none, then keep
     /// what was found.
     fn read_window(&mut self, id: u64) -> Result<Walked> {

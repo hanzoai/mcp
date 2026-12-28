@@ -219,7 +219,8 @@ impl Watch {
             let keep = pids.contains(pid);
             if !keep {
                 // SAFETY: a live observer.
-                run.remove_source(Some(&unsafe { observer.run_loop_source() }), mode);
+                let source = unsafe { observer.run_loop_source() };
+                run.remove_source(Some(&source), mode);
             }
             keep
         });
