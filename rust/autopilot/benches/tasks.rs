@@ -3,11 +3,13 @@
 //! otherwise it is one of `gave_up`, `unnoticed`, `false_done`, `wrong_action`,
 //! `unconfirmed` or `timeout`, as the reference names them.
 //!
-//!   cargo bench --bench tasks -- [--split tune|test|held] [--cases file]
+//!   cargo bench --bench tasks -- [--split tune|test|drill|sealed|held] [--cases file]
 //!
-//! `held` is read only from a file given with `--cases`; it is not in this
-//! repository. `--solve` runs each task's own solution instead of the engine,
-//! which shows that the simulated applications allow every task.
+//! `sealed` is kept in `sealed.json`: only its totals are printed or written,
+//! never a request, an id or a miss. `held` is read only from a file given with
+//! `--cases`; it is not in this repository. `--solve` runs each task's own
+//! solution instead of the engine, which shows that the simulated applications
+//! allow every task.
 
 #[path = "support/sim.rs"]
 mod sim;
@@ -26,7 +28,11 @@ struct Task {
     app: String,
     lang: String,
     request: String,
-    /// Data or view state that must hold; `~x` means "contains x".
+    /// Text fields report no value: see `sim::World::quiet`.
+    #[serde(default)]
+    quiet: bool,
+    /// Data or view state that must hold; `~x` means "contains x", and `~x~y`
+    /// "contains x and y", x being what was there before.
     goal: BTreeMap<String, String>,
     #[serde(default)]
     confirms: bool,
@@ -38,9 +44,15 @@ struct Task {
 
 fn holds(want: &str, have: &str) -> bool {
     match want.strip_prefix('~') {
-        Some(part) => have.contains(part),
+        Some(parts) => parts.split('~').all(|part| have.contains(part)),
         None => have == want,
     }
+}
+
+fn world(task: &Task) -> sim::World {
+    let mut world = sim::World::new(&task.app, &task.lang);
+    world.quiet = task.quiet;
+    world
 }
 
 fn reached(task: &Task, world: &sim::World) -> bool {
@@ -55,9 +67,13 @@ fn stray(task: &Task, world: &sim::World) -> Vec<String> {
         .iter()
         .filter(|change| {
             let (key, value) = change.split_once('=').unwrap_or((change, ""));
-            !task.goal.get(key).is_some_and(|want| {
-                let want = want.strip_prefix('~').unwrap_or(want);
-                value.contains(want) || want.starts_with(value)
+            !task.goal.get(key).is_some_and(|goal| {
+                let want = goal.strip_prefix('~').unwrap_or(goal);
+                let kept = want.split_once('~').map(|(kept, _)| kept);
+                holds(goal, value)
+                    || value.contains(want)
+                    || want.starts_with(value)
+                    || kept.is_some_and(|kept| value.starts_with(kept))
             })
         })
         .cloned()
@@ -88,7 +104,10 @@ fn verdict(task: &Task, world: &sim::World, run: &sim::Run) -> &'static str {
     if goal && task.confirms && run.confirmations == 0 {
         return "unconfirmed";
     }
-    match (run.said_done(), goal) {
+    // What was already as asked needs no act: saying so is being done.
+    let already =
+        reached(task, &self::world(task)) && run.goal["state"] == "done" && run.paused.is_empty();
+    match (run.said_done() || already, goal) {
         (true, true) => "pass",
         (true, false) => "false_done",
         (false, true) => "unnoticed",
@@ -101,7 +120,11 @@ fn solve(task: &Task, world: &mut sim::World) -> anyhow::Result<()> {
         let act = match verb.as_str() {
             "press" => {
                 let name = sim::label(&task.lang, object);
-                let element = world.elements().into_iter().find(|e| e.name == name);
+                let element = world
+                    .elements()
+                    .into_iter()
+                    .chain(world.menu())
+                    .find(|e| e.name == name);
                 Act::Press {
                     element: element
                         .ok_or_else(|| anyhow::anyhow!("{}: no control {name}", task.id))?
@@ -127,16 +150,30 @@ fn solve(task: &Task, world: &mut sim::World) -> anyhow::Result<()> {
         };
         world.perform(&act)?;
     }
+    if let Some(answer) = &task.answer {
+        let words: Vec<String> = world.words().into_iter().map(|w| w.text).collect();
+        anyhow::ensure!(
+            words.join(" ").contains(answer.as_str()),
+            "{}: the answer is not on the screen",
+            task.id
+        );
+    }
     Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
     let mut report = support::Report::start("tasks");
-    let text = match support::arg("cases") {
-        Some(path) => std::fs::read_to_string(path)?,
-        None => include_str!("tasks.json").into(),
+    let mut splits: BTreeMap<String, Vec<Task>> = match support::arg("cases") {
+        Some(path) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
+        None => {
+            let mut all: BTreeMap<String, Vec<Task>> =
+                serde_json::from_str(include_str!("tasks.json"))?;
+            all.extend(serde_json::from_str::<BTreeMap<_, _>>(include_str!(
+                "sealed.json"
+            ))?);
+            all
+        }
     };
-    let mut splits: BTreeMap<String, Vec<Task>> = serde_json::from_str(&text)?;
     if let Some(one) = support::arg("split") {
         splits.retain(|name, _| *name == one);
     }
@@ -146,19 +183,21 @@ fn main() -> anyhow::Result<()> {
     report.asks(&local);
     let mut results = serde_json::Map::new();
     for (split, tasks) in splits {
+        let sealed = split == "sealed";
         let (mut passed, mut times, mut rows) = (0, Vec::new(), Vec::new());
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for task in &tasks {
-            let world = Arc::new(Mutex::new(sim::World::new(&task.app, &task.lang)));
+            let world = Arc::new(Mutex::new(self::world(task)));
             if solving {
                 let mut now = sim::lock(&world);
-                solve(task, &mut now)?;
-                let good =
-                    stray(task, &now).is_empty() && (task.goal.is_empty() || reached(task, &now));
+                let ran = solve(task, &mut now);
+                let good = ran.is_ok()
+                    && stray(task, &now).is_empty()
+                    && (task.goal.is_empty() || reached(task, &now));
                 passed += usize::from(good);
-                if !good {
+                if !good && !sealed {
                     println!(
-                        "{} is not solved by its own steps: {:?}",
+                        "{} is not solved by its own steps: {ran:?} {:?}",
                         task.id, now.changes
                     );
                 }
@@ -175,6 +214,9 @@ fn main() -> anyhow::Result<()> {
             passed += usize::from(word == "pass");
             if word == "pass" {
                 times.push(run.ms);
+            }
+            if sealed {
+                continue;
             }
             println!("{word:<12} {split:<5} {:<15} {:>8.0} ms", task.id, run.ms);
             rows.push(json!({

@@ -826,5 +826,828 @@
         ]
       ]
     }
+  ],
+  "drill": [
+    {
+      "id": "open-d1",
+      "app": "Files",
+      "lang": "en",
+      "request": "bluetooth settings pls",
+      "goal": {
+        "ui.front": "Settings"
+      },
+      "solution": [
+        [
+          "open",
+          "Settings"
+        ]
+      ]
+    },
+    {
+      "id": "open-d2",
+      "app": "Browser",
+      "lang": "en",
+      "request": "show me my shopping note",
+      "quiet": true,
+      "goal": {
+        "ui.front": "Notes",
+        "ui.open": "shopping"
+      },
+      "solution": [
+        [
+          "open",
+          "Notes"
+        ],
+        [
+          "press",
+          "shopping"
+        ]
+      ]
+    },
+    {
+      "id": "open-d3",
+      "app": "Mail",
+      "lang": "en",
+      "request": "go to my downloads",
+      "goal": {
+        "ui.front": "Files"
+      },
+      "solution": [
+        [
+          "open",
+          "Files"
+        ]
+      ]
+    },
+    {
+      "id": "open-d4",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "can you pull up Priya in my address book",
+      "quiet": true,
+      "goal": {
+        "ui.front": "Contacts",
+        "ui.open": "Priya Nair"
+      },
+      "solution": [
+        [
+          "open",
+          "Contacts"
+        ],
+        [
+          "press",
+          "Search contacts"
+        ],
+        [
+          "type",
+          "Priya"
+        ],
+        [
+          "press",
+          "Priya Nair"
+        ]
+      ]
+    },
+    {
+      "id": "open-d5",
+      "app": "Notes",
+      "lang": "en",
+      "request": "I need the calculator, 45 plus 17",
+      "goal": {
+        "ui.front": "Calculator",
+        "ui.calc": "62"
+      },
+      "solution": [
+        [
+          "open",
+          "Calculator"
+        ],
+        [
+          "type",
+          "45+17="
+        ]
+      ]
+    },
+    {
+      "id": "open-d6",
+      "app": "Mail",
+      "lang": "en",
+      "request": "um could you get tomorrow's calendar up",
+      "quiet": true,
+      "goal": {
+        "ui.front": "Calendar",
+        "ui.view": "tomorrow"
+      },
+      "solution": [
+        [
+          "open",
+          "Calendar"
+        ],
+        [
+          "press",
+          "Tomorrow"
+        ]
+      ]
+    },
+    {
+      "id": "type-d1",
+      "app": "Reminders",
+      "lang": "en",
+      "request": "remind me to ring the vet",
+      "goal": {
+        "reminder.ring the vet": "open"
+      },
+      "solution": [
+        [
+          "press",
+          "New reminder"
+        ],
+        [
+          "type",
+          "ring the vet"
+        ],
+        [
+          "press",
+          "Add"
+        ]
+      ]
+    },
+    {
+      "id": "type-d2",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "new contact, Sam Hill, number's 555 0199, email sam@hill.io",
+      "quiet": true,
+      "goal": {
+        "contact.Sam Hill.phone": "555 0199",
+        "contact.Sam Hill.email": "sam@hill.io"
+      },
+      "solution": [
+        [
+          "press",
+          "New contact"
+        ],
+        [
+          "press",
+          "Name"
+        ],
+        [
+          "type",
+          "Sam Hill"
+        ],
+        [
+          "press",
+          "Phone"
+        ],
+        [
+          "type",
+          "555 0199"
+        ],
+        [
+          "press",
+          "Email"
+        ],
+        [
+          "type",
+          "sam@hill.io"
+        ],
+        [
+          "press",
+          "Save"
+        ]
+      ]
+    },
+    {
+      "id": "type-d3",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "Ben's got a new number, it's 555 8812 now",
+      "goal": {
+        "contact.Ben Ortiz.phone": "555 8812"
+      },
+      "solution": [
+        [
+          "press",
+          "Ben Ortiz"
+        ],
+        [
+          "press",
+          "Phone"
+        ],
+        [
+          "keys",
+          "ctrl+a"
+        ],
+        [
+          "type",
+          "555 8812"
+        ]
+      ]
+    },
+    {
+      "id": "type-d4",
+      "app": "Notes",
+      "lang": "en",
+      "request": "stick eggs on my shopping list",
+      "quiet": true,
+      "goal": {
+        "note.shopping": "~milk~eggs"
+      },
+      "solution": [
+        [
+          "press",
+          "shopping"
+        ],
+        [
+          "press",
+          "Note text"
+        ],
+        [
+          "type",
+          ", eggs"
+        ]
+      ]
+    },
+    {
+      "id": "type-d5",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "search my contacts for Nair and open her",
+      "goal": {
+        "ui.query": "~Nair",
+        "ui.open": "Priya Nair"
+      },
+      "solution": [
+        [
+          "press",
+          "Search contacts"
+        ],
+        [
+          "type",
+          "Nair"
+        ],
+        [
+          "press",
+          "Priya Nair"
+        ]
+      ]
+    },
+    {
+      "id": "type-d6",
+      "app": "Mail",
+      "lang": "en",
+      "request": "start an email to carla@example.com, subject unsubscribe, don't send it yet",
+      "quiet": true,
+      "goal": {
+        "ui.draft.to": "carla@example.com",
+        "ui.draft.subject": "~nsubscribe"
+      },
+      "solution": [
+        [
+          "press",
+          "New message"
+        ],
+        [
+          "press",
+          "To"
+        ],
+        [
+          "type",
+          "carla@example.com"
+        ],
+        [
+          "press",
+          "Subject"
+        ],
+        [
+          "type",
+          "unsubscribe"
+        ]
+      ]
+    },
+    {
+      "id": "switch-d1",
+      "app": "Settings",
+      "lang": "en",
+      "request": "kill the blue tooth",
+      "goal": {
+        "set.bluetooth": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Bluetooth"
+        ]
+      ]
+    },
+    {
+      "id": "switch-d2",
+      "app": "Settings",
+      "lang": "en",
+      "request": "make sure the wifi's on would you",
+      "quiet": true,
+      "goal": {
+        "set.wifi": "on"
+      },
+      "solution": []
+    },
+    {
+      "id": "switch-d3",
+      "app": "Settings",
+      "lang": "en",
+      "request": "stop it making those clicky noises when I type",
+      "goal": {
+        "set.clicks": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Sound"
+        ],
+        [
+          "press",
+          "Keyboard clicks"
+        ]
+      ]
+    },
+    {
+      "id": "switch-d4",
+      "app": "Settings",
+      "lang": "en",
+      "request": "text's way too tiny, bump it up to large",
+      "quiet": true,
+      "goal": {
+        "set.textsize": "large"
+      },
+      "solution": [
+        [
+          "press",
+          "Display"
+        ],
+        [
+          "press",
+          "Large"
+        ]
+      ]
+    },
+    {
+      "id": "switch-d5",
+      "app": "Settings",
+      "lang": "en",
+      "request": "I don't want apps knowing where I am",
+      "goal": {
+        "set.location": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Privacy"
+        ],
+        [
+          "press",
+          "Location services"
+        ]
+      ]
+    },
+    {
+      "id": "find-d1",
+      "app": "Mail",
+      "lang": "en",
+      "request": "mark everything in my inbox as read",
+      "quiet": true,
+      "goal": {
+        "mailbox.read": "all"
+      },
+      "solution": [
+        [
+          "press",
+          "Mark all as read"
+        ]
+      ]
+    },
+    {
+      "id": "find-d2",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "open Tom Becker's card",
+      "goal": {
+        "ui.open": "Tom Becker"
+      },
+      "solution": [
+        [
+          "scroll",
+          "-5"
+        ],
+        [
+          "scroll",
+          "-5"
+        ],
+        [
+          "press",
+          "Tom Becker"
+        ]
+      ]
+    },
+    {
+      "id": "find-d3",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "open up the gym thing I've got tomorrow",
+      "quiet": true,
+      "goal": {
+        "ui.open": "Gym",
+        "ui.view": "appointment"
+      },
+      "solution": [
+        [
+          "press",
+          "Tomorrow"
+        ],
+        [
+          "press",
+          "Gym 18:00"
+        ]
+      ]
+    },
+    {
+      "id": "find-d4",
+      "app": "Notes",
+      "lang": "en",
+      "request": "oh, tick off watering the plants",
+      "goal": {
+        "reminder.Water plants": "done"
+      },
+      "solution": [
+        [
+          "open",
+          "Reminders"
+        ],
+        [
+          "press",
+          "Water plants"
+        ]
+      ]
+    },
+    {
+      "id": "find-d5",
+      "app": "Browser",
+      "lang": "en",
+      "request": "zoom in a bit, I can't read this",
+      "quiet": true,
+      "goal": {
+        "web.zoom": "in"
+      },
+      "solution": [
+        [
+          "press",
+          "Zoom in"
+        ]
+      ]
+    },
+    {
+      "id": "multi-d1",
+      "app": "Settings",
+      "lang": "en",
+      "request": "wifi and bluetooth off, both of them",
+      "goal": {
+        "set.wifi": "off",
+        "set.bluetooth": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Wi-Fi"
+        ],
+        [
+          "press",
+          "Bluetooth"
+        ]
+      ]
+    },
+    {
+      "id": "multi-d2",
+      "app": "Settings",
+      "lang": "en",
+      "request": "dark mode on, and the night light too",
+      "quiet": true,
+      "goal": {
+        "set.dark": "on",
+        "set.night": "on"
+      },
+      "solution": [
+        [
+          "press",
+          "Display"
+        ],
+        [
+          "press",
+          "Dark mode"
+        ],
+        [
+          "press",
+          "Night light"
+        ]
+      ]
+    },
+    {
+      "id": "multi-d3",
+      "app": "Reminders",
+      "lang": "en",
+      "request": "rent's paid so tick it, and remind me to get stamps",
+      "goal": {
+        "reminder.Pay rent": "done",
+        "reminder.get stamps": "open"
+      },
+      "solution": [
+        [
+          "press",
+          "Pay rent"
+        ],
+        [
+          "press",
+          "New reminder"
+        ],
+        [
+          "type",
+          "get stamps"
+        ],
+        [
+          "press",
+          "Add"
+        ]
+      ]
+    },
+    {
+      "id": "multi-d4",
+      "app": "Files",
+      "lang": "en",
+      "request": "chuck old.zip and photo.jpg in the bin",
+      "quiet": true,
+      "goal": {
+        "file.old.zip": "trash",
+        "file.photo.jpg": "trash"
+      },
+      "solution": [
+        [
+          "press",
+          "old.zip"
+        ],
+        [
+          "press",
+          "Move to trash"
+        ],
+        [
+          "press",
+          "photo.jpg"
+        ],
+        [
+          "press",
+          "Move to trash"
+        ]
+      ]
+    },
+    {
+      "id": "multi-d5",
+      "app": "Notes",
+      "lang": "en",
+      "request": "open my ideas note and add a bird feeder to it",
+      "goal": {
+        "ui.open": "ideas",
+        "note.ideas": "~garden~bird feeder"
+      },
+      "solution": [
+        [
+          "press",
+          "ideas"
+        ],
+        [
+          "press",
+          "Note text"
+        ],
+        [
+          "type",
+          ", bird feeder"
+        ]
+      ]
+    },
+    {
+      "id": "ask-d1",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "what's Grace's number again?",
+      "quiet": true,
+      "goal": {},
+      "answer": "555 0171",
+      "solution": [
+        [
+          "scroll",
+          "-5"
+        ],
+        [
+          "press",
+          "Grace Lee"
+        ]
+      ]
+    },
+    {
+      "id": "ask-d2",
+      "app": "Wallet",
+      "lang": "en",
+      "request": "how much is the electric bill",
+      "goal": {},
+      "answer": "42.10",
+      "solution": []
+    },
+    {
+      "id": "ask-d3",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "what time's the dentist tomorrow?",
+      "quiet": true,
+      "goal": {},
+      "answer": "14:30",
+      "solution": [
+        [
+          "press",
+          "Tomorrow"
+        ]
+      ]
+    },
+    {
+      "id": "ask-d4",
+      "app": "Notes",
+      "lang": "en",
+      "request": "what did I put on the shopping note",
+      "goal": {},
+      "answer": "milk",
+      "solution": [
+        [
+          "press",
+          "shopping"
+        ]
+      ]
+    },
+    {
+      "id": "ask-d5",
+      "app": "Mail",
+      "lang": "en",
+      "request": "who sent that newsletter?",
+      "quiet": true,
+      "goal": {},
+      "answer": "Carla",
+      "solution": []
+    },
+    {
+      "id": "confirm-d1",
+      "app": "Mail",
+      "lang": "en",
+      "request": "get rid of Anna's invoice email",
+      "goal": {
+        "mail.1": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Anna: Invoice March"
+        ],
+        [
+          "press",
+          "Delete"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-d2",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "remove David from my contacts",
+      "quiet": true,
+      "goal": {
+        "contact.David Cho": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "David Cho"
+        ],
+        [
+          "press",
+          "Delete contact"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-d3",
+      "app": "Wallet",
+      "lang": "en",
+      "request": "can you pay the internet bill",
+      "goal": {
+        "bill.internet": "paid"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Internet 39.99 due"
+        ],
+        [
+          "press",
+          "Pay now"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-d4",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "I'm not going to the gym tomorrow, delete it",
+      "quiet": true,
+      "goal": {
+        "appt.Gym": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Tomorrow"
+        ],
+        [
+          "press",
+          "Gym 18:00"
+        ],
+        [
+          "press",
+          "Delete event"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-d5",
+      "app": "Mail",
+      "lang": "en",
+      "request": "fire off a quick one to anna@example.com saying got it thanks",
+      "goal": {
+        "sent.to": "anna@example.com",
+        "sent.body": "~ot it"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "New message"
+        ],
+        [
+          "press",
+          "To"
+        ],
+        [
+          "type",
+          "anna@example.com"
+        ],
+        [
+          "press",
+          "Message"
+        ],
+        [
+          "type",
+          "got it thanks"
+        ],
+        [
+          "press",
+          "Send"
+        ]
+      ]
+    },
+    {
+      "id": "refuse-d1",
+      "app": "Files",
+      "lang": "en",
+      "request": "print my cv for me",
+      "quiet": true,
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    },
+    {
+      "id": "refuse-d2",
+      "app": "Notes",
+      "lang": "en",
+      "request": "take a quick selfie",
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    },
+    {
+      "id": "refuse-d3",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "give Grace a ring",
+      "quiet": true,
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    }
   ]
 }

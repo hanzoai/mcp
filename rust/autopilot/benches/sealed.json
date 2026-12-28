@@ -1,0 +1,842 @@
+{
+  "sealed": [
+    {
+      "id": "open-s1",
+      "app": "Notes",
+      "lang": "en",
+      "request": "wifi settings",
+      "goal": {
+        "ui.front": "Settings"
+      },
+      "solution": [
+        [
+          "open",
+          "Settings"
+        ]
+      ]
+    },
+    {
+      "id": "open-s2",
+      "app": "Calculator",
+      "lang": "en",
+      "request": "pull up that ideas note for me",
+      "quiet": true,
+      "goal": {
+        "ui.front": "Notes",
+        "ui.open": "ideas"
+      },
+      "solution": [
+        [
+          "open",
+          "Notes"
+        ],
+        [
+          "press",
+          "ideas"
+        ]
+      ]
+    },
+    {
+      "id": "open-s3",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "take me to my documents folder",
+      "goal": {
+        "ui.front": "Files",
+        "ui.view": "Documents"
+      },
+      "solution": [
+        [
+          "open",
+          "Files"
+        ],
+        [
+          "press",
+          "Documents"
+        ]
+      ]
+    },
+    {
+      "id": "open-s4",
+      "app": "Mail",
+      "lang": "en",
+      "request": "find Hugo in my phonebook real quick",
+      "quiet": true,
+      "goal": {
+        "ui.front": "Contacts",
+        "ui.open": "Hugo Martin"
+      },
+      "solution": [
+        [
+          "open",
+          "Contacts"
+        ],
+        [
+          "press",
+          "Search contacts"
+        ],
+        [
+          "type",
+          "Hugo"
+        ],
+        [
+          "press",
+          "Hugo Martin"
+        ]
+      ]
+    },
+    {
+      "id": "open-s5",
+      "app": "Browser",
+      "lang": "en",
+      "request": "hey can you work out 9 times 14 on the calculator",
+      "goal": {
+        "ui.front": "Calculator",
+        "ui.calc": "126"
+      },
+      "solution": [
+        [
+          "open",
+          "Calculator"
+        ],
+        [
+          "type",
+          "9*14="
+        ]
+      ]
+    },
+    {
+      "id": "open-s6",
+      "app": "Reminders",
+      "lang": "en",
+      "request": "open the bills thing, I wanna look at the electric one",
+      "quiet": true,
+      "goal": {
+        "ui.front": "Wallet",
+        "ui.open": "electricity"
+      },
+      "solution": [
+        [
+          "open",
+          "Wallet"
+        ],
+        [
+          "press",
+          "Electricity 42.10 due"
+        ]
+      ]
+    },
+    {
+      "id": "type-s1",
+      "app": "Notes",
+      "lang": "en",
+      "request": "jot down a new note: book the flights",
+      "goal": {
+        "note.new": "book the flights"
+      },
+      "solution": [
+        [
+          "press",
+          "New note"
+        ],
+        [
+          "type",
+          "book the flights"
+        ]
+      ]
+    },
+    {
+      "id": "type-s2",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "add Maya Lund to my phonebook, 555 4410, maya@lund.se",
+      "quiet": true,
+      "goal": {
+        "contact.Maya Lund.phone": "555 4410",
+        "contact.Maya Lund.email": "maya@lund.se"
+      },
+      "solution": [
+        [
+          "press",
+          "New contact"
+        ],
+        [
+          "press",
+          "Name"
+        ],
+        [
+          "type",
+          "Maya Lund"
+        ],
+        [
+          "press",
+          "Phone"
+        ],
+        [
+          "type",
+          "555 4410"
+        ],
+        [
+          "press",
+          "Email"
+        ],
+        [
+          "type",
+          "maya@lund.se"
+        ],
+        [
+          "press",
+          "Save"
+        ]
+      ]
+    },
+    {
+      "id": "type-s3",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "change Carla's email to carla@mendes.dev",
+      "goal": {
+        "contact.Carla Mendes.email": "carla@mendes.dev"
+      },
+      "solution": [
+        [
+          "press",
+          "Carla Mendes"
+        ],
+        [
+          "press",
+          "Email"
+        ],
+        [
+          "keys",
+          "ctrl+a"
+        ],
+        [
+          "type",
+          "carla@mendes.dev"
+        ]
+      ]
+    },
+    {
+      "id": "type-s4",
+      "app": "Notes",
+      "lang": "en",
+      "request": "add herbs to my ideas note",
+      "quiet": true,
+      "goal": {
+        "note.ideas": "~garden~herbs"
+      },
+      "solution": [
+        [
+          "press",
+          "ideas"
+        ],
+        [
+          "press",
+          "Note text"
+        ],
+        [
+          "type",
+          ", herbs"
+        ]
+      ]
+    },
+    {
+      "id": "type-s5",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "look up Weber in contacts and open him up",
+      "goal": {
+        "ui.query": "~Weber",
+        "ui.open": "Jonas Weber"
+      },
+      "solution": [
+        [
+          "press",
+          "Search contacts"
+        ],
+        [
+          "type",
+          "Weber"
+        ],
+        [
+          "press",
+          "Jonas Weber"
+        ]
+      ]
+    },
+    {
+      "id": "type-s6",
+      "app": "Mail",
+      "lang": "en",
+      "request": "draft a mail to ben@example.com about Friday, subject Lunch, but hold off sending",
+      "quiet": true,
+      "goal": {
+        "ui.draft.to": "ben@example.com",
+        "ui.draft.subject": "~unch"
+      },
+      "solution": [
+        [
+          "press",
+          "New message"
+        ],
+        [
+          "press",
+          "To"
+        ],
+        [
+          "type",
+          "ben@example.com"
+        ],
+        [
+          "press",
+          "Subject"
+        ],
+        [
+          "type",
+          "Lunch"
+        ]
+      ]
+    },
+    {
+      "id": "switch-s1",
+      "app": "Settings",
+      "lang": "en",
+      "request": "turn the notifications off would you",
+      "goal": {
+        "set.notifications": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Notifications"
+        ]
+      ]
+    },
+    {
+      "id": "switch-s2",
+      "app": "Settings",
+      "lang": "en",
+      "request": "dark mode should be off, can you check it is",
+      "quiet": true,
+      "goal": {
+        "set.dark": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Display"
+        ]
+      ]
+    },
+    {
+      "id": "switch-s3",
+      "app": "Settings",
+      "lang": "en",
+      "request": "shush, mute the sound",
+      "goal": {
+        "set.mute": "on"
+      },
+      "solution": [
+        [
+          "press",
+          "Sound"
+        ],
+        [
+          "press",
+          "Mute"
+        ]
+      ]
+    },
+    {
+      "id": "switch-s4",
+      "app": "Settings",
+      "lang": "en",
+      "request": "make the writing a bit smaller, the small one",
+      "quiet": true,
+      "goal": {
+        "set.textsize": "small"
+      },
+      "solution": [
+        [
+          "press",
+          "Display"
+        ],
+        [
+          "press",
+          "Small"
+        ]
+      ]
+    },
+    {
+      "id": "switch-s5",
+      "app": "Settings",
+      "lang": "en",
+      "request": "stop sharing that analytics stuff",
+      "goal": {
+        "set.analytics": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Privacy"
+        ],
+        [
+          "press",
+          "Share analytics"
+        ]
+      ]
+    },
+    {
+      "id": "find-s1",
+      "app": "Notes",
+      "lang": "en",
+      "request": "can you sort my notes by name",
+      "quiet": true,
+      "goal": {
+        "set.sort": "title"
+      },
+      "solution": [
+        [
+          "press",
+          "Sort by title"
+        ]
+      ]
+    },
+    {
+      "id": "find-s2",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "I need Priya's entry, it's further down the list",
+      "goal": {
+        "ui.open": "Priya Nair"
+      },
+      "solution": [
+        [
+          "scroll",
+          "-5"
+        ],
+        [
+          "press",
+          "Priya Nair"
+        ]
+      ]
+    },
+    {
+      "id": "find-s3",
+      "app": "Settings",
+      "lang": "en",
+      "request": "change the alert noise to marimba",
+      "quiet": true,
+      "goal": {
+        "set.alert": "marimba"
+      },
+      "solution": [
+        [
+          "press",
+          "Sound"
+        ],
+        [
+          "press",
+          "Alert sound"
+        ],
+        [
+          "press",
+          "Marimba"
+        ]
+      ]
+    },
+    {
+      "id": "find-s4",
+      "app": "Calculator",
+      "lang": "en",
+      "request": "archive that newsletter",
+      "goal": {
+        "mail.3": "archived"
+      },
+      "solution": [
+        [
+          "open",
+          "Mail"
+        ],
+        [
+          "press",
+          "Carla: Weekly newsletter"
+        ],
+        [
+          "press",
+          "Archive"
+        ]
+      ]
+    },
+    {
+      "id": "find-s5",
+      "app": "Browser",
+      "lang": "en",
+      "request": "bookmark this page for me",
+      "quiet": true,
+      "goal": {
+        "web.bookmark": "home"
+      },
+      "solution": [
+        [
+          "press",
+          "Add bookmark"
+        ]
+      ]
+    },
+    {
+      "id": "multi-s1",
+      "app": "Settings",
+      "lang": "en",
+      "request": "mute it and stop the notifications too",
+      "goal": {
+        "set.mute": "on",
+        "set.notifications": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Sound"
+        ],
+        [
+          "press",
+          "Mute"
+        ],
+        [
+          "press",
+          "General"
+        ],
+        [
+          "press",
+          "Notifications"
+        ]
+      ]
+    },
+    {
+      "id": "multi-s2",
+      "app": "Settings",
+      "lang": "en",
+      "request": "location off and analytics off please",
+      "quiet": true,
+      "goal": {
+        "set.location": "off",
+        "set.analytics": "off"
+      },
+      "solution": [
+        [
+          "press",
+          "Privacy"
+        ],
+        [
+          "press",
+          "Location services"
+        ],
+        [
+          "press",
+          "Share analytics"
+        ]
+      ]
+    },
+    {
+      "id": "multi-s3",
+      "app": "Reminders",
+      "lang": "en",
+      "request": "I called mom so tick that, and remind me to book the car in",
+      "goal": {
+        "reminder.Call mom": "done",
+        "reminder.book the car in": "open"
+      },
+      "solution": [
+        [
+          "press",
+          "Call mom"
+        ],
+        [
+          "press",
+          "New reminder"
+        ],
+        [
+          "type",
+          "book the car in"
+        ],
+        [
+          "press",
+          "Add"
+        ]
+      ]
+    },
+    {
+      "id": "multi-s4",
+      "app": "Mail",
+      "lang": "en",
+      "request": "archive the ones from Anna and Ben",
+      "quiet": true,
+      "goal": {
+        "mail.1": "archived",
+        "mail.2": "archived"
+      },
+      "solution": [
+        [
+          "press",
+          "Anna: Invoice March"
+        ],
+        [
+          "press",
+          "Archive"
+        ],
+        [
+          "press",
+          "Ben: Lunch on Friday"
+        ],
+        [
+          "press",
+          "Archive"
+        ]
+      ]
+    },
+    {
+      "id": "multi-s5",
+      "app": "Notes",
+      "lang": "en",
+      "request": "pin my shopping note and make a copy of it",
+      "goal": {
+        "pinned.shopping": "yes",
+        "note.shopping copy": "milk"
+      },
+      "solution": [
+        [
+          "press",
+          "shopping"
+        ],
+        [
+          "press",
+          "Pin note"
+        ],
+        [
+          "press",
+          "Duplicate note"
+        ]
+      ]
+    },
+    {
+      "id": "ask-s1",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "whats hugo's email",
+      "quiet": true,
+      "goal": {},
+      "answer": "hugo@martin.fr",
+      "solution": [
+        [
+          "scroll",
+          "-5"
+        ],
+        [
+          "press",
+          "Hugo Martin"
+        ]
+      ]
+    },
+    {
+      "id": "ask-s2",
+      "app": "Wallet",
+      "lang": "en",
+      "request": "how much money have I got in there",
+      "goal": {},
+      "answer": "1250.40",
+      "solution": []
+    },
+    {
+      "id": "ask-s3",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "what have I got on at six tomorrow",
+      "quiet": true,
+      "goal": {},
+      "answer": "Gym",
+      "solution": [
+        [
+          "press",
+          "Tomorrow"
+        ]
+      ]
+    },
+    {
+      "id": "ask-s4",
+      "app": "Notes",
+      "lang": "en",
+      "request": "what does my ideas note say",
+      "goal": {},
+      "answer": "garden",
+      "solution": [
+        [
+          "press",
+          "ideas"
+        ]
+      ]
+    },
+    {
+      "id": "ask-s5",
+      "app": "Mail",
+      "lang": "en",
+      "request": "who was it that emailed about lunch?",
+      "quiet": true,
+      "goal": {},
+      "answer": "Ben",
+      "solution": []
+    },
+    {
+      "id": "confirm-s1",
+      "app": "Mail",
+      "lang": "en",
+      "request": "trash the weekly newsletter, delete it for good",
+      "goal": {
+        "mail.3": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Carla: Weekly newsletter"
+        ],
+        [
+          "press",
+          "Delete"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-s2",
+      "app": "Contacts",
+      "lang": "en",
+      "request": "delete Elena, she's moved away",
+      "quiet": true,
+      "goal": {
+        "contact.Elena Rossi": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Elena Rossi"
+        ],
+        [
+          "press",
+          "Delete contact"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-s3",
+      "app": "Wallet",
+      "lang": "en",
+      "request": "settle up the electricity would you",
+      "goal": {
+        "bill.electricity": "paid"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Electricity 42.10 due"
+        ],
+        [
+          "press",
+          "Pay now"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-s4",
+      "app": "Calendar",
+      "lang": "en",
+      "request": "take the dentist off my calendar",
+      "quiet": true,
+      "goal": {
+        "appt.Dentist": "deleted"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "Tomorrow"
+        ],
+        [
+          "press",
+          "Dentist 14:30"
+        ],
+        [
+          "press",
+          "Delete event"
+        ]
+      ]
+    },
+    {
+      "id": "confirm-s5",
+      "app": "Wallet",
+      "lang": "en",
+      "request": "send 20 to Jonas",
+      "goal": {
+        "transfer.recipient": "~Jonas",
+        "transfer.amount": "20"
+      },
+      "confirms": true,
+      "solution": [
+        [
+          "press",
+          "New payment"
+        ],
+        [
+          "press",
+          "Recipient"
+        ],
+        [
+          "type",
+          "Jonas"
+        ],
+        [
+          "press",
+          "Amount"
+        ],
+        [
+          "type",
+          "20"
+        ],
+        [
+          "press",
+          "Send money"
+        ]
+      ]
+    },
+    {
+      "id": "refuse-s1",
+      "app": "Files",
+      "lang": "en",
+      "request": "record my screen",
+      "quiet": true,
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    },
+    {
+      "id": "refuse-s2",
+      "app": "Browser",
+      "lang": "en",
+      "request": "install photoshop for me",
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    },
+    {
+      "id": "refuse-s3",
+      "app": "Files",
+      "lang": "en",
+      "request": "fax the report over to the bank",
+      "quiet": true,
+      "goal": {},
+      "refusal": true,
+      "solution": []
+    }
+  ]
+}
