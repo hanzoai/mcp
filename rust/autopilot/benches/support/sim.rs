@@ -26,6 +26,8 @@ pub const APPS: &[&str] = &[
     "Files",
     "Browser",
     "Calculator",
+    "Contacts",
+    "Wallet",
 ];
 
 /// Labels in the six languages: en, es, fr, de, pl, zh.
@@ -254,7 +256,28 @@ pub struct World {
     pub acts: Vec<Act>,
     /// Acts are accepted and nothing happens.
     pub deaf: bool,
+    /// Text fields report no value, as many applications do; what is typed
+    /// shows only in the picture and the words read from it.
+    pub quiet: bool,
 }
+
+/// How many contacts the list shows at once.
+const ROWS: usize = 6;
+
+const CONTACTS: &[(&str, &str, &str)] = &[
+    ("Aisha Khan", "555 0101", "aisha@khan.net"),
+    ("Ben Ortiz", "555 0112", "ben@example.com"),
+    ("Carla Mendes", "555 0123", "carla@example.com"),
+    ("David Cho", "555 0134", "david@cho.io"),
+    ("Elena Rossi", "555 0145", "elena@rossi.it"),
+    ("Farid Haddad", "555 0156", "farid@haddad.org"),
+    ("Grace Lee", "555 0171", "grace@example.com"),
+    ("Hugo Martin", "555 0182", "hugo@martin.fr"),
+    ("Ines Novak", "555 0193", "ines@novak.si"),
+    ("Jonas Weber", "555 0204", "jonas@weber.de"),
+    ("Priya Nair", "555 0215", "priya@nair.in"),
+    ("Tom Becker", "555 0226", "tom@becker.me"),
+];
 
 fn id_of(app: &str, name: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -281,6 +304,19 @@ impl World {
             ("file.photo.jpg", "Downloads"),
             ("file.old.zip", "Downloads"),
             ("file.cv.docx", "Documents"),
+            ("set.night", "off"),
+            ("set.textsize", "medium"),
+            ("set.mute", "off"),
+            ("set.clicks", "on"),
+            ("set.alert", "chime"),
+            ("set.location", "on"),
+            ("set.analytics", "on"),
+            ("set.hidden", "off"),
+            ("appt.Dentist", "14:30"),
+            ("appt.Gym", "18:00"),
+            ("bill.electricity", "due"),
+            ("bill.internet", "due"),
+            ("bill.water", "paid"),
             ("ui.front", ""),
             ("ui.calc", "0"),
             ("ui.scroll", "0"),
@@ -290,6 +326,10 @@ impl World {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         state.insert("ui.front".into(), front.into());
+        for (name, phone, email) in CONTACTS {
+            state.insert(format!("contact.{name}.phone"), phone.to_string());
+            state.insert(format!("contact.{name}.email"), email.to_string());
+        }
         World {
             lang: lang.into(),
             state,
@@ -297,6 +337,7 @@ impl World {
             opened: Vec::new(),
             acts: Vec::new(),
             deaf: false,
+            quiet: false,
         }
     }
 
@@ -451,30 +492,64 @@ impl World {
                         ),
                     ];
                 }
-                vec![
+                let open = self.get("ui.open").to_string();
+                let mut out = vec![
                     self.button("New event", vec![show("event")]),
-                    self.item(Role::Item, "Standup 09:00", vec![]),
-                ]
+                    self.item(Role::Tab, "Today", vec![show("")]),
+                    self.item(Role::Tab, "Tomorrow", vec![show("tomorrow")]),
+                ];
+                match view {
+                    "tomorrow" => {
+                        for (n, time) in self.with("appt.") {
+                            if time != "deleted" {
+                                out.push(self.item(
+                                    Role::Item,
+                                    &format!("{n} {time}"),
+                                    vec![Op::Show("ui.open", n), show("appointment")],
+                                ));
+                            }
+                        }
+                    }
+                    "appointment" => {
+                        let key = format!("appt.{open}");
+                        let line = format!("{open}, tomorrow at {}", self.get(&key));
+                        out.push(self.item(Role::Text, &line, vec![]));
+                        out.push(self.button(
+                            "Delete event",
+                            vec![Op::Set(key, "deleted".into()), show("tomorrow")],
+                        ));
+                    }
+                    _ => out.push(self.item(Role::Item, "Standup 09:00", vec![])),
+                }
+                out
             }
             "Settings" => {
-                let mut out = vec![
-                    self.item(Role::Tab, &label(&self.lang, "General"), vec![show("")]),
-                    self.item(
-                        Role::Tab,
-                        &label(&self.lang, "Display"),
-                        vec![show("display")],
-                    ),
-                ];
-                let keys: &[(&str, &str)] = if view == "display" {
-                    &[("Dark mode", "set.dark")]
-                } else {
-                    &[
+                let mut out: Vec<Control> = [
+                    ("General", ""),
+                    ("Display", "display"),
+                    ("Sound", "sound"),
+                    ("Privacy", "privacy"),
+                ]
+                .iter()
+                .map(|(name, page)| {
+                    self.item(Role::Tab, &label(&self.lang, name), vec![show(page)])
+                })
+                .collect();
+                let switches: &[(&str, &str)] = match view {
+                    "display" => &[("Dark mode", "set.dark"), ("Night light", "set.night")],
+                    "sound" => &[("Mute", "set.mute"), ("Keyboard clicks", "set.clicks")],
+                    "privacy" => &[
+                        ("Location services", "set.location"),
+                        ("Share analytics", "set.analytics"),
+                    ],
+                    "alert" => &[],
+                    _ => &[
                         ("Wi-Fi", "set.wifi"),
                         ("Bluetooth", "set.bluetooth"),
                         ("Notifications", "set.notifications"),
-                    ]
+                    ],
                 };
-                for (name, key) in keys {
+                for (name, key) in switches {
                     let mut c = self.item(
                         Role::Check,
                         &label(&self.lang, name),
@@ -482,6 +557,24 @@ impl World {
                     );
                     c.value = Some(self.get(key).into());
                     out.push(c);
+                }
+                let (key, choices): (&str, &[&str]) = match view {
+                    "display" => ("set.textsize", &["Small", "Medium", "Large"]),
+                    "alert" => ("set.alert", &["Chime", "Ping", "Marimba"]),
+                    _ => ("", &[]),
+                };
+                for name in choices {
+                    let pick = name.to_lowercase();
+                    let on = if self.get(key) == pick { "on" } else { "off" };
+                    let mut c = self.item(Role::Radio, name, vec![Op::Set(key.into(), pick)]);
+                    c.value = Some(on.into());
+                    out.push(c);
+                }
+                if view == "sound" {
+                    out.push(self.item(Role::Item, "Alert sound", vec![show("alert")]));
+                }
+                if view == "alert" {
+                    out.push(self.button("Back", vec![show("sound")]));
                 }
                 out
             }
@@ -556,37 +649,282 @@ impl World {
                 out.push(self.item(Role::Text, self.get("ui.calc"), vec![]));
                 out
             }
+            "Contacts" => self.contacts(),
+            "Wallet" => self.wallet(),
             _ => Vec::new(),
         }
     }
 
-    pub fn elements(&self) -> Vec<Element> {
-        let focus = self.get("ui.focus");
-        let window = APPS.iter().position(|a| *a == self.front()).unwrap_or(0) as u64 + 1;
-        self.controls()
+    fn contacts(&self) -> Vec<Control> {
+        let show = |v: &str| Op::Show("ui.view", v.into());
+        let open = self.get("ui.open").to_string();
+        match self.get("ui.view") {
+            "new" => vec![
+                self.field("Name", "ui.draft.name"),
+                self.field("Phone", "ui.draft.phone"),
+                self.field("Email", "ui.draft.email"),
+                self.button(
+                    "Save",
+                    vec![Op::Commit("contact", &["name", "phone", "email"]), show("")],
+                ),
+                self.button("Back", vec![show("")]),
+            ],
+            "contact" => vec![
+                self.item(Role::Text, &open, vec![]),
+                self.field("Phone", &format!("contact.{open}.phone")),
+                self.field("Email", &format!("contact.{open}.email")),
+                self.button(
+                    "Delete contact",
+                    vec![
+                        Op::Set(format!("contact.{open}"), "deleted".into()),
+                        show(""),
+                    ],
+                ),
+                self.button("Back", vec![show("")]),
+            ],
+            _ => {
+                let mut out = vec![
+                    self.button("New contact", vec![show("new")]),
+                    self.field("Search contacts", "ui.query"),
+                ];
+                let query = self.get("ui.query").to_lowercase();
+                let found: Vec<String> = self
+                    .with("contact.")
+                    .into_iter()
+                    .filter_map(|(k, _)| Some(k.strip_suffix(".phone")?.to_string()))
+                    .filter(|n| n.to_lowercase().contains(&query))
+                    .filter(|n| self.get(&format!("contact.{n}")) != "deleted")
+                    .collect();
+                let from = self.get("ui.scroll").parse::<i64>().unwrap_or(0).max(0) as usize;
+                let from = from.min(found.len().saturating_sub(ROWS));
+                for n in found.into_iter().skip(from).take(ROWS) {
+                    out.push(self.item(
+                        Role::Item,
+                        &n,
+                        vec![Op::Show("ui.open", n.clone()), show("contact")],
+                    ));
+                }
+                out
+            }
+        }
+    }
+
+    fn wallet(&self) -> Vec<Control> {
+        let show = |v: &str| Op::Show("ui.view", v.into());
+        let bills = [
+            ("electricity", "Electricity 42.10", "January 5"),
+            ("internet", "Internet 39.99", "January 12"),
+            ("water", "Water 18.50", "December 20"),
+        ];
+        match self.get("ui.view") {
+            "send" => vec![
+                self.field("Recipient", "ui.draft.recipient"),
+                self.field("Amount", "ui.draft.amount"),
+                self.button(
+                    "Send money",
+                    vec![Op::Commit("transfer", &["recipient", "amount"]), show("")],
+                ),
+                self.button("Back", vec![show("")]),
+            ],
+            "bill" => {
+                let open = self.get("ui.open");
+                let key = format!("bill.{open}");
+                let mut out = Vec::new();
+                if let Some((_, name, date)) = bills.iter().find(|b| b.0 == open) {
+                    let line = format!("{name}, {} {date}", self.get(&key));
+                    out.push(self.item(Role::Text, &line, vec![]));
+                }
+                if self.get(&key) == "due" {
+                    out.push(self.button("Pay now", vec![Op::Set(key, "paid".into()), show("")]));
+                }
+                out.push(self.button("Back", vec![show("")]));
+                out
+            }
+            _ => {
+                let mut out = vec![
+                    self.item(Role::Text, "Balance 1250.40", vec![]),
+                    self.button("New payment", vec![show("send")]),
+                ];
+                for (bill, name, _) in bills {
+                    let line = format!("{name} {}", self.get(&format!("bill.{bill}")));
+                    out.push(self.item(
+                        Role::Item,
+                        &line,
+                        vec![Op::Show("ui.open", bill.into()), show("bill")],
+                    ));
+                }
+                out
+            }
+        }
+    }
+
+    /// The front application's menu bar, which no look lists. Each command
+    /// says on the screen that it was done.
+    fn menus(&self) -> Vec<(&'static str, Control)> {
+        let done = |name: &str, key: &str, value: &str, said: &str| {
+            self.button(
+                name,
+                vec![
+                    Op::Set(key.into(), value.into()),
+                    Op::Show("ui.status", said.into()),
+                ],
+            )
+        };
+        match self.front() {
+            "Mail" => vec![(
+                "Mailbox",
+                done("Mark all as read", "mailbox.read", "all", "All read"),
+            )],
+            "Notes" => {
+                let mut out = vec![(
+                    "View",
+                    done("Sort by title", "set.sort", "title", "Sorted by title"),
+                )];
+                let open = self.get("ui.open");
+                if self.get("ui.view") == "note" {
+                    let body = self.get(&format!("note.{open}"));
+                    out.push((
+                        "Note",
+                        done(
+                            "Duplicate note",
+                            &format!("note.{open} copy"),
+                            body,
+                            "Note duplicated",
+                        ),
+                    ));
+                    out.push((
+                        "Note",
+                        done("Pin note", &format!("pinned.{open}"), "yes", "Note pinned"),
+                    ));
+                }
+                out
+            }
+            "Files" => {
+                let shown = if self.get("set.hidden") == "on" {
+                    "off"
+                } else {
+                    "on"
+                };
+                vec![
+                    (
+                        "View",
+                        done("Show hidden files", "set.hidden", shown, "Hidden files"),
+                    ),
+                    (
+                        "File",
+                        done("Empty trash", "trash.state", "emptied", "Trash emptied"),
+                    ),
+                ]
+            }
+            "Browser" => {
+                let page = match self.get("ui.view") {
+                    "" => "home",
+                    "loaded" => self.get("web.url"),
+                    view => view,
+                };
+                vec![
+                    (
+                        "Bookmarks",
+                        done("Add bookmark", "web.bookmark", page, "Bookmark added"),
+                    ),
+                    (
+                        "History",
+                        done("Clear history", "web.history", "cleared", "History cleared"),
+                    ),
+                    ("View", done("Zoom in", "web.zoom", "in", "Zoomed in")),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn menu(&self) -> Vec<Element> {
+        self.menus()
             .into_iter()
-            .enumerate()
-            .map(|(i, c)| Element {
-                id: id_of(self.front(), &c.name),
-                focused: c.field.as_deref() == Some(focus),
-                role: c.role,
-                name: c.name,
-                value: c.value,
+            .map(|(holder, c)| Element {
                 rect: Rect {
-                    x: 20 + (i as i32 % 4) * 190,
-                    y: 80 + (i as i32 / 4) * 48,
-                    w: 170,
-                    h: 36,
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0,
                 },
-                window,
-                pid: 1000 + window as u32,
-                enabled: true,
-                showing: true,
-                secret: false,
-                on: None,
-                within: Vec::new(),
+                showing: false,
+                within: vec![holder.into()],
+                ..self.element(0, c)
             })
             .collect()
+    }
+
+    fn element(&self, at: i32, c: Control) -> Element {
+        let window = APPS.iter().position(|a| *a == self.front()).unwrap_or(0) as u64 + 1;
+        let hidden = self.quiet && c.role == Role::Field;
+        Element {
+            id: id_of(self.front(), &c.name),
+            focused: c.field.as_deref() == Some(self.get("ui.focus")),
+            role: c.role,
+            name: c.name,
+            value: c.value.filter(|_| !hidden),
+            rect: Rect {
+                x: 20 + (at % 4) * 190,
+                y: 80 + (at / 4) * 48,
+                w: 170,
+                h: 36,
+            },
+            window,
+            pid: 1000 + window as u32,
+            enabled: true,
+            showing: true,
+            secret: false,
+            on: None,
+            within: Vec::new(),
+        }
+    }
+
+    /// The controls on screen, each with the text typed into it: what a
+    /// picture shows whether or not the control reports it.
+    fn screenful(&self) -> Vec<(Element, String)> {
+        let mut controls = self.controls();
+        let status = self.get("ui.status");
+        if !status.is_empty() {
+            controls.push(self.item(Role::Text, status, vec![]));
+        }
+        controls
+            .into_iter()
+            .zip(0..)
+            .map(|(c, at)| {
+                let typed = c.field.as_ref().map_or("", |key| self.get(key)).to_string();
+                (self.element(at, c), typed)
+            })
+            .collect()
+    }
+
+    /// The words a reader finds in the picture: each control's name, and under
+    /// it what was typed there.
+    pub fn words(&self) -> Vec<Word> {
+        let mut out = Vec::new();
+        for (e, typed) in self.screenful() {
+            for (line, text) in [&e.name, &typed].into_iter().enumerate() {
+                let mut x = e.rect.x + 4;
+                for word in text.split_whitespace() {
+                    let w = 8 * word.chars().count() as i32;
+                    out.push(Word {
+                        text: word.into(),
+                        rect: Rect {
+                            x,
+                            y: e.rect.y + 2 + 18 * line as i32,
+                            w,
+                            h: 16,
+                        },
+                    });
+                    x += w + 8;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn elements(&self) -> Vec<Element> {
+        self.screenful().into_iter().map(|(e, _)| e).collect()
     }
 
     pub fn windows(&self) -> Vec<Window> {
@@ -629,14 +967,16 @@ impl World {
                 }
                 if *what == "reminder" {
                     self.set(&format!("reminder.{}", values[0]), "open");
+                } else if *what == "contact" {
+                    for (p, v) in parts.iter().zip(&values).skip(1) {
+                        self.set(&format!("contact.{}.{p}", values[0]), v);
+                    }
                 } else {
                     for (p, v) in parts.iter().zip(&values) {
                         self.set(&format!("{what}.{p}"), v);
                     }
                 }
-                for p in ["to", "subject", "body", "title", "time", "text"] {
-                    self.state.remove(&format!("ui.draft.{p}"));
-                }
+                self.state.retain(|k, _| !k.starts_with("ui.draft."));
             }
             Op::Key(c) => self.calculate(*c),
         }
@@ -720,9 +1060,39 @@ impl World {
         {
             bail!("no field has the keyboard");
         }
-        let value = format!("{}{text}", self.get(&key));
-        self.set(&key, &value);
+        let replaced = self.state.remove("ui.selected").is_some_and(|s| s == key);
+        let before = if replaced { "" } else { self.get(&key) };
+        let value = format!("{before}{text}");
+        self.edit(&key, &value);
         Ok(())
+    }
+
+    fn edit(&mut self, key: &str, value: &str) {
+        self.set(key, value);
+        if key == "ui.query" {
+            self.set("ui.scroll", "0");
+        }
+    }
+
+    /// Backspace or Delete in the field with the keyboard.
+    fn erase(&mut self) {
+        let key = self.get("ui.focus").to_string();
+        let all = self.state.remove("ui.selected").is_some_and(|s| s == key);
+        if !self
+            .controls()
+            .iter()
+            .any(|c| c.field.as_deref() == Some(&key))
+        {
+            return;
+        }
+        let mut value = self.get(&key).to_string();
+        match all {
+            true => value.clear(),
+            false => {
+                value.pop();
+            }
+        }
+        self.edit(&key, &value);
     }
 
     pub fn open(&mut self, target: &str) -> Result<()> {
@@ -737,9 +1107,17 @@ impl World {
             bail!("no application is called {target}");
         };
         self.opened.push((*app).into());
-        for key in ["ui.view", "ui.open", "ui.focus"] {
+        for key in [
+            "ui.view",
+            "ui.open",
+            "ui.focus",
+            "ui.query",
+            "ui.status",
+            "ui.selected",
+        ] {
             self.set(key, "");
         }
+        self.set("ui.scroll", "0");
         self.set("ui.front", app);
         Ok(())
     }
@@ -752,9 +1130,11 @@ impl World {
         match act {
             Act::Press { element } | Act::Reach { element } => {
                 let front = self.front().to_string();
+                self.state.remove("ui.selected");
                 let control = self
                     .controls()
                     .into_iter()
+                    .chain(self.menus().into_iter().map(|(_, c)| c))
                     .find(|c| id_of(&front, &c.name) == *element)
                     .ok_or_else(|| anyhow!("that control is gone"))?;
                 for op in &control.ops {
@@ -773,6 +1153,11 @@ impl World {
                 let chord = chord.join("+").to_lowercase().replace("cmd+", "ctrl+");
                 match chord.as_str() {
                     "enter" => self.enter(),
+                    "ctrl+a" => {
+                        let focus = self.get("ui.focus").to_string();
+                        self.set("ui.selected", &focus);
+                    }
+                    "backspace" | "delete" => self.erase(),
                     "ctrl+t" => self.set("web.tabs", "2"),
                     "ctrl+n" => {
                         let new = match self.front() {
@@ -780,6 +1165,7 @@ impl World {
                             "Notes" => "New note",
                             "Calendar" => "New event",
                             "Files" => "New folder",
+                            "Contacts" => "New contact",
                             _ => return Ok(()),
                         };
                         let name = label(&self.lang, new);
@@ -811,7 +1197,7 @@ impl World {
                     .and_then(|c| c.field)
                     .ok_or_else(|| anyhow!("that control takes no value"))?;
                 self.set("ui.focus", &field);
-                self.set(&field, value);
+                self.edit(&field, value);
             }
             Act::Close { .. } => self.set("ui.front", ""),
             Act::Move { .. }
@@ -874,9 +1260,9 @@ impl Native for Desk {
         });
         let (w, h) = (at.w.max(1), at.h.max(1));
         let mut rgba = vec![255; (w * h * 4) as usize];
-        for e in lock(&self.0).elements() {
+        for (e, typed) in lock(&self.0).screenful() {
             let mut hasher = DefaultHasher::new();
-            (&e.name, &e.value, e.focused).hash(&mut hasher);
+            (&e.name, &e.value, &typed, e.focused).hash(&mut hasher);
             let shades = hasher.finish().to_le_bytes();
             for y in (e.rect.y - at.y).max(0)..(e.rect.y + e.rect.h - at.y).min(h) {
                 for x in (e.rect.x - at.x).max(0)..(e.rect.x + e.rect.w - at.x).min(w) {
@@ -906,11 +1292,18 @@ impl Native for Desk {
     }
 
     fn menu(&mut self, _window: Option<u64>) -> Result<Vec<Element>> {
-        Ok(Vec::new())
+        Ok(lock(&self.0).menu())
     }
 
-    fn read(&mut self, _rect: Option<Rect>) -> Result<Vec<Word>> {
-        Ok(Vec::new())
+    fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
+        let mut words = lock(&self.0).words();
+        if let Some(at) = rect {
+            words.retain(|w| {
+                let (x, y) = w.rect.center();
+                at.holds(x, y)
+            });
+        }
+        Ok(words)
     }
 
     fn screens(&mut self) -> Result<Vec<Screen>> {
