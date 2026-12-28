@@ -539,6 +539,68 @@ fn stopped(text: &str) -> &str {
         .trim_end()
 }
 
+/// Whether the words name an act of their own, not only a choice.
+pub fn commands(text: &str) -> bool {
+    read(text).is_some_and(|r| r.kind != "pick")
+}
+
+/// What a few words mean to work that is waiting or under way.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Said {
+    /// A sound made while thinking.
+    Nothing,
+    Stop,
+    Yes,
+    No,
+    /// "No, ..." with what is wanted instead.
+    Instead(String),
+    /// Answered in words; nothing is done.
+    Question,
+    Request,
+}
+
+pub fn heard(text: &str) -> Said {
+    let whole = plain(stopped(text)).replace([',', '，'], " ");
+    let said = whole.split_whitespace().collect::<Vec<_>>().join(" ");
+    let halts = |s: &str| is("w.stop", s) || is("w.cancel", s);
+    if said.is_empty() {
+        return Said::Nothing;
+    }
+    if halts(&said) {
+        return Said::Stop;
+    }
+    if is("w.yes", &said) {
+        return Said::Yes;
+    }
+    if is("w.no", &said) {
+        return Said::No;
+    }
+    if is("w.filler", &said) {
+        return Said::Nothing;
+    }
+    if let Some((first, rest)) = said.split_once(' ') {
+        // "Don't stop." asks for nothing new.
+        if first.starts_with("don") && halts(rest.trim_start_matches("t ")) {
+            return Said::Nothing;
+        }
+        if is("w.no", first) {
+            return if halts(rest) {
+                Said::Stop
+            } else if rest.starts_with("don") || is("w.cancel", rest) {
+                Said::No
+            } else {
+                let after = text.split_once([' ', ',', '，']).map_or("", |(_, r)| r);
+                let after = after.trim_start_matches([' ', ',']);
+                Said::Instead(stopped(after).trim_end_matches(" instead").to_string())
+            };
+        }
+    }
+    if answer_only(text) || read(text).is_some_and(|r| r.kind == "status") {
+        return Said::Question;
+    }
+    Said::Request
+}
+
 /// What kind of request this is, or `None` when no pattern covers it.
 pub(super) fn read(text: &str) -> Option<Request> {
     let text = stopped(text);
@@ -696,6 +758,9 @@ pub(super) fn corrected(request: &str) -> String {
     if after.is_empty() || quotes % 2 == 1 {
         return request.to_string();
     }
+    if is("w.cancel", &plain(after)) {
+        return String::new();
+    }
     let Some(earlier) = read(&before) else {
         return request.to_string();
     };
@@ -819,6 +884,11 @@ fn placed(part: String) -> Vec<String> {
 /// message for an agent is taken whole.
 pub fn split(request: &str) -> Vec<String> {
     let mut rest = corrected(request.trim());
+    // A sound made while thinking, or a request taken back, asks for nothing.
+    let said = plain(&rest);
+    if is("w.filler", &said) || is("w.cancel", &said) {
+        return Vec::new();
+    }
     let mut parts = Vec::new();
     // Verb-linking forms become two imperatives.
     for pair in all("w.chain") {

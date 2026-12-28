@@ -127,6 +127,10 @@ struct Done {
     peers: Vec<u64>,
     /// Flips a state, so doing it again undoes it.
     switch: bool,
+    /// The application it was done in.
+    app: String,
+    /// What the control pressed was called.
+    name: String,
 }
 
 /// What the brain remembers between requests. Control ids are only used again
@@ -144,9 +148,97 @@ impl Past {
         self.asked = ids;
     }
 
+    /// The one asked-about control that `said` points to: by its order or
+    /// place, else by words from its name or what stands nearest to it.
+    pub(super) fn chosen<'a>(&self, said: &str, screen: &'a Screen) -> Option<&'a Element> {
+        let usable = |e: &&Element| e.showing && e.enabled && !e.secret;
+        let mut found: Vec<&Element> = self
+            .asked
+            .iter()
+            .filter_map(|id| screen.elements.iter().find(|e| e.id == *id))
+            .filter(usable)
+            .collect();
+        if found.len() < 2 {
+            return None;
+        }
+        found.sort_by_key(|e| (e.rect.y, e.rect.x));
+        let low = lang::plain(said);
+        let has = |key: &str| {
+            lang::all(key).any(|w| {
+                if w.is_ascii() {
+                    low.split(' ').any(|s| s == w) || low == w || w.contains(' ') && low.contains(w)
+                } else {
+                    low.contains(w)
+                }
+            })
+        };
+        let ordinal = lang::all("w.ord")
+            .enumerate()
+            .filter(|(_, w)| low.contains(*w))
+            .max_by_key(|(_, w)| w.len())
+            // Every language lists the same five, in order.
+            .map(|(i, _)| i % 5);
+        if let Some(n) = ordinal {
+            found.get(n).copied()
+        } else if has("w.last") {
+            found.last().copied()
+        } else if has("w.top") {
+            found.iter().min_by_key(|e| e.rect.y).copied()
+        } else if has("w.bottom") {
+            found.iter().max_by_key(|e| e.rect.y).copied()
+        } else if has("w.left") {
+            found.iter().min_by_key(|e| e.rect.x).copied()
+        } else if has("w.right") {
+            found.iter().max_by_key(|e| e.rect.x).copied()
+        } else {
+            described(&low, &found, screen)
+        }
+    }
+
     /// Whether the last act flips a state.
     pub fn flips(&self) -> bool {
         self.last.as_ref().is_some_and(|d| d.switch)
+    }
+}
+
+/// The one of `found` whose name, or a name standing nearer to it than to the
+/// others, holds the most of the words said.
+fn described<'a>(said: &str, found: &[&'a Element], screen: &Screen) -> Option<&'a Element> {
+    let apart = |a: &Element, b: &Element| {
+        let ((ax, ay), (bx, by)) = (a.rect.center(), b.rect.center());
+        i64::from(ax - bx).pow(2) + i64::from(ay - by).pow(2)
+    };
+    let mut about: Vec<String> = found
+        .iter()
+        .map(|e| format!("{} {}", e.name, e.within.join(" ")))
+        .collect();
+    for other in &screen.elements {
+        if found.iter().any(|e| e.id == other.id) {
+            continue;
+        }
+        if let Some((at, _)) = found
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, e)| apart(e, other))
+        {
+            about[at] = format!("{} {}", about[at], other.name);
+        }
+    }
+    let words: Vec<&str> = said
+        .split([' ', ','])
+        .filter(|w| w.chars().count() > 2 && !matches!(*w, "the" | "one" | "from" | "that"))
+        .collect();
+    let score = |text: &String| {
+        let text = lang::plain(text);
+        let have: Vec<&str> = text.split([' ', ',']).collect();
+        words.iter().filter(|w| have.contains(w)).count()
+    };
+    let scores: Vec<usize> = about.iter().map(score).collect();
+    let best = *scores.iter().max()?;
+    let mut at = scores.iter().enumerate().filter(|(_, s)| **s == best);
+    match (best, at.next(), at.next()) {
+        (1.., Some((i, _)), None) => Some(found[i]),
+        _ => None,
     }
 }
 
@@ -269,11 +361,21 @@ impl Cx<'_> {
         say(self.lang, key, fill)
     }
 
+    fn app(&self) -> String {
+        self.screen
+            .window
+            .as_ref()
+            .map(|w| w.app.clone())
+            .unwrap_or_default()
+    }
+
     fn act(&mut self, acts: Vec<Act>, why: String) -> Out {
         self.past.last = Some(Done {
             acts: acts.clone(),
             peers: Vec::new(),
             switch: false,
+            app: self.app(),
+            name: String::new(),
         });
         Out::Act {
             plan: plan(self.screen, acts, why),
@@ -282,13 +384,26 @@ impl Cx<'_> {
     }
 
     fn press(&mut self, e: &Element, peers: Vec<u64>, switch: bool) -> Out {
-        let out = self.act(
-            vec![Act::Press { element: e.id }],
-            format!("Press \"{}\".", e.name),
-        );
+        let pressed = e.name.clone();
+        // A menu's own command, open or not, is pressed; a row on the screen is
+        // clicked.
+        let row = self.screen.elements.iter().any(|x| x.id == e.id);
+        let act = if row && e.role == Role::Item && e.showing && area(e.rect) > 0 {
+            let (x, y) = e.rect.center();
+            Act::Click {
+                x,
+                y,
+                button: Button::Left,
+                count: 1,
+            }
+        } else {
+            Act::Press { element: e.id }
+        };
+        let out = self.act(vec![act], format!("Press \"{}\".", e.name));
         if let Some(done) = &mut self.past.last {
             done.peers = peers;
             done.switch = switch;
+            done.name = pressed;
         }
         out
     }
@@ -372,7 +487,9 @@ impl Cx<'_> {
                 if let Some(chord) = chord(said) {
                     return self.act(vec![Act::Keys { chord }], format!("Press {}.", said.trim()));
                 }
-                self.worded(&want).unwrap_or(Out::Missing(want))
+                self.hidden(&want)
+                    .or_else(|| self.worded(&want))
+                    .unwrap_or(Out::Missing(want))
             }
             Err(out) => out,
         }
@@ -606,7 +723,7 @@ impl Cx<'_> {
                 };
                 self.act(vec![Act::Open { target }], why)
             }
-            [] if self.pair(said).is_some() => return self.both(said),
+            [] if self.pair(said).is_some() => self.both(said),
             // With no index to say what is installed, the system is asked.
             [] if target.is_ascii() && self.installed_nothing() => {
                 // The name as the person wrote it; some launchers care about case.
@@ -939,54 +1056,8 @@ impl Cx<'_> {
     /// The control chosen from those a question named, by place or number.
     fn picked(&mut self, said: &str) -> Option<Out> {
         let screen = self.screen;
-        let mut found: Vec<&Element> = self
-            .past
-            .asked
-            .iter()
-            .filter_map(|id| {
-                screen
-                    .elements
-                    .iter()
-                    .find(|e| e.id == *id && e.showing && e.enabled && !e.secret)
-            })
-            .collect();
-        if found.len() < 2 {
-            return None;
-        }
-        found.sort_by_key(|e| (e.rect.y, e.rect.x));
-        let low = lang::plain(said);
-        let has = |key: &str| {
-            lang::all(key).any(|w| {
-                if w.is_ascii() {
-                    low.split(' ').any(|s| s == w) || low == w || w.contains(' ') && low.contains(w)
-                } else {
-                    low.contains(w)
-                }
-            })
-        };
-        let ordinal = lang::all("w.ord")
-            .enumerate()
-            .filter(|(_, w)| low.contains(*w))
-            .max_by_key(|(_, w)| w.len())
-            // Every language lists the same five, in order.
-            .map(|(i, _)| i % 5);
-        let pick = if let Some(n) = ordinal {
-            found.get(n).copied()
-        } else if has("w.last") {
-            found.last().copied()
-        } else if has("w.top") {
-            found.iter().min_by_key(|e| e.rect.y).copied()
-        } else if has("w.bottom") {
-            found.iter().max_by_key(|e| e.rect.y).copied()
-        } else if has("w.left") {
-            found.iter().min_by_key(|e| e.rect.x).copied()
-        } else if has("w.right") {
-            found.iter().max_by_key(|e| e.rect.x).copied()
-        } else {
-            None
-        }?;
-        let peers = found.iter().map(|e| e.id).collect();
-        self.past.asked.clear();
+        let pick = self.past.chosen(said, screen)?;
+        let peers = std::mem::take(&mut self.past.asked);
         Some(self.press(pick, peers, false))
     }
 
@@ -1026,6 +1097,12 @@ impl Cx<'_> {
         let Some(done) = self.past.last.take() else {
             return self.shortcut("undo");
         };
+        let nothing = Out::No(self.say("m.nothing_to_undo", &[]));
+        if done.app != self.app() {
+            return nothing;
+        }
+        let closed =
+            |chord: &[String]| matches!(chord, [m, k] if (m == "cmd" || m == "ctrl") && k == "w");
         match done.acts.as_slice() {
             [Act::Press { element }] if done.switch => {
                 match self
@@ -1035,7 +1112,7 @@ impl Cx<'_> {
                     .find(|e| e.id == *element && e.showing && e.enabled)
                 {
                     Some(e) => self.press(e, Vec::new(), true),
-                    None => Out::No(self.say("m.nothing_to_undo", &[])),
+                    None => nothing,
                 }
             }
             [Act::Scroll {
@@ -1052,13 +1129,41 @@ impl Cx<'_> {
                 };
                 self.act(vec![back], "Scroll back.".into())
             }
-            [Act::Move { .. } | Act::Focus { .. }] => Out::No(self.say("m.nothing_to_undo", &[])),
-            _ => self.shortcut("undo"),
+            [Act::Keys { chord }] if closed(chord) => self.shortcut("reopentab"),
+            // Typing goes back, and what went to the trash is put back. A
+            // click, a key or a move has no way back.
+            acts if acts.iter().any(|a| matches!(a, Act::Type { .. }))
+                || find::label(&done.name).contains("trash") =>
+            {
+                self.shortcut("undo")
+            }
+            _ => nothing,
         }
     }
 
     fn keypad(&mut self, text: &str, joiner: Option<&str>) -> Option<Out> {
-        self.pads(&sum(text, joiner)?)
+        let mut out = self.pads(&sum(text, joiner)?)?;
+        // A keypad offering "Clear" still holds a number, which would be part of
+        // the sum. "All Clear" is what it offers when it holds none.
+        let clear = shown(self.screen).find(|e| e.enabled && find::label(&e.name) == "clear");
+        if let (Some(clear), Out::Act { plan, .. }) = (clear, &mut out) {
+            plan.acts.insert(0, Act::Press { element: clear.id });
+            if let Some(done) = &mut self.past.last {
+                done.acts.clone_from(&plan.acts);
+            }
+        }
+        Some(out)
+    }
+
+    /// The command of this name in a menu that is not open.
+    fn hidden(&mut self, want: &Name) -> Option<Out> {
+        let menu = self.eyes.menu().unwrap_or_default();
+        let found = find::matches(want, menu.iter().filter(|e| e.enabled));
+        let [e] = found.as_slice() else {
+            return None;
+        };
+        let why = format!("Choose \"{}\".", e.name);
+        Some(self.act(vec![Act::Press { element: e.id }], why))
     }
 
     /// The caret put in the field named; nothing is typed.
@@ -1404,7 +1509,9 @@ impl Cx<'_> {
             .collect();
         match found.as_slice() {
             [e] => self.press(e, Vec::new(), false),
-            [] => Out::Unknown { question: false },
+            [] => self
+                .hidden(&want)
+                .unwrap_or(Out::Unknown { question: false }),
             many => self.which(many),
         }
     }

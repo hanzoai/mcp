@@ -214,7 +214,7 @@ impl Watch {
                         let command = named.and_then(|n| n.2)?.split_whitespace().next()?;
                         Some(command.to_string())
                     })
-                    .unwrap_or_else(|| "terminal".to_string()),
+                    .unwrap_or_else(shell),
             };
             let cwd = tab
                 .and_then(|t| t.cwd.clone())
@@ -325,6 +325,16 @@ impl Watch {
         out.sort_by_key(|t| t.shell);
         out
     }
+}
+
+/// The name of the person's shell, for a terminal where nothing else is known
+/// to run.
+fn shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .and_then(|s| s.rsplit('/').next().map(str::to_string))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "shell".to_string())
 }
 
 /// `go test`, `vim`, `zsh`.

@@ -4,7 +4,7 @@ use super::act::DEEP;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
 use crate::ask::{Answer, Ask, Question, Reply};
-use crate::brain::{Eyes, Goal, Next, Plan, Screen, STEPS};
+use crate::brain::{self, Eyes, Goal, Next, Plan, Said, Screen, STEPS};
 use crate::guard::{self, Context, Grant, Kind, Prompt};
 use crate::{Act, Caller, Element, Event, Mode, Native, Rect, Risk, Role, Step, Terminal, Verdict};
 use anyhow::Result;
@@ -16,7 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Acts one request may send.
-const ACTS: usize = 20;
+pub(super) const ACTS: usize = 20;
+/// How long a named control may take to appear.
+const PATIENCE: Duration = Duration::from_millis(500);
 /// Steps one terminal may be given in a minute.
 const PER_MINUTE: usize = 6;
 /// Refusals remembered.
@@ -46,6 +48,16 @@ pub(super) struct Job {
     /// Input newer than this is the person taking over.
     pub(super) since: Instant,
     pub(super) seen: Seen,
+    /// The screen when the person took over.
+    pub(super) left: Option<String>,
+}
+
+/// A question the person has been asked, and the request that waits on it.
+struct Open {
+    goal: Goal,
+    asked: String,
+    question: String,
+    used: usize,
 }
 
 /// What was there when the step was chosen.
@@ -82,6 +94,10 @@ impl Eyes for Sight<'_> {
     fn pointer(&mut self) -> Option<(i32, i32)> {
         self.native.pointer().ok()
     }
+
+    fn menu(&mut self) -> Result<Vec<Element>> {
+        self.native.menu(None)
+    }
 }
 
 pub(super) struct Core {
@@ -106,6 +122,15 @@ pub(super) struct Core {
     pub(super) shown: Vec<Terminal>,
     pub(super) complaint: Option<String>,
     pub(super) retry: Instant,
+    /// The person's request under way; a newer one ends it.
+    turn: u64,
+    /// What a yes allowed until the request ends.
+    lent: Vec<Grant>,
+    open: Option<Open>,
+    /// The mode last seen, so only a change of it counts.
+    was: Mode,
+    /// When an act was last sent and the screen not yet waited for.
+    pub(super) stirred: Option<Instant>,
 }
 
 /// The question without the cursor, so moving it does not look like a new one.
@@ -214,6 +239,11 @@ impl Core {
             shown: Vec::new(),
             complaint: None,
             retry: Instant::now(),
+            turn: 0,
+            lent: Vec::new(),
+            open: None,
+            was: Mode::default(),
+            stirred: None,
         };
         match core.parts.store.get("mode") {
             Ok(Some(mode)) => {
@@ -223,6 +253,7 @@ impl Core {
             Ok(None) => {}
             Err(e) => core.pause(format!("the settings could not be read: {e}")),
         }
+        core.was = core.mode();
         core
     }
 
@@ -259,7 +290,7 @@ impl Core {
         self.shared.publish(&event);
     }
 
-    fn reply(&mut self, text: impl Into<String>) {
+    pub(super) fn reply(&mut self, text: impl Into<String>) {
         self.emit(Event::Reply { text: text.into() });
     }
 
@@ -283,6 +314,11 @@ impl Core {
         if let Err(e) = kept {
             self.pause(format!("the mode could not be saved: {e}"));
         }
+        // A step held under one mode is not the other's to run.
+        if std::mem::replace(&mut self.was, mode) != mode {
+            // A terminal's question is judged afresh under the new one.
+            self.end_held("the mode changed", |job| job.step.terminal.is_none());
+        }
         // What waited on Autopilot waits on the person now, and the other way
         // round a question is looked at afresh.
         self.waiting.clear();
@@ -292,8 +328,51 @@ impl Core {
     pub(super) fn stopped(&mut self) {
         self.held.clear();
         self.waiting.clear();
-        self.handled.clear();
-        self.moded(Mode::Manual);
+        self.lent.clear();
+        self.unask();
+    }
+
+    /// Nothing is being asked in words any more.
+    fn unask(&mut self) {
+        self.open = None;
+        self.parts.brain.forget_choice();
+    }
+
+    /// Lets go of held steps, saying why each one will not run.
+    fn end_held(&mut self, why: &str, gone: impl Fn(&Job) -> bool) {
+        let mut ids: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, job)| gone(job))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        self.drop_held(|job| ids.contains(&job.step.id));
+        for step in ids {
+            self.emit(Event::Ran {
+                step,
+                ok: false,
+                detail: why.into(),
+                ms: 0,
+            });
+        }
+    }
+
+    /// Whether the person has asked for something else since.
+    pub(super) fn superseded(&self, by: &Caller) -> bool {
+        *by == Caller::Person && self.shared.turn.load(Ordering::SeqCst) != self.turn
+    }
+
+    /// Waits for the screen to come to rest after what was sent.
+    pub(super) fn calm(&mut self) {
+        /// The screen rests once nothing is reported for this long.
+        const QUIET: Duration = Duration::from_millis(80);
+        /// And no longer than this, for what never rests.
+        const NOISY: Duration = Duration::from_millis(600);
+        if let Some(at) = self.stirred.take() {
+            // A platform that cannot tell is not waited on.
+            while at.elapsed() < NOISY && self.parts.native.wait(QUIET).unwrap_or(false) {}
+        }
     }
 
     pub(super) fn forget(&mut self, grant: &Grant) {
@@ -346,6 +425,7 @@ impl Core {
     /// What `guard` needs to judge `step` as things are now.
     pub(super) fn context(
         &mut self,
+        acts: &[Act],
         terminal: Option<&Terminal>,
         asked: &str,
         once: bool,
@@ -362,7 +442,7 @@ impl Core {
             },
             by: by.clone(),
             refused: self.refused.clone(),
-            grants: self.grants.clone(),
+            grants: self.grants.iter().chain(&self.lent).cloned().collect(),
             apps: self.parts.apps.iter().map(|a| a.id.clone()).collect(),
             own: std::process::id(),
             once,
@@ -387,17 +467,78 @@ impl Core {
                 }
                 Err(_) => context.window = windows.into_iter().find(|w| w.focused),
             }
+            self.reveal(&mut context.elements, acts);
         }
         Ok(context)
     }
 
-    pub(super) fn ask(&mut self, by: Caller, text: &str, at: Instant, epoch: u64) {
+    pub(super) fn ask(&mut self, by: Caller, text: &str, at: Instant, epoch: u64, turn: u64) {
         if !self.live(epoch) {
             return;
         }
         lock(&self.shared.state).paused = None;
         self.failed.clear();
-        self.request(Goal::new(text), text.to_string(), by, 0, at, epoch);
+        let mut text = text.to_string();
+        if by == Caller::Person {
+            self.turn = turn;
+            let last = self.held.keys().max().copied();
+            match brain::heard(&text) {
+                Said::Nothing | Said::Stop => return,
+                Said::Yes => {
+                    let Some(id) = last else {
+                        return;
+                    };
+                    // A word is never enough for what cannot be undone.
+                    if self.held[&id].step.risk == Risk::Final {
+                        return self.reply("That one needs a click or a key press.");
+                    }
+                    return self.answer(id, true, false, at, epoch);
+                }
+                Said::No => {
+                    self.unask();
+                    if let Some(id) = last {
+                        self.answer(id, false, false, at, epoch);
+                    }
+                    return;
+                }
+                Said::Instead(rest) => {
+                    self.unask();
+                    self.end_held("you turned it down", |job| Some(job.step.id) == last);
+                    text = rest;
+                }
+                Said::Question => {}
+                Said::Request => {
+                    if let Some(open) = self.open.take() {
+                        if let Ok(screen) = self.look() {
+                            if self.parts.brain.picks(&text, &screen) {
+                                let Open {
+                                    mut goal,
+                                    asked,
+                                    used,
+                                    ..
+                                } = open;
+                                goal.answer(&text);
+                                return self.request(goal, asked, by, used, at, epoch);
+                            }
+                        }
+                        // A few words that name no act are an answer that fits
+                        // nothing: the question stands.
+                        if !brain::commands(&text) && text.split_whitespace().count() <= 6 {
+                            let question = open.question.clone();
+                            self.open = Some(open);
+                            return self.reply(question);
+                        }
+                        self.unask();
+                    }
+                }
+            }
+            if brain::heard(&text) != Said::Question {
+                self.lent.clear();
+                self.waiting.clear();
+                self.end_held("you asked for something else", |job| !job.asked.is_empty());
+            }
+        }
+        self.request(Goal::new(&text), text.clone(), by, 0, at, epoch);
     }
 
     /// Carries a request on, a step at a time on a new look, until it is done,
@@ -412,11 +553,14 @@ impl Core {
         since: Instant,
         epoch: u64,
     ) {
+        goal.patience = PATIENCE;
         // A look that finds nothing to do counts too, so this always ends.
-        for _ in 0..2 * STEPS {
-            if !self.live(epoch) {
+        let mut looks = 2 * STEPS;
+        while looks > 0 {
+            if !self.live(epoch) || self.superseded(&by) {
                 return;
             }
+            self.calm();
             let screen = match self.look() {
                 Ok(screen) => screen,
                 Err(e) => return self.reply(format!("The screen could not be read: {e}")),
@@ -430,26 +574,39 @@ impl Core {
                 };
                 goal.next(brain, &screen, &mut sight)
             };
+            if let Ok(Next::Await(limit)) = next {
+                if let Err(e) = self.parts.native.wait(limit) {
+                    return self.reply(format!("The screen could not be watched: {e}"));
+                }
+                continue;
+            }
+            looks -= 1;
             let plan = match next {
                 Ok(Next::Act(plan)) => plan,
                 Ok(Next::Say(text)) => {
                     self.reply(text);
                     continue;
                 }
-                Ok(Next::Look) => continue,
+                Ok(Next::Look | Next::Await(_)) => continue,
                 Ok(Next::Done(_)) => return,
-                Ok(Next::Ask(text) | Next::Stuck(text)) => return self.reply(text),
+                Ok(Next::Ask(text)) => {
+                    if by == Caller::Person {
+                        self.open = Some(Open {
+                            goal,
+                            asked,
+                            question: text.clone(),
+                            used,
+                        });
+                    }
+                    return self.reply(text);
+                }
+                Ok(Next::Stuck(text)) => return self.reply(text),
                 Err(e) => return self.reply(e.to_string()),
             };
-            if !self.live(epoch) {
+            if !self.live(epoch) || self.superseded(&by) {
                 return;
             }
             used += plan.acts.len();
-            if used > ACTS {
-                return self.reply(format!(
-                    "That needs more than {ACTS} acts; nothing more was done."
-                ));
-            }
             let job = self.job(plan, &screen, asked.clone(), since, epoch);
             let job = Job {
                 by: by.clone(),
@@ -517,11 +674,13 @@ impl Core {
             .or(screen.window.as_ref())
             .map(|w| w.app.clone())
             .unwrap_or_default();
+        let mut elements = screen.elements.clone();
+        self.reveal(&mut elements, &step.acts);
         let seen = Seen {
             app,
             terminal,
             window: screen.window.as_ref().map(|w| w.id),
-            elements: screen.elements.clone(),
+            elements,
         };
         Job {
             step,
@@ -537,13 +696,35 @@ impl Core {
             epoch,
             since,
             seen,
+            left: None,
+        }
+    }
+
+    /// Adds the closed menu commands `acts` press, which no look lists.
+    fn reveal(&mut self, elements: &mut Vec<Element>, acts: &[Act]) {
+        for act in acts {
+            let Act::Press { element } = act else {
+                continue;
+            };
+            if elements.iter().any(|e| e.id == *element) {
+                continue;
+            }
+            // A command that cannot be listed stays unknown, and is asked about.
+            let menu = self.parts.native.menu(None).unwrap_or_default();
+            elements.extend(menu.into_iter().find(|e| e.id == *element));
         }
     }
 
     /// Judges a new step, then runs, holds or refuses it. Returns the request
     /// it was part of when it ran.
     pub(super) fn put(&mut self, mut job: Job) -> Option<Goal> {
-        let context = match self.context(job.seen.terminal.as_ref(), &job.asked, false, &job.by) {
+        let context = match self.context(
+            &job.step.acts,
+            job.seen.terminal.as_ref(),
+            &job.asked,
+            false,
+            &job.by,
+        ) {
             Ok(context) => context,
             Err(e) => {
                 self.reply(format!("The screen could not be read: {e}"));
@@ -587,7 +768,7 @@ impl Core {
         }
     }
 
-    fn hold(&mut self, job: Job, reason: String) {
+    pub(super) fn hold(&mut self, job: Job, reason: String) {
         let pending = Pending {
             step: job.step.clone(),
             reason,
@@ -600,11 +781,14 @@ impl Core {
         let (by, epoch) = (job.by.clone(), job.epoch);
         self.held.insert(job.step.id, job);
         if !unasked {
-            self.question(Question {
-                caller: by,
-                app,
-                pending,
-            }, epoch);
+            self.question(
+                Question {
+                    caller: by,
+                    app,
+                    pending,
+                },
+                epoch,
+            );
         }
     }
 
@@ -745,10 +929,20 @@ impl Core {
                 ms: 0,
             });
         }
-        if let Some(grant) = job.grant.clone().filter(|g| always && !self.grants.contains(g)) {
+        if let Some(grant) = job
+            .grant
+            .clone()
+            .filter(|g| always && !self.grants.contains(g))
+        {
             self.grants.push(grant);
             lock(&self.shared.state).grants.clone_from(&self.grants);
         }
+        // Without "always", the application stays allowed until the request
+        // ends.
+        if let Some(grant @ Grant::App { .. }) = job.grant.clone() {
+            self.lent.push(grant);
+        }
+        self.turn = self.shared.turn.load(Ordering::SeqCst);
         job.once = true;
         job.mode = self.mode();
         job.since = at;
@@ -821,8 +1015,15 @@ impl Core {
         }
     }
 
-    fn yielded(&mut self, job: Job) {
+    /// What the front window holds, to tell whether the person changed it.
+    pub(super) fn front(&mut self) -> Option<String> {
+        let tree = self.parts.native.look(None).ok()?;
+        Some(format!("{:?}{:?}", tree.window.id, tree.elements))
+    }
+
+    fn yielded(&mut self, mut job: Job) {
         if self.mode() == Mode::Autopilot {
+            job.left = job.seen.terminal.is_none().then(|| self.front()).flatten();
             self.pause("you are using the computer; going on when you are done");
             self.waiting.push_back(job);
         } else {

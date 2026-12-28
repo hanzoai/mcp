@@ -616,7 +616,7 @@ impl Sim {
             let screen = screen_of((self.scene)(&self.done));
             match goal.next(brain, &screen, &mut self.look).expect("next") {
                 Next::Act(plan) => self.done.extend(plan.acts.iter().map(act)),
-                Next::Say(_) | Next::Look => {}
+                Next::Say(_) | Next::Look | Next::Await(_) => {}
                 end => {
                     assert!(goal.steps() <= STEPS);
                     return (end, self.done);

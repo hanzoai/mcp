@@ -10,6 +10,7 @@ use crate::{Act, Role, Source};
 use anyhow::Result;
 use std::collections::{HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::time::{Duration, Instant};
 
 /// Steps one request may take.
 pub const STEPS: usize = 20;
@@ -27,6 +28,9 @@ pub enum Next {
     Ask(String),
     /// Nothing to do on this look; look again.
     Look,
+    /// What is named is not there yet; look again when the screen changes,
+    /// at the latest after this long.
+    Await(Duration),
     Done(String),
     Stuck(String),
 }
@@ -55,6 +59,10 @@ pub struct Goal {
     /// A switch was just flipped for the present part.
     flipped: bool,
     tongue: usize,
+    /// How long a named control may take to appear.
+    pub patience: Duration,
+    /// When the wait for the present part's control ends.
+    awaited: Option<Instant>,
 }
 
 fn fingerprint(screen: &Screen, eyes: &dyn Eyes) -> u64 {
@@ -105,6 +113,7 @@ impl Goal {
         self.looked.clear();
         self.scrolls = 0;
         self.flipped = false;
+        self.awaited = None;
     }
 
     fn stuck(&self, why: String) -> Next {
@@ -188,6 +197,11 @@ impl Goal {
                 Out::No(text) => return Ok(Next::Stuck(text)),
                 Out::Ask(text) => return Ok(Next::Ask(text)),
                 Out::Missing(want) => {
+                    let now = Instant::now();
+                    let until = *self.awaited.get_or_insert(now + self.patience);
+                    if now < until {
+                        return Ok(Next::Await(until - now));
+                    }
                     if let Some(next) = self.seek(&want, screen, eyes, print) {
                         return Ok(next);
                     }
@@ -273,7 +287,12 @@ impl Goal {
         }
         if let Some(window) = &screen.window {
             let (x, y) = window.rect.center();
-            let acts = vec![Act::Scroll { x, y, lines: -5, across: 0 }];
+            let acts = vec![Act::Scroll {
+                x,
+                y,
+                lines: -5,
+                across: 0,
+            }];
             if self.scrolls < SCROLLS && !self.failed.contains(&key(&acts)) {
                 self.scrolls += 1;
                 let plan = self.look_plan(screen, acts, "scroll");

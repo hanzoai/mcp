@@ -1,7 +1,7 @@
 //! Carrying a step out: look again, send one act, see that it happened.
 
 use super::lock;
-use super::run::{same, Core, End, Job};
+use super::run::{same, Core, End, Job, ACTS};
 use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
 use crate::{Act, Element, Rect, State, Verdict};
@@ -210,9 +210,9 @@ impl Core {
                     bail!("the cursor is not where it was put; nothing was chosen");
                 }
             }
-            return self.context(Some(seen), &job.asked, job.once, &job.by);
+            return self.context(&job.step.acts, Some(seen), &job.asked, job.once, &job.by);
         }
-        let context = self.context(None, &job.asked, job.once, &job.by)?;
+        let context = self.context(&job.step.acts, None, &job.asked, job.once, &job.by)?;
         let window = context.window.as_ref().map(|w| w.id);
         let opens = job
             .step
@@ -231,7 +231,7 @@ impl Core {
                         && a.role == b.role
                         && a.window == b.window
                         && b.enabled
-                        && b.showing => {}
+                        && (b.showing || !a.showing) => {}
                 _ => bail!("the control is no longer there as it was"),
             }
         }
@@ -312,6 +312,75 @@ impl Core {
         }
     }
 
+    /// Whether what the act was for is so although nothing changed: the text
+    /// is what the field holds, or the application is the one in front.
+    fn already(&mut self, act: &Act) -> Result<bool> {
+        let native = &mut self.parts.native;
+        Ok(match act {
+            Act::Type { text } => native
+                .look(None)?
+                .elements
+                .iter()
+                .any(|e| e.focused && !e.secret && e.value.as_deref() == Some(text.as_str())),
+            Act::Open { target } => native
+                .windows()?
+                .iter()
+                .any(|w| w.focused && w.app.eq_ignore_ascii_case(target)),
+            _ => false,
+        })
+    }
+
+    /// A press or a click goes to the window it was meant for. One of another
+    /// application over the point is brought behind; where it stays, nothing
+    /// is sent.
+    fn uncover(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Sent> {
+        let aim = match act {
+            Act::Press { element } => context
+                .elements
+                .iter()
+                .find(|e| e.id == *element && e.showing)
+                .map(|e| (e.rect.center(), e.window)),
+            Act::Click { x, y, .. } => context.window.as_ref().map(|w| ((*x, *y), w.id)),
+            _ => None,
+        };
+        let Some(((x, y), meant)) = aim else {
+            return Ok(Sent::Yes);
+        };
+        let Some(over) = self.covering(x, y, meant)? else {
+            return Ok(Sent::Yes);
+        };
+        match self.send(job, &Act::Focus { window: meant }, context)? {
+            Sent::Yes => {}
+            other => return Ok(other),
+        }
+        let start = Instant::now();
+        while self.covering(x, y, meant)?.is_some() {
+            if start.elapsed() >= self.pace.settle {
+                bail!("{over} covers it; nothing was sent");
+            }
+            self.parts.native.wait(AGAIN)?;
+        }
+        Ok(Sent::Yes)
+    }
+
+    /// The application whose window a click at the point would reach, when it
+    /// is not the one `meant` belongs to.
+    fn covering(&mut self, x: i32, y: i32, meant: u64) -> Result<Option<String>> {
+        // Where the platform cannot say what is on top, the point is taken as clear.
+        let Ok(Some(top)) = self.parts.native.over(x, y) else {
+            return Ok(None);
+        };
+        if top == meant {
+            return Ok(None);
+        }
+        let windows = self.parts.native.windows()?;
+        let pid = windows.iter().find(|w| w.id == meant).map(|w| w.pid);
+        Ok(windows
+            .iter()
+            .find(|w| w.id == top && Some(w.pid) != pid)
+            .map(|w| w.app.clone()))
+    }
+
     fn focused(&mut self, element: u64) -> Result<bool> {
         Ok(self
             .parts
@@ -337,7 +406,7 @@ impl Core {
                     End::Yield(Box::new(job))
                 }
             }
-            Err(e) => End::Failed(e.to_string()),
+            Err(e) => End::Failed(format!("{e:#}")),
         }
     }
 
@@ -345,9 +414,17 @@ impl Core {
         // Terminal text after our typing, which must still stand at Enter.
         let mut typed_as: Option<String> = None;
         while let Some(act) = job.step.acts.get(job.done).cloned() {
-            if !self.live(job.epoch) {
+            if !self.live(job.epoch) || self.superseded(&job.by) {
                 return Ok(Sent::Stopped);
             }
+            // Acts sent for the request before this step.
+            let before_it = job.used.saturating_sub(job.step.acts.len());
+            if before_it + job.done >= ACTS {
+                let why = format!("That needs more than {ACTS} acts; nothing more was done.");
+                self.reply(why.clone());
+                bail!(why);
+            }
+            self.calm();
             if self.shared.leaving.load(Ordering::SeqCst) {
                 return Ok(Sent::Stopped);
             }
@@ -373,6 +450,10 @@ impl Core {
                     bail!("something is already typed there; nothing was sent");
                 }
             }
+            match self.uncover(job, &act, &context)? {
+                Sent::Yes => {}
+                other => return Ok(other),
+            }
             let scrolls = matches!(act, Act::Scroll { .. });
             let window = context.window.as_ref().map(|w| w.rect);
             let picture = if scrolls {
@@ -381,7 +462,10 @@ impl Core {
                 None
             };
             match self.send(job, &act, &context)? {
-                Sent::Yes => job.done += 1,
+                Sent::Yes => {
+                    job.done += 1;
+                    self.stirred = Some(Instant::now());
+                }
                 other => return Ok(other),
             }
             let limit = if matches!(act, Act::Open { .. }) {
@@ -403,7 +487,7 @@ impl Core {
                         if start.elapsed() >= limit {
                             bail!("the window did not come to the front");
                         }
-                        std::thread::sleep(Duration::from_millis(10));
+                        self.parts.native.wait(Duration::from_millis(10))?;
                     }
                 }
                 Act::Reach { element } => {
@@ -412,7 +496,7 @@ impl Core {
                         if start.elapsed() >= limit {
                             bail!("the terminal did not take the keyboard");
                         }
-                        std::thread::sleep(Duration::from_millis(10));
+                        self.parts.native.wait(Duration::from_millis(10))?;
                     }
                 }
                 Act::Type { text } if terminal.is_some() => {
@@ -458,7 +542,12 @@ impl Core {
                         if !self.live(job.epoch) {
                             return Ok(Sent::Stopped);
                         }
-                        bail!("nothing changed, so it is not counted as done");
+                        if !self.already(&act)? {
+                            match &act {
+                                Act::Open { target } => bail!("{target} did not open"),
+                                _ => bail!("nothing changed, so it is not counted as done"),
+                            }
+                        }
                     }
                 }
             }

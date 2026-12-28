@@ -51,6 +51,12 @@ impl Core {
             }
             if let Some(mut job) = self.waiting.pop_front() {
                 lock(&self.shared.state).paused = None;
+                // What the person has been at is not acted on unasked: they may
+                // have done the step themselves.
+                if job.left.is_some() && job.left != self.front() {
+                    self.hold(job, "the screen changed while you were using it".into());
+                    return;
+                }
                 job.since = Instant::now();
                 let (asked, used, by, epoch) =
                     (job.asked.clone(), job.used, job.by.clone(), job.epoch);

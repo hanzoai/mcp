@@ -3,15 +3,17 @@
 //! the app holds.
 
 mod act;
+#[cfg(test)]
+mod parity;
 mod run;
 mod stand;
-mod view;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use crate::apps::App;
 use crate::ask::Ask;
-use crate::brain::Brain;
+use crate::brain::{self, Brain, Said};
 use crate::guard::Grant;
 use crate::memory::{Record, Store};
 use crate::terminals::Watch;
@@ -100,6 +102,8 @@ struct Shared {
     gate: Mutex<()>,
     /// Advanced by `stop`; work begun before is dropped.
     epoch: AtomicU64,
+    /// Advanced by each new request of the person; the one under way ends.
+    turn: AtomicU64,
     /// The seat is being let go: the act in hand is the last.
     leaving: AtomicBool,
     /// The system's question is on the screen: nothing is sent while it is,
@@ -124,6 +128,7 @@ enum Command {
         text: String,
         at: Instant,
         epoch: u64,
+        turn: u64,
     },
     Answer {
         step: u64,
@@ -237,12 +242,25 @@ impl Pilot {
 
     /// A request on behalf of `by`, which is held to what `by` may do.
     pub fn ask_by(&self, by: Caller, text: impl Into<String>) {
+        let text = text.into();
+        if by == Caller::Person {
+            match brain::heard(&text) {
+                // Said while work is under way, so it cannot wait its turn.
+                Said::Stop => return self.stop(),
+                Said::Request | Said::Instead(_) => {
+                    self.shared.turn.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+        }
+        let turn = self.shared.turn.load(Ordering::SeqCst);
         let epoch = self.shared.epoch.load(Ordering::SeqCst);
         self.send(Command::Ask {
             by,
-            text: text.into(),
+            text,
             at: Instant::now(),
             epoch,
+            turn,
         });
     }
 
@@ -264,18 +282,16 @@ impl Pilot {
         self.send(Command::Forget(grant));
     }
 
-    /// Once this returns no further event is sent to the desktop, and the mode
-    /// is Manual.
+    /// Once this returns no further event is sent to the desktop. The mode is
+    /// the one it was.
     pub fn stop(&self) {
         self.shared.epoch.fetch_add(1, Ordering::SeqCst);
         {
             let _gate = lock(&self.shared.gate);
             let mut state = lock(&self.shared.state);
-            state.mode = Mode::Manual;
             state.pending.clear();
             state.paused = None;
         }
-        self.shared.publish(&Event::Mode { mode: Mode::Manual });
         self.shared.publish(&Event::Paused {
             reason: "stopped".into(),
         });
@@ -345,7 +361,8 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 text,
                 at,
                 epoch,
-            }) => core.ask(by, &text, at, epoch),
+                turn,
+            }) => core.ask(by, &text, at, epoch, turn),
             Ok(Command::Answer {
                 step,
                 allow,
