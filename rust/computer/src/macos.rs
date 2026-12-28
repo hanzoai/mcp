@@ -130,7 +130,8 @@ impl Mac {
             }
         }
         self.windows.clear();
-        let mut focused = front;
+        // While a window of ours has the keyboard, no listed one does.
+        let mut focused = front.filter(|_| !app::ours());
         let mut out = Vec::with_capacity(listed.len());
         for w in listed {
             // The front application's first window on screen has the keyboard.

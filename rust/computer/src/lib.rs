@@ -170,6 +170,8 @@ pub struct Shot {
 }
 
 pub trait Native: Send {
+    /// Front first. The `focused` one has the keyboard; none is while a window
+    /// that is not listed has it.
     fn windows(&mut self) -> Result<Vec<Window>>;
     /// The controls of one window, the focused one when `None`.
     fn look(&mut self, window: Option<u64>) -> Result<Tree>;

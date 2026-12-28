@@ -36,7 +36,7 @@ impl Linux {
         Ok(())
     }
 
-    fn states(&self, window: u32) -> Vec<u32> {
+    pub(super) fn states(&self, window: u32) -> Vec<u32> {
         self.words(window, self.atoms.state)
     }
 

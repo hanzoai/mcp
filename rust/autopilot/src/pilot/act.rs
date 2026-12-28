@@ -2,9 +2,10 @@
 
 use super::lock;
 use super::run::{same, Core, End, Job, NOISY};
+use super::view::{front, OURS};
 use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
-use crate::{Act, Element, Rect, State, Verdict};
+use crate::{Act, Element, Rect, State, Verdict, Window};
 use anyhow::{anyhow, bail, Result};
 use hanzo_computer::Shot;
 use std::sync::atomic::Ordering;
@@ -375,13 +376,49 @@ impl Core {
 
     /// The window in front.
     fn front_window(&mut self) -> Result<Option<u64>> {
-        Ok(self
-            .parts
-            .native
-            .windows()?
-            .iter()
-            .find(|w| w.focused)
-            .map(|w| w.id))
+        Ok(front(&self.parts.native.windows()?).map(|w| w.id))
+    }
+
+    /// Waits until the window has the keyboard.
+    fn came(&mut self, window: u64) -> Result<()> {
+        let start = Instant::now();
+        let here = |w: &Window| w.id == window && w.focused;
+        while !self.parts.native.windows()?.iter().any(here) {
+            if start.elapsed() >= self.pace.settle {
+                bail!("the window did not come to the front");
+            }
+            self.parts.native.wait(Duration::from_millis(10))?;
+        }
+        Ok(())
+    }
+
+    /// Gives the keyboard to the window in front where Hanzo's own has it, before
+    /// a step that types, clicks or scrolls there. Whether it did: what is
+    /// focused shows only now, so the step is then chosen again.
+    pub(super) fn yields(&mut self, job: &Job, context: &Context) -> Result<bool> {
+        let direct = |a: &Act| {
+            matches!(
+                a,
+                Act::Type { .. }
+                    | Act::Keys { .. }
+                    | Act::Hold { .. }
+                    | Act::Click { .. }
+                    | Act::Move { .. }
+                    | Act::Drag { .. }
+                    | Act::Scroll { .. }
+            )
+        };
+        let Some(window) = context.window.as_ref().filter(|w| !w.focused) else {
+            return Ok(false);
+        };
+        if job.step.terminal.is_some() || !job.step.acts.iter().any(direct) {
+            return Ok(false);
+        }
+        let window = window.id;
+        match self.one(job, &Act::Focus { window }, context)? {
+            Sent::Yes => self.came(window).map(|()| true),
+            _ => Ok(false),
+        }
     }
 
     /// Waits for another window to come to the front, which shows that what
@@ -459,6 +496,9 @@ impl Core {
         };
         if top == meant {
             return Ok(None);
+        }
+        if top == OURS {
+            return Ok(Some("Hanzo".into()));
         }
         let windows = self.parts.native.windows()?;
         let pid = windows.iter().find(|w| w.id == meant).map(|w| w.pid);
@@ -576,19 +616,7 @@ impl Core {
             match &act {
                 Act::Move { .. } | Act::Hold { .. } | Act::Release { .. } => {}
                 Act::Focus { window } => {
-                    let start = Instant::now();
-                    while !self
-                        .parts
-                        .native
-                        .windows()?
-                        .iter()
-                        .any(|w| w.id == *window && w.focused)
-                    {
-                        if start.elapsed() >= limit {
-                            bail!("the window did not come to the front");
-                        }
-                        self.parts.native.wait(Duration::from_millis(10))?;
-                    }
+                    self.came(*window)?;
                     self.stirred = None;
                 }
                 Act::Reach { element } => {

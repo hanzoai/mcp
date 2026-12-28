@@ -355,6 +355,16 @@ impl Goal {
         }
     }
 
+    /// The chosen step was never sent: it is chosen again.
+    pub(crate) fn unsent(&mut self) {
+        self.step = None;
+        self.state = Status::Waiting;
+        if let Some(last) = self.memo.last.take() {
+            self.memo.chosen.remove(&last.key);
+            self.memo.looked.retain(|why| hash(why) != last.why);
+        }
+    }
+
     /// Whether the step chosen last only looks for something.
     pub(crate) fn looking(&self) -> bool {
         self.memo.last.as_ref().is_some_and(|l| l.looking)
@@ -404,10 +414,9 @@ impl Goal {
         if let Some(last) = &mut self.memo.last {
             last.unsure = !sent.contains(&last.why);
         }
-        // A held step went with the process; it is chosen again.
-        if self.step.take().is_some() {
-            self.state = Status::Waiting;
-            self.memo.last = None;
+        // A held step went with the process.
+        if self.step.is_some() {
+            self.unsent();
         }
         if self.state == Status::Working {
             self.state = Status::Waiting;

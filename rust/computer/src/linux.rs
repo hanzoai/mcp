@@ -592,8 +592,10 @@ impl Native for Linux {
                 })
                 .collect();
         }
-        // Front first.
-        let list: Vec<Window> = ids.into_iter().rev().filter_map(|w| self.describe(w, active)).collect();
+        // Front first; a minimized one keeps its place in the stack, and is behind.
+        let (away, shown): (Vec<u32>, Vec<u32>) =
+            ids.into_iter().rev().partition(|w| self.states(*w).contains(&self.atoms.hidden));
+        let list: Vec<Window> = shown.into_iter().chain(away).filter_map(|w| self.describe(w, active)).collect();
         self.listed = mark.filter(|_| managed).map(|at| (at, list.clone()));
         Ok(list)
     }

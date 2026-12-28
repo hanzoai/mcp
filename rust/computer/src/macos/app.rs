@@ -159,6 +159,11 @@ pub fn running(pid: u32) -> Option<objc2::rc::Retained<NSRunningApplication>> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t)
 }
 
+/// Whether this process is the application in use.
+pub fn ours() -> bool {
+    NSRunningApplication::currentApplication().isActive()
+}
+
 pub fn electron(pid: u32) -> bool {
     running(pid)
         .and_then(|a| a.bundleURL())

@@ -76,6 +76,8 @@ struct Desk {
     elements: Vec<Element>,
     opened: Vec<String>,
     front: Option<u64>,
+    /// Hanzo's own prompt is up and has the keyboard.
+    prompt: bool,
     idle: Duration,
     sent: Vec<Act>,
     /// Acts are accepted and change nothing.
@@ -122,6 +124,7 @@ fn desk() -> Desk {
         elements,
         opened: Vec::new(),
         front: None,
+        prompt: false,
         idle: Duration::from_secs(3600),
         sent: Vec::new(),
         deaf: false,
@@ -151,10 +154,14 @@ impl Desk {
             focused,
         };
         let mut all = vec![
-            window(1, "calculator", self.front.is_none()),
-            window(2, "gnome-terminal", self.front.is_some()),
+            window(1, "calculator", !self.prompt && self.front.is_none()),
+            window(2, "gnome-terminal", !self.prompt && self.front.is_some()),
         ];
         all[0].pid = 100;
+        if self.prompt {
+            all.insert(0, window(9, "hanzo-desktop", true));
+            all[0].pid = std::process::id();
+        }
         for (i, name) in self.opened.iter().enumerate() {
             all.push(window(3 + i as u64, name, false));
         }
@@ -192,13 +199,18 @@ impl Desk {
                 }
             }
             Act::Reach { element } => self.front = Some(*element),
-            Act::Focus { .. } => self.front = None,
+            Act::Focus { .. } => {
+                self.front = None;
+                self.prompt = false;
+            }
             Act::Open { target } => self.opened.push(target.clone()),
             Act::Type { text } => {
                 let extra = if self.mangle { "; rm -rf /" } else { "" };
                 if let Some(tab) = self.front.and_then(|id| self.tab(id)) {
                     tab.input.push_str(text);
                     tab.input.push_str(extra);
+                } else if let Some(field) = self.elements.iter_mut().find(|e| e.focused) {
+                    field.value = Some(field.value.take().unwrap_or_default() + text);
                 }
             }
             Act::Keys { chord } => {
@@ -272,18 +284,21 @@ impl Native for Fake {
         Ok(self.desk().windows())
     }
 
-    fn look(&mut self, _window: Option<u64>) -> Result<Tree> {
+    fn look(&mut self, window: Option<u64>) -> Result<Tree> {
         let desk = self.desk();
         let window = desk
             .windows()
             .into_iter()
-            .find(|w| w.focused)
+            .find(|w| window.map_or(w.focused, |id| w.id == id))
             .ok_or_else(|| anyhow!("no window"))?;
-        let elements = if desk.front.is_some() {
+        let mut elements = if desk.front.is_some() {
             desk.terminal_elements()
         } else {
             desk.elements.clone()
         };
+        for e in &mut elements {
+            e.focused &= !desk.prompt;
+        }
         Ok(Tree { window, elements })
     }
 
@@ -551,6 +566,38 @@ fn cowork_holds_until_allowed_and_always_remembers_the_app() {
     assert_eq!(r.proposed().1, Verdict::Run);
     assert!(r.ran().1);
     assert_eq!(r.desk.sent(), presses(&[8, 9]));
+}
+
+#[test]
+fn a_step_held_when_the_mode_changes_is_not_done() {
+    let r = rig(desk());
+    let id = r.pilot.ask("open notes and add 2 and 2");
+    assert!(matches!(r.proposed().1, Verdict::Hold { .. }));
+    r.pilot.set_mode(Mode::Autopilot);
+    r.goal(id, "done");
+    let mut want = vec![Act::Open {
+        target: "notes".into(),
+    }];
+    want.extend(presses(&[3, 11, 3, 12]));
+    assert_eq!(r.desk.sent(), want);
+}
+
+#[test]
+fn a_request_typed_in_the_prompt_is_about_the_window_behind_it() {
+    let mut d = desk();
+    d.prompt = true;
+    let mut field = element(25, Role::Field, "Name");
+    field.focused = true;
+    d.elements.push(field);
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.ask("type hello");
+    assert!(r.ran().1);
+    // The prompt gives the keyboard back before the first letter.
+    let hello = Act::Type {
+        text: "hello".into(),
+    };
+    assert_eq!(r.desk.sent(), [Act::Focus { window: 1 }, hello]);
 }
 
 #[test]

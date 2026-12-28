@@ -189,6 +189,11 @@ impl Core {
         self.free(id);
     }
 
+    /// Its step was never sent: the goal chooses it again.
+    pub(super) fn unsent(&mut self, id: u64) {
+        self.change(id, |run| run.goal.unsent());
+    }
+
     /// A held step went away unanswered: the goal chooses again.
     pub(super) fn released(&mut self, id: u64, step: u64) {
         if self

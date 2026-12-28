@@ -2,6 +2,7 @@
 
 use super::act::DEEP;
 use super::act::STILL;
+use super::view::front;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
 use crate::ask::{Answer, Ask, Question, Reply};
@@ -377,6 +378,7 @@ impl Core {
         for step in ids {
             let goal = self.goal_of(step);
             self.drop_held(|job| job.step.id == step);
+            self.unsent(goal.unwrap_or(0));
             self.emit(Event::Ran {
                 step,
                 ok: false,
@@ -430,7 +432,7 @@ impl Core {
         // A window without readable controls still has rules that apply.
         let (mut window, elements) = match native.look(None) {
             Ok(tree) => (Some(tree.window), tree.elements),
-            Err(_) => (windows.iter().find(|w| w.focused).cloned(), Vec::new()),
+            Err(_) => (front(&windows).cloned(), Vec::new()),
         };
         // A picture covers only what is on the display, so that is what a point
         // in it is measured against.
@@ -496,7 +498,7 @@ impl Core {
                     context.window = Some(tree.window);
                     context.elements = tree.elements;
                 }
-                Err(_) => context.window = windows.into_iter().find(|w| w.focused),
+                Err(_) => context.window = front(&windows).cloned(),
             }
             self.reveal(&mut context.elements, acts);
         }
@@ -624,6 +626,13 @@ impl Core {
         job.step.risk = guard::risk(&job.step, &context);
         job.grant = guard::grant(&job.step, &context);
         let verdict = guard::judge(self.mode(), &job.step, &context);
+        if verdict == Verdict::Run {
+            match self.yields(&job, &context) {
+                Ok(true) => return self.unsent(job.goal),
+                Ok(false) => {}
+                Err(e) => return self.missed(job.goal, &format!("{e:#}")),
+            }
+        }
         // A second look at what is already held keeps its number, so the
         // person's answer to it is never lost to a look made meanwhile.
         if let Some(element) = job.step.terminal {
