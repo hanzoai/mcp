@@ -443,7 +443,7 @@ fn a_press_is_timed() {
                         assert!(ok, "{detail}");
                         break;
                     }
-                    Event::Reply { text } => panic!("{text}"),
+                    Event::Reply { text, .. } => panic!("{text}"),
                     _ => {}
                 }
             }
@@ -719,7 +719,7 @@ fn a_sum_is_timed() {
                     last = Some(start.elapsed());
                     said.push(format!("{ok} {detail} at {:.0?}", start.elapsed()));
                 }
-                Event::Reply { text } => said.push(text),
+                Event::Reply { text, .. } => said.push(text),
                 _ => {}
             }
         }
