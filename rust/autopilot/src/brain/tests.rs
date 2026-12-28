@@ -1,7 +1,7 @@
-use super::stub::{chat, ok, Reply, Stub};
+use super::stub::{ok, Reply, Stub};
 use super::*;
 use crate::{Rect, Role, State};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -245,8 +245,9 @@ fn the_rule_path_takes_under_a_millisecond() {
         }
         let each = start.elapsed() / 200;
         println!("rule {request:?}: {each:?}");
+        // A bound on time means something only in an optimized build.
         assert!(
-            each.as_micros() < 1000 || cfg!(debug_assertions) && each.as_millis() < 10,
+            cfg!(debug_assertions) || each.as_micros() < 1000,
             "{request}: {each:?}"
         );
     }
@@ -347,7 +348,7 @@ fn cloud() -> Stub {
         if r.line.contains("/models") {
             ok(json!({"data": [{"id": "gpt-4"}, {"id": "zen7"}]}))
         } else {
-            let mut reply = chat(json!({"id": "c1", "answer": "yes"}));
+            let mut reply = super::stub::chat(json!({"id": "c1", "answer": "yes"}));
             reply.header = Some(("x-hanzo-rung", "nvidia/nemotron-3.5".into()));
             reply
         }
@@ -373,7 +374,7 @@ fn with_the_cloud_off_nothing_is_sent() {
     let redirect = Stub::on("127.0.0.1", move |_| Reply {
         status: 307,
         header: Some(("location", format!("{away}/chat/completions"))),
-        body: Value::Null,
+        body: serde_json::Value::Null,
     });
     offered(plan(
         &brain(&redirect.url, &cloud.url, false),

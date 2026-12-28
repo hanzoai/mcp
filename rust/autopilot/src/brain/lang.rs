@@ -492,11 +492,14 @@ fn trimmed(text: &str) -> String {
     }
 }
 
+/// A pattern that fits, and where each of its slots lies.
+type Match = (&'static Pattern, Vec<(char, usize, usize)>);
+
 fn exact(text: &str) -> Option<Request> {
     let original: Vec<char> = text.chars().collect();
     let low: Vec<char> = original.iter().map(|&c| fold(c)).collect();
     let home = guess(text);
-    let mut best: Option<(&Pattern, Vec<(char, usize, usize)>)> = None;
+    let mut best: Option<Match> = None;
     for pattern in &book().patterns {
         if let Some((found, _)) = &best {
             if pattern.weight < found.weight || found.lang == home {

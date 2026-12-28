@@ -257,11 +257,13 @@ impl Cx<'_> {
     }
 
     /// The one control `want` names, or what to say instead.
+    #[allow(clippy::result_large_err)]
     fn one<'s>(&mut self, want: &Name, screen: &'s Screen) -> Result<&'s Element, Out> {
         self.sole(want, &find::matches(want, shown(screen)))
     }
 
     /// The one of `found` that can be used, or what to say instead.
+    #[allow(clippy::result_large_err)]
     fn sole<'s>(&mut self, want: &Name, found: &[&'s Element]) -> Result<&'s Element, Out> {
         let live: Vec<&Element> = found.iter().copied().filter(|e| e.enabled).collect();
         match live.as_slice() {

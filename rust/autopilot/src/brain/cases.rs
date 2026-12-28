@@ -782,6 +782,76 @@ const ASKED: &[&str] = &[
     "pulsa guardar",
 ];
 
+/// The same requests in each language, for timing the rules.
+const TIMED: &[(&str, &[&str])] = &[
+    (
+        "en",
+        &[
+            "press save",
+            "turn on wifi",
+            "type hello into search",
+            "scroll down",
+            "open calculator",
+            "press enter",
+        ],
+    ),
+    (
+        "zh",
+        &[
+            "点击保存",
+            "打开wifi",
+            "在search输入hello",
+            "向下滚动",
+            "打开calculator",
+            "按回车",
+        ],
+    ),
+    (
+        "fr",
+        &[
+            "clique sur enregistrer",
+            "active le wifi",
+            "tape hello dans search",
+            "fais défiler vers le bas",
+            "ouvre calculator",
+            "appuie sur entrée",
+        ],
+    ),
+    (
+        "ko",
+        &[
+            "저장 눌러",
+            "wifi 켜",
+            "search에 hello 입력해",
+            "아래로 스크롤",
+            "calculator 열어",
+            "엔터 눌러",
+        ],
+    ),
+    (
+        "pl",
+        &[
+            "kliknij zapisz",
+            "włącz wifi",
+            "wpisz hello w search",
+            "przewiń w dół",
+            "otwórz calculator",
+            "naciśnij enter",
+        ],
+    ),
+    (
+        "es",
+        &[
+            "pulsa guardar",
+            "activa el wifi",
+            "escribe hello en search",
+            "baja",
+            "abre calculator",
+            "pulsa intro",
+        ],
+    ),
+];
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -838,30 +908,36 @@ fn the_rules_decide_within_five_milliseconds_on_500_controls() {
         )
     }));
     assert_eq!(screen.elements.len(), 500);
-    let mut times = Vec::new();
-    for _ in 0..if cfg!(debug_assertions) { 4 } else { 200 } {
-        for request in ASKED {
-            let mut look = Look::default();
-            let start = Instant::now();
-            brain.think(request, &screen, &mut look).expect(request);
-            times.push(start.elapsed());
-            assert_eq!(look.shots, 0, "{request}");
+    for (language, requests) in TIMED {
+        let mut times = Vec::new();
+        for _ in 0..if cfg!(debug_assertions) { 4 } else { 200 } {
+            for request in *requests {
+                let mut look = Look::default();
+                let start = Instant::now();
+                brain.think(request, &screen, &mut look).expect(request);
+                times.push(start.elapsed());
+                assert_eq!(look.shots, 0, "{request}");
+            }
         }
+        times.sort_unstable();
+        let at = |p: usize| times[(times.len() - 1) * p / 100];
+        println!(
+            "rules over 500 controls, {language}: n={} p50 {:?} p95 {:?} max {:?}",
+            times.len(),
+            at(50),
+            at(95),
+            at(100)
+        );
+        for request in *requests {
+            let got = think(&brain, &screen, &mut Look::default(), request);
+            println!("  {request} -> {got}");
+        }
+        assert!(
+            cfg!(debug_assertions) || at(95).as_millis() < 5,
+            "{language}: p95 {:?}",
+            at(95)
+        );
     }
-    times.sort_unstable();
-    let at = |p: usize| times[(times.len() - 1) * p / 100];
-    println!(
-        "rules over 500 controls: n={} p50 {:?} p95 {:?} max {:?}",
-        times.len(),
-        at(50),
-        at(95),
-        at(100)
-    );
-    assert!(
-        cfg!(debug_assertions) || at(95).as_millis() < 5,
-        "p95 {:?}",
-        at(95)
-    );
 }
 
 /// gnome-calculator 46's basic keypad as read over AT-SPI: every key is a push
