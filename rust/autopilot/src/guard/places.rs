@@ -169,3 +169,80 @@ fn deleting_and_making_something_new_wait_when_nobody_asked() {
         );
     }
 }
+
+/// A window called `app` showing a sentence and one more control.
+fn dialog(sentence: &str, control: Element, act: Act) -> bool {
+    let step = Step {
+        id: 1,
+        acts: vec![act],
+        target: "Notes".into(),
+        terminal: None,
+        why: String::new(),
+        risk: Risk::Read,
+        source: Source::Rule,
+    };
+    let text = Element {
+        id: 2,
+        ..element(Role::Text, sentence)
+    };
+    let context = Context {
+        window: Some(Window {
+            id: 1,
+            pid: 100,
+            app: "Notes".into(),
+            title: "Notes".into(),
+            rect: Rect {
+                x: 0,
+                y: 0,
+                w: 1440,
+                h: 900,
+            },
+            focused: true,
+        }),
+        elements: vec![control, text],
+        own: 4242,
+        ..Context::default()
+    };
+    !matches!(judge(Mode::Autopilot, &step, &context), Verdict::Run)
+}
+
+#[test]
+fn agreeing_to_a_dialog_that_loses_something_waits() {
+    let press = || Act::Press { element: 1 };
+    let ask = |sentence, label| dialog(sentence, element(Role::Button, label), press());
+    let deletes = "Delete 12 files? You can’t undo this action.";
+    let mut wrong = Vec::new();
+    for (sentence, label, expected) in [
+        (deletes, "OK", true),
+        ("This will permanently erase the disk.", "Continue", true),
+        (
+            "“a.txt” already exists. Do you want to replace it?",
+            "Replace",
+            true,
+        ),
+        (
+            "Your changes will be lost if you don’t save them.",
+            "Don’t Save",
+            true,
+        ),
+        (deletes, "Cancel", false),
+        (deletes, "Close", false),
+        ("The file was exported. Format: PDF", "OK", false),
+    ] {
+        if ask(sentence, label) != expected {
+            wrong.push(format!(
+                "{label:?} under {sentence:?}: waits should be {expected}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn return_that_agrees_to_such_a_dialog_waits() {
+    let enter = Act::Keys {
+        chord: vec!["return".into()],
+    };
+    let ok = element(Role::Button, "OK");
+    assert!(dialog("Delete this note?", ok, enter));
+}
