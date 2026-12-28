@@ -310,6 +310,18 @@ pub(super) fn shown(screen: &Screen) -> impl Iterator<Item = &Element> {
         .filter(|e| e.showing && !e.secret && !e.name.trim().is_empty())
 }
 
+/// The web address a text is, when it is one.
+fn address(text: &str) -> Option<String> {
+    if text.contains("://") {
+        return (!text.contains(' ')).then(|| text.to_string());
+    }
+    let host = text.split('/').next().unwrap_or_default();
+    let known = host.rsplit_once('.').is_some_and(|(name, end)| {
+        !name.is_empty() && lang::is("w.domain", &end.to_ascii_lowercase())
+    });
+    (known && !text.contains(' ') && text.is_ascii()).then(|| format!("https://{text}"))
+}
+
 /// A part without its full stop. A mark standing alone is the thing named:
 /// "press !".
 fn sentence(part: &str) -> &str {
@@ -687,32 +699,9 @@ impl Cx<'_> {
             return Out::Missing(want);
         }
         let mut target = unquote(said).trim().to_string();
-        let web = !target.contains(' ')
-            && target.contains('.')
-            && target.is_ascii()
-            && target.rsplit('.').next().is_some_and(|end| {
-                matches!(
-                    end.split('/').next(),
-                    Some(
-                        "com" | "org" | "net" | "io" | "ai" | "dev" | "app" | "co" | "edu" | "gov"
-                    )
-                )
-            })
-            || target.contains("://");
-        if web {
-            if !target.contains("://") {
-                target = format!("https://{target}");
-            }
-            let why = format!("Open {target}.");
-            return self.act(vec![Act::Open { target }], why);
-        }
-        // "this email" is a thing on the screen, not an application.
-        if lang::plain(said)
-            .split(' ')
-            .next()
-            .is_some_and(|w| lang::is("w.demonstrative", w))
-        {
-            return Out::Unknown { question: false };
+        if let Some(address) = address(&target) {
+            let why = format!("Open {address}.");
+            return self.act(vec![Act::Open { target: address }], why);
         }
         let installed = {
             let mut apps = self
@@ -1229,6 +1218,10 @@ impl Cx<'_> {
     fn hidden(&mut self, want: &Name) -> Option<Out> {
         let menu = self.eyes.menu().unwrap_or_default();
         let mut found = find::matches(want, menu.iter().filter(|e| e.enabled));
+        // A word that means different things in different applications.
+        if lang::is("w.vague", &want.bare) {
+            return None;
+        }
         // A closed menu is not on the screen: its command is taken only by its
         // own name or meaning, never by a likeness.
         let meant = lang::meanings(&want.bare);
@@ -1252,14 +1245,22 @@ impl Cx<'_> {
                     for holder in self.eyes.within(e) {
                         path.extend(words(&holder));
                     }
+                    let extra = |at: usize| {
+                        let w = said[at].as_str();
+                        let next = said.get(at + 1);
+                        let before = at.checked_sub(1).map(|i| said[i].as_str());
+                        // "this file" and "the page" are what is open; "the
+                        // file" is some file, and no command of this one.
+                        path.iter().any(|p| p == w)
+                            || lang::is("w.menus", w) && before != Some("the")
+                            || lang::is("w.article", w)
+                                && (w != "the" || next.is_none_or(|n| n != "file"))
+                            || matches!(w, "document" | "file" | "page")
+                                && (before == Some("this") || w == "page")
+                    };
                     own.iter().all(|w| said.contains(w))
-                        && said.len() > 1
-                        && said.iter().all(|w| {
-                            path.contains(w)
-                                || lang::is("w.article", w)
-                                || (said.iter().any(|w| w == "this")
-                                    && matches!(w.as_str(), "document" | "file" | "page"))
-                        })
+                        && said.len() > own.len()
+                        && (0..said.len()).all(extra)
                 })
                 .collect();
         }
@@ -1626,9 +1627,17 @@ impl Cx<'_> {
             // Every other kind is a shortcut by its own name, unless the
             // application has a button of exactly the words said.
             what => {
-                let said = lang::plain(text);
-                let own = shown(self.screen)
-                    .find(|e| e.enabled && e.role == Role::Button && find::label(&e.name) == said);
+                let bare = |words: &str| {
+                    words
+                        .split(' ')
+                        .filter(|w| !matches!(*w, "the" | "this" | "a"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let said = bare(&lang::plain(text));
+                let own = shown(self.screen).find(|e| {
+                    e.enabled && e.role == Role::Button && bare(&find::label(&e.name)) == said
+                });
                 match own {
                     Some(e) => self.press(e, Vec::new(), false),
                     None => self.shortcut(what),
@@ -1652,7 +1661,17 @@ impl Cx<'_> {
             }
             return Out::Unknown { question: true };
         }
-        let want = name(text, self.lang);
+        // "openfoobar.com" on its own may be a verb that lost its space.
+        let low = text.to_ascii_lowercase();
+        let glued = (low.starts_with("open") || low.starts_with("visit"))
+            && !["openai.", "opentable.", "open."]
+                .iter()
+                .any(|own| low.starts_with(own));
+        if let Some(target) = address(text).filter(|_| !glued || low.contains("://")) {
+            let why = format!("Open {target}.");
+            return self.act(vec![Act::Open { target }], why);
+        }
+        let want = name(&lang::trimmed(text.trim_end_matches(['?', '？'])), self.lang);
         let screen = self.screen;
         let found: Vec<&Element> = find::matches(&want, shown(screen).filter(|e| e.enabled))
             .into_iter()

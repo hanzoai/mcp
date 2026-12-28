@@ -319,9 +319,40 @@ pub(super) fn search(query: &str) -> String {
     page.replace("{q}", &escaped)
 }
 
+/// An address as it is written: "dot com" is ".com", and a verb that lost its
+/// space is given it back where what follows is surely a site.
+fn spaced(request: &str) -> String {
+    let mut text = request.to_string();
+    for end in ["com", "org", "net"] {
+        text = text.replace(&format!(" dot {end}"), &format!(".{end}"));
+    }
+    let Some((verb, rest)) = ["open", "visit"].iter().find_map(|verb| {
+        let head = text.get(..verb.len())?;
+        head.eq_ignore_ascii_case(verb)
+            .then(|| (*verb, &text[verb.len()..]))
+    }) else {
+        return text;
+    };
+    let low = rest.to_ascii_lowercase();
+    let site = low.split(['.', '/']).next().unwrap_or_default();
+    let sure = is("w.known_sites", site) && low[site.len()..].starts_with('.');
+    if sure {
+        format!("{verb} {rest}")
+    } else {
+        text
+    }
+}
+
 /// The site a search names, "cats on youtube", and what is left to look for.
 fn site(query: &str) -> (&str, &str) {
-    for name in ["youtube", "google", "github", "wikipedia", "amazon"] {
+    for name in [
+        "youtube",
+        "google",
+        "github",
+        "wikipedia",
+        "amazon",
+        "arxiv",
+    ] {
         for on in all("w.site_on") {
             let tail = format!(" {on} {name}");
             let head = format!("{on} {name} ");
@@ -716,7 +747,16 @@ pub(super) fn asks(text: &str) -> bool {
         return true;
     }
     let marked = text.ends_with(['?', '？']);
+    // "could you duplicate this file?" asks for the doing; "can you tell me"
+    // asks to be told.
+    let politely = all("w.polite").any(|w| {
+        folded(text)
+            .strip_prefix(w)
+            .and_then(|r| r.strip_prefix(' '))
+            .is_some_and(|r| !all("w.tell").any(|t| r.starts_with(t)))
+    });
     marked
+        && !politely
         && matches!(
             worded,
             None | Some(
@@ -984,7 +1024,7 @@ fn placed(part: String) -> Vec<String> {
 /// Splits a compound request into its parts. Quoted text is never split, and a
 /// message for an agent is taken whole.
 pub fn split(request: &str) -> Vec<String> {
-    let mut rest = corrected(composed(request).trim());
+    let mut rest = corrected(&spaced(composed(request).trim()));
     // A sound made while thinking, or a request taken back, asks for nothing.
     let said = plain(&rest);
     if is("w.filler", &said) || is("w.cancel", &said) {

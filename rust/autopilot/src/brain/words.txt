@@ -31,6 +31,7 @@ google = https://www.google.com/search?q={q}
 github = https://github.com/search?q={q}
 wikipedia = https://en.wikipedia.org/w/index.php?search={q}
 amazon = https://www.amazon.com/s?k={q}
+arxiv = https://arxiv.org/search/?query={q}
 selectall = ctrl+a | cmd+a | ctrl+a
 newtab = ctrl+t | cmd+t | ctrl+t
 term.newtab = ctrl+shift+t | cmd+t | ctrl+shift+t
@@ -57,6 +58,11 @@ lefthalf = super+left | - | super+left
 righthalf = super+right | - | super+right
 
 [en]
+w.domain = com | org | net | io | ai | dev | app | co | edu | gov | de | uk | fr | es | pl | kr | cn
+w.known_sites = amazon | github | google | youtube | wikipedia | reddit | www | mail
+w.menus = file | edit | view | export | as | window | format
+w.vague = zoom
+w.tell = tell | explain | describe | show me | read
 w.formats = highlight | underline | bold | italicize
 w.site_on = on | in
 w.definite = the
@@ -95,7 +101,7 @@ t.place = snap to the {x} | tile the window {x} | move the window to the {x} cor
 t.center = center the window | put the window in the middle of the screen
 t.closein = close {x} window
 t.reply = reply to {x}
-t.open = open {x} | launch {x} | start {x} | open up {x} | bring up {x} | take me to {x} | i'd rather have {x} open
+t.open = open {x} | launch {x} | start {x} | open up {x} | bring up {x} | take me to {x} | i'd rather have {x} open | visit {x}
 t.switch = switch to {x} | go to {x} | focus {x}
 t.menu = {x} from the {m} menu | choose {x} from the {m} menu | select {x} from the {m} menu | click {x} in the {m} menu | menu {m} > {x} | {m} menu {x}
 t.find_text = find {t} | find {t} on this page | find {t} on the page | find {t} in this page | search this page for {t} | search the page for {t} | find the word {t} | find the word {t} on this page | find the word {t} on the web
@@ -139,7 +145,7 @@ t.switchapp = switch windows | switch apps
 t.maximize = maximize | maximise | maximize window | maximize the window | maximize this window | fill the screen with this window
 t.minimize = minimize | minimise | minimize window | minimize the window | minimize this window
 t.fullscreen = full screen | fullscreen | go full screen | make it full screen
-t.restore = restore window | restore the window | unmaximize | put the window back how it was
+t.restore = restore window | restore the window | put the window back | unmaximize | put the window back how it was
 t.lefthalf = window left | move window to the left | move the window to the left | snap left | put the window on the left | put this window on the left half of the screen
 t.righthalf = window right | move window to the right | move the window to the right | snap right | put the window on the right | put this window on the right half of the screen
 t.status = status | terminals | show terminals | list terminals | what is each terminal doing | what are the terminals doing | which terminal needs me | which terminals need me | does any terminal need me | what needs me
@@ -223,6 +229,7 @@ c.maps = map | maps
 c.lefthalf = left
 c.righthalf = right
 c.maximize = fill | maximize window | maximize
+c.restore = return to previous size
 c.restore = return to previous size | restore
 c.zoomreset = actual size
 c.like = like | thumbs up
@@ -309,6 +316,11 @@ m.role_button = button
 m.role_other = control
 
 [zh]
+w.domain = com
+w.known_sites = www
+w.menus = 文件 | 编辑 | 显示 | 导出 | 为 | 窗口 | 格式
+w.vague = 缩放
+w.tell = 告诉 | 解释 | 描述
 w.formats = 高亮 | 下划线 | 加粗
 w.site_on = 在 | 上
 w.definite = 这个 | 那个
@@ -473,6 +485,7 @@ c.weather = 天气
 c.maps = 地图
 c.lefthalf = 左侧
 c.righthalf = 右侧
+c.restore = 恢复到上一个大小
 c.maximize = 填充
 c.restore = 恢复原大小
 c.zoomreset = 实际大小
@@ -560,6 +573,11 @@ m.role_button = 按钮
 m.role_other = 控件
 
 [fr]
+w.domain = com
+w.known_sites = www
+w.menus = fichier | édition | affichage | exporter | en | fenêtre | format
+w.vague = zoom
+w.tell = me dire | dire | expliquer | décrire
 w.formats = surligne | souligne
 w.site_on = sur | dans
 w.definite = le | la
@@ -724,6 +742,7 @@ c.weather = météo
 c.maps = carte | plans
 c.lefthalf = gauche
 c.righthalf = droite
+c.restore = revenir à la taille précédente
 c.maximize = remplir
 c.restore = revenir à la taille précédente
 c.zoomreset = taille réelle
@@ -811,6 +830,11 @@ m.role_button = bouton
 m.role_other = élément
 
 [ko]
+w.domain = com
+w.known_sites = www
+w.menus = 파일 | 편집 | 보기 | 내보내기 | 윈도우 | 포맷
+w.vague = 확대
+w.tell = 알려 | 설명
 w.formats = 강조 | 밑줄
 w.site_on = 에서
 w.definite = 그
@@ -977,6 +1001,7 @@ c.weather = 날씨
 c.maps = 지도
 c.lefthalf = 왼쪽
 c.righthalf = 오른쪽
+c.restore = 이전 크기로 복귀
 c.maximize = 채우기
 c.restore = 이전 크기로 복귀
 c.zoomreset = 실제 크기
@@ -1064,6 +1089,11 @@ m.role_button = 버튼
 m.role_other = 항목
 
 [pl]
+w.domain = com
+w.known_sites = www
+w.menus = plik | edycja | widok | eksportuj | jako | okno | format
+w.vague = zoom
+w.tell = powiedzieć | wyjaśnić | opisać
 w.formats = podświetl | podkreśl | pogrub
 w.site_on = na | w
 w.definite = ten | ta
@@ -1228,6 +1258,7 @@ c.weather = pogoda | pogodę
 c.maps = mapa | mapy
 c.lefthalf = lewa
 c.righthalf = prawa
+c.restore = przywróć poprzedni rozmiar
 c.maximize = wypełnij
 c.restore = przywróć poprzedni rozmiar
 c.zoomreset = rozmiar rzeczywisty
@@ -1315,6 +1346,11 @@ m.role_button = przycisk
 m.role_other = element
 
 [es]
+w.domain = com
+w.known_sites = www
+w.menus = archivo | edición | visualización | exportar | como | ventana | formato
+w.vague = zoom
+w.tell = decirme | explicar | describir
 w.formats = resalta | subraya
 w.site_on = en
 w.definite = el | la
@@ -1479,6 +1515,7 @@ c.weather = clima | el tiempo
 c.maps = mapa | mapas
 c.lefthalf = izquierda
 c.righthalf = derecha
+c.restore = volver al tamaño anterior
 c.maximize = rellenar
 c.restore = volver al tamaño anterior
 c.zoomreset = tamaño real
