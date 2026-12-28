@@ -1,5 +1,5 @@
 [workspace]
-members = ["trigram", "actions", "shell", "computer", "redact", "autopilot"]
+members = ["trigram", "actions", "shell", "computer", "redact", "autopilot", "voice"]
 
 [package]
 name = "hanzo-mcp"
