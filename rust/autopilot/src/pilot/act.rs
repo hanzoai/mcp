@@ -105,9 +105,27 @@ impl Core {
         Ok(idle < since.elapsed().saturating_sub(GRACE))
     }
 
-    /// Sends one act, unless stopped, the mode no longer allows it, or the
-    /// person took over. The check and the send are one under the gate.
+    /// Sends one act. Text goes a character at a time, so Stop, a change of
+    /// mode and the person's own typing all end it between two of them.
     fn send(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Sent> {
+        let Act::Type { text } = act else {
+            return self.one(job, act, context);
+        };
+        for (at, c) in text.chars().enumerate() {
+            match self.one(job, &Act::Type { text: c.into() }, context)? {
+                Sent::Yes => {}
+                Sent::Person if at > 0 => {
+                    bail!("you took over partway through the typing; the rest was not typed")
+                }
+                other => return Ok(other),
+            }
+        }
+        Ok(Sent::Yes)
+    }
+
+    /// Sends one event, unless stopped, the mode no longer allows it, or the
+    /// person took over. The check and the send are one under the gate.
+    fn one(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Sent> {
         let shared = self.shared.clone();
         let _gate = lock(&shared.gate);
         if !self.live(job.epoch) {

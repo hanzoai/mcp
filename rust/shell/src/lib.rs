@@ -1,4 +1,5 @@
 //! Reads a shell command as a shell does and says whether it may run: `allow`, `ask` or `deny`.
+//! `grade` is the strict reading, for a command run or approved while nobody watches.
 //!
 //! The command is parsed by a bash grammar (brush-parser), then every simple command,
 //! redirection, substitution and nested script in it is read in the order the shell would run
@@ -9,9 +10,11 @@
 
 mod context;
 mod expand;
+mod grade;
 mod inline;
 mod path;
 mod python;
+mod repo;
 mod rules;
 mod sql;
 mod val;
@@ -25,6 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 pub use context::{Context, Files, TEMP};
+pub use grade::{grade, Grade};
 pub use rules::wrap::ELEVATES;
 pub use verdict::{Finding, Kind, Report, Risk};
 

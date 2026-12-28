@@ -103,13 +103,27 @@ impl Walker<'_> {
     }
 
     fn build_tool(&mut self, name: &str, args: &[Val], st: &State) {
-        let o = getopt(args, "oIlLDJ", &["output", "out-dir", "outdir", "out-file", "outfile", "target-dir", "dist-dir", "output-dir", "cache-dir", "coverage-dir", "write", "config"]);
+        let o = getopt(args, "oIlLDJ", &["output", "out-dir", "outdir", "out-file", "outfile", "target-dir", "dist-dir", "output-dir", "cache-dir", "coverage-dir", "write", "config", "basetemp", "pastebin"]);
         for k in ["o", "output", "out-dir", "outdir", "out-file", "outfile", "target-dir", "dist-dir", "output-dir", "coverage-dir"] {
             if let Some(v) = o.val(k) {
                 let v = v.clone();
                 if v.s != "-" && !v.s.is_empty() {
                     self.write_path(&v, st, &format!("{name} writes"));
                 }
+            }
+        }
+        // pytest empties the folder it is given for temporaries, and can post its report.
+        if let Some(v) = o.val("basetemp") {
+            let v = v.clone();
+            self.remove_path(&v, st, true);
+        }
+        if o.long("pastebin") {
+            self.ask(Kind::Publishing, format!("{name} --pastebin posts the report to the internet"));
+        }
+        // A formatter told to write rewrites what it is pointed at.
+        if matches!(name, "prettier" | "biome" | "eslint" | "ruff" | "black" | "gofmt") && (o.long("write") || o.long("fix") || o.has('w')) {
+            for v in o.val("write").into_iter().chain(o.all_ops()) {
+                self.write_path(v, st, &format!("{name} rewrites"));
             }
         }
         if name == "strip" || name == "objcopy" {
@@ -277,7 +291,15 @@ impl Walker<'_> {
             None => return,
         };
         let pos = args.iter().position(|a| a.exact() == Some(sub.as_str())).unwrap_or(0);
-        let rest = &args[pos + 1..];
+        // Go spells its long flags with one dash.
+        let rest: Vec<Val> = args[pos + 1..]
+            .iter()
+            .map(|a| match a.exact() {
+                Some(t) if t.len() > 2 && t.starts_with('-') && !t.starts_with("--") => Val::lit(format!("-{t}")),
+                _ => a.clone(),
+            })
+            .collect();
+        let rest = &rest[..];
         let o = getopt(rest, "oCpvxcP", &["exec", "toolexec", "overlay", "modfile", "pkgdir", "asmflags", "gcflags", "ldflags", "tags", "mod", "coverprofile", "cpuprofile", "memprofile", "blockprofile", "mutexprofile", "trace", "outputdir", "run", "bench", "timeout", "count", "parallel", "cpu", "fuzz", "fuzztime", "shuffle", "json_"]);
         if o.val("exec").is_some() || o.val("toolexec").is_some() {
             self.ask(Kind::Code, format!("go {sub} runs a program the flags name"));

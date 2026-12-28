@@ -2,8 +2,9 @@
 
 use super::act::DEEP;
 use super::{lock, Pace, Parts, Pending, Shared};
+use crate::apps;
 use crate::brain::{self, Plan, Screen, Thought};
-use crate::guard::{self, Context, Kind, Prompt};
+use crate::guard::{self, Context, Grant, Kind, Prompt};
 use crate::{Act, Element, Event, Mode, Rect, Risk, Role, Step, Terminal, Verdict};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -30,6 +31,8 @@ pub(super) struct Job {
     /// Acts of this step already sent.
     pub(super) done: usize,
     pub(super) once: bool,
+    /// What "always" would allow.
+    pub(super) grant: Option<Grant>,
     pub(super) epoch: u64,
     /// Input newer than this is the person taking over.
     pub(super) since: Instant,
@@ -61,8 +64,8 @@ pub(super) struct Core {
     held: HashMap<u64, Job>,
     /// Autopilot's jobs waiting for a quiet spell.
     pub(super) waiting: VecDeque<Job>,
-    refused: Vec<(u64, String)>,
-    always: HashSet<String>,
+    refused: Vec<String>,
+    grants: Vec<Grant>,
     /// Steps that did not work.
     failed: HashSet<String>,
     rates: HashMap<u64, VecDeque<Instant>>,
@@ -74,13 +77,20 @@ pub(super) struct Core {
 }
 
 /// The question without the cursor, so moving it does not look like a new one.
+/// Only the mark before a numbered choice is the cursor; anywhere else the same
+/// character is part of what is being asked.
 pub(super) fn same(question: &Option<String>) -> String {
-    question
-        .as_deref()
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !matches!(c, '❯' | '›' | '>') && !c.is_whitespace())
-        .collect()
+    let mut out = String::new();
+    for line in question.as_deref().unwrap_or("").lines() {
+        let line = line.trim_start_matches([' ', '│', '┃', '║']);
+        let line = match line.strip_prefix(['❯', '›', '>']) {
+            Some(rest) if rest.trim_start().starts_with(|c: char| c.is_ascii_digit()) => rest,
+            _ => line,
+        };
+        out.extend(line.chars().filter(|c| !c.is_whitespace()));
+        out.push('\n');
+    }
+    out
 }
 
 fn key(step: &Step, question: &Option<String>) -> String {
@@ -91,11 +101,12 @@ fn key(step: &Step, question: &Option<String>) -> String {
 fn said(step: &Step, terminal: &Terminal) -> Option<String> {
     let prompt: Prompt = guard::question(terminal.question.as_deref()?);
     if let Some(Act::Type { text }) = step.acts.iter().find(|a| matches!(a, Act::Type { .. })) {
-        return Some(match text.as_str() {
-            "y" => "yes".into(),
-            "n" => "no".into(),
-            other => other.into(),
-        });
+        // Only a yes or a no is worth remembering; anything else is typed text.
+        return match text.as_str() {
+            "y" | "yes" => Some("yes".into()),
+            "n" | "no" => Some("no".into()),
+            _ => None,
+        };
     }
     let chords: Vec<&[String]> = step
         .acts
@@ -142,7 +153,7 @@ impl Core {
             held: HashMap::new(),
             waiting: VecDeque::new(),
             refused: Vec::new(),
-            always: HashSet::new(),
+            grants: Vec::new(),
             failed: HashSet::new(),
             rates: HashMap::new(),
             handled: HashMap::new(),
@@ -201,6 +212,11 @@ impl Core {
         self.moded(Mode::Manual);
     }
 
+    pub(super) fn forget(&mut self, grant: &Grant) {
+        self.grants.retain(|g| g != grant);
+        lock(&self.shared.state).grants.clone_from(&self.grants);
+    }
+
     pub(super) fn scan(&mut self) -> Result<Vec<Terminal>> {
         let terminals = self.parts.watch.scan(self.parts.native.as_mut())?;
         if terminals != self.shown {
@@ -255,6 +271,8 @@ impl Core {
         let mut context = Context {
             asked: asked.to_string(),
             refused: self.refused.clone(),
+            grants: self.grants.clone(),
+            apps: self.parts.apps.iter().map(|a| a.id.clone()).collect(),
             own: std::process::id(),
             once,
             home: std::env::var("HOME").ok(),
@@ -270,7 +288,6 @@ impl Core {
             context.window = windows.into_iter().find(|w| Some(w.id) == window);
             context.screen = native.text(t.element, DEEP)?;
             context.terminal = Some(t.clone());
-            context.always = self.always.contains(&t.program);
         } else {
             match native.look(None) {
                 Ok(tree) => {
@@ -279,10 +296,6 @@ impl Core {
                 }
                 Err(_) => context.window = windows.into_iter().find(|w| w.focused),
             }
-            context.always = context
-                .window
-                .as_ref()
-                .is_some_and(|w| self.always.contains(&w.app));
         }
         Ok(context)
     }
@@ -371,6 +384,14 @@ impl Core {
                 .map(|e| e.id)
                 .filter(|id| screen.terminals.iter().any(|t| t.element == *id));
         }
+        // An application is opened under its own id, never as a bare program name.
+        for act in &mut plan.acts {
+            if let Act::Open { target } = act {
+                if let Some(app) = apps::find(&self.parts.apps, target) {
+                    target.clone_from(&app.id);
+                }
+            }
+        }
         let terminal = plan
             .terminal
             .and_then(|id| screen.terminals.iter().find(|t| t.element == id))
@@ -397,6 +418,7 @@ impl Core {
             used: 0,
             done: 0,
             once: false,
+            grant: None,
             epoch,
             since,
             seen,
@@ -414,7 +436,24 @@ impl Core {
             }
         };
         job.step.risk = guard::risk(&job.step, &context);
+        job.grant = guard::grant(&job.step, &context);
         let verdict = guard::judge(self.mode(), &job.step, &context);
+        // A second look at what is already held keeps its number, so the
+        // person's answer to it is never lost to a look made meanwhile.
+        if let Some(element) = job.step.terminal {
+            let question = |j: &Job| j.seen.terminal.as_ref().and_then(|t| t.question.clone());
+            let held = self.held.values().find(|h| {
+                h.step.terminal == Some(element)
+                    && h.step.acts == job.step.acts
+                    && h.asked == job.asked
+                    && question(h) == question(&job)
+            });
+            if let Some(held) = held {
+                job.step.id = held.step.id;
+            }
+            // Whatever was held for this terminal is now judged again.
+            self.drop_held(|h| h.step.terminal == Some(element));
+        }
         self.emit(Event::Proposed {
             step: job.step.clone(),
             verdict: verdict.clone(),
@@ -434,13 +473,10 @@ impl Core {
     }
 
     fn hold(&mut self, job: Job, reason: String) {
-        // One held step for each terminal.
-        if let Some(element) = job.step.terminal {
-            self.drop_held(|held| held.step.terminal == Some(element));
-        }
         lock(&self.shared.state).pending.push(Pending {
             step: job.step.clone(),
             reason,
+            grant: job.grant.clone(),
         });
         self.held.insert(job.step.id, job);
     }
@@ -482,8 +518,7 @@ impl Core {
         if let Some(q) = &terminal.question {
             what = guard::question(q).commands.unwrap_or_default();
         }
-        self.refused
-            .extend(what.into_iter().map(|w| (terminal.element, w)));
+        self.refused.extend(what);
         let extra = self.refused.len().saturating_sub(REFUSALS);
         self.refused.drain(..extra);
     }
@@ -527,20 +562,9 @@ impl Core {
                 ms: 0,
             });
         }
-        if always {
-            let app = job
-                .seen
-                .terminal
-                .as_ref()
-                .map(|t| t.program.clone())
-                .or_else(|| {
-                    let windows = self.parts.native.windows().unwrap_or_default();
-                    windows
-                        .into_iter()
-                        .find(|w| Some(w.id) == job.seen.window)
-                        .map(|w| w.app)
-                });
-            self.always.extend(app);
+        if let Some(grant) = job.grant.clone().filter(|g| always && !self.grants.contains(g)) {
+            self.grants.push(grant);
+            lock(&self.shared.state).grants.clone_from(&self.grants);
         }
         job.once = true;
         job.since = at;

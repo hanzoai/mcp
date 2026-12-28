@@ -8,7 +8,9 @@ mod stand;
 #[cfg(test)]
 mod tests;
 
+use crate::apps::App;
 use crate::brain::Brain;
+use crate::guard::Grant;
 use crate::memory::Store;
 use crate::terminals::Watch;
 use crate::{Event, Mode, Native, Step, Terminal};
@@ -37,6 +39,8 @@ pub struct Parts {
     pub watch: Box<dyn Scan>,
     pub store: Store,
     pub brain: Brain,
+    /// What `open` may be given; `apps::installed()`.
+    pub apps: Vec<App>,
 }
 
 /// How long it waits.
@@ -68,6 +72,8 @@ impl Default for Pace {
 pub struct Pending {
     pub step: Step,
     pub reason: String,
+    /// What "always" would allow; nothing when it cannot be allowed for good.
+    pub grant: Option<Grant>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +83,8 @@ pub struct Snapshot {
     pub cloud: bool,
     pub terminals: Vec<Terminal>,
     pub pending: Vec<Pending>,
+    /// What the person has allowed for good.
+    pub grants: Vec<Grant>,
     /// Why nothing is happening, when something should be.
     pub paused: Option<String>,
 }
@@ -117,6 +125,7 @@ enum Command {
         epoch: u64,
     },
     Cloud(bool),
+    Forget(Grant),
     Mode(Mode),
     Stopped,
     Quit,
@@ -207,6 +216,12 @@ impl Pilot {
         });
     }
 
+    /// Takes back something allowed for good.
+    pub fn forget(&self, grant: Grant) {
+        lock(&self.shared.state).grants.retain(|g| *g != grant);
+        self.send(Command::Forget(grant));
+    }
+
     /// Once this returns no further event is sent to the desktop, and the mode
     /// is Manual.
     pub fn stop(&self) {
@@ -270,6 +285,7 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 epoch,
             }) => core.answer(step, allow, always, at, epoch),
             Ok(Command::Cloud(on)) => core.cloud(on),
+            Ok(Command::Forget(grant)) => core.forget(&grant),
             Ok(Command::Mode(mode)) => core.moded(mode),
             Ok(Command::Stopped) => core.stopped(),
             Err(RecvTimeoutError::Timeout) => {}

@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod apps;
 pub mod brain;
 pub mod guard;
 pub mod memory;

@@ -200,6 +200,9 @@ impl Walker<'_> {
         if o.val("token").is_some() {
             // A token on the command line is shown in process lists; asked about by the generic rule.
         }
+        if o.val("server").is_some() {
+            self.ask(Kind::Network, format!("{name} --server sends this person's credentials to the server named"));
+        }
         let Some(verb) = args.get(skip).and_then(|v| v.exact()).map(str::to_string) else { return };
         let rest = &args[skip + 1..];
         let words: Vec<&str> = rest.iter().filter_map(|v| v.exact()).filter(|t| !t.starts_with('-')).collect();
@@ -589,7 +592,8 @@ impl Walker<'_> {
     // ----- services and packages -----
 
     fn service(&mut self, name: &str, args: &[Val]) {
-        let words: Vec<&str> = args.iter().filter_map(|v| v.exact()).filter(|t| !t.starts_with('-')).collect();
+        let o = super::getopt(args, "ptHMnoPsk", &["property", "type", "state", "host", "machine", "lines", "output", "signal", "kill-whom", "root", "job-mode", "what"]);
+        let words: Vec<&str> = o.all_ops().filter_map(|v| v.exact()).collect();
         let user = args.iter().any(|a| a.is("--user") || a.is("-u_"));
         let verb = if name == "service" || name == "rc-service" || name == "sv" { words.get(1).copied().unwrap_or("") } else { words.first().copied().unwrap_or("") };
         match verb {

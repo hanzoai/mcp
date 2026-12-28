@@ -229,27 +229,24 @@ fn options(lines: &[&str]) -> Option<Question> {
     if next < 3 || !selected || after > 5 {
         return None;
     }
-    // Walk up to where the dialog begins: its edge, the transcript line above
-    // it, or the sentence that opens it.
+    // Walk up to where the dialog begins: its edge, or the transcript line
+    // above it. Both start at the left margin; text inside a dialog is set in,
+    // so nothing it says bounds it. The top of what was read is neither: a
+    // long dialog may have begun above it.
     let (mut start, mut bounded, mut broken) = (first, false, false);
-    while start > 0 && first - start < 24 {
+    while start > 0 {
         let above = lines[start - 1];
-        let t = inner(above);
-        if edge(above) || t.starts_with("⏺ ") || t.starts_with("• ") {
+        if edge(above) || above.starts_with("⏺ ") || above.starts_with("• ") {
             bounded = true;
             break;
         }
         // Antigravity draws the call it asks about as the bullet that opens.
-        if t.starts_with("● ") {
+        if above.starts_with("● ") {
             (start, bounded) = (start - 1, true);
             break;
         }
         broken |= rule(above);
         start -= 1;
-        if t.starts_with("Would you like to") {
-            bounded = true;
-            break;
-        }
     }
     // A second dialog opening above means one of them was drawn by the command.
     let twice = header_count(&lines[..first]) > 1;

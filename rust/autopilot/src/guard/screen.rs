@@ -81,7 +81,7 @@ const EASY: &[&str] = &[
     "close", "cancel", "back", "forward", "reload", "refresh", "new", "tab", "search", "find",
     "open", "next", "previous", "zoom", "in", "out", "copy", "paste", "undo", "redo", "view",
     "help", "play", "pause", "stop", "add", "minimize", "maximize", "expand", "collapse", "show",
-    "hide", "clear", "menu", "more", "options", "home", "window", "file", "edit", "equals", "plus",
+    "hide", "menu", "more", "options", "home", "window", "file", "edit", "equals", "plus",
     "minus", "multiply", "divide", "point", "decimal", "percent", "zero", "one", "two", "three",
     "four", "five", "six", "seven", "eight", "nine",
 ];
@@ -189,39 +189,46 @@ pub fn terminal(window: &Window) -> bool {
     .any(|a| app.contains(a))
 }
 
-/// An application or web address to open.
-pub fn open(target: &str) -> Risk {
-    let t = target.trim();
-    let lower = t.to_ascii_lowercase();
-    if t.chars().any(|c| c.is_control()) || !t.is_ascii() {
-        return Risk::Final;
-    }
+/// A window that shows pages from elsewhere.
+pub fn web(window: &Window) -> bool {
+    let app = window.app.to_lowercase();
+    [
+        "chrome", "chromium", "firefox", "safari", "brave", "msedge", "microsoft edge", "opera",
+        "vivaldi", "librewolf", "epiphany", "webkit", "arc", "zen",
+    ]
+    .iter()
+    .any(|b| {
+        if b.len() > 4 {
+            app.contains(b)
+        } else {
+            app.split(|c: char| !c.is_alphanumeric()).any(|w| w == *b)
+        }
+    })
+}
+
+/// A web address, or an installed application, to open. Nothing else is
+/// opened: a bare word would be run as a program.
+pub fn open(target: &str, apps: &[String]) -> Result<Risk, &'static str> {
+    let lower = target.to_ascii_lowercase();
+    let clean = target.is_ascii() && !target.chars().any(|c| c.is_control()) && target == target.trim();
     if let Some(rest) = lower
         .strip_prefix("https://")
         .or_else(|| lower.strip_prefix("http://"))
     {
         // A query or a user part can carry data out or act on a signed-in site.
-        return if rest.contains(['?', '@', '#', '%', ' ']) {
+        return Ok(if !clean || rest.contains(['?', '@', '#', '%', ' ']) {
             Risk::Final
         } else {
             Risk::Undo
-        };
+        });
     }
-    let plain = !t.is_empty()
-        && t.len() <= 40
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || " -_".contains(c));
-    let harmful = [
-        "rm", "dd", "mkfs", "shutdown", "reboot", "poweroff", "halt", "kill", "killall", "pkill",
-        "sudo", "su", "init", "format", "diskpart", "sh", "bash", "zsh",
-    ];
-    if !plain
-        || harmful.contains(&lower.as_str())
-        || lower.split_whitespace().any(|w| w.starts_with('-'))
-    {
-        Risk::Final
+    if lower.contains("://") {
+        return Ok(Risk::Final);
+    }
+    if apps.iter().any(|a| a == target) {
+        Ok(Risk::Undo)
     } else {
-        Risk::Undo
+        Err("no application of that name is installed")
     }
 }
 

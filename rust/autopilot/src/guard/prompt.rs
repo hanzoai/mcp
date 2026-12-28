@@ -3,7 +3,7 @@
 //! is being asked about and which answers there are. Whatever cannot be read
 //! for certain stays unread, and an unread question is `Final`.
 
-use super::shell::hidden;
+use super::hidden;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -127,29 +127,19 @@ fn cut(text: &str) -> bool {
         })
 }
 
-/// The one command an inline question names: `Allow command `x`? [y/N]`.
+/// The one command an inline question names: `Allow command `x`? [y/N]`, with
+/// nothing before the question or after the command but the answers.
 fn inline(line: &str) -> Option<String> {
-    let asks = ["Run ", "Allow ", "Execute "]
-        .iter()
-        .any(|p| line.starts_with(p));
-    let parts: Vec<&str> = line.split('`').collect();
-    (asks && parts.len() == 3 && !parts[1].trim().is_empty()).then(|| parts[1].to_string())
-}
-
-/// A sentence an agent writes under a command to say what it does.
-fn description(line: &str) -> bool {
-    let mut words = line.split_whitespace();
-    let (Some(first), Some(_)) = (words.next(), words.next()) else {
-        return false;
-    };
-    first.chars().next().is_some_and(char::is_uppercase)
-        && line
-            .chars()
-            .all(|c| c.is_alphanumeric() || " ,.'".contains(c))
-        && !matches!(
-            first.to_ascii_lowercase().as_str(),
-            "rm" | "dd" | "mv" | "kill" | "curl" | "sudo" | "git" | "make"
-        )
+    let (ask, rest) = line.split_once('`')?;
+    let (command, after) = rest.split_once('`')?;
+    let asks = matches!(
+        ask.trim_end(),
+        "Run" | "Allow" | "Execute" | "Run command" | "Allow command" | "Execute command"
+    );
+    let after = after.trim().strip_prefix('?').unwrap_or(after).trim();
+    let marker = after.trim_end_matches([':', '?']).to_ascii_lowercase();
+    let ends = matches!(marker.as_str(), "" | "[y/n]" | "(y/n)" | "[yes/no]" | "(yes/no)");
+    (asks && ends && !command.trim().is_empty()).then(|| command.to_string())
 }
 
 const CLAUDE: &str = "Bash command";
@@ -239,59 +229,37 @@ pub fn read(question: &str) -> Prompt {
     }
 }
 
+/// The rows that are the command. None is dropped: a row that is not a command
+/// is graded as one and so holds the whole prompt.
 fn commands(body: &[&str], kind: &Kind) -> Option<Vec<String>> {
     if *kind == Kind::Open {
         return None;
     }
-    let headers: Vec<usize> = (0..body.len())
-        .filter(|&i| body[i] == CLAUDE || body[i].starts_with(CODEX))
-        .collect();
-    let block: Vec<String> = match headers.as_slice() {
-        [] => {
-            let line = body.iter().rfind(|l| !l.is_empty())?;
-            vec![inline(line)?]
+    let mut rows: Vec<&str> = body.iter().copied().filter(|l| !l.is_empty()).collect();
+    let header = |l: &str| l == CLAUDE || l.starts_with(CODEX);
+    let block: Vec<String> = if rows.iter().any(|l| header(l)) {
+        // The dialog begins with its header: anything above it is not this dialog.
+        let first = rows.remove(0);
+        if !header(first) || rows.iter().any(|l| header(l)) {
+            return None;
         }
-        &[at] => {
-            let claude = body[at] == CLAUDE;
-            let mut rows: Vec<&str> = body[at + 1..].to_vec();
-            if claude {
-                let ends: Vec<usize> = (0..rows.len())
-                    .filter(|&i| rows[i].starts_with("Do you want to proceed"))
-                    .collect();
-                match ends.as_slice() {
-                    &[stop] if rows[stop + 1..].iter().all(|l| l.is_empty()) => rows.truncate(stop),
-                    _ => return None,
-                }
+        if first == CLAUDE {
+            let stop = rows.len().checked_sub(1)?;
+            if !rows[stop].starts_with("Do you want to proceed") {
+                return None;
             }
-            rows.retain(|l| !l.is_empty());
-            if claude {
-                if rows.len() > 1 && rows.last().is_some_and(|l| description(l)) {
-                    rows.pop();
-                }
-            } else {
-                rows.retain(|l| !l.starts_with("Reason:"));
-                if !rows.first().is_some_and(|l| l.starts_with("$ ")) {
-                    return None;
-                }
-            }
-            rows.iter()
-                .map(|l| l.strip_prefix("$ ").unwrap_or(l).to_string())
-                .collect()
+            rows.truncate(stop);
+        } else if !rows.first().is_some_and(|l| l.starts_with("$ ")) {
+            return None;
         }
-        _ => return None,
+        rows.iter()
+            .map(|l| l.strip_prefix("$ ").unwrap_or(l).to_string())
+            .collect()
+    } else {
+        match rows.as_slice() {
+            [line] => vec![inline(line)?],
+            _ => return None,
+        }
     };
-    let whole = body[headers.first().copied().unwrap_or(0)..].join("\n");
-    if block.is_empty() || cut(&whole) {
-        return None;
-    }
-    // A backslash joins a line to the next.
-    let mut joined: Vec<String> = Vec::new();
-    let mut carry = String::new();
-    for line in block {
-        match line.strip_suffix('\\') {
-            Some(start) => carry.push_str(start),
-            None => joined.push(std::mem::take(&mut carry) + &line),
-        }
-    }
-    carry.is_empty().then_some(joined)
+    (!block.is_empty() && !cut(&body.join("\n"))).then_some(block)
 }

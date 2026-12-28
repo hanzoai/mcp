@@ -765,7 +765,9 @@ impl<'c> Walker<'c> {
                     let vals = self.scalar(w, st);
                     for v in vals {
                         let t = v.s.trim();
-                        let numeric = t == "-" || (!t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '-'));
+                        // A descriptor is digits, with a dash when it is moved, or a dash alone.
+                        let digits = t.strip_suffix('-').unwrap_or(t);
+                        let numeric = t == "-" || (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
                         if !numeric && matches!(kind, IoFileRedirectKind::DuplicateOutput) {
                             // `>&file` writes the file.
                             self.file_redirect(*fd, &IoFileRedirectKind::Write, v, st, &mut out);

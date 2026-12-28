@@ -273,11 +273,24 @@ impl Walker<'_> {
                 self.read_path(&f, st, "reads patterns from");
             }
         }
+        let deep = o.has('r') || o.has('R') || o.long("recursive") || o.long("dereference-recursive") || matches!(name, "rgrep");
         for (i, v) in o.all_ops().enumerate() {
             if i == 0 && !patterns_given {
                 continue;
             }
             self.read_path(v, st, "searches");
+            if deep {
+                self.sweep(v, st);
+            }
+        }
+    }
+
+    /// Searching the home folder, or above it, opens the keys kept there.
+    fn sweep(&mut self, v: &Val, st: &State) {
+        let Some(home) = self.ctx.home.clone() else { return };
+        let at = if v.s == "~" { Some(home.clone()) } else { self.resolve(v, st) };
+        if at.is_some_and(|p| std::path::Path::new(&home).starts_with(&p)) {
+            self.ask(Kind::Credential, format!("searches every file under {}", v.show()));
         }
     }
 

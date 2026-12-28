@@ -1841,6 +1841,7 @@ name = "hanzo-shell"
 version = "0.1.0"
 dependencies = [
  "brush-parser",
+ "proptest",
  "rustpython-ast",
  "rustpython-parser",
  "serde",

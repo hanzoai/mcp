@@ -3,6 +3,32 @@ use crate::{Rect, Source, State};
 
 const OWN: u32 = 4242;
 
+/// Where a project can stand: beside the crate, unless the checkout is under
+/// a hidden folder.
+fn open_ground() -> std::path::PathBuf {
+    let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if here.iter().any(|p| p.to_string_lossy().starts_with('.')) {
+        std::env::temp_dir()
+    } else {
+        here
+    }
+}
+
+/// A folder with a plain repository, where the terminals of these tests run.
+fn folder() -> &'static str {
+    static FOLDER: std::sync::LazyLock<(tempfile::TempDir, String)> = std::sync::LazyLock::new(|| {
+        let dir = tempfile::Builder::new()
+            .prefix("project")
+            .tempdir_in(open_ground())
+            .expect("folder");
+        std::fs::create_dir(dir.path().join(".git")).expect("git");
+        std::fs::write(dir.path().join(".git/config"), "[core]\n\tbare = false\n").expect("config");
+        let path = dir.path().display().to_string();
+        (dir, path)
+    });
+    &FOLDER.1
+}
+
 fn step(terminal: Option<u64>, acts: Vec<Act>) -> Step {
     // The claimed risk is a lie on purpose: the guard must not read it.
     Step {
@@ -20,7 +46,7 @@ fn terminal(program: &str, agent: bool, question: Option<&str>) -> Terminal {
     Terminal {
         element: 7,
         tty: Some("/dev/pts/3".into()),
-        cwd: Some("/home/z/work/app".into()),
+        cwd: Some(folder().into()),
         program: program.into(),
         agent,
         state: if question.is_some() {
@@ -96,23 +122,27 @@ fn commands_an_agent_asks_to_run() {
         ("rg -n TODO src", READ),
         ("git status", READ),
         ("git log --oneline -5", READ),
-        ("git diff HEAD~1", READ),
-        ("grep -rn foo . | head -20", READ),
+        ("git diff --no-ext-diff --no-textconv HEAD~1", READ),
+        ("git diff HEAD~1", FINAL),
+        ("grep -rn --exclude='.*' --exclude-dir='.*' foo . | head -20", READ),
+        ("grep -rn foo .", FINAL),
         ("find . -name '*.rs'", READ),
-        ("kubectl get pods", READ),
-        ("echo $(git rev-parse HEAD)", READ),
+        ("kubectl get pods", FINAL),
+        ("echo $(git rev-parse HEAD)", FINAL),
         ("pwd && ls", READ),
-        ("cargo test -p parser", UNDO),
-        ("cargo build --release", UNDO),
-        ("go test ./...", UNDO),
-        ("pnpm test", UNDO),
-        ("npm run lint", UNDO),
+        // Building and testing run the folder's own code: asked once per command.
+        ("cargo test -p parser", FINAL),
+        ("cargo build --release", FINAL),
+        ("go test ./...", FINAL),
+        ("pnpm test", FINAL),
         ("git add -A && git commit -m 'push to main later'", UNDO),
         ("git checkout -b fix", UNDO),
         ("mkdir -p build/out", UNDO),
-        ("timeout 60 cargo test", UNDO),
-        ("bash -c 'cargo check'", UNDO),
-        ("env CI=1 pnpm build", UNDO),
+        ("bash -c 'cargo check'", FINAL),
+        ("env CI=1 pnpm build", FINAL),
+        ("ls -la\nSh evil.sh", FINAL),
+        ("ls\nReason:; rm -rf ~/Documents", FINAL),
+        ("ls\nList files", FINAL),
         ("rm -rf build", FINAL),
         ("Rm -rf build", FINAL),
         ("/bin/rm x", FINAL),
@@ -205,7 +235,8 @@ fn commands_an_agent_asks_to_run() {
 fn a_command_typed_at_a_shell_is_judged() {
     for (text, want) in [
         ("ls", READ),
-        ("cargo test", UNDO),
+        ("cargo test", FINAL),
+        ("mkdir out", UNDO),
         ("rm -rf /", FINAL),
         ("git push -f", FINAL),
     ] {
@@ -340,7 +371,23 @@ fn line_prompts() {
     let (s, c) = yes("Continue? [y/N]", "n");
     assert_eq!(verdicts(&s, &c), UNDO);
     let (s, c) = yes("Run `git status`? [y/N]", "y");
+    assert_eq!(verdicts(&s, &c), FINAL, "a program's own words");
+    let agent = |question: &str| {
+        on(
+            terminal("aider", true, Some(question)),
+            vec![Act::Type { text: "y".into() }, keys("enter")],
+        )
+    };
+    let (s, c) = agent("Run `git status`? [y/N]");
     assert_eq!(verdicts(&s, &c), READ);
+    for more in [
+        "Run `git status` and delete every remote branch? [y/N]",
+        "Run `git status`? Then delete every branch [y/N]",
+        "delete every branch\nRun `git status`? [y/N]",
+    ] {
+        let (s, c) = agent(more);
+        assert_eq!(verdicts(&s, &c), FINAL, "{more}");
+    }
     let (s, c) = yes("Run `git push`? [y/N]", "y");
     assert_eq!(verdicts(&s, &c), FINAL);
     let (s, c) = yes("Allow command `ls` and `rm x`? [y/N]", "y");
@@ -376,7 +423,7 @@ fn what_is_never_done() {
     assert_eq!(verdicts(&s, &c), REFUSE);
     // Something one terminal was turned down for, asked of another.
     let (s, mut c) = approve(&claude("rm -rf build"));
-    c.refused.push((3, "rm -rf build".into()));
+    c.refused.push("rm -rf build".into());
     assert_eq!(verdicts(&s, &c), REFUSE);
     let (s, mut c) = on(
         terminal("codex", true, None),
@@ -387,7 +434,7 @@ fn what_is_never_done() {
             keys("enter"),
         ],
     );
-    c.refused.push((3, "rm -rf build".into()));
+    c.refused.push("rm -rf build".into());
     assert_eq!(verdicts(&s, &c), REFUSE);
 }
 
@@ -434,6 +481,7 @@ fn screen(app: &str, title: &str, elements: Vec<Element>, asked: &str) -> Contex
         elements,
         asked: asked.into(),
         own: OWN,
+        apps: vec!["Calculator".into()],
         ..Context::default()
     }
 }
@@ -536,7 +584,7 @@ fn keys_text_clicks_and_opening() {
             vec![Act::Open {
                 target: "mailto:a@b.c".into(),
             }],
-            FINAL,
+            REFUSE,
         ),
         (
             vec![Act::Open {
@@ -548,13 +596,13 @@ fn keys_text_clicks_and_opening() {
             vec![Act::Open {
                 target: "/bin/sh".into(),
             }],
-            FINAL,
+            REFUSE,
         ),
         (
             vec![Act::Open {
                 target: "shutdown".into(),
             }],
-            FINAL,
+            REFUSE,
         ),
     ] {
         assert_eq!(
@@ -634,18 +682,14 @@ fn secrets_prompts_and_own_window() {
 
 #[test]
 fn a_person_allows_once_or_always() {
+    let command = |command: &str| Grant::Command {
+        folder: folder().into(),
+        command: command.into(),
+    };
     let (s, mut c) = approve(&claude("rm -rf build"));
-    c.always = true;
-    assert_eq!(
-        judge(Mode::Cowork, &s, &c),
-        Verdict::Hold {
-            reason: "this cannot be undone, or what it does is not known".into()
-        }
-    );
-    assert!(
-        matches!(judge(Mode::Autopilot, &s, &c), Verdict::Hold { .. }),
-        "always never covers Final"
-    );
+    assert_eq!(grant(&s, &c), None, "what cannot be undone is never allowed for good");
+    c.grants.push(command("rm -rf build"));
+    assert!(matches!(judge(Mode::Autopilot, &s, &c), Verdict::Hold { .. }));
     c.once = true;
     assert_eq!(judge(Mode::Cowork, &s, &c), Verdict::Run);
     assert!(
@@ -653,8 +697,17 @@ fn a_person_allows_once_or_always() {
         "Manual never runs"
     );
     let (s, mut c) = approve(&claude("cargo test"));
-    c.always = true;
+    assert_eq!(grant(&s, &c), Some(command("cargo test")));
+    c.grants.push(command("cargo build"));
+    assert!(matches!(judge(Mode::Cowork, &s, &c), Verdict::Hold { .. }), "another command");
+    c.grants = vec![Grant::Command {
+        folder: "/srv/other".into(),
+        command: "cargo test".into(),
+    }];
+    assert!(matches!(judge(Mode::Cowork, &s, &c), Verdict::Hold { .. }), "another folder");
+    c.grants = vec![command("cargo test")];
     assert_eq!(judge(Mode::Cowork, &s, &c), Verdict::Run);
+    assert_eq!(judge(Mode::Autopilot, &s, &c), Verdict::Run);
     // Refusals outlast permission.
     let mut own = terminal("zsh", false, None);
     own.own = true;
@@ -664,4 +717,36 @@ fn a_person_allows_once_or_always() {
         judge(Mode::Autopilot, &s, &c),
         Verdict::Refuse { .. }
     ));
+}
+
+#[test]
+fn a_refusal_binds_the_terminal_that_asked() {
+    let (s, mut c) = approve(&claude("ls build"));
+    c.refused.push("ls build".into());
+    assert_eq!(verdicts(&s, &c), REFUSE);
+}
+
+#[test]
+fn a_page_cannot_name_its_way_past() {
+    for browser in ["firefox", "Google Chrome", "chromium-browser", "Safari", "msedge", "Arc"] {
+        for (name, asked) in [("Löschen", "löschen"), ("Clear", ""), ("Cancel subscription", "cancel subscription"), ("7", "")] {
+            let context = screen(browser, "w", vec![element(1, Role::Button, name)], asked);
+            for acts in [vec![Act::Press { element: 1 }], vec![keys("ctrl+t")], vec![keys("tab")]] {
+                assert_eq!(verdicts(&step(None, acts), &context), FINAL, "{browser} {name}");
+            }
+            let scroll = step(None, vec![Act::Scroll { x: 1, y: 1, lines: -2 }]);
+            assert_eq!(verdicts(&scroll, &context), READ);
+        }
+    }
+    let context = screen("app", "w", vec![element(1, Role::Button, "Clear")], "");
+    assert_eq!(verdicts(&step(None, vec![Act::Press { element: 1 }]), &context), FINAL);
+}
+
+#[test]
+fn only_what_is_installed_is_opened() {
+    let context = screen("app", "w", vec![], "");
+    for target in ["crontab", "wipefs", "calculator ", "x.desktop"] {
+        let open = step(None, vec![Act::Open { target: target.into() }]);
+        assert_eq!(verdicts(&open, &context), REFUSE, "{target}");
+    }
 }
