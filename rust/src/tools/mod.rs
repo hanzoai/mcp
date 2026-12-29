@@ -42,6 +42,7 @@ pub mod lsp_tool;
 pub mod refactor_tool;
 pub mod system_tool;
 pub mod tracker_tool;
+pub(crate) mod task_fallback;
 pub mod coding_tool;
 pub mod skills_tool;
 pub mod gimp_tool;

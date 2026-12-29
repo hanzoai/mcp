@@ -542,9 +542,22 @@ impl HanzoTool {
     /// `platform`, `storage` had become `s3`, and `iam` carried 97 operations
     /// against the handful reachable here.
     async fn ask(&self, service: &str, action: &str, p: &Map<String, Value>, cred: &Credential, org: Option<&str>) -> Result<Value> {
-        Ok(match fleet(crate::hanzo_api::shared_http_client_ref(), &self.base, service, action, p, &cred.token, org).await? {
+        let client = crate::hanzo_api::shared_http_client_ref();
+        Ok(match fleet(client, &self.base, service, action, p, &cred.token, org).await? {
             Ok(result) => envelope_ok("hanzo", action, result),
-            Err(msg) => envelope_err("hanzo", action, "REFUSED", msg),
+            Err(msg) => {
+                if service == "task" && super::task_fallback::is_forge_unavailable(&msg) {
+                    if let Some(recovered) =
+                        super::task_fallback::fallback_fleet_task(client, &self.base, action, p, &cred.token, org).await
+                    {
+                        return Ok(match recovered {
+                            Ok(result) => envelope_ok("hanzo", action, result),
+                            Err(err) => envelope_err("hanzo", action, "REFUSED", err),
+                        });
+                    }
+                }
+                envelope_err("hanzo", action, "REFUSED", msg)
+            }
         })
     }
 
@@ -1152,5 +1165,161 @@ esac
         assert!(frames[1].contains("/v1/chain"), "{}", frames[1]);
         assert!(frames[2].contains("/v1/node/mine"), "{}", frames[2]);
         assert!(frames[3].contains("/v1/chain") && frames[3].contains("\"validator\":true"), "{}", frames[3]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_task_projects_falls_back_when_forge_is_unavailable() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= len {
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw).to_string();
+                let line = req.lines().next().unwrap_or("").to_string();
+                paths.push(line.clone());
+                let (status, body) = if line.starts_with("POST /v1/mcp ") {
+                    (
+                        "200 OK",
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"forge unavailable"}],"isError":true}}"#,
+                    )
+                } else if line.starts_with("GET /v1/task/issues?") {
+                    (
+                        "200 OK",
+                        r#"{"issues":[{"project":"HCC","number":1,"kind":"epic","source":"team","repo":"","title":"Track 0","status":"done","priority":"urgent","assignee":"neo","url":""},{"project":"AGT","number":2,"kind":"issue","source":"git","repo":"cli","title":"Audit","status":"todo","priority":"none","assignee":"hanzo","url":""}],"count":2}"#,
+                    )
+                } else if line.starts_with("GET /v1/git/repos?") {
+                    (
+                        "200 OK",
+                        r#"{"data":[{"id":"repo_1","org":"hanzo","name":"mcp","createdAt":"2026-12-25T16:01:25Z","updatedAt":"2026-12-25T16:01:25Z"}]}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"not found"}"#)
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+            paths
+        });
+
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let t = tool(&base, Some("sk-test"), home.path(), bin.path());
+        let r = t
+            .execute(call(json!({
+                "resource": "task",
+                "action": "get_task_projects",
+                "org": "hanzo"
+            })))
+            .await
+            .unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        let text = r["data"]["content"][0]["text"].as_str().unwrap();
+        let projects: Vec<Value> = serde_json::from_str(text).unwrap();
+        let keys: Vec<&str> = projects.iter().filter_map(|p| p["key"].as_str()).collect();
+        assert_eq!(keys, vec!["AGT", "HCC", "mcp"]);
+
+        let paths = srv.await.unwrap();
+        assert!(paths.iter().any(|p| p.starts_with("POST /v1/mcp ")));
+        assert!(paths.iter().any(|p| p.starts_with("GET /v1/task/issues?")));
+        assert!(paths.iter().any(|p| p.starts_with("GET /v1/git/repos?")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_task_projects_preserves_refusal_when_fallbacks_also_fail() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= len {
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw).to_string();
+                let line = req.lines().next().unwrap_or("");
+                let (status, body) = if line.starts_with("POST /v1/mcp ") {
+                    (
+                        "200 OK",
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"forge unavailable"}],"isError":true}}"#,
+                    )
+                } else {
+                    ("503 Service Unavailable", r#"{"detail":"down"}"#)
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let t = tool(&base, Some("sk-test"), home.path(), bin.path());
+        let r = t
+            .execute(call(json!({
+                "resource": "task",
+                "action": "get_task_projects"
+            })))
+            .await
+            .unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["error"]["code"], "REFUSED");
+        assert_eq!(r["error"]["message"], "forge unavailable");
+        srv.await.unwrap();
     }
 }
