@@ -112,6 +112,35 @@ function detectMergeConflicts(
   return diags;
 }
 
+const MINIMAL_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LC_ALL',
+  'SystemRoot',
+  'WINDIR',
+] as const;
+
+export function buildMinimalValidatorEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv?: Record<string, string>
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of MINIMAL_ENV_KEYS) {
+    const val = sourceEnv[key];
+    if (val !== undefined) {
+      env[key] = val;
+    }
+  }
+  if (extraEnv) {
+    Object.assign(env, extraEnv);
+  }
+  return env;
+}
+
 function runExecFile(
   bin: string,
   args: string[],
@@ -125,7 +154,7 @@ function runExecFile(
       {
         timeout: timeoutMs,
         maxBuffer: 2 * 1024 * 1024,
-        env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+        env: buildMinimalValidatorEnv(process.env, extraEnv),
       },
       (err: any, stdout, stderr) => {
         if (!err) {
