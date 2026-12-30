@@ -34,6 +34,7 @@ struct Tab {
     agent: bool,
     output: String,
     question: Option<String>,
+    limit: Option<u64>,
     input: String,
     busy: bool,
 }
@@ -46,6 +47,7 @@ impl Tab {
             agent: false,
             output: PROMPT.into(),
             question: None,
+            limit: None,
             input: String::new(),
             busy: false,
         }
@@ -58,6 +60,7 @@ impl Tab {
             agent: true,
             output: "working".into(),
             question: Some(question),
+            limit: None,
             input: String::new(),
             busy: false,
         }
@@ -73,6 +76,8 @@ impl Tab {
 
 struct Desk {
     tabs: Vec<Tab>,
+    /// The clock limits are timed against.
+    now: u64,
     elements: Vec<Element>,
     opened: Vec<String>,
     front: Option<u64>,
@@ -121,6 +126,7 @@ fn desk() -> Desk {
     elements.push(element(20, Role::Text, "display"));
     Desk {
         tabs: Vec::new(),
+        now: 1_000,
         elements,
         opened: Vec::new(),
         front: None,
@@ -220,7 +226,11 @@ impl Desk {
                 match chord.join("+").as_str() {
                     "enter" => {
                         tab.output = if tab.question.take().is_some() {
-                            "answered".into()
+                            // A limited agent goes back to its input line.
+                            match tab.limit {
+                                Some(_) => "answered\n> ".into(),
+                                None => "answered".into(),
+                            }
                         } else {
                             format!("{}\n{PROMPT}", tab.text())
                         };
@@ -232,10 +242,7 @@ impl Desk {
                     }
                     "ctrl+u" => tab.input.clear(),
                     "down" => {
-                        tab.question = tab
-                            .question
-                            .take()
-                            .map(|q| q.replace("❯ 1.", "  1.").replace("  2.", "❯ 2."));
+                        tab.question = tab.question.take().map(|q| down(&q));
                     }
                     _ => {}
                 }
@@ -243,6 +250,17 @@ impl Desk {
             _ => {}
         }
     }
+}
+
+/// The mark moved to the next numbered choice.
+fn down(question: &str) -> String {
+    let mut lines: Vec<String> = question.lines().map(str::to_string).collect();
+    let marked = lines.iter().position(|l| l.starts_with("❯ "));
+    if let Some(at) = marked.filter(|at| at + 1 < lines.len()) {
+        lines[at] = lines[at].replacen("❯ ", "  ", 1);
+        lines[at + 1] = lines[at + 1].replacen("  ", "❯ ", 1);
+    }
+    lines.join("\n")
 }
 
 #[derive(Clone)]
@@ -358,6 +376,10 @@ impl Native for Fake {
 }
 
 impl Scan for Fake {
+    fn now(&self) -> u64 {
+        self.desk().now
+    }
+
     fn scan(&mut self, _native: &mut dyn Native) -> Result<Vec<Terminal>> {
         let desk = self.desk();
         Ok(desk
@@ -373,11 +395,14 @@ impl Scan for Fake {
                     State::Working
                 } else if t.question.is_some() {
                     State::Asking
+                } else if t.limit.is_some_and(|until| until > desk.now) {
+                    State::Waiting
                 } else {
                     State::Idle
                 },
                 since: 0,
                 question: t.question.clone(),
+                limit: t.limit.map(|until| crate::Limit { until: Some(until) }),
                 tail: t.text(),
                 own: false,
             })
@@ -1473,4 +1498,87 @@ fn a_models_word_is_not_taken_after_a_miss_or_a_refusal() {
         r.goal(id, if off { "failed" } else { "held" });
         assert!(!stub.chats().is_empty(), "off={off}");
     }
+}
+
+/// An agent at its limit's menu, the limit lifting at 2000.
+fn limited(menu: &str) -> Tab {
+    let mut tab = Tab::agent(70, menu.into());
+    tab.output = "quota limit reached\n> ".into();
+    tab.limit = Some(2_000);
+    tab
+}
+
+const LIMIT_MENU: &str =
+    "Quota limit reached\n❯ 1. Add AI credits\n  2. Switch model\n  3. Not now";
+
+/// Several looks at the terminals.
+fn looks() {
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+fn went_on(r: &Rig) -> bool {
+    let typed = Act::Type {
+        text: "continue".into(),
+    };
+    r.desk.sent().contains(&typed)
+}
+
+#[test]
+fn a_limit_is_waited_out_and_the_agent_told_to_go_on() {
+    let r = rig(with(limited(LIMIT_MENU)));
+    r.pilot.set_mode(Mode::Autopilot);
+    assert!(r.ran().1);
+    assert_eq!(
+        r.desk.sent(),
+        [
+            Act::Reach { element: 70 },
+            keys("down"),
+            keys("down"),
+            keys("enter")
+        ]
+    );
+    looks();
+    assert!(!went_on(&r), "told before the limit lifted");
+    r.desk.desk().now = 2_000;
+    assert!(r.ran().1);
+    assert!(went_on(&r));
+    assert_eq!(r.desk.sent().last(), Some(&keys("enter")));
+    let sent = r.desk.sent().len();
+    looks();
+    assert_eq!(r.desk.sent().len(), sent, "told once");
+}
+
+#[test]
+fn a_person_typing_cancels_going_on() {
+    let r = rig(with(limited(LIMIT_MENU)));
+    r.pilot.set_mode(Mode::Autopilot);
+    assert!(r.ran().1);
+    looks();
+    if let Some(tab) = r.desk.desk().tab(70) {
+        tab.input = "no, stop".into();
+    }
+    looks();
+    r.desk.desk().now = 2_000;
+    looks();
+    assert!(!went_on(&r));
+}
+
+#[test]
+fn a_limit_menu_with_nothing_that_waits_is_left_to_the_person() {
+    let menu = "Quota limit reached\n❯ 1. Add AI credits\n  2. Switch model";
+    let r = rig(with(limited(menu)));
+    r.pilot.set_mode(Mode::Autopilot);
+    looks();
+    assert!(r.desk.sent().is_empty());
+}
+
+#[test]
+fn cowork_asks_before_waiting_and_manual_only_shows() {
+    let r = rig(with(limited(LIMIT_MENU)));
+    looks();
+    assert!(r.pilot.snapshot().pending.is_empty());
+    r.pilot.set_mode(Mode::Cowork);
+    let (step, verdict) = r.proposed();
+    assert!(matches!(verdict, Verdict::Hold { .. }), "{step:?}");
+    assert!(r.desk.sent().is_empty());
 }

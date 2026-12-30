@@ -177,6 +177,7 @@ fn line(id: String, kind: Kind, t: &Terminal, by: String) -> Line {
         started: None,
         by,
         question: t.question.clone(),
+        limit: t.limit,
         tail: t.tail.clone(),
         own: t.own,
         send: !t.own,
@@ -369,6 +370,7 @@ impl Watch {
                     .map(|a| a.name.clone())
                     .unwrap_or_default(),
                 question: None,
+                limit: None,
                 tail: command.chars().take(300).collect(),
                 own: mine.contains(&p.pid) || below.contains(&me),
                 send: false,
@@ -408,6 +410,7 @@ impl Watch {
                         started: Some(agent.since / 1000),
                         by: "hanzod".into(),
                         question: None,
+                        limit: None,
                         tail: String::new(),
                         own: false,
                         send: false,
@@ -514,23 +517,31 @@ impl Watch {
         };
         let mut track = match self.panes.remove(id).map(|h| h.track) {
             Some(track) if track.hash == hash => track,
-            Some(track) => Track {
-                hash,
-                screen: read(),
-                tail: tail(text),
-                changed: Some(now),
-                ..track
-            },
-            None => Track {
-                hash,
-                screen: read(),
-                tail: tail(text),
-                changed: None,
-                state: State::Idle,
-                since: 0,
-                question: None,
-                pending: None,
-            },
+            Some(track) => {
+                let screen = read();
+                Track {
+                    hash,
+                    limit: super::limited(track.limit, screen.limit, now / 1000),
+                    screen,
+                    tail: tail(text),
+                    changed: Some(now),
+                    ..track
+                }
+            }
+            None => {
+                let screen = read();
+                Track {
+                    hash,
+                    limit: super::limited(None, screen.limit, now / 1000),
+                    screen,
+                    tail: tail(text),
+                    changed: None,
+                    state: State::Idle,
+                    since: 0,
+                    question: None,
+                    pending: None,
+                }
+            }
         };
         let observed = observe(&track, Some(&tab), None, now);
         settle(&mut track, observed, now);
@@ -543,6 +554,7 @@ impl Watch {
             state: track.state,
             since: track.since,
             question: track.question.clone(),
+            limit: track.limit().filter(|_| agent.is_some()),
             tail: track.tail.clone(),
             own,
         };

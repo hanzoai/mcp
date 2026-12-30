@@ -361,6 +361,7 @@ fn at_a_shell(text: &str) -> bool {
             state: State::Idle,
             since: 0,
             question: None,
+            limit: None,
             tail: "$ ".into(),
             own: false,
         }),

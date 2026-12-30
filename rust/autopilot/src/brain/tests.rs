@@ -42,6 +42,7 @@ fn terminal(element: u64, program: &str, question: Option<&str>) -> Terminal {
         },
         since: 0,
         question: question.map(str::to_string),
+        limit: None,
         tail: question.unwrap_or("$ ").into(),
         own: false,
     }

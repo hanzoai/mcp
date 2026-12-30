@@ -17,7 +17,7 @@ mod screen;
 #[cfg(test)]
 mod tongues;
 
-pub use prompt::{declines, headers, once, read as question, Choice, Kind, Prompt};
+pub use prompt::{declines, headers, once, read as question, waits, Choice, Kind, Prompt};
 pub use screen::terminal as terminal_window;
 pub use screen::web as web_window;
 pub(crate) use screen::words;
@@ -267,6 +267,10 @@ fn in_terminal(element: u64, step: &Step, context: &Context) -> Result<Found, &'
             "zsh" | "bash" | "sh" | "fish" | "dash"
         );
     let enter = keys == ["enter"];
+    // The one order that only takes up what a usage limit broke off.
+    if terminal.agent && terminal.limit.is_some() && text == "continue" && enter {
+        return Ok((Risk::Undo, None));
+    }
     if (!keys.is_empty() && !enter) || !shell_prompt {
         return Ok((Risk::Final, None));
     }
@@ -329,6 +333,9 @@ fn answer(
             }
             match choices.get(at) {
                 Some(c) if prompt::declines(&c.label) => (Risk::Undo, None),
+                Some(c) if terminal.limit.is_some() && prompt::waits(&c.label) => {
+                    (Risk::Undo, None)
+                }
                 Some(c) if prompt::once(&c.label) => return approve(),
                 _ => UNKNOWN,
             }

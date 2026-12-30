@@ -897,3 +897,150 @@ fn an_agent_in_a_pane_is_read_there_and_an_agent_that_ends_is_gone() {
     assert!(watch.listed(&[], 1_001_000).is_empty());
     assert!(watch.content("m-41-41", 10).is_err());
 }
+
+const AGY_LIMIT: &str = "\
+⚠ You've reached your Google AI Ultra quota limit. Resets tomorrow at 12:09 AM.
+You are subscribed to the best Google AI plan.
+Add AI credits: https://example.com/credits
+Error ID: 0000
+────────────────────────────────────────
+>
+────────────────────────────────────────
+Antigravity CLI  quota limit reached
+Quota limit reached  (Google AI Ultra)
+You are subscribed to the best Google AI plan.
+> Add AI credits
+  Purchase top-up credits in your browser
+  Switch model
+  Continue with another available model (/model)
+  Not now
+  Wait until quota resets tomorrow at 12:09 AM
+Keyboard: ↑/↓ Navigate  enter Select  esc Close
+                         accept-edits · Gemini Carbon · high
+";
+
+#[test]
+fn a_menu_moved_with_arrows_is_read_as_numbered_choices() {
+    let t = one("", AGY_LIMIT, Some("agy"));
+    let question = t.question.unwrap();
+    assert!(
+        question.ends_with("❯ 1. Add AI credits\n  2. Switch model\n  3. Not now"),
+        "{question}"
+    );
+    assert_eq!(t.state, State::Asking);
+    assert!(t.limit.is_some_and(|l| l.until.is_some()));
+
+    let moved = AGY_LIMIT
+        .replace("> Add AI credits", "  Add AI credits")
+        .replace("  Not now", "> Not now");
+    let question = one("", &moved, Some("agy")).question.unwrap();
+    assert!(
+        question.ends_with("  1. Add AI credits\n  2. Switch model\n❯ 3. Not now"),
+        "{question}"
+    );
+
+    let deeper = "Pick one\n> Keep\n     as it is\n  Drop\n↑/↓ Navigate  enter Select\n";
+    let question = one("", deeper, Some("agy")).question.unwrap();
+    assert!(question.ends_with("❯ 1. Keep\n  2. Drop"), "{question}");
+    // A numbered menu is read as it was.
+    let numbered = one("", CLAUDE_ASK, Some("claude")).question.unwrap();
+    assert!(numbered.contains("❯ 1. Yes"), "{numbered}");
+}
+
+#[test]
+fn marked_lines_in_output_are_not_a_menu() {
+    for text in [
+        "> Add AI credits\n  Switch model\n  Not now\n",
+        "$ git log\n> quoted\n> quoted again\n↑↓ are arrows\n",
+        "⏺ Done. ↑/↓ select history.\n\n> try it\n  ↑/↓ to select · enter\n",
+        CLAUDE_DONE,
+    ] {
+        let read = screen::read(text);
+        assert_eq!(read.question, None, "{text}");
+        assert_eq!(read.limit, None, "{text}");
+    }
+}
+
+#[test]
+fn a_limit_is_read_with_its_time() {
+    use screen::Reset;
+    let at = |hour, minute, tomorrow| Reset::At {
+        hour,
+        minute,
+        tomorrow,
+    };
+    let cases = [
+        (AGY_LIMIT, at(0, 9, true)),
+        (
+            "⎿ You've hit your limit · resets 3pm (America/New_York)\n",
+            at(15, 0, false),
+        ),
+        ("5-hour limit reached ∙ resets 3am\n", at(3, 0, false)),
+        (
+            "Claude usage limit reached. Your limit will reset at 12pm.\n",
+            at(12, 0, false),
+        ),
+        (
+            "■ You've hit your usage limit. Upgrade to Pro or try again at 3:45 PM.\n",
+            at(15, 45, false),
+        ),
+        (
+            "■ You've hit your usage limit. Try again in 2 days 1 hour 5 minutes.\n",
+            Reset::In(176_700),
+        ),
+        ("Quota limit reached. Resets in 2h 5m.\n", Reset::In(7_500)),
+        (
+            "You've hit your weekly limit · resets Jan 5 at 3pm\n",
+            Reset::Unsaid,
+        ),
+    ];
+    for (text, reset) in cases {
+        assert_eq!(screen::read(text).limit, Some(reset), "{text}");
+    }
+    let gone = "⎿ You've hit your limit · resets 3pm\n> continue\n⏺ Picking up where I was.\n";
+    assert_eq!(screen::read(gone).limit, None);
+    let said = "⏺ The quota limit reached error is handled; it resets at 3pm.\n";
+    assert_eq!(screen::read(said).limit, None);
+}
+
+#[test]
+fn a_time_of_day_is_settled_at_the_first_sighting() {
+    use screen::Reset;
+    let seen = |day, hour, minute| {
+        chrono::NaiveDate::from_ymd_opt(2026, 3, day)
+            .and_then(|d| d.and_hms_opt(hour, minute, 0))
+            .unwrap()
+            .and_utc()
+    };
+    let want = |day, hour, minute| u64::try_from(seen(day, hour, minute).timestamp()).ok();
+    let at = |hour, minute, tomorrow| Reset::At {
+        hour,
+        minute,
+        tomorrow,
+    };
+    assert_eq!(at(15, 0, false).until(seen(1, 10, 0)), want(1, 15, 0));
+    assert_eq!(at(15, 0, false).until(seen(1, 16, 0)), want(2, 15, 0));
+    assert_eq!(at(0, 9, true).until(seen(1, 23, 0)), want(2, 0, 9));
+    assert_eq!(at(0, 9, true).until(seen(2, 0, 3)), want(2, 0, 9));
+    assert_eq!(at(15, 0, true).until(seen(1, 10, 0)), want(2, 15, 0));
+}
+
+#[test]
+fn a_limited_agent_waits_and_keeps_its_time() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("agy"));
+    let mut watch = Watch::over(Box::new(procs));
+    let stopped = "⚠ You've reached your quota limit. Resets in 2h 5m.\n>\nAntigravity CLI\n";
+    let mut scan = |text: &str, now: u64| {
+        watch
+            .scan_at(&mut Fake::new(&[("", text)]), now)
+            .unwrap()
+            .remove(0)
+    };
+    let first = scan(stopped, 1_000_000);
+    assert_eq!(first.state, State::Waiting);
+    assert_eq!(first.limit.and_then(|l| l.until), Some(1_000 + 7_500));
+    let redrawn = format!("{stopped}accept-edits\n");
+    let later = scan(&redrawn, 2_000_000);
+    assert_eq!(later.limit, first.limit);
+}

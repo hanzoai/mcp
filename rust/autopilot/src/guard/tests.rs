@@ -59,6 +59,7 @@ fn terminal(program: &str, agent: bool, question: Option<&str>) -> Terminal {
         },
         since: 0,
         question: question.map(str::to_string),
+        limit: None,
         tail: question.unwrap_or("$ ").into(),
         own: false,
     }
@@ -819,4 +820,44 @@ fn another_program_is_asked_about_only_outside_autopilot() {
     assert_eq!(verdicts(&step, &context), ('H', 'H', 'R'));
     context.grants = grant(&step, &context).into_iter().collect();
     assert_eq!(verdicts(&step, &context), ('R', 'R', 'R'));
+}
+
+#[test]
+fn at_a_limit_only_waiting_and_going_on_run_unasked() {
+    let menu = "Quota limit reached\n❯ 1. Add AI credits\n  2. Not now";
+    let mut at = terminal("agy", true, Some(menu));
+    at.limit = Some(crate::Limit { until: Some(2_000) });
+    let judged = |t: &Terminal, acts: Vec<Act>| {
+        let step = Step {
+            id: 1,
+            acts,
+            target: "agy".into(),
+            terminal: Some(t.element),
+            why: String::new(),
+            risk: Risk::Read,
+            source: Source::Rule,
+        };
+        let context = Context {
+            terminal: Some(t.clone()),
+            ..Context::default()
+        };
+        judge(Mode::Autopilot, &step, &context)
+    };
+    let key = |k: &str| Act::Keys {
+        chord: vec![k.into()],
+    };
+    assert_eq!(judged(&at, vec![key("down"), key("enter")]), Verdict::Run);
+    let buy = judged(&at, vec![key("enter")]);
+    assert!(matches!(buy, Verdict::Hold { .. }), "{buy:?}");
+    let go = vec![
+        Act::Type {
+            text: "continue".into(),
+        },
+        key("enter"),
+    ];
+    let mut idle = terminal("agy", true, None);
+    let unlimited = judged(&idle, go.clone());
+    assert!(matches!(unlimited, Verdict::Hold { .. }), "{unlimited:?}");
+    idle.limit = at.limit;
+    assert_eq!(judged(&idle, go), Verdict::Run);
 }

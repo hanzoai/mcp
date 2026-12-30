@@ -9,10 +9,10 @@ mod screen;
 mod tests;
 
 pub(crate) use procs::host;
-use screen::Question;
 pub(crate) use screen::{secret_ask, typed};
+use screen::{Question, Reset};
 
-use crate::{Element, Native, State, Terminal};
+use crate::{Element, Limit, Native, State, Terminal};
 use anyhow::Result;
 use link::{Shown, Tab};
 use procs::{Process, Table};
@@ -69,6 +69,32 @@ struct Track {
     since: u64,
     question: Option<String>,
     pending: Option<(State, u64)>,
+    /// The limit last seen, and when it was settled to lift.
+    limit: Option<(Reset, Limit)>,
+}
+
+/// How long past its time a limit that reads the same is still the same one.
+const SAME: u64 = 3600;
+
+/// The limit to keep after a screen that says `said` at `now`, in Unix seconds.
+/// Its time is settled at the first sighting and kept while it says the same.
+fn limited(held: Option<(Reset, Limit)>, said: Option<Reset>, now: u64) -> Option<(Reset, Limit)> {
+    let Some(said) = said else {
+        return held;
+    };
+    held.filter(|(was, l)| *was == said && l.until.is_none_or(|u| now < u + SAME))
+        .or_else(|| {
+            let seen = chrono::DateTime::from_timestamp(i64::try_from(now).ok()?, 0)?;
+            let until = said.until(seen.with_timezone(&chrono::Local));
+            Some((said, Limit { until }))
+        })
+}
+
+impl Track {
+    /// The limit on the screen now.
+    fn limit(&self) -> Option<Limit> {
+        self.screen.limit.and(self.limit).map(|held| held.1)
+    }
 }
 
 /// Watches the desktop's terminals. Call `scan` about once a second.
@@ -146,6 +172,7 @@ impl Watch {
                     let tail = tail(&text);
                     match old {
                         Some(track) => {
+                            track.limit = limited(track.limit, screen.limit, now / 1000);
                             track.hash = hash;
                             track.screen = screen;
                             track.tail = tail;
@@ -153,6 +180,7 @@ impl Watch {
                         }
                         None => {
                             let track = Track {
+                                limit: limited(None, screen.limit, now / 1000),
                                 hash,
                                 screen,
                                 tail,
@@ -245,6 +273,9 @@ impl Watch {
                 state: track.state,
                 since: track.since,
                 question: track.question.clone(),
+                limit: track
+                    .limit()
+                    .filter(|_| tab.map_or(track.screen.agent.is_some(), |t| t.agent)),
                 tail: track.tail.clone(),
                 // Unplaced beside a tab this process runs in, it may be that one.
                 own: tab.map_or(
@@ -429,7 +460,13 @@ fn observe(track: &Track, tab: Option<&Tab>, title: Option<&str>, now: u64) -> S
     let spinning = title
         .and_then(|t| t.chars().next())
         .is_some_and(|c| ('\u{2800}'..='\u{28FF}').contains(&c));
-    let idle = if screen.failed || screen.broken {
+    let agent = tab.map_or(screen.agent.is_some(), |t| t.agent);
+    let limited = track
+        .limit()
+        .is_some_and(|l| l.until.is_none_or(|u| u > now / 1000));
+    let idle = if agent && limited {
+        State::Waiting
+    } else if screen.failed || screen.broken {
         State::Failed
     } else {
         State::Idle
@@ -443,7 +480,6 @@ fn observe(track: &Track, tab: Option<&Tab>, title: Option<&str>, now: u64) -> S
     if screen.busy || spinning {
         return State::Working;
     }
-    let agent = tab.map_or(screen.agent.is_some(), |t| t.agent);
     let waits = agent || tab.is_none_or(|t| PASSIVE.contains(&t.program.as_str()));
     if waits && !moving {
         idle

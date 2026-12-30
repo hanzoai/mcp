@@ -66,6 +66,7 @@ fn screen_of(elements: Vec<Element>) -> Screen {
             state: State::Idle,
             since: 0,
             question: None,
+            limit: None,
             tail: "$ ".into(),
             own: false,
         }],

@@ -129,6 +129,8 @@ pub(super) struct Core {
     rates: HashMap<u64, VecDeque<Instant>>,
     /// Questions already dealt with, per terminal.
     pub(super) handled: HashMap<u64, String>,
+    /// Agents stopped at a usage limit, per terminal.
+    pub(super) rests: HashMap<u64, super::rest::Rest>,
     pub(super) shown: Vec<Terminal>,
     pub(super) complaint: Option<String>,
     pub(super) retry: Instant,
@@ -251,6 +253,7 @@ impl Core {
             failed: HashSet::new(),
             rates: HashMap::new(),
             handled: HashMap::new(),
+            rests: HashMap::new(),
             shown: Vec::new(),
             complaint: None,
             retry: Instant::now(),
@@ -352,12 +355,16 @@ impl Core {
         // round a question is looked at afresh.
         self.waiting.clear();
         self.handled.clear();
+        if mode != Mode::Autopilot {
+            self.rests.clear();
+        }
         self.unpark();
     }
 
     pub(super) fn stopped(&mut self) {
         self.held.clear();
         self.waiting.clear();
+        self.rests.values_mut().for_each(super::rest::Rest::end);
         self.lent.clear();
         self.unask();
         self.end_all();

@@ -87,7 +87,7 @@ fn keys(chord: &str) -> Act {
 
 /// The acts that give `text` as the answer to the question `terminal` is at: a
 /// numbered choice is reached with the arrows, anything else is typed.
-fn reply(terminal: &Terminal, text: &str) -> Result<Vec<Act>> {
+pub(super) fn reply(terminal: &Terminal, text: &str) -> Result<Vec<Act>> {
     let question = terminal
         .question
         .as_deref()
