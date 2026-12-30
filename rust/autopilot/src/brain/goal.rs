@@ -305,6 +305,7 @@ impl Goal {
     pub fn answer(&mut self, text: &str) {
         let text = text.trim();
         if !text.is_empty() {
+            self.memo.unmet = false;
             self.rewrite(text.to_string());
             self.memo.answers.push(text.to_string());
         }
@@ -455,7 +456,7 @@ impl Goal {
             Some(Wait::Terminal { terminal, .. }) => {
                 match terminals.iter().find(|t| t.element == *terminal) {
                     None => true,
-                    Some(t) if t.state == State::Working => {
+                    Some(t) if matches!(t.state, State::Working | State::Waiting) => {
                         self.memo.worked = true;
                         false
                     }
@@ -904,5 +905,32 @@ mod tests {
         goal.finish();
         goal.answer("");
         assert!(goal.memo.unmet);
+        goal.answer("press 8");
+        assert!(!goal.memo.unmet);
+    }
+
+    #[test]
+    fn an_agent_waiting_out_a_limit_has_not_finished() {
+        let mut agent = Terminal {
+            element: 7,
+            tty: None,
+            cwd: None,
+            program: "claude".into(),
+            agent: true,
+            state: State::Waiting,
+            since: 0,
+            question: None,
+            limit: Some(2_000),
+            tail: "quota limit reached".into(),
+            own: false,
+        };
+        let mut goal = Goal::new("wait for claude");
+        goal.wait = Some(Wait::Terminal {
+            terminal: 7,
+            name: "claude".into(),
+        });
+        assert!(!goal.woke(std::slice::from_ref(&agent), &[], 0));
+        agent.state = State::Idle;
+        assert!(goal.woke(&[agent], &[], 0));
     }
 }

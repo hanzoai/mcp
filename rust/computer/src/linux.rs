@@ -863,6 +863,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_menu_command_that_gets_no_reply_is_unsure() {
+        block_on(async {
+            let (app, bus, _log) = fake::app(&fake::window(), fake::Cache::Absent, false).await;
+            app.object_server().at("/save", fake::Mute).await.unwrap();
+            let Node { bus: name, path } = fake::node("/save");
+            let command = Handle::Action { bus: name, path, name: "delete".into(), target: None };
+            let lost = menu::press(&bus.0, &command).await.unwrap_err();
+            assert!(lost.is::<crate::Unsure>());
+        });
+    }
+
+    #[test]
     fn an_action_that_gets_no_reply_is_not_made_up_for_by_a_click() {
         block_on(async {
             let (app, bus, _log) = fake::app(&fake::window(), fake::Cache::Absent, false).await;

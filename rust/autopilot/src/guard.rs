@@ -406,8 +406,8 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
     let focus = context.elements.iter().find(|e| e.focused);
     // What one act reaches, the next one types into.
     let mut reached: Option<&Element> = None;
-    // After a press or a click, where the keyboard is has not been seen.
-    let mut pressed = false;
+    // After a press, a click or a key, where the keyboard is has not been seen.
+    let mut moved = false;
     let typing = step.acts.iter().any(|a| matches!(a, Act::Type { .. }));
     let mut risk = Risk::Read;
     for act in &step.acts {
@@ -422,7 +422,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 if matches!(act, Act::Reach { .. }) {
                     Risk::Read
                 } else {
-                    pressed = true;
+                    moved = true;
                     screen::press(e, &about)
                 }
             }
@@ -430,7 +430,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 if ours {
                     return Err("Autopilot does not work its own window");
                 }
-                pressed = true;
+                moved = true;
                 let under = context
                     .elements
                     .iter()
@@ -479,16 +479,17 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                     }
                     Act::Keys { chord } => {
                         // Enter on a button or a link that nothing was typed,
-                        // pressed or clicked before presses it, and sends
-                        // nothing besides.
+                        // pressed, clicked or keyed before presses it, and
+                        // sends nothing besides.
                         let presses = !typing
-                            && !pressed
+                            && !moved
                             && into.is_some_and(|e| {
                                 matches!(
                                     e.role,
                                     Role::Button | Role::Link | Role::Menu | Role::Item
                                 ) && screen::activates(chord, e.role)
                             });
+                        moved = true;
                         let keys = screen::chord(chord, terminal, sends && !presses);
                         // A key presses the control it lands on, and Return
                         // answers a dialog with the button that agrees.

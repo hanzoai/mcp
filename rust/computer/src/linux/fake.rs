@@ -126,6 +126,21 @@ impl Silent {
     }
 }
 
+/// An exported command that never replies in time.
+pub(super) struct Mute;
+
+#[zbus::interface(name = "org.gtk.Actions")]
+impl Mute {
+    async fn activate(
+        &self,
+        _name: String,
+        _target: Vec<zbus::zvariant::OwnedValue>,
+        _data: std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+    ) {
+        async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+    }
+}
+
 struct Listing {
     rows: Vec<Row>,
     log: Log,

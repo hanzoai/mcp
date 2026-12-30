@@ -109,6 +109,7 @@ fn built(case: &Case) -> (Step, Context) {
                 state: State::Idle,
                 since: 0,
                 question: None,
+                limit: None,
                 tail: "person@host:~/work$ ".into(),
                 own: false,
             });

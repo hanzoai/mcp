@@ -1060,3 +1060,14 @@ fn a_text_with_a_value_says_what_ok_agrees_to() {
     let ok = step(None, vec![Act::Press { element: 1 }]);
     assert_eq!(verdicts(&ok, &context), FINAL);
 }
+
+#[test]
+fn return_after_another_key_waits() {
+    let mut link = element(1, Role::Link, "Home");
+    link.focused = true;
+    let context = screen("firefox", "w", vec![link], "");
+    for key in ["tab", "down"] {
+        let step = step(None, vec![keys(key), keys("enter")]);
+        assert_eq!(verdicts(&step, &context), FINAL, "{key}");
+    }
+}
