@@ -105,4 +105,18 @@ mod tests {
             assert!(ops.contains(&op), "missing social op {op}");
         }
     }
+
+    #[test]
+    fn platform_and_exec_carry_build_test_serve_operations() {
+        assert!(serves("platform"));
+        let platform = actions("platform");
+        for op in ["post_build", "get_build_by_id", "get_build_by_id_logs", "post_serve"] {
+            assert!(platform.contains(&op), "missing platform op {op}");
+        }
+        assert!(serves("exec"));
+        let exec = actions("exec");
+        for op in ["post_exec", "get_exec_files_by_sid", "post_test"] {
+            assert!(exec.contains(&op), "missing exec op {op}");
+        }
+    }
 }
