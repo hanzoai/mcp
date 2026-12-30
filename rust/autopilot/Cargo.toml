@@ -80,3 +80,7 @@ harness = false
 [[bench]]
 name = "versus"
 harness = false
+
+[[bench]]
+name = "reference"
+harness = false

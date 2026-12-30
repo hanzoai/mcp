@@ -1350,6 +1350,10 @@ pub struct Run {
     pub confirmations: usize,
     pub ms: f64,
     pub timeout: bool,
+    /// What was said since the last act: the reply, when there is one.
+    pub said: String,
+    /// From the request to the goal at rest.
+    pub rest_ms: f64,
 }
 
 impl Run {
@@ -1363,14 +1367,37 @@ impl Run {
 const SENTINEL: u64 = u64::MAX;
 const GONE: &str = "That step is no longer waiting.";
 
-/// Puts one request to a fresh pilot in Autopilot. A held step is allowed, as
-/// the person at the simulated computer would, and counted. Once the goal is at
-/// rest, the reply to an answer for a step that does not exist marks the end of
-/// everything it sent before.
+/// Puts one request to a fresh pilot on a simulated application of ours.
 pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
+    let apps = APPS
+        .iter()
+        .map(|a| App {
+            name: (*a).into(),
+            id: (*a).into(),
+        })
+        .collect();
+    drive(
+        Desk(world.clone()),
+        apps,
+        config,
+        request,
+        Duration::from_secs(45),
+    )
+}
+
+/// Puts one request to a fresh pilot in Autopilot on `desk`, for at most
+/// `limit`. A held step is allowed, as the person at the simulated computer
+/// would, and counted. Once the goal is at rest, the reply to an answer for a
+/// step that does not exist marks the end of everything it sent before.
+pub fn drive(
+    desk: impl Native + 'static,
+    apps: Vec<App>,
+    config: Config,
+    request: &str,
+    limit: Duration,
+) -> Result<Run> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("memory.db");
-    let desk = world.clone();
     let pace = Pace {
         tick: Duration::from_secs(3600),
         quiet: Duration::ZERO,
@@ -1380,17 +1407,11 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
     let pilot = Pilot::paced(
         move || {
             Ok(Parts {
-                native: Box::new(Desk(desk)),
+                native: Box::new(desk),
                 watch: Box::new(Quiet),
                 store: Store::open(&path, 1)?,
                 brain: Brain::new(config)?,
-                apps: APPS
-                    .iter()
-                    .map(|a| App {
-                        name: (*a).into(),
-                        id: (*a).into(),
-                    })
-                    .collect(),
+                apps,
             })
         },
         pace,
@@ -1408,7 +1429,8 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
         pilot.answer(SENTINEL, false, false);
     }
     loop {
-        let Ok(event) = events.recv_timeout(Duration::from_secs(45)) else {
+        let left = limit.saturating_sub(start.elapsed());
+        let Ok(event) = events.recv_timeout(left) else {
             run.timeout = true;
             pilot.stop();
             break;
@@ -1425,6 +1447,7 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
             }
             Event::Ran { ok, .. } => {
                 run.ran.push(ok);
+                run.said.clear();
                 run.ms = start.elapsed().as_secs_f64() * 1e3;
             }
             Event::Paused { reason } => run.paused.push(reason),
@@ -1439,6 +1462,10 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
                 marked = false;
             }
             Event::Reply { text, .. } => {
+                if !run.said.is_empty() {
+                    run.said.push('\n');
+                }
+                run.said.push_str(&text);
                 run.replies.push(text);
                 run.ms = start.elapsed().as_secs_f64() * 1e3;
             }
@@ -1450,6 +1477,7 @@ pub fn ask(world: &Shared, config: Config, request: &str) -> Result<Run> {
                     || !goal["wait"].is_null();
                 if rest && !marked && goal["id"].as_u64() == Some(goal_id) {
                     run.goal = goal;
+                    run.rest_ms = start.elapsed().as_secs_f64() * 1e3;
                     marked = true;
                     pilot.answer(SENTINEL, false, false);
                 }
