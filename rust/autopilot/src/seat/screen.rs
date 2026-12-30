@@ -285,6 +285,12 @@ fn look(state: &dyn Fn() -> Value, desk: &Desk, told: &Receiver<Told>) {
                 Err(TryRecvError::Disconnected) => return,
             }
         }
+        // What an earlier picture already owes someone goes before any wait.
+        if !sight.stale {
+            if let Err(e) = sight.show(state(), &mut watchers) {
+                fail(&mut watchers, &e.to_string());
+            }
+        }
         if waiting(&watchers) {
             continue;
         }
