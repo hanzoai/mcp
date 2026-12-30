@@ -368,9 +368,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         .is_some_and(|w| w.pid == context.own);
     let page = context.window.as_ref().is_some_and(screen::sends);
     let finds = |e: &Element| {
-        screen::words(&e.name)
-            .iter()
-            .any(|w| w == "search" || w == "address")
+        let words = screen::words(&e.name);
+        let has = |word: &str| words.iter().any(|w| w == word);
+        has("search") || (has("address") && has("bar"))
     };
     // What the window says it is for, which an agreeing button agrees to.
     // Another button, link, menu, row or tab says what it does itself.
@@ -382,16 +382,15 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
             context
                 .elements
                 .iter()
-                .filter(|e| {
-                    !matches!(
-                        e.role,
-                        Role::Button
-                            | Role::Link
-                            | Role::Menu
-                            | Role::Item
-                            | Role::Tab
-                            | Role::Field
-                    ) && e.value.is_none()
+                .filter(|e| match e.role {
+                    Role::Text => true,
+                    Role::Button
+                    | Role::Link
+                    | Role::Menu
+                    | Role::Item
+                    | Role::Tab
+                    | Role::Field => false,
+                    _ => e.value.is_none(),
                 })
                 .map(|e| e.name.as_str()),
         )
@@ -407,6 +406,8 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
     let focus = context.elements.iter().find(|e| e.focused);
     // What one act reaches, the next one types into.
     let mut reached: Option<&Element> = None;
+    // After a press or a click, where the keyboard is has not been seen.
+    let mut pressed = false;
     let typing = step.acts.iter().any(|a| matches!(a, Act::Type { .. }));
     let mut risk = Risk::Read;
     for act in &step.acts {
@@ -421,6 +422,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 if matches!(act, Act::Reach { .. }) {
                     Risk::Read
                 } else {
+                    pressed = true;
                     screen::press(e, &about)
                 }
             }
@@ -428,6 +430,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                 if ours {
                     return Err("Autopilot does not work its own window");
                 }
+                pressed = true;
                 let under = context
                     .elements
                     .iter()
@@ -475,9 +478,11 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                         }
                     }
                     Act::Keys { chord } => {
-                        // Enter on a button or a link that nothing was typed
-                        // before presses it, and sends nothing besides.
+                        // Enter on a button or a link that nothing was typed,
+                        // pressed or clicked before presses it, and sends
+                        // nothing besides.
                         let presses = !typing
+                            && !pressed
                             && into.is_some_and(|e| {
                                 matches!(
                                     e.role,

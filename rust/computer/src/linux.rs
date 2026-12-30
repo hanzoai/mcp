@@ -405,14 +405,7 @@ impl Linux {
         if !e.enabled {
             bail!("{:?} is disabled", e.name);
         }
-        let done = block_on(async {
-            let n: i32 = bus.read(&node, ACTION, "NActions").await?;
-            if n < 1 {
-                bail!("no action");
-            }
-            bus.call::<_, bool>(&node, ACTION, "DoAction", &(0i32,)).await
-        });
-        if matches!(done, Ok(true)) {
+        if block_on(invoke(&bus, &node))? {
             return Ok(());
         }
         if !e.showing {
@@ -851,9 +844,34 @@ fn near(a: Rect, b: Rect) -> bool {
     [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(p, q)| (p - q).abs() <= 80)
 }
 
+/// Presses a control by its own action. False when it has none or refused, so
+/// a click may stand in. A call that got no reply may have been delivered.
+async fn invoke(bus: &Bus, node: &Node) -> Result<bool> {
+    let count = bus.read::<i32>(node, ACTION, "NActions").await;
+    if !count.is_ok_and(|n| n >= 1) {
+        return Ok(false);
+    }
+    match bus.call::<_, bool>(node, ACTION, "DoAction", &(0i32,)).await {
+        Ok(done) => Ok(done),
+        Err(e) if matches!(e.downcast_ref(), Some(zbus::Error::MethodError(..))) => Ok(false),
+        Err(e) => Err(e.context(crate::Unsure)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_action_that_gets_no_reply_is_not_made_up_for_by_a_click() {
+        block_on(async {
+            let (app, bus, _log) = fake::app(&fake::window(), fake::Cache::Absent, false).await;
+            app.object_server().at("/open", fake::Silent).await.unwrap();
+            let lost = invoke(&bus, &fake::node("/open")).await.unwrap_err();
+            assert!(lost.is::<crate::Unsure>());
+            assert!(!invoke(&bus, &fake::node("/save")).await.unwrap());
+        });
+    }
 
     #[test]
     fn a_frame_two_windows_fit_belongs_to_neither() {

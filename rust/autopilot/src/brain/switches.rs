@@ -138,6 +138,35 @@ fn a_box_far_from_a_row_is_not_its_box() {
 }
 
 #[test]
+fn a_box_far_off_a_text_is_not_its_box() {
+    let at = |id, name: &str, role, x, w| {
+        let mut e = control(id, role, name);
+        e.rect = crate::Rect {
+            x,
+            y: 100,
+            w,
+            h: 20,
+        };
+        e
+    };
+    let mut before = at(3, "", Role::Check, 40, 20);
+    before.value = Some("off".into());
+    let mut beyond = at(3, "", Role::Check, 900, 20);
+    beyond.value = Some("off".into());
+    for elements in [
+        vec![before, at(1, "Bravo", Role::Text, 600, 80)],
+        vec![
+            at(1, "Bravo", Role::Text, 0, 80),
+            at(2, "Charlie", Role::Text, 400, 80),
+            beyond,
+        ],
+    ] {
+        let said = settings(elements).say("tick Bravo");
+        assert!(!said.contains("#3"), "{said}");
+    }
+}
+
+#[test]
 fn a_row_and_the_cell_in_it_under_one_name_are_one_control() {
     let row = control(1, Role::Item, "Bravo");
     let mut cell = control(2, Role::Item, "Bravo");

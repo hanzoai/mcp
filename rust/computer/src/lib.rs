@@ -14,6 +14,18 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+/// The error of an act that may have been delivered: it is not sent again.
+#[derive(Debug)]
+pub struct Unsure;
+
+impl std::fmt::Display for Unsure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the application did not answer, so this may have been done")
+    }
+}
+
+impl std::error::Error for Unsure {}
+
 /// The desktop's own coordinates, shared by all its displays. A display left of
 /// or above the origin has negative ones.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -210,7 +210,7 @@ fn what_cannot_be_taken_back_is_not_tried_again() {
 /// The find shortcut brings up an empty box.
 fn finder(f: &Fake) {
     let mut d = f.desk();
-    if matches!(d.sent.last(), Some(Act::Keys { .. })) {
+    if matches!(d.sent.last(), Some(Act::Keys { .. } | Act::Press { .. })) {
         let mut found = control(FIRST, Role::Field, "", 100, 140);
         (found.focused, found.value) = (true, Some(String::new()));
         d.elements.push(found);
@@ -230,6 +230,47 @@ fn text_looked_for_is_typed_only_into_a_find_box() {
     }
 }
 
+/// A press brings up something that is no find box.
+fn banner(f: &Fake) {
+    let mut d = f.desk();
+    if matches!(d.sent.last(), Some(Act::Press { .. })) {
+        d.elements
+            .push(control(FIRST, Role::Text, "Draft saved", 100, 140));
+    }
+}
+
+#[test]
+fn a_menus_find_command_waits_for_its_box_too() {
+    for comes in [false, true] {
+        let mut d = desk();
+        let mut find = control(SAVE, Role::Item, "Find", 0, 0);
+        find.showing = false;
+        d.elements.push(find);
+        d.then = Some(if comes { finder } else { banner });
+        let r = rig(d, Mode::Autopilot);
+        r.say("find pizza");
+        acts(&r, if comes { 2 } else { 1 });
+        r.heard();
+        assert_eq!(r.sent().contains(&typed("pizza")), comes, "{:?}", r.sent());
+    }
+}
+
+#[test]
+fn an_act_that_gets_no_reply_is_not_tried_again() {
+    let mut d = desk();
+    d.elements
+        .push(control(SAVE, Role::Button, "Save", 100, 100));
+    d.lost = true;
+    let r = rig(d, Mode::Autopilot);
+    let events = r.say("press Save");
+    let said = replies(&events);
+    assert!(
+        said.iter().any(|t| t.contains("not confirmed")),
+        "{events:?}"
+    );
+    assert_eq!(r.sent(), [press(SAVE)]);
+}
+
 #[test]
 fn a_row_that_asks_for_more_is_done_once_something_opens() {
     let mut d = desk();
@@ -243,4 +284,12 @@ fn a_row_that_asks_for_more_is_done_once_something_opens() {
         r.sent()
     );
     assert_eq!(done(&events), Some(false), "{events:?}");
+}
+
+#[test]
+fn a_nameless_box_the_keyboard_came_to_is_a_find_box_whatever_it_holds() {
+    let mut e = control(FIRST, Role::Field, "", 100, 140);
+    (e.focused, e.value) = (true, Some("pasta".into()));
+    assert!(crate::brain::search_box(&e, None));
+    assert!(!crate::brain::search_box(&e, Some(FIRST)));
 }

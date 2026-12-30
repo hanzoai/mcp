@@ -324,7 +324,6 @@ impl Goal {
     fn fresh(&mut self) {
         let memo = &mut self.memo;
         memo.failed.clear();
-        memo.unmet = false;
         memo.ran.clear();
         memo.barred.clear();
         memo.looked.clear();
@@ -892,4 +891,18 @@ fn menu(e: &crate::Element) -> bool {
 /// Somewhere else to look: a tab or a menu.
 fn place(e: &crate::Element) -> bool {
     e.role == Role::Tab && !e.focused || menu(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_step_that_ran_settles_a_miss() {
+        let mut goal = Goal::new("press 7");
+        goal.missed();
+        goal.finish();
+        goal.answer("");
+        assert!(goal.memo.unmet);
+    }
 }

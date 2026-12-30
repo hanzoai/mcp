@@ -77,6 +77,8 @@ struct Desk {
     idle: Option<Duration>,
     /// Acts are accepted and change nothing.
     deaf: bool,
+    /// An act gets no reply.
+    lost: bool,
     /// How long an act takes.
     slow: Duration,
     /// How long a look at a window takes.
@@ -139,6 +141,7 @@ fn desk() -> Desk {
         pointer: (0, 0),
         idle: Some(Duration::from_secs(3600)),
         deaf: false,
+        lost: false,
         slow: Duration::ZERO,
         slow_look: Duration::ZERO,
         looks: 0,
@@ -269,6 +272,9 @@ impl Native for Fake {
         std::thread::sleep(slow);
         if let Some(then) = then {
             then(self);
+        }
+        if self.desk().lost {
+            return Err(hanzo_computer::Unsure.into());
         }
         Ok(())
     }

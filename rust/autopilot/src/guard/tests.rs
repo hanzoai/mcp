@@ -1013,3 +1013,50 @@ fn return_that_only_presses_or_looks_something_up_runs() {
         ),
     ]);
 }
+
+#[test]
+fn return_after_a_press_or_a_click_waits() {
+    let chat = |acts: Vec<Act>| {
+        let mut draft = element(2, Role::Field, "Message");
+        draft.value = Some("see you".into());
+        let elements = vec![element(1, Role::Item, "Maria"), draft];
+        (step(None, acts), screen("slack", "w", elements, ""))
+    };
+    for act in [
+        Act::Press { element: 1 },
+        Act::Click {
+            x: 12,
+            y: 12,
+            button: Button::Left,
+            count: 1,
+        },
+    ] {
+        let (step, context) = chat(vec![act, keys("enter")]);
+        assert_eq!(verdicts(&step, &context), FINAL);
+    }
+}
+
+#[test]
+fn only_an_address_bar_takes_return_as_a_search() {
+    let row = |name: &'static str, waits| {
+        let mut field = element(1, Role::Field, name);
+        field.focused = true;
+        let context = screen("firefox", "w", vec![field], "");
+        (name, step(None, vec![keys("enter")]), context, waits)
+    };
+    calm(vec![
+        row("Address and search bar", false),
+        row("Address bar", false),
+        row("Email address", true),
+        row("Billing address", true),
+    ]);
+}
+
+#[test]
+fn a_text_with_a_value_says_what_ok_agrees_to() {
+    let mut text = element(2, Role::Text, "Delete 4 photos?");
+    text.value = Some("Delete 4 photos?".into());
+    let context = screen("app", "w", vec![element(1, Role::Button, "OK"), text], "");
+    let ok = step(None, vec![Act::Press { element: 1 }]);
+    assert_eq!(verdicts(&ok, &context), FINAL);
+}

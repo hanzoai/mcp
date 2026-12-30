@@ -111,6 +111,21 @@ impl Component {
     }
 }
 
+/// A control whose action never replies in time.
+pub(super) struct Silent;
+
+#[zbus::interface(name = "org.a11y.atspi.Action")]
+impl Silent {
+    #[zbus(property)]
+    fn n_actions(&self) -> i32 {
+        1
+    }
+    async fn do_action(&self, _index: i32) -> bool {
+        async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+        true
+    }
+}
+
 struct Listing {
     rows: Vec<Row>,
     log: Log,

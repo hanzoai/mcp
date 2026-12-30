@@ -711,7 +711,7 @@ impl Core {
                 // The request ends here, so no later step waits on this one.
                 self.stirred = None;
                 let acted = job.step.terminal.is_none() && job.done > 0;
-                if job.step.risk == Risk::Final && acted {
+                if e.is::<hanzo_computer::Unsure>() || (job.step.risk == Risk::Final && acted) {
                     End::Unsure(format!("{e:#}"))
                 } else {
                     End::Failed(format!("{e:#}"))
@@ -737,7 +737,7 @@ impl Core {
             let after = job.done.checked_sub(1).map(|at| &job.step.acts[at]);
             if matches!(act, Act::Type { .. })
                 && job.step.terminal.is_none()
-                && after.is_some_and(brain::finds)
+                && after.is_some_and(|a| brain::finds(a, &job.seen.elements))
                 && !self.searching(job)?
             {
                 bail!("no find box took the keyboard; nothing was typed");

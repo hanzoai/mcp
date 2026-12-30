@@ -432,6 +432,20 @@ fn adjacent(mark: Rect, row: Rect) -> bool {
     before.max(after) <= 2 * row.h
 }
 
+/// Whether the box ends the text's line: after it, with nothing between.
+fn trails(mark: &Element, text: &Element, elements: &[Element]) -> bool {
+    let from = text.rect.x + text.rect.w;
+    let middle = text.rect.center().1;
+    mark.rect.x >= from
+        && !elements.iter().any(|e| {
+            e.showing
+                && e.rect.y <= middle
+                && middle < e.rect.y + e.rect.h
+                && e.rect.x >= from
+                && e.rect.x + e.rect.w <= mark.rect.x
+        })
+}
+
 fn area(r: Rect) -> i64 {
     i64::from(r.w.max(0)) * i64::from(r.h.max(0))
 }
@@ -727,7 +741,8 @@ impl Cx<'_> {
                         && e.name.trim().is_empty()
                         && e.rect.y <= middle
                         && middle < e.rect.y + e.rect.h
-                        && (text.role == Role::Text || adjacent(e.rect, text.rect))
+                        && (adjacent(e.rect, text.rect)
+                            || text.role == Role::Text && trails(e, text, &screen.elements))
                 })
             });
             if let Some(e) = line {
@@ -1325,7 +1340,7 @@ impl Cx<'_> {
         let command = menu
             .iter()
             .filter(|e| e.enabled)
-            .find(|e| lang::meanings(&find::label(&e.name)).contains(&"search"))
+            .find(|e| super::find_command(&e.name))
             .map(|e| Act::Press { element: e.id });
         // Menus that list every command and hold no find command mean there is
         // none.
