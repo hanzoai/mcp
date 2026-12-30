@@ -12,7 +12,10 @@ use base64::Engine as _;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
-use super::browser_tool::{capture, extract_b64, wire_value};
+use super::browser_tool::{
+    backend, capture, diagnose_error, extract_b64, should_fallback_to_headless, wire_value,
+};
+use super::headless_cdp::{HeadlessCdpFallback, FALLBACK_BACKEND};
 use crate::{zap, MCPTool, ToolResult};
 
 const DESCRIPTION: &str = r#"Raw Chrome DevTools Protocol dispatch — peer of `browser`.
@@ -35,11 +38,51 @@ EXAMPLES:
 
 Use `browser` for high-level verbs (navigate, click, screenshot)."#;
 
-pub struct CdpTool;
+pub struct CdpTool {
+    headless: HeadlessCdpFallback,
+}
 
 impl CdpTool {
     pub fn new() -> Self {
-        Self
+        Self {
+            headless: HeadlessCdpFallback::shared().clone(),
+        }
+    }
+
+    async fn run_headless_cdp(
+        &self,
+        action: &str,
+        method: &str,
+        wire: &Map<String, Value>,
+        tab_id: Option<&Value>,
+        timeout: Duration,
+        fallback_reason: Option<&str>,
+    ) -> Value {
+        let res = if action == "status" {
+            self.headless.status().await
+        } else {
+            self.headless
+                .execute_raw_cdp(method, wire, tab_id, timeout)
+                .await
+        };
+        match res {
+            Ok(mut v) => {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.entry("backend").or_insert_with(|| json!(FALLBACK_BACKEND));
+                    if let Some(reason) = fallback_reason {
+                        obj.insert("zap_fallback_reason".into(), json!(reason));
+                    }
+                }
+                v
+            }
+            Err(e) => json!({
+                "error": e.to_string(),
+                "backend": FALLBACK_BACKEND,
+                "source": "headless-cdp",
+                "transport": "cdp",
+                "method": method,
+            }),
+        }
     }
 
     pub async fn run(&self, p: &Value) -> Value {
@@ -72,20 +115,95 @@ impl CdpTool {
         let params: Vec<(String, String)> =
             wire.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), wire_value(v))).collect();
 
+        let target = s("target_browser").map(|v| v.trim().to_ascii_lowercase());
+        let client_id = s("client_id");
+        let backend_cfg = backend();
+        let embedded_only = matches!(target.as_deref(), Some("embedded" | "sandbox" | "nanobrowser"))
+            || (target.is_none()
+                && client_id.is_none()
+                && matches!(backend_cfg.as_str(), "embedded" | "sandbox" | "nanobrowser"));
+        if embedded_only {
+            return self
+                .run_headless_cdp(action, method, &wire, p.get("tab_id"), timeout, None)
+                .await;
+        }
+
+        let strict_extension = client_id.is_some()
+            || target
+                .as_deref()
+                .is_some_and(|t| !t.is_empty() && t != "auto")
+            || (target.is_none()
+                && matches!(backend_cfg.as_str(), "chrome" | "firefox" | "extension"));
+
+        let filter: Option<&str> = match target.as_deref() {
+            Some(t) if !t.is_empty() && t != "auto" && t != "extension" => Some(t),
+            _ if strict_extension && matches!(backend_cfg.as_str(), "chrome" | "firefox") => {
+                Some(backend_cfg.as_str())
+            }
+            _ => None,
+        };
+
         let meta = |mut v: Value, provider: &str| {
             v["transport"] = json!("native-zap");
             v["provider"] = json!(provider);
             v["method"] = json!(method);
             v
         };
-        let provider = match zap::resolve(s("target_browser"), s("client_id")).await {
+        let provider = match zap::resolve(filter, client_id).await {
             Ok(Some(id)) => id,
-            Ok(None) => return json!({ "error": zap::UNPAIRED, "transport": "native-zap", "method": method }),
-            Err(e) => return json!({ "error": e.to_string(), "transport": "native-zap", "method": method }),
+            Ok(None) => {
+                let diag = diagnose_error(zap::UNPAIRED);
+                if !strict_extension && should_fallback_to_headless(&diag) {
+                    return self
+                        .run_headless_cdp(
+                            action,
+                            method,
+                            &wire,
+                            p.get("tab_id"),
+                            timeout,
+                            Some(&diag.category),
+                        )
+                        .await;
+                }
+                return json!({ "error": zap::UNPAIRED, "transport": "native-zap", "method": method });
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                let diag = diagnose_error(&msg);
+                if !strict_extension && should_fallback_to_headless(&diag) {
+                    return self
+                        .run_headless_cdp(
+                            action,
+                            method,
+                            &wire,
+                            p.get("tab_id"),
+                            timeout,
+                            Some(&diag.category),
+                        )
+                        .await;
+                }
+                return json!({ "error": msg, "transport": "native-zap", "method": method });
+            }
         };
         let text = match zap::route(&provider, method, &params, timeout).await {
             Ok(t) => t,
-            Err(e) => return meta(json!({ "error": e.to_string() }), &provider),
+            Err(e) => {
+                let msg = e.to_string();
+                let diag = diagnose_error(&msg);
+                if !strict_extension && should_fallback_to_headless(&diag) {
+                    return self
+                        .run_headless_cdp(
+                            action,
+                            method,
+                            &wire,
+                            p.get("tab_id"),
+                            timeout,
+                            Some(&diag.category),
+                        )
+                        .await;
+                }
+                return meta(json!({ "error": msg }), &provider);
+            }
         };
         if let Some(e) = text.strip_prefix("ERR:") {
             return meta(json!({ "error": e }), &provider);

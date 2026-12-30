@@ -184,6 +184,16 @@ describe('research, fleet dispatch, billing balance, and security are on the sur
     expect(security.inputSchema.properties.op.enum).toEqual(
       expect.arrayContaining(['get_security_rules', 'post_security_scans', 'get_security_findings']),
     );
+
+    const platform = cloudTools.find((t) => t.name === 'platform')!;
+    expect(platform.inputSchema.properties.op.enum).toEqual(
+      expect.arrayContaining(['post_build', 'get_build_by_id', 'get_build_by_id_logs', 'post_serve']),
+    );
+
+    const exec = cloudTools.find((t) => t.name === 'exec')!;
+    expect(exec.inputSchema.properties.op.enum).toEqual(
+      expect.arrayContaining(['post_exec', 'get_exec_files_by_sid', 'post_test']),
+    );
   });
 });
 

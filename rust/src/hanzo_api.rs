@@ -201,8 +201,8 @@ impl HanzoApi {
 
     /// Call local `hanzod` (or a configured Pure-PQ ZAP endpoint) for node/chain/mine/validate
     /// operations:
-    /// 1. Explicit `HANZO_ZAP_ENDPOINT` / `HANZO_ZAP_URL` via native ZAP-HTTP (loopback TCP or TLS 1.3 Pure-PQ).
-    /// 2. Local `hanzod.zap.sock` over Unix domain ZAP-HTTP (zero HTTP overhead).
+    /// 1. Explicit `HANZO_ZAP_ENDPOINT` / `HANZO_ZAP_URL` via Pure Native Binary PQ ZAP (0x82/0x83/0x84).
+    /// 2. Local `hanzod.zap.sock` over Unix domain Pure Native Binary ZAP (zero HTTP overhead).
     /// 3. Clean fallback to local `hanzod` loopback HTTP (`HANZOD_HTTP_ADDR` / `127.0.0.1:3690`).
     pub async fn local_node_call(
         &self,
@@ -213,7 +213,7 @@ impl HanzoApi {
     ) -> Result<Value> {
         let token = self.key();
         if let Some(ep) = crate::zap::configured_zap_endpoint() {
-            let (status, val) = crate::zap::send_endpoint_zap_http(
+            let (status, val) = crate::zap::send_endpoint_zap(
                 &ep,
                 method,
                 path,
@@ -231,7 +231,7 @@ impl HanzoApi {
         #[cfg(unix)]
         if let Some(sock) = crate::zap::hanzod_zap_socket() {
             if let Ok((status, val)) =
-                crate::zap::send_local_zap_http(&sock, method, path, token.as_deref(), org, body)
+                crate::zap::send_local_zap(&sock, method, path, token.as_deref(), org, body)
                     .await
             {
                 if !(200..300).contains(&status) {

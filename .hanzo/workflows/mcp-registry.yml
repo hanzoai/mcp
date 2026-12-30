@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - server.json
-      - .github/workflows/mcp-registry.yml
+      - .hanzo/workflows/mcp-registry.yml
   workflow_dispatch:
 
 concurrency:

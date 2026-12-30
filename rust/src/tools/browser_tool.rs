@@ -1,10 +1,9 @@
 //! The `browser` tool: drives the user's own browser through the Hanzo Browser
-//! Extension over this user's native ZAP router ([`crate::zap`]).
+//! Extension over this user's native ZAP router ([`crate::zap`]), with
+//! automatic pure-Rust persistent Chromium CDP fallback ([`super::headless_cdp::HeadlessCdpFallback`])
+//! when no browser extension is paired or local ZAP transport is unavailable.
 //!
 //! [`ACTIONS`] is the one table that names, routes and documents every action.
-//! Every browser action routes over native ZAP directly to a connected browser
-//! running the Hanzo Browser Extension — there is no Playwright dependency or
-//! fallback.
 
 use anyhow::Result;
 use base64::Engine as _;
@@ -12,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
+use super::headless_cdp::{HeadlessCdpFallback, FALLBACK_BACKEND};
 use crate::zap;
 
 /// One browser action: its help topic, one-line usage, the extension method
@@ -93,6 +93,11 @@ pub const ACTIONS: &[Op] = &[
     ext("get_html", "page", "[selector]: an element's HTML, or the page's", "hanzo.getHTML"),
     // storage
     ext("cookies", "storage", "the page's cookies", "hanzo.getCookies"),
+    // lifecycle (local persistent Chromium CDP sandbox)
+    local("start", "lifecycle", "[url]: start (or resume) the local persistent Chromium sandbox"),
+    local("stop", "lifecycle", "stop the local persistent Chromium sandbox"),
+    local("suspend", "lifecycle", "pause the local Chromium sandbox via SIGSTOP (~0 CPU, preserves tabs/logins)"),
+    local("resume", "lifecycle", "wake a suspended Chromium sandbox via SIGCONT (or restart if dead)"),
 ];
 
 /// The extension's page/background engine answers these as JSON the tool unpacks.
@@ -136,7 +141,7 @@ Parameters outside the core schema go in args, e.g. browser(action="select", sel
 
 const TAB_ACTIONS_HINT: &str = "For tab management use action=\"new_tab\" (optional url), action=\"select_tab\" (tab_id), or action=\"close_tab\" (tab_id).";
 
-const DESCRIPTION: &str = r#"Drive the user's browser through the Hanzo Browser Extension over native ZAP.
+const DESCRIPTION: &str = r#"Drive the user's browser through the Hanzo Browser Extension over native ZAP, with automatic local persistent Chromium CDP fallback when unpaired.
 
 Loop: snapshot, act on a ref, snapshot again when the page changes.
   snapshot interactive=true        - button "Sign in" [ref=e2]
@@ -146,7 +151,9 @@ Loop: snapshot, act on a ref, snapshot again when the page changes.
 selector takes a ref (@e2) or a CSS selector (including >>> for shadow roots). A stale ref,
 or a click on an element under a banner or modal, is refused with what to do next.
 
-Tabs: tabs (list), new_tab [url], select_tab tab_id, close_tab tab_id.
+Tabs & Lifecycle: tabs (list), new_tab [url], select_tab tab_id, close_tab tab_id,
+start [url], stop, suspend (SIGSTOP), resume (SIGCONT), status.
+target_browser picks chrome/firefox/extension (strict ZAP), embedded/sandbox/nanobrowser (local CDP), or auto (default).
 Supports WebMCP (webmcp_list, webmcp_call) and LastPass vault automation
 (lastpass_status, lastpass_accounts, lastpass_open_icon, lastpass_fill).
 action="help" lists everything else (hover, select, check, scroll, back,
@@ -195,15 +202,23 @@ pub fn help(topic: Option<&str>) -> String {
         }
     }
     lines.push(String::new());
-    lines.push("All browser actions route through the Hanzo Browser Extension over native ZAP.".into());
+    lines.push("Browser actions route through the Hanzo Browser Extension over native ZAP, with local Chromium CDP sandbox fallback when unpaired (target_browser: auto | embedded | sandbox | nanobrowser | chrome | firefox | extension).".into());
     lines.push(format!("browser(action=\"help\", topic=\"…\") shows one of: {}.", topics.join(", ")));
     lines.join("\n")
 }
 
 /// `BROWSER_BACKEND`, else `~/.hanzo/extension/config.json` `.backend`, else
-/// `auto`: one of firefox | chrome | extension | auto.
+/// `auto`: one of firefox | chrome | extension | auto | embedded | sandbox | nanobrowser.
 pub fn backend() -> String {
-    const OK: &[&str] = &["firefox", "chrome", "extension", "auto"];
+    const OK: &[&str] = &[
+        "firefox",
+        "chrome",
+        "extension",
+        "auto",
+        "embedded",
+        "sandbox",
+        "nanobrowser",
+    ];
     let pick = |s: &str| {
         let s = s.trim().to_lowercase();
         OK.contains(&s.as_str()).then_some(s)
@@ -651,13 +666,72 @@ fn answer(action: &str, method: &str, provider: &str, text: String) -> Value {
     json!({ "success": true, "source": "extension", "transport": "native-zap", "provider": provider, "result": text })
 }
 
+/// Routing strategy computed from `action`, `target_browser`, `client_id`, and `backend()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteMode {
+    EmbeddedOnly,
+    StrictExtension,
+    AutoWithFallback,
+}
+
+/// Determine how an invocation should route across ZAP extension vs `HeadlessCdpFallback`.
+pub fn resolve_route_mode(action: &str, a: &BrowserToolArgs, backend_cfg: &str) -> RouteMode {
+    let target = a
+        .target_browser
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    if matches!(
+        target.as_deref(),
+        Some("embedded" | "sandbox" | "nanobrowser")
+    ) {
+        return RouteMode::EmbeddedOnly;
+    }
+    if a.client_id.is_some()
+        || target
+            .as_deref()
+            .is_some_and(|t| t != "auto")
+    {
+        return RouteMode::StrictExtension;
+    }
+    if matches!(action, "start" | "stop" | "suspend" | "resume") {
+        return RouteMode::EmbeddedOnly;
+    }
+    if target.as_deref() == Some("auto") {
+        return RouteMode::AutoWithFallback;
+    }
+    match backend_cfg {
+        "embedded" | "sandbox" | "nanobrowser" => RouteMode::EmbeddedOnly,
+        "chrome" | "firefox" | "extension" => RouteMode::StrictExtension,
+        _ => RouteMode::AutoWithFallback,
+    }
+}
+
+/// Whether a ZAP failure should fall back to `HeadlessCdpFallback`.
+pub fn should_fallback_to_headless(diag: &BrowserDiagnostic) -> bool {
+    matches!(
+        diag.category.as_str(),
+        "extension_unpaired" | "native_host" | "transport"
+    )
+}
+
 /// Browser tool — controls the user's connected browser through the Hanzo
-/// Browser Extension over native ZAP.
-pub struct BrowserTool;
+/// Browser Extension over native ZAP, with persistent local Chromium CDP fallback.
+pub struct BrowserTool {
+    headless: HeadlessCdpFallback,
+}
 
 impl BrowserTool {
     pub fn new() -> Self {
-        Self
+        Self {
+            headless: HeadlessCdpFallback::shared().clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_fallback(headless: HeadlessCdpFallback) -> Self {
+        Self { headless }
     }
 
     /// Run one action. snapshot, read and help answer text; everything else JSON.
@@ -728,45 +802,67 @@ impl BrowserTool {
             _ => {}
         }
 
-        let backend = backend();
-        let filter = a
-            .target_browser
-            .clone()
-            .or_else(|| matches!(backend.as_str(), "firefox" | "chrome").then(|| backend.clone()));
+        let backend_cfg = backend();
+        let mode = resolve_route_mode(&name, &a, &backend_cfg);
         let annotate = name == "screenshot" && a.annotate;
         if name == "scroll" && a.delta_x.is_none() && a.delta_y.is_none() {
             a.delta_y = Some(300);
         }
 
+        if mode == RouteMode::EmbeddedOnly {
+            return Ok(self.run_headless(&name, &a, None, None, None).await);
+        }
+
         let Some(method) = spec.wire else {
             return Ok(json!({
-                "error": format!("{name} requires the Hanzo Browser Extension: {}", zap::UNPAIRED),
+                "error": format!("Action {name:?} is only supported in the embedded Chromium sandbox (target_browser=\"embedded\")."),
                 "action": name,
+                "backend": backend_cfg,
                 "transport": "native-zap",
             }));
         };
 
+        let filter: Option<String> = match a.target_browser.as_deref().map(str::trim) {
+            Some(t) if !t.is_empty() && !t.eq_ignore_ascii_case("auto") && !t.eq_ignore_ascii_case("extension") => {
+                Some(t.to_ascii_lowercase())
+            }
+            _ if mode == RouteMode::StrictExtension && matches!(backend_cfg.as_str(), "firefox" | "chrome") => {
+                Some(backend_cfg.clone())
+            }
+            _ => None,
+        };
+
         match self.extension(&name, method, spec.act, &a, filter.as_deref(), annotate).await {
             Ok(v) => Ok(v),
-            Err(e) if name == "status" => {
-                let diag = diagnose_error(&e);
-                Ok(json!({
-                    "success": false,
-                    "connected": false,
-                    "source": "extension",
-                    "transport": "native-zap",
-                    "backend": backend,
-                    "error": e,
-                    "diagnostic": diag,
-                }))
-            }
             Err(e) => {
                 let diag = diagnose_error(&e);
+                if mode == RouteMode::AutoWithFallback && should_fallback_to_headless(&diag) {
+                    return Ok(self
+                        .run_headless(
+                            &name,
+                            &a,
+                            Some(&diag.category),
+                            Some(&e),
+                            Some(&diag),
+                        )
+                        .await);
+                }
+                if name == "status" {
+                    return Ok(json!({
+                        "success": false,
+                        "connected": false,
+                        "source": "extension",
+                        "transport": "native-zap",
+                        "backend": backend_cfg,
+                        "error": e,
+                        "diagnostic": diag,
+                    }));
+                }
                 let outcome_unknown = diag.category == "transport" && !READ_ONLY_ACTIONS.contains(&name.as_str());
                 let mut err_obj = json!({
                     "error": e,
                     "action": name,
-                    "backend": backend,
+                    "backend": backend_cfg,
                     "transport": "native-zap",
                     "diagnostic": diag,
                 });
@@ -774,6 +870,60 @@ impl BrowserTool {
                     err_obj["outcome_unknown"] = json!(true);
                 }
                 Ok(err_obj)
+            }
+        }
+    }
+
+    async fn run_headless(
+        &self,
+        name: &str,
+        a: &BrowserToolArgs,
+        fallback_reason: Option<&str>,
+        zap_error: Option<&str>,
+        zap_diag: Option<&BrowserDiagnostic>,
+    ) -> Value {
+        match self.headless.execute_action(name, a).await {
+            Ok(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.entry("backend").or_insert_with(|| json!(FALLBACK_BACKEND));
+                    if let Some(reason) = fallback_reason {
+                        obj.insert("zap_fallback_reason".into(), json!(reason));
+                    }
+                    if name == "status" {
+                        if let Some(ze) = zap_error {
+                            obj.insert("extension_connected".into(), json!(false));
+                            obj.insert("extension_error".into(), json!(ze));
+                        }
+                        if let Some(zd) = zap_diag {
+                            obj.insert("extension_diagnostic".into(), json!(zd));
+                        }
+                    }
+                }
+                val
+            }
+            Err(fb_err) => {
+                let msg = match zap_error {
+                    Some(ze) => format!("{ze}; headless CDP fallback failed: {fb_err}"),
+                    None => fb_err.to_string(),
+                };
+                let mut err_obj = json!({
+                    "error": msg,
+                    "action": name,
+                    "backend": FALLBACK_BACKEND,
+                    "source": "headless-cdp",
+                    "transport": "cdp",
+                });
+                if name == "status" {
+                    err_obj["success"] = json!(false);
+                    err_obj["connected"] = json!(false);
+                }
+                if let Some(reason) = fallback_reason {
+                    err_obj["zap_fallback_reason"] = json!(reason);
+                }
+                if let Some(zd) = zap_diag {
+                    err_obj["diagnostic"] = json!(zd);
+                }
+                err_obj
             }
         }
     }
@@ -929,7 +1079,7 @@ impl BrowserReadToolDefinition {
                     "filter": {"type": "string", "description": "read: only sections that mention this"},
                     "annotate": {"type": "boolean", "description": "screenshot: box every ref, label [N] = @eN"},
                     "tab_id": {"type": "string", "description": "Tab from tabs; default the active tab"},
-                    "target_browser": {"type": "string", "description": "chrome | firefox, when several are connected"},
+                    "target_browser": {"type": "string", "description": "chrome | firefox | extension (strict ZAP), embedded | sandbox | nanobrowser (local Chromium CDP), or auto"},
                     "args": {"type": "object", "description": "Optional read-only parameters (attribute, full_page, full_res, path, urls, tool, frame_id)"}
                 }
             }),
@@ -960,9 +1110,9 @@ impl BrowserToolDefinition {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": {"type": "string", "description": format!("{}, new_tab, select_tab, close_tab; help lists the rest", core().join(", "))},
+                    "action": {"type": "string", "description": format!("{}, new_tab, select_tab, close_tab, start, stop, suspend, resume, status; help lists the rest", core().join(", "))},
                     "selector": {"type": "string", "description": "Element: a snapshot ref (@e2) or a CSS selector (including >>>)"},
-                    "url": {"type": "string", "description": "navigate / new_tab / lastpass_*: the URL"},
+                    "url": {"type": "string", "description": "navigate / new_tab / start / lastpass_*: the URL"},
                     "text": {"type": "string", "description": "fill/type: the text; wait: text to appear"},
                     "key": {"type": "string", "description": "press: Enter, Tab, Escape, ArrowDown, Control+a"},
                     "code": {"type": "string", "description": "evaluate: JavaScript"},
@@ -974,7 +1124,7 @@ impl BrowserToolDefinition {
                     "annotate": {"type": "boolean", "description": "screenshot: box every ref, label [N] = @eN"},
                     "timeout": {"type": "integer", "description": "wait: milliseconds"},
                     "tab_id": {"type": "string", "description": "Tab from tabs (default: active tab); required for select_tab and close_tab"},
-                    "target_browser": {"type": "string", "description": "chrome | firefox, when several are connected"},
+                    "target_browser": {"type": "string", "description": "chrome | firefox | extension (strict ZAP), embedded | sandbox | nanobrowser (local Chromium CDP), or auto"},
                     "topic": {"type": "string", "description": "help: one topic"},
                     "args": {"type": "object", "description": "Parameters of non-core actions (webmcp_*, lastpass_*, etc.), as help names them"}
                 }
@@ -1018,7 +1168,170 @@ mod tests {
         assert!(help(Some("core")).contains("navigate"));
         assert!(help(Some("webmcp")).contains("webmcp_list"));
         assert!(help(Some("lastpass")).contains("lastpass_status"));
+        assert!(help(Some("lifecycle")).contains("suspend"));
         assert!(help(Some("nope")).starts_with("No topic"));
+        let def = BrowserToolDefinition::new();
+        assert!(!def.description.to_lowercase().contains("playwright"));
+        assert!(!READ_DESCRIPTION.to_lowercase().contains("playwright"));
+    }
+
+    #[test]
+    fn route_mode_and_fallback_classification() {
+        let base = BrowserToolArgs::default();
+        assert_eq!(resolve_route_mode("navigate", &base, "auto"), RouteMode::AutoWithFallback);
+        assert_eq!(resolve_route_mode("navigate", &base, "chrome"), RouteMode::StrictExtension);
+        assert_eq!(resolve_route_mode("navigate", &base, "firefox"), RouteMode::StrictExtension);
+        assert_eq!(resolve_route_mode("navigate", &base, "extension"), RouteMode::StrictExtension);
+        assert_eq!(resolve_route_mode("navigate", &base, "embedded"), RouteMode::EmbeddedOnly);
+        assert_eq!(resolve_route_mode("start", &base, "extension"), RouteMode::EmbeddedOnly);
+        assert_eq!(resolve_route_mode("suspend", &base, "auto"), RouteMode::EmbeddedOnly);
+        assert_eq!(resolve_route_mode("resume", &base, "auto"), RouteMode::EmbeddedOnly);
+        assert_eq!(resolve_route_mode("stop", &base, "auto"), RouteMode::EmbeddedOnly);
+
+        for tb in ["embedded", "sandbox", "nanobrowser", "EMBEDDED"] {
+            let a = BrowserToolArgs { target_browser: Some(tb.into()), ..Default::default() };
+            assert_eq!(resolve_route_mode("navigate", &a, "extension"), RouteMode::EmbeddedOnly);
+        }
+        for tb in ["chrome", "firefox", "extension"] {
+            let a = BrowserToolArgs { target_browser: Some(tb.into()), ..Default::default() };
+            assert_eq!(resolve_route_mode("navigate", &a, "auto"), RouteMode::StrictExtension);
+        }
+        let auto_override = BrowserToolArgs { target_browser: Some("auto".into()), ..Default::default() };
+        assert_eq!(resolve_route_mode("navigate", &auto_override, "extension"), RouteMode::AutoWithFallback);
+
+        assert!(should_fallback_to_headless(&diagnose_error("no browser on the ZAP router")));
+        assert!(should_fallback_to_headless(&diagnose_error("native host ai.hanzo.zap missing")));
+        assert!(should_fallback_to_headless(&diagnose_error("connection refused on zapd socket")));
+        assert!(!should_fallback_to_headless(&diagnose_error("User declined host permission")));
+        assert!(!should_fallback_to_headless(&diagnose_error("@e9 is stale: snapshot again")));
+    }
+
+    #[tokio::test]
+    async fn embedded_status_and_strict_extension_enforcement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fb = HeadlessCdpFallback::with_paths(tmp.path().join("profile"), tmp.path().join("state.json"));
+        let tool = BrowserTool::with_fallback(fb);
+
+        let st: Value = serde_json::from_str(
+            &tool
+                .execute(BrowserToolArgs {
+                    action: "status".into(),
+                    target_browser: Some("embedded".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(st["backend"], FALLBACK_BACKEND);
+        assert_eq!(st["state"], "stopped");
+        assert_eq!(st["connected"], false);
+
+        // Explicit extension browser rejects embedded-only lifecycle action.
+        let strict_err: Value = serde_json::from_str(
+            &tool
+                .execute(BrowserToolArgs {
+                    action: "start".into(),
+                    target_browser: Some("chrome".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(strict_err["error"].as_str().unwrap().contains("embedded"), "{strict_err}");
+    }
+
+    #[tokio::test]
+    async fn browser_tool_executes_embedded_via_http_discovery_and_cdp_ws() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = ws_listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{ws_port}/devtools/browser/test");
+
+        let ws_url_http = ws_url.clone();
+        let http_srv = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = http_listener.accept().await {
+                let ws_url_req = ws_url_http.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let body = json!({ "webSocketDebuggerUrl": ws_url_req }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let ws_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = ws_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(msg)) = ws.next().await {
+                        let Message::Text(txt) = msg else { continue };
+                        let req: Value = serde_json::from_str(&txt).unwrap();
+                        let id = req["id"].as_u64().unwrap();
+                        let method = req["method"].as_str().unwrap();
+                        let result = match method {
+                            "Target.getTargets" => json!({
+                                "targetInfos": [{ "targetId": "t1", "type": "page", "url": "https://hanzo.ai/", "title": "Hanzo" }]
+                            }),
+                            "Target.attachToTarget" => json!({ "sessionId": "s1" }),
+                            "Runtime.evaluate" => json!({ "result": { "value": "Hanzo" } }),
+                            _ => json!({}),
+                        };
+                        let _ = ws
+                            .send(Message::Text(json!({ "id": id, "result": result }).to_string().into()))
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state_file = tmp.path().join("state.json");
+        std::fs::write(
+            &state_file,
+            serde_json::to_string(&super::super::headless_cdp::BrowserSandboxState {
+                state: super::super::headless_cdp::SandboxState::Running,
+                pid: Some(std::process::id()),
+                cdp_port: Some(http_port),
+                url: Some("https://hanzo.ai/".into()),
+                updated_at: "2026-12-30T10:00:00Z".into(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let fb = HeadlessCdpFallback::with_paths(tmp.path().join("profile"), state_file);
+        let tool = BrowserTool::with_fallback(fb);
+
+        let title: Value = serde_json::from_str(
+            &tool
+                .execute(BrowserToolArgs {
+                    action: "title".into(),
+                    target_browser: Some("sandbox".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(title["backend"], FALLBACK_BACKEND);
+        assert_eq!(title["title"], "Hanzo");
+
+        http_srv.abort();
+        ws_srv.abort();
     }
 
     #[test]
