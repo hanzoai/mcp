@@ -87,6 +87,28 @@ pub struct Screen {
     pub menus: Menus,
 }
 
+/// Whether the act is the shortcut that brings up a find box.
+pub(crate) fn finds(act: &Act) -> bool {
+    let Act::Keys { chord } = act else {
+        return false;
+    };
+    [false, true]
+        .iter()
+        .any(|terminal| lang::chord("find", *terminal).as_ref() == Some(chord))
+}
+
+/// Whether the control is a find box with the keyboard: a field named for
+/// searching, or a nameless empty one the keyboard has just come to. `had` is
+/// what had the keyboard before.
+pub(crate) fn search_box(e: &Element, had: Option<u64>) -> bool {
+    let label = find::label(&e.name);
+    let named = std::iter::once(label.as_str())
+        .chain(label.split(' '))
+        .any(|word| lang::meanings(word).contains(&"search"));
+    let fresh = label.is_empty() && e.value.as_deref() == Some("") && had != Some(e.id);
+    e.focused && e.role == Role::Field && !e.secret && (named || fresh)
+}
+
 /// Whether a window's menus list every command it has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Menus {

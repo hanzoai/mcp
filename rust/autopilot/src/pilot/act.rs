@@ -3,9 +3,10 @@
 use super::lock;
 use super::run::{same, Core, End, Job, NOISY};
 use super::view::{front, OURS};
+use crate::brain;
 use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
-use crate::{Act, Element, Rect, Role, State, Verdict, Window};
+use crate::{Act, Element, Rect, Risk, Role, State, Verdict, Window};
 use anyhow::{anyhow, bail, Result};
 use hanzo_computer::Shot;
 use std::collections::HashSet;
@@ -495,6 +496,22 @@ impl Core {
         false
     }
 
+    /// Waits for a find box to take the keyboard. False when none does in time.
+    fn searching(&mut self, job: &Job) -> Result<bool> {
+        let had = job.seen.elements.iter().find(|e| e.focused).map(|e| e.id);
+        let start = Instant::now();
+        loop {
+            let (_, controls) = self.sight()?;
+            if controls.iter().any(|e| brain::search_box(e, had)) {
+                return Ok(true);
+            }
+            if start.elapsed() >= self.pace.settle || !self.live(job.epoch) {
+                return Ok(false);
+            }
+            self.parts.native.wait(AGAIN)?;
+        }
+    }
+
     /// The windows and the front one's controls, as they are now.
     fn sight(&mut self) -> Result<(Vec<Window>, Vec<Element>)> {
         let windows = self.parts.native.windows()?;
@@ -505,9 +522,21 @@ impl Core {
     /// What has to show after the act, where that can be told before it.
     fn expect(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Option<Expect>> {
         Ok(match act {
-            Act::Press { element } => {
-                let mut all = context.elements.iter().chain(&job.seen.elements);
-                match all.find(|e| e.id == *element) {
+            // A row on the screen is clicked where another control is pressed.
+            Act::Press { .. } | Act::Click { .. } => {
+                let pressed = match act {
+                    Act::Press { element } => {
+                        let mut all = context.elements.iter().chain(&job.seen.elements);
+                        all.find(|e| e.id == *element)
+                    }
+                    Act::Click { x, y, .. } => context
+                        .elements
+                        .iter()
+                        .filter(|e| e.showing && e.rect.holds(*x, *y))
+                        .min_by_key(|e| i64::from(e.rect.w) * i64::from(e.rect.h)),
+                    _ => None,
+                };
+                match pressed {
                     // A name ending in an ellipsis asks for more before it
                     // does anything.
                     Some(e) if e.name.ends_with('…') || e.name.ends_with("...") => {
@@ -656,8 +685,11 @@ impl Core {
             Ok(Sent::Stopped) => End::Stopped,
             Ok(Sent::Vain(vain)) => {
                 self.stirred = None;
-                // Acts before it landed: deciding again would send them twice.
-                if job.done > 1 {
+                // What sends, pays or deletes is never tried again, and acts
+                // that landed before this one would be sent twice.
+                if job.step.risk == Risk::Final {
+                    End::Unsure(vain.to_string())
+                } else if job.done > 1 {
                     End::Failed(vain.to_string())
                 } else {
                     End::Vain(vain)
@@ -678,7 +710,12 @@ impl Core {
             Err(e) => {
                 // The request ends here, so no later step waits on this one.
                 self.stirred = None;
-                End::Failed(format!("{e:#}"))
+                let acted = job.step.terminal.is_none() && job.done > 0;
+                if job.step.risk == Risk::Final && acted {
+                    End::Unsure(format!("{e:#}"))
+                } else {
+                    End::Failed(format!("{e:#}"))
+                }
             }
         }
     }
@@ -696,6 +733,14 @@ impl Core {
             }
             if self.person(job.since)? {
                 return Ok(Sent::Person);
+            }
+            let after = job.done.checked_sub(1).map(|at| &job.step.acts[at]);
+            if matches!(act, Act::Type { .. })
+                && job.step.terminal.is_none()
+                && after.is_some_and(brain::finds)
+                && !self.searching(job)?
+            {
+                bail!("no find box took the keyboard; nothing was typed");
             }
             let context = self.again(job, &act, typed_as.is_some())?;
             let terminal = job.step.terminal.filter(|_| !beside(job));

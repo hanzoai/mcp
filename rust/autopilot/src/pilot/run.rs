@@ -65,6 +65,8 @@ pub(super) enum End {
     Failed(String),
     /// Sent, and not seen to do what it was for.
     Vain(Vain),
+    /// What cannot be taken back was sent, and not seen to land.
+    Unsure(String),
     /// The person is using the computer.
     Yield(Box<Job>),
     /// Stopped; nothing more is said or sent.
@@ -950,6 +952,16 @@ impl Core {
                 };
                 self.emit(ran(ok, why));
                 ok
+            }
+            End::Unsure(why) => {
+                if terminal {
+                    self.failed.insert(tried);
+                }
+                let why = format!("not confirmed, so it is not tried again: {why}");
+                self.emit(ran(false, why.clone()));
+                self.end(goal, Status::Failed, &why);
+                self.say(goal, why);
+                false
             }
             End::Failed(detail) => {
                 if terminal {

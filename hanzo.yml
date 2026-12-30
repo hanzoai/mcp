@@ -41,7 +41,7 @@ test:
       cargo test --manifest-path rust/Cargo.toml --lib broker
       cargo test --manifest-path rust/Cargo.toml --test test_broker --test test_broker_red_review
 
-  - name: autopilot-tests
+  - name: desktop-tests
     run: |
       set -euo pipefail
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
@@ -50,7 +50,7 @@ test:
       export ZCCACHE_DISABLE=1
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
-      cargo test --manifest-path rust/Cargo.toml -p hanzo-autopilot --lib
+      cargo test --manifest-path rust/Cargo.toml -p hanzo-autopilot -p hanzo-computer --lib
 
   - name: science-tool-tests
     run: |

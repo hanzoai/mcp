@@ -424,6 +424,14 @@ fn plan(screen: &Screen, acts: Vec<Act>, why: String) -> Plan {
     }
 }
 
+/// Whether the box stands next to the row: no further off than two of its
+/// heights.
+fn adjacent(mark: Rect, row: Rect) -> bool {
+    let before = row.x - (mark.x + mark.w);
+    let after = mark.x - (row.x + row.w);
+    before.max(after) <= 2 * row.h
+}
+
 fn area(r: Rect) -> i64 {
     i64::from(r.w.max(0)) * i64::from(r.h.max(0))
 }
@@ -719,6 +727,7 @@ impl Cx<'_> {
                         && e.name.trim().is_empty()
                         && e.rect.y <= middle
                         && middle < e.rect.y + e.rect.h
+                        && (text.role == Role::Text || adjacent(e.rect, text.rect))
                 })
             });
             if let Some(e) = line {

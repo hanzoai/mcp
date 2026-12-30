@@ -10,6 +10,8 @@
 
 mod a11y;
 mod desk;
+#[cfg(test)]
+mod fake;
 mod input;
 mod menu;
 mod ocr;
@@ -94,6 +96,8 @@ pub struct Linux {
     size: (i32, i32),
     atoms: Atoms,
     handles: HashMap<u64, Handle>,
+    /// The window each control was last read in.
+    held: HashMap<u64, u64>,
     ears: Ears,
     cache: HashMap<u64, Cached>,
     /// The windows as last listed, and the watcher's count then.
@@ -143,6 +147,7 @@ impl Linux {
             size,
             atoms,
             handles: HashMap::new(),
+            held: HashMap::new(),
             ears: Ears::open()?,
             cache: HashMap::new(),
             listed: None,
@@ -313,14 +318,11 @@ impl Linux {
         for app in &own {
             self.tell(&bus, app).await;
         }
-        let mut frames = Vec::new();
-        for app in &own {
-            for f in bus.children(app).await.unwrap_or_default() {
-                if let Ok((_, _, e)) = bus.element(&f, window.id, window.pid).await {
-                    frames.push((f, e));
-                }
-            }
-        }
+        let listed = join_all(own.iter().map(|app| bus.children(app))).await;
+        let listed: Vec<Node> = listed.into_iter().flat_map(Result::unwrap_or_default).collect();
+        let read = join_all(listed.iter().map(|f| bus.element(f, window.id, window.pid))).await;
+        let mut frames: Vec<(Node, Element)> =
+            listed.into_iter().zip(read).filter_map(|(f, r)| r.ok().map(|r| (f, r.2))).collect();
         if frames.is_empty() {
             bail!("{} describes no controls to accessibility", window.app);
         }
@@ -417,12 +419,17 @@ impl Linux {
             bail!("{:?} is not on the screen", e.name);
         }
         self.seat("clicking")?;
-        let (x, y) = e.rect.center();
-        let (dx, dy) = match self.handles.get(&id) {
+        let offset = match self.handles.get(&id) {
             Some(Handle::Node(_, offset)) => *offset,
             _ => (0, 0),
         };
-        self.click(x + dx, y + dy, crate::Button::Left, 1)
+        let held = self.held.get(&id).copied();
+        let windows = self.windows()?;
+        let window = windows.iter().find(|w| Some(w.id) == held);
+        let (x, y) = window
+            .and_then(|w| tree::aim(e.rect, offset, w.rect))
+            .with_context(|| format!("{:?} is not where its window is; it was not clicked", e.name))?;
+        self.click(x, y, crate::Button::Left, 1)
     }
 
     fn set(&mut self, id: u64, value: &str) -> Result<()> {
@@ -515,6 +522,7 @@ impl Linux {
         let shown = kept.snapshot.elements();
         for (node, e) in &shown {
             self.handles.insert(e.id, Handle::Node((*node).clone(), kept.snapshot.offset));
+            self.held.insert(e.id, window.id);
         }
         kept.tree = Tree { window, elements: shown.into_iter().map(|(_, e)| e).collect() };
         let tree = kept.tree.clone();
@@ -652,6 +660,7 @@ impl Native for Linux {
             element.rect.x += offset.0;
             element.rect.y += offset.1;
             self.handles.insert(element.id, Handle::Node(shell.node, offset));
+            self.held.insert(element.id, element.window);
             out.push(element);
         }
         out.sort_by_key(|e| e.id);
@@ -727,7 +736,8 @@ impl Native for Linux {
             let walked = async {
                 let top = self.frame(&window).await?;
                 let bus = self.bus().await?;
-                let found = bus.walk(top, Vec::new(), 0, window.id, window.pid, true).await;
+                let items = bus.items(&top.bus).await;
+                let found = bus.walk(top, Vec::new(), 0, window.id, window.pid, true, &items).await;
                 // Menu items, check menu items and radio menu items.
                 let commands =
                     found.into_iter().filter(|f| matches!(f.role, 8 | 35 | 45) && !f.element.name.is_empty());
@@ -740,6 +750,7 @@ impl Native for Linux {
                 (walked, _) => walked,
             }
         })?;
+        self.held.extend(found.iter().map(|(_, e)| (e.id, e.window)));
         self.keep(found.iter().map(|(h, e)| (h.clone(), e.id)));
         Ok(found.into_iter().map(|(_, e)| e).collect())
     }

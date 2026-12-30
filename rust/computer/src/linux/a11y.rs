@@ -2,9 +2,9 @@
 
 use crate::{Element, Rect, Role};
 use anyhow::{anyhow, Context, Result};
-use futures_util::future::{join, join4, join_all};
+use futures_util::future::{join, join3, join_all};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,6 +24,9 @@ pub(super) const VALUE: &str = "org.a11y.atspi.Value";
 pub(super) const ACTION: &str = "org.a11y.atspi.Action";
 pub(super) const SELECTION: &str = "org.a11y.atspi.Selection";
 pub(super) const APPLICATION: &str = "org.a11y.atspi.Application";
+pub(super) const CACHE: &str = "org.a11y.atspi.Cache";
+/// Where an application keeps what it says of all its objects.
+pub(super) const ITEMS: &str = "/org/a11y/atspi/cache";
 
 /// AtspiRole numbers this backend tells apart.
 pub(super) const DIALOG: u32 = 16;
@@ -117,6 +120,49 @@ where
     Ok(m.body().deserialize::<R>()?)
 }
 
+/// One object as `GetItems` has it: itself, its application, its parent, its
+/// place under it, how many it holds, interfaces, name, role, description,
+/// state.
+pub(super) type Row = (
+    (String, OwnedObjectPath),
+    (String, OwnedObjectPath),
+    (String, OwnedObjectPath),
+    i32,
+    i32,
+    Vec<String>,
+    String,
+    u32,
+    String,
+    Vec<u32>,
+);
+
+/// What an application says of one object, short of where it is.
+#[derive(Clone)]
+pub(super) struct Known {
+    role: u32,
+    name: String,
+    state: Vec<u32>,
+    /// What it holds, where the reply lists all of it.
+    children: Option<Vec<Node>>,
+}
+
+impl Known {
+    fn has(&self, bit: u32) -> bool {
+        self.state.get((bit / 32) as usize).is_some_and(|w| w & (1 << (bit % 32)) != 0)
+    }
+}
+
+/// One object as a walk reached it, before it is asked where it is.
+struct Met {
+    node: Node,
+    within: Vec<String>,
+    known: Known,
+    children: Vec<Node>,
+}
+
+/// Every object of an application, from one reply. Empty when nothing was read.
+pub(super) type Items = HashMap<Node, Known>;
+
 /// A control as a walk met it.
 pub(super) struct Found {
     pub node: Node,
@@ -139,7 +185,12 @@ impl Bus {
         let session = zbus::Connection::session().await?;
         let address: String =
             call(&session, ("org.a11y.Bus", "/org/a11y/bus"), "org.a11y.Bus", "GetAddress", &()).await?;
-        Ok(Self(zbus::connection::Builder::address(address.as_str())?.build().await?, Arc::default()))
+        Ok(Self::over(zbus::connection::Builder::address(address.as_str())?.build().await?))
+    }
+
+    /// The bus at the other end of a connection.
+    pub fn over(connection: zbus::Connection) -> Self {
+        Self(connection, Arc::default())
     }
 
     pub async fn call<B, R>(&self, n: &Node, interface: &str, method: &str, body: &B) -> Result<R>
@@ -213,46 +264,113 @@ impl Bus {
         Ok(inside)
     }
 
+    /// Every object the application holds, in one call. One that has no such
+    /// call, or answers it in another shape, gives nothing and each object is
+    /// asked on its own.
+    pub async fn items(&self, bus: &str) -> Items {
+        let at = Node { bus: bus.into(), path: ITEMS.into() };
+        let rows: Vec<Row> = self.call(&at, CACHE, "GetItems", &()).await.unwrap_or_default();
+        let node = |(bus, path): &(String, OwnedObjectPath)| Node { bus: bus.clone(), path: path.to_string() };
+        // A listing that names a destroyed object is not taken for the whole of
+        // what holds it: what took its place may be missing.
+        let gone: HashSet<Node> = rows.iter().filter(|r| State(r.9.clone()).has(DEFUNCT)).map(|r| node(&r.0)).collect();
+        let mut under: HashMap<Node, Vec<(i32, Node)>> = HashMap::new();
+        for row in &rows {
+            under.entry(node(&row.2)).or_default().push((row.3, node(&row.0)));
+        }
+        rows.into_iter()
+            .map(|(object, _, _, _, count, _, name, role, _, state)| {
+                let object = node(&object);
+                let mut held = under.remove(&object).unwrap_or_default();
+                held.sort_by_key(|h| h.0);
+                let whole = usize::try_from(count) == Ok(held.len())
+                    && held.iter().map(|h| h.0).eq(0..count)
+                    && held.iter().all(|h| !gone.contains(&h.1));
+                let children = whole.then(|| held.into_iter().map(|h| h.1).collect());
+                (object, Known { role, name, state, children })
+            })
+            .collect()
+    }
+
+    /// Role, name and state, asked of the object at once.
+    async fn facts(&self, n: &Node) -> Result<Known> {
+        let name = self.read::<String>(n, ACCESSIBLE, "Name");
+        let (role, name, state) = join3(self.role(n), name, self.state(n)).await;
+        let state = state.map(|s| s.0).unwrap_or_default();
+        Ok(Known { role: role?, name: name.unwrap_or_default(), state, children: None })
+    }
+
+    /// An object and what it holds, asking only for what `items` lacks.
+    pub async fn known(&self, n: &Node, items: &Items) -> Result<(Known, Vec<Node>)> {
+        let held = |listed: Option<Vec<Node>>| async move {
+            match listed {
+                Some(children) => children,
+                None => self.children(n).await.unwrap_or_default(),
+            }
+        };
+        Ok(match items.get(n) {
+            Some(known) => (known.clone(), held(known.children.clone()).await),
+            None => {
+                let (known, children) = join(self.facts(n), held(None)).await;
+                (known?, children)
+            }
+        })
+    }
+
+    /// An object's role and what it holds, asking only for what `items` lacks.
+    pub async fn roles(&self, n: &Node, items: &Items) -> (Option<u32>, Vec<Node>) {
+        let known = items.get(n);
+        let role = async {
+            match known {
+                Some(k) => Some(k.role),
+                None => self.role(n).await.ok(),
+            }
+        };
+        let children = async {
+            match known.and_then(|k| k.children.clone()) {
+                Some(children) => children,
+                None => self.children(n).await.unwrap_or_default(),
+            }
+        };
+        join(role, children).await
+    }
+
     /// One control: its role, whether the application says it is on the screen,
     /// and what it is.
     pub async fn element(&self, n: &Node, window: u64, pid: u32) -> Result<(u32, bool, Element)> {
-        let role = self.role(n);
-        let name = self.read::<String>(n, ACCESSIBLE, "Name");
-        let state = self.state(n);
-        let place = self.extents(n);
-        let (role, name, state, place) = join4(role, name, state, place).await;
-        let role = role?;
-        let state = state.unwrap_or(State(Vec::new()));
+        let (known, place) = join(self.facts(n), self.extents(n)).await;
+        let known = known?;
         // A widget that is destroyed can go on answering for a while.
-        if state.has(DEFUNCT) {
+        if State(known.state.clone()).has(DEFUNCT) {
             return Err(anyhow!("that control is gone"));
         }
-        let (x, y, w, h) = place.unwrap_or_default();
-        Ok((
-            role,
-            state.has(SHOWING),
-            Element {
-                id: n.id(),
-                role: kind(role),
-                name: name.unwrap_or_default(),
-                value: None,
-                rect: Rect { x, y, w, h },
-                window,
-                pid,
-                enabled: state.has(SENSITIVE) || state.has(ENABLED),
-                focused: state.has(FOCUSED),
-                showing: state.has(SHOWING) && w > 0 && h > 0,
-                secret: role == PASSWORD,
-                on: state.on(role),
-                within: Vec::new(),
-            },
-        ))
+        Ok(control(n, window, pid, known, place.unwrap_or_default()))
+    }
+
+    /// Where each control is. Asked one at a time until the application has
+    /// shown which coordinates it keeps, then all at once.
+    async fn places(&self, nodes: &[&Node]) -> Vec<(i32, i32, i32, i32)> {
+        let mut out = Vec::with_capacity(nodes.len());
+        while let Some(n) = nodes.get(out.len()) {
+            let place = self.extents(n).await;
+            let shown = place.as_ref().map_or(true, |p| (p.0, p.1) != (0, 0));
+            out.push(place.unwrap_or_default());
+            if shown {
+                break;
+            }
+        }
+        let rest = join_all(nodes[out.len()..].iter().map(|n| self.extents(n))).await;
+        out.extend(rest.into_iter().map(Result::unwrap_or_default));
+        out
     }
 
     /// Breadth first, each level asked at once, so a walk costs its depth in
-    /// round trips and not its size. Each control carries the names of what
-    /// holds it. Only what is on the screen is gone into, unless `all`; `depth`
-    /// is how far `top` is under its frame, whose first levels are always read.
+    /// round trips and not its size; what `items` already says is not asked at
+    /// all. Each control carries the names of what holds it. Only what is on the
+    /// screen is gone into, unless `all`; `depth` is how far `top` is under its
+    /// frame, whose first levels are always read. Only `top` and what is on the
+    /// screen are asked where they are.
+    #[allow(clippy::too_many_arguments)]
     pub async fn walk(
         &self,
         top: Node,
@@ -261,37 +379,51 @@ impl Bus {
         window: u64,
         pid: u32,
         all: bool,
+        items: &Items,
     ) -> Vec<Found> {
-        let (mut out, mut seen) = (Vec::new(), HashSet::new());
+        let (mut met, mut seen) = (Vec::new(), HashSet::new());
         let mut level: Vec<(Node, Vec<String>)> = vec![(top, within)];
         for depth in depth..DEPTH {
             level.retain(|(n, _)| seen.insert(n.clone()));
-            level.truncate(NODES.saturating_sub(out.len()));
+            level.truncate(NODES.saturating_sub(met.len()));
             if level.is_empty() {
                 break;
             }
-            let read = join_all(level.iter().map(|(n, within)| async move {
-                let (e, c) = join(self.element(n, window, pid), self.children(n)).await;
-                (n.clone(), within.clone(), e, c.unwrap_or_default())
-            }))
+            let read = join_all(
+                level.iter().map(|(n, within)| async move { (n.clone(), within.clone(), self.known(n, items).await) }),
+            )
             .await;
             level = Vec::new();
-            for (node, within, e, children) in read {
-                let Ok((role, shown, mut element)) = e else { continue };
-                element.within = within;
-                let open = all || shown || depth < 2;
-                if open && element.role != Role::Terminal {
-                    let mut inner = element.within.clone();
-                    if holds(role) && !element.name.is_empty() {
-                        inner.push(element.name.clone());
+            for (node, within, read) in read {
+                let Ok((known, children)) = read else { continue };
+                if known.has(DEFUNCT) {
+                    continue;
+                }
+                let open = all || known.has(SHOWING) || depth < 2;
+                if open && kind(known.role) != Role::Terminal {
+                    let mut inner = within.clone();
+                    if holds(known.role) && !known.name.is_empty() {
+                        inner.push(known.name.clone());
                     }
                     level.extend(children.iter().map(|c| (c.clone(), inner.clone())));
                 }
                 let children = if open { children } else { Vec::new() };
-                out.push(Found { node, role, shown, element, children });
+                met.push(Met { node, within, known, children });
             }
         }
-        out
+        let placed = |at: usize, m: &Met| at == 0 || m.known.has(SHOWING);
+        let asked: Vec<&Node> = met.iter().enumerate().filter(|(at, m)| placed(*at, m)).map(|(_, m)| &m.node).collect();
+        let mut places = self.places(&asked).await.into_iter();
+        met.into_iter()
+            .enumerate()
+            .map(|(at, m)| {
+                let place = if placed(at, &m) { places.next().unwrap_or_default() } else { Default::default() };
+                let Met { node, within, known, children } = m;
+                let (role, shown, mut element) = control(&node, window, pid, known, place);
+                element.within = within;
+                Found { node, role, shown, element, children }
+            })
+            .collect()
     }
 
     pub async fn string(&self, n: &Node, tail: usize) -> Result<String> {
@@ -299,6 +431,28 @@ impl Bus {
         let from = count.saturating_sub(i32::try_from(tail).unwrap_or(i32::MAX)).max(0);
         self.call(n, TEXT, "GetText", &(from, count)).await
     }
+}
+
+/// What a control is, from what was said of it and where it is.
+fn control(n: &Node, window: u64, pid: u32, known: Known, place: (i32, i32, i32, i32)) -> (u32, bool, Element) {
+    let (role, state) = (known.role, State(known.state));
+    let (x, y, w, h) = place;
+    let element = Element {
+        id: n.id(),
+        role: kind(role),
+        name: known.name,
+        value: None,
+        rect: Rect { x, y, w, h },
+        window,
+        pid,
+        enabled: state.has(SENSITIVE) || state.has(ENABLED),
+        focused: state.has(FOCUSED),
+        showing: state.has(SHOWING) && w > 0 && h > 0,
+        secret: role == PASSWORD,
+        on: state.on(role),
+        within: Vec::new(),
+    };
+    (role, state.has(SHOWING), element)
 }
 
 /// Roles whose name says where the controls inside them are: groups, rows,

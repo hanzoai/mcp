@@ -292,6 +292,7 @@ impl Core {
                 End::Done(_) => Ok(()),
                 End::Failed(why) => Err(anyhow!(why)),
                 End::Vain(vain) => Err(anyhow!("{vain}")),
+                End::Unsure(why) => Err(anyhow!("not confirmed: {why}")),
                 End::Yield(_) => Err(anyhow!("someone is using that computer; nothing was sent")),
                 End::Stopped => Err(anyhow!("stopped")),
             },

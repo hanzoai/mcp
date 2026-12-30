@@ -186,3 +186,61 @@ fn a_box_that_stays_as_it_was_is_not_ticked_by_a_change_elsewhere() {
     let events = r.say("press Bravo");
     assert_eq!(done(&events), Some(false), "{events:?}");
 }
+
+#[test]
+fn what_cannot_be_taken_back_is_not_tried_again() {
+    let stub = first_choice();
+    let mut d = desk();
+    d.elements
+        .push(control(FIRST, Role::Button, "Send", 100, 100));
+    d.deaf = true;
+    let r = start(d, Mode::Autopilot, &stub.url);
+    r.say("press Send");
+    let step = r.held().step.id;
+    let events = r.give(step, true, false);
+    let said = replies(&events);
+    assert!(
+        said.iter().any(|t| t.contains("not confirmed")),
+        "{events:?}"
+    );
+    assert_eq!(r.sent(), [press(FIRST)]);
+    assert_eq!(model_calls(&stub), 0);
+}
+
+/// The find shortcut brings up an empty box.
+fn finder(f: &Fake) {
+    let mut d = f.desk();
+    if matches!(d.sent.last(), Some(Act::Keys { .. })) {
+        let mut found = control(FIRST, Role::Field, "", 100, 140);
+        (found.focused, found.value) = (true, Some(String::new()));
+        d.elements.push(found);
+    }
+}
+
+#[test]
+fn text_looked_for_is_typed_only_into_a_find_box() {
+    for comes in [false, true] {
+        let mut d = desk();
+        d.then = comes.then_some(finder as fn(&Fake));
+        let r = rig(d, Mode::Autopilot);
+        r.say("find pizza");
+        acts(&r, if comes { 2 } else { 1 });
+        r.heard();
+        assert_eq!(r.sent().contains(&typed("pizza")), comes, "{:?}", r.sent());
+    }
+}
+
+#[test]
+fn a_row_that_asks_for_more_is_done_once_something_opens() {
+    let mut d = desk();
+    d.elements
+        .push(control(SAVE, Role::Item, "Save As…", 100, 100));
+    let r = rig(d, Mode::Autopilot);
+    let events = r.say("press save as");
+    assert!(
+        matches!(r.sent()[..], [Act::Click { .. }]),
+        "{:?}",
+        r.sent()
+    );
+    assert_eq!(done(&events), Some(false), "{events:?}");
+}

@@ -1453,3 +1453,24 @@ fn a_step_in_hand_when_the_process_ends_is_not_sent_again() {
     }
     assert_eq!(r.desk.sent(), presses(&[2, 3, 4]));
 }
+
+#[test]
+fn a_models_word_is_not_taken_after_a_miss_or_a_refusal() {
+    for off in [false, true] {
+        let stub = zen(|_| finished());
+        let mut d = desk();
+        if off {
+            for e in d.elements.iter_mut().filter(|e| e.name == "7") {
+                e.enabled = false;
+            }
+        } else {
+            d.deaf = true;
+        }
+        let r = rig_with(d, &stub.url, &[]);
+        r.pilot.set_mode(Mode::Autopilot);
+        let id = r.pilot.ask("press 7");
+        // A refusal ends the goal; a miss is the person's turn.
+        r.goal(id, if off { "failed" } else { "held" });
+        assert!(!stub.chats().is_empty(), "off={off}");
+    }
+}

@@ -115,6 +115,9 @@ struct Last {
 struct Memo {
     /// Acts that led nowhere in the present part, and the screen each was on.
     failed: HashSet<(u64, u64)>,
+    /// An act missed, or a rule refused, and nothing has been seen to work
+    /// since: a model's word that the goal is reached is not taken.
+    unmet: bool,
     /// Steps of the present part recorded as done.
     ran: HashSet<u64>,
     /// Those done before a restart: never taken again.
@@ -321,6 +324,7 @@ impl Goal {
     fn fresh(&mut self) {
         let memo = &mut self.memo;
         memo.failed.clear();
+        memo.unmet = false;
         memo.ran.clear();
         memo.barred.clear();
         memo.looked.clear();
@@ -351,6 +355,10 @@ impl Goal {
     pub(crate) fn ran(&mut self) {
         if let Some(last) = &mut self.memo.last {
             let why = last.why;
+            // A look that worked has reached nothing yet.
+            if !last.looking {
+                self.memo.unmet = false;
+            }
             self.memo.ran.insert(why);
         }
     }
@@ -380,6 +388,7 @@ impl Goal {
         if looking {
             return;
         }
+        self.memo.unmet = true;
         self.memo.stalls += 1;
         if self.memo.planned {
             self.memo.vain.extend(self.part());
@@ -520,6 +529,7 @@ impl Goal {
         if same && last.unsure {
             // Never seen to be sent, and nothing shows it was: chosen again.
         } else if same && (last.looking || !last.finishes) {
+            self.memo.unmet |= !last.looking;
             self.memo.failed.insert((last.key, last.print));
         } else if let Some(then) = last.then {
             self.rewrite(then);
@@ -586,6 +596,9 @@ impl Goal {
         };
         match found.ahead {
             Ahead::Done => {
+                if self.memo.unmet {
+                    return Ok(Some(self.stuck(found.at)));
+                }
                 if self.memo.planned {
                     // What was still planned turned out not to be needed.
                     self.replace(Vec::new());
@@ -696,6 +709,7 @@ impl Goal {
                     return Ok(Next::Say(text));
                 }
                 Out::Lost(text) => {
+                    self.memo.unmet = true;
                     if let Some(next) = self.lost(brain, screen, print, text) {
                         self.memo.refused = matches!(next, Next::Stuck(_));
                         return Ok(next);
