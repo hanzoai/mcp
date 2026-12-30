@@ -861,3 +861,155 @@ fn at_a_limit_only_waiting_and_going_on_run_unasked() {
     idle.limit = at.limit;
     assert_eq!(judged(&idle, go), Verdict::Run);
 }
+
+/// Whether Autopilot waits, for each row of a table of fresh cases.
+fn calm(table: Vec<(&str, Step, Context, bool)>) {
+    for (what, step, context, waits) in table {
+        let held = judge(Mode::Autopilot, &step, &context) != Verdict::Run;
+        assert_eq!(held, waits, "{what}");
+    }
+}
+
+#[test]
+fn another_controls_name_does_not_hold_an_agreeing_button() {
+    let row = |role, other: &'static str, waits| {
+        let elements = vec![element(1, Role::Button, "OK"), element(2, role, other)];
+        let press = step(None, vec![Act::Press { element: 1 }]);
+        (other, press, screen("app", "w", elements, ""), waits)
+    };
+    calm(vec![
+        row(Role::Button, "Delete", false),
+        row(Role::Link, "Envoyer un message", false),
+        row(Role::Menu, "Comprar", false),
+        row(Role::Item, "Re: payment will be late", false),
+        row(Role::Tab, "Wyślij", false),
+        // What the window says, or has ticked, is still agreed to.
+        row(Role::Text, "Delete 4 photos?", true),
+        row(Role::Other, "Se perderán los cambios", true),
+        row(Role::Check, "Also delete the backups", true),
+    ]);
+}
+
+#[test]
+fn a_thing_named_with_a_committing_word_is_opened() {
+    let row = |name: &'static str, waits| {
+        let elements = vec![element(1, Role::Button, name)];
+        let press = step(None, vec![Act::Press { element: 1 }]);
+        (name, press, screen("app", "w", elements, ""), waits)
+    };
+    calm(vec![
+        row("Order history", false),
+        row("View order", false),
+        row("Release Notes", false),
+        row("Push notifications", false),
+        row("Drop-down", false),
+        row("Sort order", false),
+        row("Delete order history", true),
+        row("View order and pay", true),
+        row("Share release notes", true),
+        row("Place order", true),
+    ]);
+}
+
+#[test]
+fn a_fragment_or_an_escaped_path_opens_and_a_query_waits() {
+    let row = |target: &'static str, waits| {
+        let open = step(
+            None,
+            vec![Act::Open {
+                target: target.into(),
+            }],
+        );
+        (target, open, screen("app", "w", vec![], ""), waits)
+    };
+    calm(vec![
+        row("https://example.org/guide#install", false),
+        row("https://example.org/wiki/%C5%81%C3%B3d%C5%BA", false),
+        row("https://example.org/@maria", false),
+        row("https://example.org/page#what?", false),
+        row("https://example.org/?note=secret#top", true),
+        row("https://maria:pw@example.org/", true),
+        row("https://maria@example.org#x", true),
+    ]);
+}
+
+#[test]
+fn return_that_only_presses_or_looks_something_up_runs() {
+    let focused = |role, name: &str| {
+        let mut e = element(1, role, name);
+        e.focused = true;
+        e
+    };
+    let page = |e: Element| screen("firefox", "w", vec![e], "");
+    let enter = || step(None, vec![keys("enter")]);
+    let typed = |e: u64| {
+        step(
+            None,
+            vec![
+                Act::Reach { element: e },
+                Act::Type {
+                    text: "pogoda".into(),
+                },
+                keys("enter"),
+            ],
+        )
+    };
+    calm(vec![
+        (
+            "a link",
+            enter(),
+            page(focused(Role::Link, "Próximo")),
+            false,
+        ),
+        (
+            "a button",
+            enter(),
+            page(focused(Role::Button, "Weiter")),
+            false,
+        ),
+        (
+            "a search field just reached",
+            typed(1),
+            page(element(1, Role::Field, "Search the docs")),
+            false,
+        ),
+        (
+            "a send button",
+            enter(),
+            page(focused(Role::Button, "Enviar")),
+            true,
+        ),
+        (
+            "a field",
+            enter(),
+            page(focused(Role::Field, "Comment")),
+            true,
+        ),
+        (
+            "a box",
+            enter(),
+            page(focused(Role::Check, "Remember me")),
+            true,
+        ),
+        (
+            "text typed after a button",
+            typed(1),
+            page(element(1, Role::Button, "Compose")),
+            true,
+        ),
+        (
+            "another field reached while search has the keyboard",
+            typed(2),
+            screen(
+                "firefox",
+                "w",
+                vec![
+                    focused(Role::Field, "Search"),
+                    element(2, Role::Field, "Message"),
+                ],
+                "",
+            ),
+            true,
+        ),
+    ]);
+}

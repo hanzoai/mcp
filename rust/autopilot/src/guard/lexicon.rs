@@ -180,6 +180,21 @@ const NAMES: &[&str] = &[
 /// Names that hold a committing word and only open a draft.
 const DRAFTS: &[&str] = &["reply all", "reply to all", "przeslij dalej"];
 
+/// Word groups that name a thing with a word that elsewhere commits.
+const THINGS: &[&str] = &[
+    "order history",
+    "order details",
+    "order status",
+    "view order",
+    "track order",
+    "sort order",
+    "purchase history",
+    "transfer history",
+    "release notes",
+    "push notifications",
+    "drop down",
+];
+
 /// Chinese and Japanese verbs, which open a label: elsewhere in it they tell
 /// of something already done.
 const VERBS: &[&str] = &[
@@ -387,6 +402,10 @@ fn opens(folded: &str) -> bool {
 }
 
 fn committing(folded: &str) -> bool {
+    // A thing's name is set aside, and whatever else is said still counts.
+    let folded = &THINGS.iter().fold(folded.to_string(), |text, thing| {
+        text.replace(&format!(" {thing} "), " ")
+    });
     let name = folded.trim();
     if DRAFTS.contains(&name) {
         return false;

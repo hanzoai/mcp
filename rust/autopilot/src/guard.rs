@@ -366,15 +366,14 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
         .window
         .as_ref()
         .is_some_and(|w| w.pid == context.own);
-    // Enter in a page's search or address field only looks something up.
-    let search = context.elements.iter().any(|e| {
-        e.focused
-            && screen::words(&e.name)
-                .iter()
-                .any(|w| w == "search" || w == "address")
-    });
-    let sends = !search && context.window.as_ref().is_some_and(screen::sends);
+    let page = context.window.as_ref().is_some_and(screen::sends);
+    let finds = |e: &Element| {
+        screen::words(&e.name)
+            .iter()
+            .any(|w| w == "search" || w == "address")
+    };
     // What the window says it is for, which an agreeing button agrees to.
+    // Another button, link, menu, row or tab says what it does itself.
     let about = context
         .window
         .iter()
@@ -383,7 +382,17 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
             context
                 .elements
                 .iter()
-                .filter(|e| e.role != Role::Field && e.value.is_none())
+                .filter(|e| {
+                    !matches!(
+                        e.role,
+                        Role::Button
+                            | Role::Link
+                            | Role::Menu
+                            | Role::Item
+                            | Role::Tab
+                            | Role::Field
+                    ) && e.value.is_none()
+                })
                 .map(|e| e.name.as_str()),
         )
         .collect::<Vec<_>>()
@@ -398,6 +407,7 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
     let focus = context.elements.iter().find(|e| e.focused);
     // What one act reaches, the next one types into.
     let mut reached: Option<&Element> = None;
+    let typing = step.acts.iter().any(|a| matches!(a, Act::Type { .. }));
     let mut risk = Risk::Read;
     for act in &step.acts {
         let next = match act {
@@ -446,6 +456,11 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                         return Err("which terminal this is cannot be told");
                     }
                 }
+                // Enter in a page's search or address field only looks
+                // something up.
+                let search =
+                    into.is_some_and(|e| (e.role == Role::Field || reached.is_none()) && finds(e));
+                let sends = page && !search;
                 match act {
                     Act::Type { text } => {
                         // A line break is Enter.
@@ -460,7 +475,16 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
                         }
                     }
                     Act::Keys { chord } => {
-                        let keys = screen::chord(chord, terminal, sends);
+                        // Enter on a button or a link that nothing was typed
+                        // before presses it, and sends nothing besides.
+                        let presses = !typing
+                            && into.is_some_and(|e| {
+                                matches!(
+                                    e.role,
+                                    Role::Button | Role::Link | Role::Menu | Role::Item
+                                ) && screen::activates(chord, e.role)
+                            });
+                        let keys = screen::chord(chord, terminal, sends && !presses);
                         // A key presses the control it lands on, and Return
                         // answers a dialog with the button that agrees.
                         let pressed = match into {
@@ -480,7 +504,9 @@ fn on_screen(step: &Step, context: &Context) -> Result<Risk, &'static str> {
             Act::Scroll { .. } | Act::Move { .. } | Act::Focus { .. } | Act::Release { .. } => {
                 Risk::Read
             }
-            Act::Hold { chord } => screen::chord(chord, terminal, sends),
+            Act::Hold { chord } => {
+                screen::chord(chord, terminal, page && !focus.is_some_and(finds))
+            }
             Act::Set { element, .. } => {
                 let Some(e) = context.elements.iter().find(|e| e.id == *element) else {
                     risk = Risk::Final;
