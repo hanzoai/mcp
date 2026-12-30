@@ -1,6 +1,6 @@
 //! The platform-free rules of the macOS and Windows halves, run on any host.
 
-use hanzo_computer::{Element, Rect, Role};
+use hanzo_computer::{Button, Element, Rect, Role};
 use std::time::{Duration, Instant};
 
 #[path = "../src/common.rs"]
@@ -311,4 +311,21 @@ fn a_drifting_pointer_is_not_the_person() {
     assert!(rest.left(-487, 300));
     assert!(!rest.left(-487, 312));
     assert!(rest.left(-487, 313));
+}
+
+#[test]
+fn clicks_close_together_count_up_as_a_double_click_does() {
+    let mut run = mac::Streak::default();
+    let start = Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    assert_eq!(run.next(after(0), (10, 10), Button::Left), 1);
+    assert_eq!(run.next(after(120), (12, 9), Button::Left), 2);
+    assert_eq!(run.next(after(240), (12, 9), Button::Left), 3);
+    assert_eq!(run.next(after(1000), (12, 9), Button::Left), 1, "later");
+    assert_eq!(run.next(after(1100), (40, 9), Button::Left), 1, "elsewhere");
+    assert_eq!(
+        run.next(after(1200), (40, 9), Button::Right),
+        1,
+        "another button"
+    );
 }

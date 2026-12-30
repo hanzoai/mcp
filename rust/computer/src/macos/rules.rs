@@ -1,6 +1,35 @@
 //! What macOS calls things. No platform calls.
 
-use crate::{Rect, Role};
+use crate::{Button, Rect, Role};
+use std::time::{Duration, Instant};
+
+/// Clicks of one button this close in time and place run together, as a double
+/// click does.
+const AGAIN: Duration = Duration::from_millis(500);
+const NEAR: i32 = 4;
+
+/// The clicks so far in a run. An event posted to macOS must say its place in
+/// it: two that each say 1 are two single clicks.
+#[derive(Default)]
+pub struct Streak {
+    last: Option<(Instant, (i32, i32), Button)>,
+    count: i64,
+}
+
+impl Streak {
+    /// The place of a click at `at` in its run.
+    pub fn next(&mut self, now: Instant, at: (i32, i32), button: Button) -> i64 {
+        let again = self.last.is_some_and(|(then, was, same)| {
+            same == button
+                && now.duration_since(then) <= AGAIN
+                && (was.0 - at.0).abs() <= NEAR
+                && (was.1 - at.1).abs() <= NEAR
+        });
+        self.count = if again { self.count + 1 } else { 1 };
+        self.last = Some((now, at, button));
+        self.count
+    }
+}
 
 /// Applications whose text areas are terminals.
 const TERMINALS: &[&str] = &[

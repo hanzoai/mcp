@@ -37,6 +37,9 @@ zbus = "5"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 
 [dev-dependencies]
+# The pointing bench makes its own pictures.
+fast_image_resize = "5"
+jpeg-encoder = "0.6"
 proptest = "1"
 tempfile = "3"
 flate2 = "1"

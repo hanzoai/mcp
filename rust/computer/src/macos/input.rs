@@ -64,6 +64,7 @@ pub struct Input {
     source: CFRetained<CGEventSource>,
     /// Keys a `Hold` put down and no `Release` has lifted.
     held: Vec<u16>,
+    clicks: rules::Streak,
 }
 
 impl Input {
@@ -76,6 +77,7 @@ impl Input {
         Ok(Self {
             source,
             held: Vec::new(),
+            clicks: rules::Streak::default(),
         })
     }
 
@@ -138,12 +140,13 @@ impl Input {
         }
     }
 
-    pub fn click(&self, at: (i32, i32), button: Button, count: u8) -> Result<()> {
-        let (down, up, _, button) = kinds(button);
+    pub fn click(&mut self, at: (i32, i32), button: Button, count: u8) -> Result<()> {
+        let (down, up, _, native) = kinds(button);
         self.moved(at)?;
-        for n in 1..=count.max(1) {
-            self.mouse(down, at, button, n.into())?;
-            self.mouse(up, at, button, n.into())?;
+        for _ in 0..count.max(1) {
+            let n = self.clicks.next(Instant::now(), at, button);
+            self.mouse(down, at, native, n)?;
+            self.mouse(up, at, native, n)?;
         }
         Ok(())
     }

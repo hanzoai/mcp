@@ -37,8 +37,18 @@ impl Damage {
         }?;
         let device = device.ok_or_else(|| anyhow!("no display device"))?;
         let dxgi: IDXGIDevice = device.cast()?;
-        // SAFETY: live interfaces; output 0 is the primary monitor.
-        let output: IDXGIOutput1 = unsafe { dxgi.GetAdapter()?.EnumOutputs(0)? }.cast()?;
+        // SAFETY: a live device.
+        let adapter = unsafe { dxgi.GetAdapter() }?;
+        // The primary monitor is the one the desktop's coordinates start at.
+        // SAFETY: a live adapter, and each output it gives.
+        let primary = (0..)
+            .map_while(|n| unsafe { adapter.EnumOutputs(n) }.ok())
+            .find(|output| {
+                unsafe { output.GetDesc() }
+                    .is_ok_and(|d| d.DesktopCoordinates.left == 0 && d.DesktopCoordinates.top == 0)
+            })
+            .ok_or_else(|| anyhow!("the primary monitor is on another adapter"))?;
+        let output: IDXGIOutput1 = primary.cast()?;
         // SAFETY: a live output and the device made on its adapter.
         Ok(Damage(unsafe { output.DuplicateOutput(&device) }?))
     }
