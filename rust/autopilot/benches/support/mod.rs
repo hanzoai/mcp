@@ -32,6 +32,13 @@ pub const HANZOD: &str = "http://127.0.0.1:3690/v1";
 /// An address nothing answers on, for a benchmark that must not reach a model.
 pub const NO_MODEL: &str = "http://127.0.0.1:1/v1";
 
+/// Where results are written unless `--out` says otherwise: beside the build.
+pub const RESULTS: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/results");
+
+pub fn out() -> PathBuf {
+    arg("out").map_or_else(|| RESULTS.into(), PathBuf::from)
+}
+
 /// The value after `--name` on the command line.
 pub fn arg(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -241,7 +248,7 @@ impl Report {
             self.head["model_after"] = identity(base);
         }
         self.head["results"] = results;
-        let dir = PathBuf::from(arg("out").unwrap_or_else(|| "/data/autopilot/results".into()));
+        let dir = out();
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{}-{}.json", self.name, self.head["unix_time"]));
         std::fs::write(&path, serde_json::to_string_pretty(&self.head)? + "\n")?;

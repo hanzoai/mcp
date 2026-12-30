@@ -1,10 +1,14 @@
-//! Goals on a real desktop: a seat on the private display `:142` with a stub in
-//! the model's place, asked through the router as another program would, and
-//! restarted in the middle of a goal. The stage brings up a terminal.
+//! Goals on a desktop of their own: a seat with a stub in the model's place,
+//! asked through the router as another program would, and restarted in the
+//! middle of a goal.
 //!
-//! It sends real input, so it runs when asked for and on that display only.
+//! It needs a desktop installed, so it runs when asked for:
+//! `cargo test --test long -- --ignored three_goals`.
 
 #![cfg(target_os = "linux")]
+
+#[path = "../benches/support/stage.rs"]
+mod stage;
 
 use anyhow::Result;
 use hanzo_autopilot::ask::{Answer, Ask, Question, Reply};
@@ -32,18 +36,14 @@ impl Ask for Person {
     }
 }
 
-/// The private display and a router of its own, or nothing runs.
-fn stage() -> PathBuf {
-    assert_eq!(std::env::var("DISPLAY").as_deref(), Ok(":142"));
-    let run = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
-    assert!(run.starts_with("/data/autopilot/goals/"), "{run}");
+fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").expect("HOME"))
 }
 
 #[test]
-#[ignore = "sends input to the private desktop :142"]
+#[ignore = "the seat's own process, started by three_goals"]
 fn holds() {
-    let home = stage();
+    let home = home();
     let url = std::fs::read_to_string(home.join("stub")).expect("stub");
     let store = home.join("memory.db");
     let seat = seat::hold(
@@ -233,19 +233,34 @@ fn texts(eye: &mut dyn Native, word: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "sends input to the private desktop :142"]
+#[ignore = "needs a desktop installed"]
 fn three_goals() {
-    let home = stage();
-    std::fs::write(home.join("stub"), model()).expect("stub");
+    let args = ["three_goals", "--exact", "--ignored", "--nocapture"].map(String::from);
+    let out = tempfile::tempdir().unwrap();
+    if let Some(passed) = stage::enter(&args, out.path()).unwrap() {
+        assert!(passed);
+        return;
+    }
+    std::fs::write(home().join("stub"), model()).expect("stub");
+    let mut shell = Command::new("gnome-terminal")
+        .args(["--wait", "--", "bash", "--norc"])
+        .spawn()
+        .expect("gnome-terminal");
     let node = zapd::Node::join("cli/driver", zapd::frame::ROLE_CONSUMER, "hanzo", &[]);
     let holder = Holder::start(&node);
     let mut eye = native().expect("the desktop");
-    let terminal = eye
-        .windows()
-        .expect("windows")
-        .into_iter()
-        .find(|w| w.app.to_lowercase().contains("terminal"))
-        .expect("the stage's terminal");
+    let end = Instant::now() + Duration::from_secs(20);
+    let terminal = loop {
+        let windows = eye.windows().expect("windows");
+        if let Some(w) = windows
+            .into_iter()
+            .find(|w| w.app.to_lowercase().contains("terminal"))
+        {
+            break w;
+        }
+        assert!(Instant::now() < end, "no terminal");
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let type_in_terminal = |eye: &mut dyn Native, line: &str| {
         eye.act(&Act::Focus {
             window: terminal.id,
@@ -268,12 +283,11 @@ fn three_goals() {
             .as_u64()
             .expect("id");
         let goal = until(&node, id, over);
-        println!("GOAL {}", shown(&goal));
-        goal
+        assert_eq!(goal["state"], "done", "{}", shown(&goal));
     };
 
     ask("open Text Editor then type the quick brown fox");
-    println!("ON SCREEN {:?}", texts(eye.as_mut(), "quick brown fox"));
+    assert!(!texts(eye.as_mut(), "the quick brown fox").is_empty());
 
     type_in_terminal(eye.as_mut(), "printf 'ant\\nzebra\\nyak\\n'");
     eye.act(&Act::Focus {
@@ -281,21 +295,20 @@ fn three_goals() {
     })
     .expect("focus");
     ask("find zebra");
-    println!("ON SCREEN {:?}", texts(eye.as_mut(), "zebra"));
 
     type_in_terminal(eye.as_mut(), "sleep 25; echo built");
     let id = call(&node, "ask", json!({"text": "look after the build"}))["goal"]
         .as_u64()
         .expect("id");
     let waiting = until(&node, id, |g| !g["wait"].is_null() || over(g));
-    println!("BEFORE RESTART {}", shown(&waiting));
+    assert!(!waiting["wait"].is_null(), "{}", shown(&waiting));
     drop(holder);
     let _holder = Holder::start(&node);
-    println!(
-        "AFTER RESTART {}",
-        shown(&call(&node, "goals", json!({"goal": id})))
-    );
     let goal = until(&node, id, over);
-    println!("GOAL {}", shown(&goal));
-    println!("ON SCREEN {:?}", texts(eye.as_mut(), "-part"));
+    assert_eq!(goal["state"], "done", "{}", shown(&goal));
+    for part in ["alpha-part", "omega-part"] {
+        assert!(!texts(eye.as_mut(), part).is_empty(), "{part}");
+    }
+    let _ = shell.kill();
+    let _ = shell.wait();
 }

@@ -48,6 +48,9 @@ serves an application over a socket pair, so tests count calls without a desktop
 saves it on every change; `pilot/goals.rs` schedules them. `computer` actions `ask`, `goals`, `stop`, `answer` reach
 the seat holder over zapd.
 
+Benchmarks: `cargo bench -p hanzo-autopilot`, one with `--bench tasks`. Each raises what it needs (`benches/support/stage.rs`
+is a desktop of its own), asks the model hanzod has loaded and loads none, and writes under `target/tmp/results`.
+
 An agent stopped at a usage limit is `State::Waiting` with a `Limit`. In Autopilot `pilot/rest.rs` picks the menu option
 that waits, and sends `continue` when the limit lifts if the terminal still shows what it did.
 

@@ -1,8 +1,7 @@
 //! Everyday acts on a real desktop: a request in words to the change it should
-//! make, the platform's own delay included. Input goes only to the private
-//! display :87.
+//! make, the platform's own delay included. Input goes only to a desktop of
+//! its own, which it raises and ends.
 //!
-//!   . the stage's environment (DISPLAY=:87, its bus and home), then
 //!   cargo bench --bench desktop -- [--runs 5] [--only NAME]
 //!
 //! What counts as changed is read through accessibility or from the application
@@ -11,6 +10,8 @@
 //! when the screen was read, the act decided, the input sent, the change seen
 //! and done reported, all in milliseconds from the request.
 
+#[path = "support/stage.rs"]
+mod stage;
 mod support;
 
 use hanzo_autopilot::brain::{Brain, Config};
@@ -25,7 +26,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const DISPLAY: &str = ":87";
 const ROWS: usize = 300;
 
 /// Every platform call the engine made during one run: what, when it began and
@@ -642,9 +642,16 @@ fn parts(line: &Value) -> [(&'static str, Option<f64>); 7] {
 }
 
 fn main() -> anyhow::Result<()> {
-    let display = std::env::var("DISPLAY").unwrap_or_default();
-    if display != DISPLAY {
-        println!("desktop sends input, so it runs only with DISPLAY={DISPLAY} (now {display:?}); nothing measured");
+    if !cfg!(target_os = "linux") {
+        println!("desktop raises its own desktop on Linux only; nothing measured");
+        return Ok(());
+    }
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if support::arg("out").is_none() {
+        args.extend(["--out".into(), support::RESULTS.into()]);
+    }
+    if let Some(finished) = stage::enter(&args, &support::out())? {
+        anyhow::ensure!(finished, "the desktop bench did not finish");
         return Ok(());
     }
     let report = support::Report::start("desktop");

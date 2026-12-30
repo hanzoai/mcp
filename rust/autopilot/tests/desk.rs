@@ -1,11 +1,15 @@
 //! Everyday requests from end to end on the private desktop: a calculator and
-//! an editor on `:87`, brought up by the stage. Each must finish, and every
+//! an editor on a desktop of their own. Each must finish, and every
 //! call it made to the platform is printed with when it began and how long it
 //! took.
 //!
-//! It sends real input, so it runs when asked for and on that display only.
+//! It needs a desktop installed, so it runs when asked for:
+//! `cargo test --test desk -- --ignored`.
 
 #![cfg(target_os = "linux")]
+
+#[path = "../benches/support/stage.rs"]
+mod stage;
 
 use anyhow::{anyhow, Result};
 use hanzo_autopilot::ask::{Ask, Question, Reply};
@@ -25,6 +29,15 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zapd::frame::{self, Descriptor, Frame};
+
+/// Whether the test already ran on a desktop of its own; false on that desktop.
+fn staged(name: &str) -> bool {
+    let args = [name, "--exact", "--ignored", "--nocapture"].map(String::from);
+    let out = tempfile::tempdir().unwrap();
+    let ran = stage::enter(&args, out.path()).unwrap();
+    assert_ne!(ran, Some(false), "{name}");
+    ran.is_some()
+}
 
 type Calls = Arc<Mutex<Vec<(&'static str, Instant, Duration)>>>;
 
@@ -172,13 +185,11 @@ impl Drop for Editor {
 }
 
 #[test]
-#[ignore = "sends input to the private desktop :87"]
+#[ignore = "needs a desktop installed"]
 fn everyday_requests_finish() {
-    assert_eq!(
-        std::env::var("DISPLAY").as_deref(),
-        Ok(":87"),
-        "this runs on the private desktop only"
-    );
+    if staged("everyday_requests_finish") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let long = dir.path().join("long.txt");
     let lines: String = (1..=400).map(|n| format!("line {n}\n")).collect();
@@ -328,13 +339,11 @@ fn spread(what: &str, mut times: Vec<Duration>) {
 }
 
 #[test]
-#[ignore = "sends input to the private desktop :87"]
+#[ignore = "needs a desktop installed"]
 fn a_watcher_sees_and_drives() {
-    assert_eq!(
-        std::env::var("DISPLAY").as_deref(),
-        Ok(":87"),
-        "this runs on the private desktop only"
-    );
+    if staged("a_watcher_sees_and_drives") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let note = dir.path().join("watched.txt");
     std::fs::write(&note, "").unwrap();
@@ -422,13 +431,11 @@ fn of(mut times: Vec<f64>) -> String {
 /// it, when the step was reported and when the request stopped reading, and
 /// where the time between sending and reporting went.
 #[test]
-#[ignore = "sends input to the private desktop :87"]
+#[ignore = "needs a desktop installed"]
 fn a_press_is_timed() {
-    assert_eq!(
-        std::env::var("DISPLAY").as_deref(),
-        Ok(":87"),
-        "this runs on the private desktop only"
-    );
+    if staged("a_press_is_timed") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut eye = native().expect("the desktop");
     let calls = Calls::default();
@@ -572,13 +579,11 @@ fn a_press_is_timed() {
 
 /// A list shown by a dialog, taken to its end, does not move.
 #[test]
-#[ignore = "sends input to the private desktop :87"]
+#[ignore = "needs a desktop installed"]
 fn a_list_at_its_end_does_not_move() {
-    assert_eq!(
-        std::env::var("DISPLAY").as_deref(),
-        Ok(":87"),
-        "this runs on the private desktop only"
-    );
+    if staged("a_list_at_its_end_does_not_move") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let rows: Vec<String> = (1..=300).map(|n| n.to_string()).collect();
     let _list = Editor(
@@ -662,13 +667,11 @@ fn falsely(pilot: &Pilot, events: &Receiver<Event>, request: &str) -> usize {
 /// What changes nothing is not done, beside a bar that never stops moving or a
 /// blinking caret.
 #[test]
-#[ignore = "sends input to the private desktop :87"]
+#[ignore = "needs a desktop installed"]
 fn nothing_is_done_beside_what_moves() {
-    assert_eq!(
-        std::env::var("DISPLAY").as_deref(),
-        Ok(":87"),
-        "this runs on the private desktop only"
-    );
+    if staged("nothing_is_done_beside_what_moves") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let _busy = Editor(
         std::process::Command::new("zenity")
@@ -711,13 +714,11 @@ fn nothing_is_done_beside_what_moves() {
 
 /// Ten runs of a request with several acts, from asking to its last report.
 #[test]
-#[ignore = "sends input to the private desktop :87"]
+#[ignore = "needs a desktop installed"]
 fn a_sum_is_timed() {
-    assert_eq!(
-        std::env::var("DISPLAY").as_deref(),
-        Ok(":87"),
-        "this runs on the private desktop only"
-    );
+    if staged("a_sum_is_timed") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut eye = native().expect("the desktop");
     let calls = Calls::default();
@@ -794,13 +795,11 @@ fn a_sum_is_timed() {
 
 /// Finding in a terminal presses its find button and types into the box.
 #[test]
-#[ignore = "sends input to the private desktop :87"]
+#[ignore = "needs a desktop installed"]
 fn a_word_is_found_in_a_terminal() {
-    assert_eq!(
-        std::env::var("DISPLAY").as_deref(),
-        Ok(":87"),
-        "this runs on the private desktop only"
-    );
+    if staged("a_word_is_found_in_a_terminal") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut eye = native().expect("the desktop");
     let store = dir.path().join("memory.db");

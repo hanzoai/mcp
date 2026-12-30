@@ -7,9 +7,8 @@
 //!
 //! `sealed` is kept in `sealed.json`: only its totals are printed or written,
 //! never a request, an id or a miss. `held` is read only from a file given with
-//! `--cases`; it is not in this repository. `--solve` runs each task's own
-//! solution instead of the engine, which shows that the simulated applications
-//! allow every task.
+//! `--cases`; it is not in this repository. Each task's own solution is run
+//! first: one the simulated application does not allow stops the benchmark.
 
 #[path = "support/sim.rs"]
 mod sim;
@@ -18,7 +17,7 @@ mod support;
 use hanzo_autopilot::brain::Config;
 use hanzo_autopilot::Act;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -178,7 +177,6 @@ fn main() -> anyhow::Result<()> {
         splits.retain(|name, _| *name == one);
     }
     anyhow::ensure!(!splits.is_empty(), "no task in that split");
-    let solving = std::env::args().any(|a| a == "--solve");
     let local = support::arg("model").unwrap_or_else(|| support::HANZOD.into());
     report.asks(&local);
     let mut results = serde_json::Map::new();
@@ -187,22 +185,14 @@ fn main() -> anyhow::Result<()> {
         let (mut passed, mut times, mut rows) = (0, Vec::new(), Vec::new());
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for task in &tasks {
+            let mut own = self::world(task);
+            solve(task, &mut own)?;
+            anyhow::ensure!(
+                stray(task, &own).is_empty() && (task.goal.is_empty() || reached(task, &own)),
+                "{} is not solved by its own steps",
+                task.id
+            );
             let world = Arc::new(Mutex::new(self::world(task)));
-            if solving {
-                let mut now = sim::lock(&world);
-                let ran = solve(task, &mut now);
-                let good = ran.is_ok()
-                    && stray(task, &now).is_empty()
-                    && (task.goal.is_empty() || reached(task, &now));
-                passed += usize::from(good);
-                if !good && !sealed {
-                    println!(
-                        "{} is not solved by its own steps: {ran:?} {:?}",
-                        task.id, now.changes
-                    );
-                }
-                continue;
-            }
             let config = Config {
                 local: local.clone(),
                 ..Config::default()
@@ -227,22 +217,13 @@ fn main() -> anyhow::Result<()> {
             }));
         }
         let score = support::share(passed, tasks.len());
-        support::show(
-            &format!("{split} {}", if solving { "solvable" } else { "passed" }),
-            &score,
-        );
-        let out: Value = match solving {
-            true => json!({"solvable": score}),
-            false => {
-                let timing = support::timing(&times);
-                support::show(&format!("{split} passed, request to done"), &timing);
-                json!({"passed": score, "passed_time": timing, "verdicts": counts, "tasks": rows})
-            }
-        };
+        support::show(&format!("{split} passed"), &score);
+        let timing = support::timing(&times);
+        support::show(&format!("{split} passed, request to done"), &timing);
+        let out =
+            json!({"passed": score, "passed_time": timing, "verdicts": counts, "tasks": rows});
         results.insert(split, out);
     }
-    if !solving {
-        report.write(results.into())?;
-    }
+    report.write(results.into())?;
     Ok(())
 }
