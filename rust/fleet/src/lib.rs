@@ -12,7 +12,7 @@ mod watch;
 pub use device::{Device, Id};
 pub use door::{ask, computers};
 pub use view::{Part, View};
-pub use visit::{visit, Button, Command, Picture, Saw};
+pub use visit::{visit, Button, Command, Picture, Saw, VOICE};
 pub use watch::{follow, watch, Computer, ALIVE};
 
 /// Who a request is from, as the far computer is told: it holds an agent to

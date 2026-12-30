@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc::{channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{channel, Receiver, UnboundedReceiver, UnboundedSender};
 use zapd::frame::{self, Frame};
 
 /// The first byte of a sound packet.
@@ -57,19 +57,25 @@ pub enum Command {
         text: String,
     },
     Stop,
+    /// Show the screen, its pictures' long edge `edge` pixels at most. Sent
+    /// again when that changes.
+    Watch {
+        edge: u32,
+    },
     /// The last picture is drawn.
     Seen,
     /// Hear what that computer plays, or no longer.
     Hear {
         on: bool,
     },
-    /// One packet of the person's voice, to its speaker.
-    #[serde(skip)]
-    Say(Vec<u8>),
 }
 
+/// Packets of the person's voice that may wait; more are dropped, not queued
+/// ahead of what comes after.
+pub const VOICE: usize = 10;
+
 impl Command {
-    /// The seat's action and arguments, or the packet as it is.
+    /// The seat's action and arguments.
     fn payload(&self) -> Vec<u8> {
         let (action, args) = match self {
             Command::Move { x, y } => ("move", json!({"x": x, "y": y})),
@@ -89,19 +95,18 @@ impl Command {
             Command::Hotkey { keys } => ("hotkey", json!({"keys": keys})),
             Command::Ask { text } => ("ask", json!({"text": text})),
             Command::Stop => ("stop", json!({})),
+            Command::Watch { edge } => ("watch", json!({"edge": edge})),
             Command::Seen => ("seen", json!({})),
             Command::Hear { on } => {
                 let from: &[&str] = if *on { &["speaker"] } else { &[] };
                 ("sound", json!({"from": from}))
             }
-            // A packet goes as bytes, after arguments that say nothing.
-            Command::Say(packet) => return say(packet),
         };
         encode(action, &[("args".into(), args.to_string())])
     }
 }
 
-/// `play` with its packet, which is not text.
+/// `play` with one packet of voice, which is bytes and not text.
 fn say(packet: &[u8]) -> Vec<u8> {
     let mut b = encode("play", &[("args".into(), "{}".into())]);
     // Two parameters, not one: the count follows the action.
@@ -227,6 +232,7 @@ async fn send<W: AsyncWrite + Unpin>(
 async fn serve<S>(
     stream: S,
     mut commands: UnboundedReceiver<Command>,
+    mut voice: Receiver<Vec<u8>>,
     to: &UnboundedSender<Saw>,
     silent: Duration,
 ) -> Result<()>
@@ -234,7 +240,7 @@ where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
-    for action in ["watch", "events", "terminals"] {
+    for action in ["events", "terminals"] {
         let asked = encode(action, &[("args".into(), "{}".into())]);
         writer.write_all(&request(asked)).await?;
     }
@@ -256,21 +262,9 @@ where
     });
     let done: Result<()> = async {
         loop {
+            // What the person does goes ahead of their voice and of what arrives.
             tokio::select! {
-                f = frames.recv() => match f {
-                    Some(Ok(f)) => {
-                        let Some((saw, take)) = saw(&f) else { continue };
-                        if take {
-                            send(&mut writer, &Command::Seen, silent).await?;
-                        }
-                        let lost = matches!(saw, Saw::Lost { .. });
-                        if to.send(saw).is_err() || lost {
-                            return Ok(());
-                        }
-                    }
-                    Some(Err(why)) => anyhow::bail!(why),
-                    None => return Ok(()),
-                },
+                biased;
                 command = commands.recv() => {
                     let Some(mut command) = command else {
                         return Ok(());
@@ -287,6 +281,26 @@ where
                     }
                     send(&mut writer, &command, silent).await?;
                 }
+                Some(packet) = voice.recv() => {
+                    let said = request(say(&packet));
+                    tokio::time::timeout(silent, writer.write_all(&said))
+                        .await
+                        .map_err(|_| anyhow::anyhow!("the computer stopped taking input"))??;
+                }
+                f = frames.recv() => match f {
+                    Some(Ok(f)) => {
+                        let Some((saw, take)) = saw(&f) else { continue };
+                        if take {
+                            send(&mut writer, &Command::Seen, silent).await?;
+                        }
+                        let lost = matches!(saw, Saw::Lost { .. });
+                        if to.send(saw).is_err() || lost {
+                            return Ok(());
+                        }
+                    }
+                    Some(Err(why)) => anyhow::bail!(why),
+                    None => return Ok(()),
+                },
             }
         }
     }
@@ -297,7 +311,12 @@ where
 
 /// Visits `machine` as the person until `commands` closes. A circuit that
 /// cannot be opened, or ends on its own, is said as [`Saw::Lost`].
-pub async fn visit(machine: &str, commands: UnboundedReceiver<Command>, to: UnboundedSender<Saw>) {
+pub async fn visit(
+    machine: &str,
+    commands: UnboundedReceiver<Command>,
+    voice: Receiver<Vec<u8>>,
+    to: UnboundedSender<Saw>,
+) {
     // The tunnel lives as long as the link.
     let mut link = Link::new(Caller::Person);
     let served = async {
@@ -306,7 +325,7 @@ pub async fn visit(machine: &str, commands: UnboundedReceiver<Command>, to: Unbo
             .stream
             .take()
             .ok_or_else(|| anyhow::anyhow!("no circuit"))?;
-        serve(stream, commands, &to, SILENT).await
+        serve(stream, commands, voice, &to, SILENT).await
     };
     if let Err(e) = served.await {
         // Nobody is left to tell once `to` is closed.
@@ -344,27 +363,31 @@ mod tests {
     type Circuit = (
         DuplexStream,
         UnboundedSender<Command>,
+        tokio::sync::mpsc::Sender<Vec<u8>>,
         UnboundedReceiver<Saw>,
     );
 
     async fn circuit(silent: Duration) -> Circuit {
         let (near, mut far) = duplex(1 << 16);
         let (commands, taken) = unbounded_channel();
+        let (voice, spoken) = channel(VOICE);
         let (to, seen) = unbounded_channel();
         tokio::spawn(async move {
-            if let Err(e) = serve(near, taken, &to, silent).await {
+            if let Err(e) = serve(near, taken, spoken, &to, silent).await {
                 let _ = to.send(Saw::Lost { why: e.to_string() });
             }
         });
-        for action in ["watch", "events", "terminals"] {
+        for action in ["events", "terminals"] {
             assert_eq!(asked(&mut far).await, action);
         }
-        (far, commands, seen)
+        (far, commands, voice, seen)
     }
 
     #[tokio::test]
     async fn what_is_pushed_is_seen_and_what_is_done_is_sent() {
-        let (mut far, commands, mut seen) = circuit(SOON).await;
+        let (mut far, commands, _voice, mut seen) = circuit(SOON).await;
+        commands.send(Command::Watch { edge: 1600 }).unwrap();
+        assert_eq!(asked(&mut far).await, "watch");
         let answer = json!({"ok": true, "data": {"mode": "manual", "screen": {"w": 4, "h": 2}}});
         says(&mut far, frame::RESPONSE, answer.to_string().into_bytes()).await;
         assert!(matches!(seen.recv().await, Some(Saw::Seat { .. })));
@@ -419,16 +442,29 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_circuit_and_a_stalled_one_say_why() {
-        let (far, _commands, mut seen) = circuit(SOON).await;
+        let (far, _commands, _voice, mut seen) = circuit(SOON).await;
         drop(far);
         assert!(matches!(seen.recv().await, Some(Saw::Lost { why }) if why.contains("closed")));
-        let (_far, _commands, mut seen) = circuit(Duration::from_millis(100)).await;
+        let (_far, _commands, _voice, mut seen) = circuit(Duration::from_millis(100)).await;
         assert!(matches!(seen.recv().await, Some(Saw::Lost { why }) if why.contains("stopped")));
+    }
+
+    #[tokio::test]
+    async fn a_click_goes_ahead_of_waiting_voice_and_voice_past_the_queue_is_dropped() {
+        let (mut far, commands, voice, _seen) = circuit(SOON).await;
+        let taken = (0..VOICE * 3)
+            .filter(|_| voice.try_send(vec![SOUND, 7]).is_ok())
+            .count();
+        assert_eq!(taken, VOICE);
+        let (x, y, button) = (1, 2, Button::Left);
+        commands.send(Command::Click { x, y, button }).unwrap();
+        assert_eq!(asked(&mut far).await, "click");
+        assert_eq!(asked(&mut far).await, "play");
     }
 
     #[test]
     fn voice_is_play_with_its_packet() {
-        let payload = Command::Say(vec![SOUND, 7]).payload();
+        let payload = say(&[SOUND, 7]);
         let expected = [
             &[4, 0][..],
             b"play",

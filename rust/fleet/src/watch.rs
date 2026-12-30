@@ -2,8 +2,9 @@
 //! and goals and then only listens. A computer that says nothing for longer
 //! than its seat is ever silent is unreachable, with when it was last heard.
 
+use crate::device::rows;
 use crate::door::{devices, token, Link};
-use crate::{encode, Caller};
+use crate::{encode, Caller, Id};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -24,6 +25,8 @@ const ASKED: [&str; 3] = ["events", "terminals", "goals"];
 /// One computer as last heard.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Computer {
+    /// The cloud's id: two computers may share a name.
+    pub id: Id,
     pub computer: String,
     pub reachable: bool,
     /// Unix seconds it was last heard; 0 for never.
@@ -119,7 +122,7 @@ async fn listen<S: AsyncRead + AsyncWrite + Unpin>(
 /// Follows one computer for as long as `to` is taken from. `open` dials it; a
 /// dial that fails or a circuit that ends marks it unreachable.
 pub async fn follow<S, F>(
-    name: String,
+    mut computer: Computer,
     mut open: impl FnMut() -> F,
     to: UnboundedSender<Computer>,
     silent: Duration,
@@ -127,10 +130,6 @@ pub async fn follow<S, F>(
     S: AsyncRead + AsyncWrite + Unpin,
     F: std::future::Future<Output = Result<S>>,
 {
-    let mut computer = Computer {
-        computer: name,
-        ..Computer::default()
-    };
     if to.send(computer.clone()).is_err() {
         return;
     }
@@ -156,20 +155,14 @@ pub async fn follow<S, F>(
 
 /// Follows every linked computer of the organisation but `here`.
 pub async fn watch(here: &str, to: UnboundedSender<Computer>) -> Result<()> {
-    let list = devices(&token().await?).await?;
-    let names: Vec<String> = list["devices"]
-        .as_array()
+    let others = rows(&devices(&token().await?).await?)
         .into_iter()
-        .flatten()
-        .filter_map(|d| d["name"].as_str())
-        .filter(|name| !name.eq_ignore_ascii_case(here))
-        .map(str::to_string)
-        .collect();
+        .filter(|d| !d.name.eq_ignore_ascii_case(here));
     let mut circuits = tokio::task::JoinSet::new();
-    for name in names {
+    for device in others {
         let to = to.clone();
         let link = std::sync::Arc::new(tokio::sync::Mutex::new(Link::new(Caller::Agent)));
-        let far = name.clone();
+        let far = device.id.as_str().to_string();
         let open = move || {
             let (link, far) = (link.clone(), far.clone());
             async move {
@@ -181,7 +174,12 @@ pub async fn watch(here: &str, to: UnboundedSender<Computer>) -> Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("no circuit"))
             }
         };
-        circuits.spawn(follow(name, open, to, SILENT));
+        let computer = Computer {
+            id: device.id,
+            computer: device.name,
+            ..Computer::default()
+        };
+        circuits.spawn(follow(computer, open, to, SILENT));
     }
     while circuits.join_next().await.is_some() {}
     Ok(())
@@ -223,6 +221,13 @@ mod tests {
         (near, more)
     }
 
+    fn named(computer: &str) -> Computer {
+        Computer {
+            computer: computer.into(),
+            ..Computer::default()
+        }
+    }
+
     #[tokio::test]
     async fn three_computers_are_followed_and_one_that_goes_keeps_what_was_last_heard() {
         let (to, mut heard) = unbounded_channel();
@@ -239,7 +244,7 @@ mod tests {
                 let stream = once.take();
                 async move { stream.ok_or_else(|| anyhow::anyhow!("gone")) }
             };
-            tokio::spawn(follow(name.to_string(), open, to.clone(), SILENT));
+            tokio::spawn(follow(named(name), open, to.clone(), SILENT));
         }
         let mut all = std::collections::BTreeMap::new();
         let full = |c: &Computer| c.reachable && c.terminals.len() == 2 && c.goals.len() == 1;
@@ -270,7 +275,7 @@ mod tests {
             let stream = once.take();
             async move { stream.ok_or_else(|| anyhow::anyhow!("gone")) }
         };
-        tokio::spawn(follow("ra".into(), open, to, Duration::from_millis(50)));
+        tokio::spawn(follow(named("ra"), open, to, Duration::from_millis(50)));
         let mut last = heard.recv().await.unwrap();
         while !last.reachable {
             last = heard.recv().await.unwrap();

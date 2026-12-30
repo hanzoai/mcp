@@ -163,6 +163,9 @@ pub struct Line {
 /// One computer's terminals, agents and goals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Computer {
+    /// The cloud's id, to tell namesakes apart; empty for this one.
+    #[serde(default)]
+    pub id: String,
     pub computer: String,
     /// The computer this seat is on.
     pub here: bool,

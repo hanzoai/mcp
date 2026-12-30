@@ -39,6 +39,7 @@ impl Shared {
             (state.lines.clone(), crate::now())
         };
         let own = Computer {
+            id: String::new(),
             computer: here(),
             here: true,
             reachable: true,
@@ -71,6 +72,7 @@ fn heard(far: hanzo_fleet::Computer) -> Computer {
             .filter_map(|v| serde_json::from_value::<Line>(v).ok())
             .collect(),
         goals: far.goals,
+        id: far.id.into(),
         computer: far.computer,
     }
 }
@@ -105,7 +107,7 @@ impl Pilot {
                     break;
                 };
                 let far = heard(far);
-                lock(&shared.others).insert(far.computer.clone(), far);
+                lock(&shared.others).insert(far.id.clone(), far);
                 shared.computed();
             }
         });
