@@ -1,7 +1,6 @@
 //! What the pilot's thread does: plan, check, act, verify.
 
-use super::act::DEEP;
-use super::act::STILL;
+use super::act::{Vain, DEEP};
 use super::view::front;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
@@ -64,6 +63,8 @@ pub(super) enum End {
     /// It worked: what to report.
     Done(&'static str),
     Failed(String),
+    /// Sent, and not seen to do what it was for.
+    Vain(Vain),
     /// The person is using the computer.
     Yield(Box<Job>),
     /// Stopped; nothing more is said or sent.
@@ -907,15 +908,36 @@ impl Core {
         };
         match end {
             End::Done(detail) => {
-                // A scroll that was all there was to do, and showed nothing
-                // new, did not do it. On the way to something else it has.
-                let ok = !(detail == STILL && self.spent(goal));
-                if ok {
-                    self.done(goal, detail);
-                } else {
-                    self.missed(goal, detail);
-                }
-                self.emit(ran(ok, detail.into()));
+                self.done(goal, detail);
+                self.emit(ran(true, detail.into()));
+                true
+            }
+            End::Vain(vain) => {
+                let why = vain.to_string();
+                let ok = match vain {
+                    // A scroll that was all there was to do, and showed nothing
+                    // new, did not do it. On the way to something else it has.
+                    Vain::Still if !self.spent(goal) => {
+                        self.done(goal, &why);
+                        true
+                    }
+                    Vain::Still => {
+                        self.missed(goal, &why);
+                        false
+                    }
+                    // A model that can be asked may name another way.
+                    Vain::Unchanged if self.parts.brain.ready() => {
+                        self.failed.insert(tried);
+                        self.persist(goal, &why);
+                        false
+                    }
+                    Vain::Unchanged | Vain::Unopened(_) => {
+                        self.failed.insert(tried);
+                        self.missed(goal, &why);
+                        false
+                    }
+                };
+                self.emit(ran(ok, why));
                 ok
             }
             End::Failed(detail) => {

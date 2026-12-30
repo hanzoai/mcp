@@ -354,7 +354,7 @@ fn an_exact_command_needs_no_model_and_is_done_in_one_act() {
     let r = start(desk(), Mode::Autopilot, &stub.url);
     r.say("scroll down");
     assert!(
-        matches!(r.sent()[..], [Act::Scroll { .. }]),
+        matches!(r.sent()[..], [Act::Move { .. }, Act::Scroll { .. }]),
         "{:?}",
         r.sent()
     );

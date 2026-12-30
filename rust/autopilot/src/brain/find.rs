@@ -271,6 +271,17 @@ pub(super) fn matches<'a>(
     }
 }
 
+/// Whether `inner` is drawn wholly inside the larger `outer` of the same name.
+fn wraps(outer: &Element, inner: &Element) -> bool {
+    let (o, i) = (outer.rect, inner.rect);
+    let area = |r: crate::Rect| i64::from(r.w) * i64::from(r.h);
+    outer.name == inner.name
+        && area(i) > 0
+        && area(o) > area(i)
+        && o.holds(i.x, i.y)
+        && o.holds(i.x + i.w - 1, i.y + i.h - 1)
+}
+
 fn said<'a>(want: &Name, pool: &[&'a Element]) -> Vec<&'a Element> {
     if want.bare.is_empty() {
         return Vec::new();
@@ -291,6 +302,11 @@ fn said<'a>(want: &Name, pool: &[&'a Element]) -> Vec<&'a Element> {
         if t == best {
             found.push(e);
         }
+    }
+    // A row and the cell drawn in it under one name are one control: the inner.
+    if found.len() > 1 {
+        let all = found.clone();
+        found.retain(|outer| !all.iter().any(|inner| wraps(outer, inner)));
     }
     // A button and the label drawn on it are one control.
     if found.iter().any(|e| e.role != Role::Text) {

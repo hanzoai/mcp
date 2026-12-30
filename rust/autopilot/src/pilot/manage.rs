@@ -291,6 +291,7 @@ impl Core {
             Some(_) => match self.run(job) {
                 End::Done(_) => Ok(()),
                 End::Failed(why) => Err(anyhow!(why)),
+                End::Vain(vain) => Err(anyhow!("{vain}")),
                 End::Yield(_) => Err(anyhow!("someone is using that computer; nothing was sent")),
                 End::Stopped => Err(anyhow!("stopped")),
             },

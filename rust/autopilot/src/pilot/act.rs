@@ -8,6 +8,8 @@ use crate::terminals::typed;
 use crate::{Act, Element, Rect, State, Verdict, Window};
 use anyhow::{anyhow, bail, Result};
 use hanzo_computer::Shot;
+use std::collections::HashSet;
+use std::fmt;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -20,8 +22,34 @@ const AGAIN: Duration = Duration::from_millis(40);
 /// How long a scroll has to show before the page counts as at its end.
 const END: Duration = Duration::from_millis(250);
 
-/// What is said of a scroll that showed nothing new.
-pub(super) const STILL: &str = "nothing moved: already at the end";
+/// An act that was sent and not seen to do what it was for.
+pub(super) enum Vain {
+    /// Nothing changed, or not what had to.
+    Unchanged,
+    /// A scroll that showed nothing new.
+    Still,
+    /// What was to open, by name.
+    Unopened(String),
+}
+
+impl fmt::Display for Vain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Vain::Unchanged => f.write_str("nothing changed, so it is not counted as done"),
+            Vain::Still => f.write_str("nothing moved: already at the end"),
+            Vain::Unopened(target) => write!(f, "{target} did not open"),
+        }
+    }
+}
+
+/// Whether the control the act presses has a name ending in an ellipsis: a
+/// command that asks for more before it does anything.
+fn asks<'a>(act: &Act, mut controls: impl Iterator<Item = &'a Element>) -> bool {
+    let Act::Press { element } = act else {
+        return false;
+    };
+    controls.any(|e| e.id == *element && (e.name.ends_with('…') || e.name.ends_with("...")))
+}
 
 /// The widest change a blinking caret makes, in pixels.
 const CARET: usize = 6;
@@ -80,6 +108,7 @@ pub(super) enum Sent {
     Yes,
     Person,
     Stopped,
+    Vain(Vain),
 }
 
 fn cursor(question: &Option<String>) -> Option<usize> {
@@ -334,6 +363,9 @@ impl Core {
         read: Option<&str>,
     ) -> Result<bool> {
         let start = Instant::now();
+        // A picture still changing may yet come back to what it was, as the end
+        // of a list does when pushed: it is watched until it holds.
+        let most = self.pace.settle.max(limit);
         let mut last: Option<Shot> = None;
         loop {
             // The picture is looked at first: it needs no walk.
@@ -345,7 +377,9 @@ impl Core {
             let now = self.parts.native.shot(rect)?;
             // What holds still is compared: a glow at the end of a page fades.
             let held = last.as_ref().is_some_and(|last| !differs(last, &now));
-            let over = start.elapsed() >= limit || !self.live(job.epoch);
+            let moving = !held && differs(before, &now);
+            let until = if moving { most } else { limit };
+            let over = start.elapsed() >= until || !self.live(job.epoch);
             if held && differs(before, &now) || over {
                 return Ok(differs(before, &now));
             }
@@ -435,6 +469,47 @@ impl Core {
         false
     }
 
+    /// The windows open and the controls showing.
+    fn present(&mut self) -> Result<HashSet<u64>> {
+        let windows = self.parts.native.windows()?;
+        let tree = self.parts.native.look(None).ok();
+        let controls = tree.into_iter().flat_map(|t| t.elements);
+        Ok(windows
+            .iter()
+            .map(|w| w.id)
+            .chain(controls.filter(|e| e.showing).map(|e| e.id))
+            .collect())
+    }
+
+    /// Waits for a window or a control that was not there before. False when
+    /// none comes in time.
+    fn offered(&mut self, job: &Job, had: &HashSet<u64>, limit: Duration) -> Result<bool> {
+        let start = Instant::now();
+        while self.present()?.is_subset(had) {
+            if start.elapsed() >= limit || !self.live(job.epoch) {
+                return Ok(false);
+            }
+            self.parts.native.wait(AGAIN)?;
+        }
+        Ok(true)
+    }
+
+    /// The window's picture once the pointer's arrival has been drawn, so that
+    /// what lights up under it is not taken for the page moving.
+    fn rested(&mut self, rect: Option<Rect>, limit: Duration) -> Result<Shot> {
+        let start = Instant::now();
+        let mut last = self.parts.native.shot(rect)?;
+        loop {
+            self.parts.native.wait(HOLDS)?;
+            let now = self.parts.native.shot(rect)?;
+            let waited = start.elapsed();
+            if waited >= HOLDS && !scrolled(&last, &now) || waited >= limit {
+                return Ok(now);
+            }
+            last = now;
+        }
+    }
+
     /// Whether what the act was for is so although nothing changed: the text
     /// is what the field holds, or the application is the one in front.
     fn already(&mut self, act: &Act) -> Result<bool> {
@@ -472,6 +547,12 @@ impl Core {
         let Some(over) = self.covering(x, y, meant)? else {
             return Ok(Sent::Yes);
         };
+        // A press goes to the control itself. A place outside its own window is
+        // a wrong place, and says nothing of what covers the control.
+        let outside = |w: &Window| w.id == meant && !w.rect.holds(x, y);
+        if matches!(act, Act::Press { .. }) && self.parts.native.windows()?.iter().any(outside) {
+            return Ok(Sent::Yes);
+        }
         match self.send(job, &Act::Focus { window: meant }, context)? {
             Sent::Yes => {}
             other => return Ok(other),
@@ -520,6 +601,10 @@ impl Core {
         match self.steps(&mut job) {
             Ok(Sent::Yes) => End::Done(job.detail),
             Ok(Sent::Stopped) => End::Stopped,
+            Ok(Sent::Vain(vain)) => {
+                self.stirred = None;
+                End::Vain(vain)
+            }
             Ok(Sent::Person) => {
                 // Half-typed text is left as it is: clearing it would fight the person.
                 if job.step.acts[..job.done]
@@ -585,13 +670,22 @@ impl Core {
                 Sent::Yes => {}
                 other => return Ok(other),
             }
-            let scrolls = matches!(act, Act::Scroll { .. });
             let window = context.window.as_ref().map(|w| w.rect);
             // Where no control that holds the keyboard says what is in it, nothing
             // reads typing back and the window's picture has to show it.
             let unread = terminal.is_none() && matches!(act, Act::Type { .. }) && self.blind();
-            let picture = if scrolls || unread {
+            let picture = if let Act::Scroll { x, y, .. } = act {
+                match self.send(job, &Act::Move { x, y }, &context)? {
+                    Sent::Yes => Some(self.rested(window, END)?),
+                    other => return Ok(other),
+                }
+            } else if unread {
                 Some(self.parts.native.shot(window)?)
+            } else {
+                None
+            };
+            let had = if asks(&act, context.elements.iter().chain(&job.seen.elements)) {
+                Some(self.present()?)
             } else {
                 None
             };
@@ -660,15 +754,14 @@ impl Core {
                         continue;
                     };
                     // A page that does not move within a moment is at its end.
-                    job.detail =
-                        if self.shown(job, window, &picture, END.min(limit), scrolled, None)? {
-                            self.stirred = None;
-                            "the page moved"
-                        } else {
-                            // The wait for it to move was wait enough.
-                            self.stirred = None;
-                            STILL
-                        };
+                    let moved =
+                        self.shown(job, window, &picture, END.min(limit), scrolled, None)?;
+                    // The wait for it to move was wait enough.
+                    self.stirred = None;
+                    if !moved {
+                        return Ok(Sent::Vain(Vain::Still));
+                    }
+                    job.detail = "the page moved";
                 }
                 Act::Type { .. } if unread => {
                     typed_as = None;
@@ -682,7 +775,7 @@ impl Core {
                         if !self.live(job.epoch) {
                             return Ok(Sent::Stopped);
                         }
-                        bail!("nothing changed, so it is not counted as done");
+                        return Ok(Sent::Vain(Vain::Unchanged));
                     }
                     self.stirred = None;
                 }
@@ -712,14 +805,19 @@ impl Core {
                         if self.already(&act)? {
                             self.stirred = None;
                         } else {
-                            match &act {
-                                Act::Open { target } => bail!("{target} did not open"),
-                                _ => bail!("nothing changed, so it is not counted as done"),
-                            }
+                            return Ok(Sent::Vain(match &act {
+                                Act::Open { target } => Vain::Unopened(target.clone()),
+                                _ => Vain::Unchanged,
+                            }));
                         }
                     } else if front.is_none_or(|front| self.arrived(job, &front)) {
                         // The change is the proof that the act landed.
                         self.stirred = None;
+                    }
+                    if let Some(had) = &had {
+                        if !self.offered(job, had, limit)? {
+                            return Ok(Sent::Vain(Vain::Unchanged));
+                        }
                     }
                 }
             }

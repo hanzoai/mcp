@@ -266,12 +266,18 @@ impl Core {
     }
 
     /// A step did not work. A quick request ends there, unless it was only
-    /// looking around; in long work, twice for a part and the person is asked.
+    /// looking around.
     pub(super) fn missed(&mut self, id: u64, why: &str) {
         let over = |r: &Run| !r.goal.long() && !r.goal.looking();
         if self.goals.get(&id).is_some_and(over) {
             return self.end(id, Status::Failed, why);
         }
+        self.persist(id, why);
+    }
+
+    /// Keeps a goal going past a step that did not work: twice for a part and
+    /// the person is asked.
+    pub(super) fn persist(&mut self, id: u64, why: &str) {
         let mut stalled = false;
         self.change(id, |run| {
             run.goal.missed();

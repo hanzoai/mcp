@@ -557,7 +557,8 @@ impl Cx<'_> {
         match live.as_slice() {
             [e] => Ok(e),
             [] => match found.first() {
-                Some(off) => Err(Out::No(self.say("m.disabled", &[("x", off.name.trim())]))),
+                // A model may see what has to be done first.
+                Some(off) => Err(Out::Lost(self.say("m.disabled", &[("x", off.name.trim())]))),
                 None => Err(Out::Missing(want.clone())),
             },
             many => Err(self.which(many)),
@@ -655,7 +656,10 @@ impl Cx<'_> {
         pool.retain(|e| asked || !about(e));
         // A switch without a name of its own is named by the text on its line.
         if stated.is_empty() {
-            let line = pool.iter().find(|e| e.role == Role::Text).and_then(|text| {
+            let mut written = pool
+                .iter()
+                .filter(|e| matches!(e.role, Role::Text | Role::Item));
+            let line = written.find_map(|text| {
                 let middle = text.rect.center().1;
                 screen.elements.iter().find(|e| {
                     matches!(e.role, Role::Check | Role::Radio)
@@ -1263,10 +1267,11 @@ impl Cx<'_> {
             .filter(|e| e.enabled)
             .find(|e| lang::meanings(&find::label(&e.name)).contains(&"search"))
             .map(|e| Act::Press { element: e.id });
-        // Menus that were read and hold no find command mean there is none.
+        // The menu bar of macOS lists every command, so one without a find
+        // command has none. Elsewhere menus leave keys out.
         let open = match command {
             Some(act) => Some(act),
-            None if menu.is_empty() => {
+            None if menu.is_empty() || !cfg!(target_os = "macos") => {
                 lang::chord("find", terminal).map(|chord| Act::Keys { chord })
             }
             None => None,

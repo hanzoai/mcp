@@ -14,13 +14,6 @@ fn field(value: &str) -> Desk {
     d
 }
 
-fn done(events: &[Event]) -> Option<bool> {
-    events.iter().find_map(|e| match e {
-        Event::Ran { ok, .. } => Some(*ok),
-        _ => None,
-    })
-}
-
 #[test]
 fn text_that_reaches_the_field_is_done_and_text_that_does_not_is_not() {
     for (held, deaf) in [

@@ -5,6 +5,7 @@ mod agent;
 mod cost;
 mod cover;
 mod field;
+mod finish;
 mod live;
 mod permission;
 mod plan;
@@ -364,6 +365,11 @@ struct Rig {
 
 /// A pilot over `desk` in `mode`, asking models at `local`.
 fn start(desk: Desk, mode: Mode, local: &str) -> Rig {
+    paced(desk, mode, local, Duration::from_millis(200))
+}
+
+/// The same, with `settle` as the time an act has to show.
+fn paced(desk: Desk, mode: Mode, local: &str, settle: Duration) -> Rig {
     let desk = Fake(Arc::new(Mutex::new(desk)));
     let home = tempfile::tempdir().expect("dir");
     let path = home.path().join("memory/autopilot.db");
@@ -375,7 +381,7 @@ fn start(desk: Desk, mode: Mode, local: &str) -> Rig {
     let pace = Pace {
         tick: Duration::from_millis(20),
         quiet: Duration::from_millis(400),
-        settle: Duration::from_millis(200),
+        settle,
         open: Duration::from_millis(300),
     };
     let notes = |name: &str| App {
@@ -465,6 +471,14 @@ impl Rig {
     fn sent(&self) -> Vec<Act> {
         self.desk.sent()
     }
+}
+
+/// Whether the first step run did what it was for.
+fn done(events: &[Event]) -> Option<bool> {
+    events.iter().find_map(|e| match e {
+        Event::Ran { ok, .. } => Some(*ok),
+        _ => None,
+    })
 }
 
 fn replies(events: &[Event]) -> Vec<String> {

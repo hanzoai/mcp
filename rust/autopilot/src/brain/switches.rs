@@ -96,6 +96,42 @@ fn a_switch_with_no_label_is_named_by_the_text_on_its_line() {
     desk.check(&[("turn off tap to click", "press #4")]);
 }
 
+#[test]
+fn a_box_beside_a_row_named_twice_is_ticked() {
+    let at = |id, name: &str, role, x, w| {
+        let mut e = control(id, role, name);
+        e.rect = crate::Rect {
+            x,
+            y: 100,
+            w,
+            h: 20,
+        };
+        e
+    };
+    let mut tick = at(3, "", Role::Check, 20, 20);
+    tick.value = Some("off".into());
+    let mut desk = settings(vec![
+        at(1, "Bravo", Role::Item, 100, 80),
+        at(2, "Bravo", Role::Item, 200, 80),
+        tick,
+    ]);
+    desk.check(&[("tick Bravo", "press #3")]);
+}
+
+#[test]
+fn a_row_and_the_cell_in_it_under_one_name_are_one_control() {
+    let row = control(1, Role::Item, "Bravo");
+    let mut cell = control(2, Role::Item, "Bravo");
+    cell.rect = crate::Rect {
+        x: row.rect.x + 2,
+        y: row.rect.y + 2,
+        w: 40,
+        h: 10,
+    };
+    let said = settings(vec![row, cell]).say("press Bravo");
+    assert!(!said.starts_with("ask"), "{said}");
+}
+
 /// The first steps of a request on a screen that no step changes.
 fn walk(desk: &mut Desk, request: &str) -> Vec<String> {
     let mut goal = Goal::new(request);

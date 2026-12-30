@@ -227,6 +227,11 @@ impl Brain {
         held(&self.past).offer(Vec::new());
     }
 
+    /// Whether a model can be asked.
+    pub fn ready(&self) -> bool {
+        self.models.pick(false).is_ok()
+    }
+
     /// Turns the cloud on or off.
     pub fn set_cloud(&mut self, on: bool) {
         self.models.config.cloud = on;
