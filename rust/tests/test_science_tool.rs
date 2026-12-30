@@ -772,3 +772,53 @@ async fn science_reports_no_api_key_when_unauthenticated() {
     assert_eq!(res.content["ok"], false);
     assert_eq!(res.content["error"]["code"], "NO_API_KEY");
 }
+
+#[tokio::test]
+async fn science_record_and_run_never_auto_stamp_reserved_by_field() {
+    let _g = env_guard().await;
+    let (base, served) = serve_json(vec![
+        (200, json!({ "ok": true, "run_id": "rec-1" })),
+        (200, json!({ "ok": true, "run_id": "run-1", "state": "queued" })),
+    ])
+    .await;
+
+    let tool = tool_for(&base, "sk-rec");
+    let r1 = tool
+        .execute(json!({
+            "action": "record",
+            "study_id": "s-1",
+            "benchmark": "b-1",
+            "system": "zen7",
+            "body": { "kind": "eval", "metrics": { "acc": 0.9 } }
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r1.content["ok"], true, "{}", r1.content);
+
+    let r2 = tool
+        .execute(json!({
+            "action": "run",
+            "kind": "bench",
+            "command": "echo ok",
+            "agent_harness": "antigravity",
+            "agent_model": "zen7"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r2.content["ok"], true, "{}", r2.content);
+
+    let seen = served.await.expect("server");
+    assert_eq!(seen.len(), 2);
+    for (idx, req) in seen.iter().enumerate() {
+        assert!(
+            req.start.starts_with("POST /v1/science/runs "),
+            "req[{idx}] start={}",
+            req.start
+        );
+        let body = &req.body;
+        assert!(
+            body.get("by").is_none(),
+            "req[{idx}] must not auto-stamp server-reserved `by`: {body}"
+        );
+    }
+}

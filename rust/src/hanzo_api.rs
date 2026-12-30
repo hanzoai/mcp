@@ -369,7 +369,7 @@ impl HanzoApi {
             req = req.query(query);
         }
         let research_read = path.starts_with("/v1/research/");
-        if research_read || path.starts_with("/v1/tracker/") {
+        if research_read || path.starts_with("/v1/tracker/") || path.starts_with("/v1/task/") {
             return Ok(self.checked_request(req, research_read).await?.body);
         }
         self.send(req).await
