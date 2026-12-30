@@ -549,23 +549,32 @@ impl ZapClient {
     }
 }
 
-// ---- Local `hanzod.zap.sock` & Pure-PQ ZAP-HTTP Transport (v1/v2) -----------
+// ---- Local `hanzod.zap.sock` & Pure Native Binary PQ ZAP (0x82/0x83/0x84) ---
 
-const ZAP_HTTP_VERSION: u16 = 1;
-const ZAP_HTTP_VERSION_HARDENED: u16 = 2;
-const ZAP_HTTP_FRAME_REQUEST: u16 = 0x01;
-const ZAP_HTTP_FRAME_RESPONSE: u16 = 0x02;
-const ZAP_HTTP_SLOTS: usize = 48;
-const ZAP_HTTP_REQ_METHOD: usize = 0;
-const ZAP_HTTP_REQ_TARGET: usize = 8;
-const ZAP_HTTP_REQ_PROTO: usize = 16;
-const ZAP_HTTP_REQ_HEADERS: usize = 24;
-const ZAP_HTTP_REQ_BODY: usize = 32;
-const ZAP_HTTP_RESP_STATUS: usize = 0;
-const ZAP_HTTP_RESP_BODY: usize = 32;
-const ZAP_HTTP_MAX_FRAME: u32 = 64 << 20;
+const NATIVE_ZAP_VERSION_V1: u16 = 1;
+const NATIVE_ZAP_VERSION_V2: u16 = 2;
+const NATIVE_ZAP_MSG_OP_REQUEST: u16 = 0x82;
+const NATIVE_ZAP_MSG_OP_RESPONSE: u16 = 0x83;
+const NATIVE_ZAP_MSG_STREAM_FRAME: u16 = 0x84;
+const NATIVE_ZAP_EDGE_FLAG_STREAMING: u32 = 1 << 2;
+const NATIVE_ZAP_STREAM_FLAG_END: u32 = 1 << 1;
+
+const NATIVE_OP_REQ_OP_ID: usize = 16;
+const NATIVE_OP_REQ_HEADERS: usize = 48;
+const NATIVE_OP_REQ_PAYLOAD: usize = 56;
+const NATIVE_OP_REQ_SLOTS: usize = 64;
+
+const NATIVE_OP_RESP_STATUS: usize = 0;
+const NATIVE_OP_RESP_EDGE_FLAGS: usize = 4;
+const NATIVE_OP_RESP_PAYLOAD: usize = 16;
+const NATIVE_OP_RESP_SLOTS: usize = 24;
+
+const NATIVE_SF_FLAGS: usize = 8;
+const NATIVE_SF_DATA: usize = 24;
+const NATIVE_SF_SLOTS: usize = 32;
+
+const NATIVE_ZAP_MAX_FRAME: u32 = 64 << 20;
 const DEFAULT_ZAP_TLS_PORT: u16 = 9651;
-const DEFAULT_ZAP_TCP_PORT: u16 = 9650;
 
 /// Resolve an existing local `hanzod.zap.sock` path (checking `HANZO_DATA_DIR`,
 /// `HANZO_HOME/node`, `~/.hanzo/node`, `~/.hanzo`, and `~/.local/share/hanzo`).
@@ -613,95 +622,149 @@ pub fn configured_zap_endpoint() -> Option<String> {
     None
 }
 
-fn patch_slot(f: &mut [u8], slot: usize, start: usize) {
-    let rel = (start - slot) as u32;
-    let len = (f.len() - start) as u32;
-    f[slot..slot + 4].copy_from_slice(&rel.to_le_bytes());
-    f[slot + 4..slot + 8].copy_from_slice(&len.to_le_bytes());
+fn encode_binary_headers(headers: &[(&str, String)]) -> Vec<u8> {
+    if headers.is_empty() {
+        return Vec::new();
+    }
+    let count = headers.len().min(u16::MAX as usize);
+    let mut out = Vec::with_capacity(2 + count * 32);
+    out.extend_from_slice(&(count as u16).to_le_bytes());
+    for (k, v) in headers.iter().take(count) {
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        let kl = kb.len().min(u16::MAX as usize);
+        let vl = vb.len().min(u16::MAX as usize);
+        out.extend_from_slice(&(kl as u16).to_le_bytes());
+        out.extend_from_slice(&kb[..kl]);
+        out.extend_from_slice(&(vl as u16).to_le_bytes());
+        out.extend_from_slice(&vb[..vl]);
+    }
+    out
 }
 
-/// Encode a ZAP-HTTP request frame (byte-identical to `zap-proto.io/http` & `hanzod`).
-pub fn encode_http_request(
+/// Encode a Pure Native Binary ZAP `OpRequest (0x82)` frame (byte-identical to
+/// `zap-proto.io/zip`, `hanzoai/gateway`, and `hanzoai/base`).
+pub fn encode_native_op_request(
     method: &str,
     target: &str,
     headers: &[(&str, String)],
     body: &[u8],
 ) -> Vec<u8> {
-    let mut f = Vec::with_capacity(HEADER + ZAP_HTTP_SLOTS + target.len() + body.len() + 64);
+    let op_id = format!("{method} {target}");
+    let hdr_bytes = encode_binary_headers(headers);
+    let mut f = Vec::with_capacity(
+        HEADER + NATIVE_OP_REQ_SLOTS + op_id.len() + hdr_bytes.len() + body.len(),
+    );
     f.extend_from_slice(MAGIC);
-    f.extend_from_slice(&ZAP_HTTP_VERSION.to_le_bytes());
-    f.extend_from_slice(&(ZAP_HTTP_FRAME_REQUEST << 8).to_le_bytes());
+    f.extend_from_slice(&NATIVE_ZAP_VERSION_V2.to_le_bytes());
+    f.extend_from_slice(&(NATIVE_ZAP_MSG_OP_REQUEST << 8).to_le_bytes());
     f.extend_from_slice(&(HEADER as u32).to_le_bytes());
     f.extend_from_slice(&0u32.to_le_bytes());
 
     let obj = f.len();
-    f.resize(obj + ZAP_HTTP_SLOTS, 0);
+    f.resize(obj + NATIVE_OP_REQ_SLOTS, 0);
 
-    put_var(&mut f, obj + ZAP_HTTP_REQ_METHOD, method.as_bytes());
-    put_var(&mut f, obj + ZAP_HTTP_REQ_TARGET, target.as_bytes());
-    put_var(&mut f, obj + ZAP_HTTP_REQ_PROTO, b"HTTP/1.1");
-
-    if !headers.is_empty() {
-        let start = f.len();
-        f.extend_from_slice(&(headers.len() as u32).to_le_bytes());
-        for (k, v) in headers {
-            f.extend_from_slice(&(k.len() as u32).to_le_bytes());
-            f.extend_from_slice(k.as_bytes());
-            f.extend_from_slice(&(v.len() as u32).to_le_bytes());
-            f.extend_from_slice(v.as_bytes());
-        }
-        patch_slot(&mut f, obj + ZAP_HTTP_REQ_HEADERS, start);
-    }
-    put_var(&mut f, obj + ZAP_HTTP_REQ_BODY, body);
+    put_var(&mut f, obj + NATIVE_OP_REQ_OP_ID, op_id.as_bytes());
+    put_var(&mut f, obj + NATIVE_OP_REQ_HEADERS, &hdr_bytes);
+    put_var(&mut f, obj + NATIVE_OP_REQ_PAYLOAD, body);
 
     let size = f.len() as u32;
     f[12..16].copy_from_slice(&size.to_le_bytes());
     f
 }
 
-/// Decode a ZAP-HTTP response frame into `(status, body_slice)`.
-pub fn decode_http_response(f: &[u8]) -> io::Result<(u16, &[u8])> {
+fn parse_native_header(f: &[u8], want_type: u16, min_slots: usize) -> io::Result<(usize, usize)> {
     if f.len() < HEADER || &f[0..4] != MAGIC {
-        return Err(bad_wire("not a ZAP-HTTP frame"));
+        return Err(bad_wire("not a native ZAP frame"));
     }
     let version = u16::from_le_bytes([f[4], f[5]]);
-    if version != ZAP_HTTP_VERSION && version != ZAP_HTTP_VERSION_HARDENED {
-        return Err(bad_wire("unsupported ZAP-HTTP wire version"));
+    if version != NATIVE_ZAP_VERSION_V1 && version != NATIVE_ZAP_VERSION_V2 {
+        return Err(bad_wire("unsupported native ZAP wire version"));
     }
     let ftype = u16::from_le_bytes([f[6], f[7]]) >> 8;
-    if ftype != ZAP_HTTP_FRAME_RESPONSE {
-        return Err(bad_wire("expected ZAP-HTTP response frame"));
+    if ftype != want_type {
+        return Err(bad_wire(&format!(
+            "unexpected native ZAP frame type {ftype:#04x}, expected {want_type:#04x}"
+        )));
     }
     let root = u32::from_le_bytes(f[8..12].try_into().unwrap()) as usize;
     let size = u32::from_le_bytes(f[12..16].try_into().unwrap()) as usize;
-    if size < HEADER || size > f.len() || root < HEADER || root + ZAP_HTTP_SLOTS > size {
-        return Err(bad_wire("ZAP-HTTP response geometry"));
+    if size < HEADER || size > f.len() || root < HEADER || root + min_slots > size {
+        return Err(bad_wire("native ZAP frame geometry"));
     }
-    let status = u16::from_le_bytes([f[root + ZAP_HTTP_RESP_STATUS], f[root + ZAP_HTTP_RESP_STATUS + 1]]);
-    let body = read_var(f, size, root + ZAP_HTTP_RESP_BODY)?;
-    Ok((status, body))
+    Ok((root, size))
 }
 
-async fn exchange_be_frame<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    stream: &mut S,
-    frame: &[u8],
-) -> io::Result<Vec<u8>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    stream.write_all(&(frame.len() as u32).to_be_bytes()).await?;
-    stream.write_all(frame).await?;
-    stream.flush().await?;
+/// Zero-copy decode of a Pure Native Binary ZAP `OpResponse (0x83)` frame into
+/// `(status, edge_flags, payload_slice)`.
+pub fn decode_native_op_response(f: &[u8]) -> io::Result<(u16, u32, &[u8])> {
+    let (root, size) = parse_native_header(f, NATIVE_ZAP_MSG_OP_RESPONSE, NATIVE_OP_RESP_SLOTS)?;
+    let status_u32 = u32::from_le_bytes(
+        f[root + NATIVE_OP_RESP_STATUS..root + NATIVE_OP_RESP_STATUS + 4]
+            .try_into()
+            .unwrap(),
+    );
+    let status = u16::try_from(if status_u32 == 0 { 200 } else { status_u32 }).unwrap_or(500);
+    let edge_flags = u32::from_le_bytes(
+        f[root + NATIVE_OP_RESP_EDGE_FLAGS..root + NATIVE_OP_RESP_EDGE_FLAGS + 4]
+            .try_into()
+            .unwrap(),
+    );
+    let body = read_var(f, size, root + NATIVE_OP_RESP_PAYLOAD)?;
+    Ok((status, edge_flags, body))
+}
+
+/// Zero-copy decode of a Pure Native Binary ZAP `StreamFrame (0x84)` into `(flags, data)`.
+pub fn decode_native_stream_frame(f: &[u8]) -> io::Result<(u32, &[u8])> {
+    let (root, size) = parse_native_header(f, NATIVE_ZAP_MSG_STREAM_FRAME, NATIVE_SF_SLOTS)?;
+    let flags = u32::from_le_bytes(
+        f[root + NATIVE_SF_FLAGS..root + NATIVE_SF_FLAGS + 4]
+            .try_into()
+            .unwrap(),
+    );
+    let data = read_var(f, size, root + NATIVE_SF_DATA)?;
+    Ok((flags, data))
+}
+
+async fn read_be_frame<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
     let mut prefix = [0u8; 4];
     stream.read_exact(&mut prefix).await?;
     let n = u32::from_be_bytes(prefix);
-    if n == 0 || n > ZAP_HTTP_MAX_FRAME {
-        return Err(bad_wire("invalid ZAP-HTTP reply frame length"));
+    if n == 0 || n > NATIVE_ZAP_MAX_FRAME {
+        return Err(bad_wire("invalid native ZAP reply frame length"));
     }
     let mut buf = vec![0u8; n as usize];
     stream.read_exact(&mut buf).await?;
     Ok(buf)
 }
 
-fn build_http_frame(
+async fn exchange_native_zap<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    frame: &[u8],
+) -> io::Result<(u16, Vec<u8>)> {
+    use tokio::io::AsyncWriteExt;
+    stream.write_all(&(frame.len() as u32).to_be_bytes()).await?;
+    stream.write_all(frame).await?;
+    stream.flush().await?;
+    let reply = read_be_frame(stream).await?;
+    let (status, edge_flags, payload) = decode_native_op_response(&reply)?;
+    if edge_flags & NATIVE_ZAP_EDGE_FLAG_STREAMING != 0 {
+        let mut out = payload.to_vec();
+        loop {
+            let sf = read_be_frame(stream).await?;
+            let (flags, data) = decode_native_stream_frame(&sf)?;
+            out.extend_from_slice(data);
+            if flags & NATIVE_ZAP_STREAM_FLAG_END != 0 {
+                break;
+            }
+        }
+        return Ok((status, out));
+    }
+    Ok((status, payload.to_vec()))
+}
+
+fn build_native_op_frame(
     method: &str,
     target: &str,
     token: Option<&str>,
@@ -722,22 +785,22 @@ fn build_http_frame(
     if !payload.is_empty() {
         headers.push(("Content-Type", "application/json".to_string()));
     }
-    Ok(encode_http_request(method, target, &headers, &payload))
+    Ok(encode_native_op_request(method, target, &headers, &payload))
 }
 
-fn decode_json_reply(reply: &[u8]) -> io::Result<(u16, serde_json::Value)> {
-    let (status, body) = decode_http_response(reply)?;
+fn decode_json_body(status: u16, body: Vec<u8>) -> (u16, serde_json::Value) {
     if body.is_empty() {
-        return Ok((status, serde_json::Value::Null));
+        return (status, serde_json::Value::Null);
     }
-    let val = serde_json::from_slice(body)
-        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(body).into_owned()));
-    Ok((status, val))
+    let val = serde_json::from_slice(&body)
+        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&body).into_owned()));
+    (status, val)
 }
 
-/// Send one ZAP-HTTP request over a local Unix socket (`hanzod.zap.sock`).
+/// Send one Pure Native Binary ZAP (`0x82`/`0x83`/`0x84`) request over a local
+/// Unix socket (`hanzod.zap.sock`).
 #[cfg(unix)]
-pub async fn send_local_zap_http(
+pub async fn send_local_zap(
     sock: &std::path::Path,
     method: &str,
     target: &str,
@@ -745,18 +808,10 @@ pub async fn send_local_zap_http(
     org: Option<&str>,
     body: Option<&serde_json::Value>,
 ) -> io::Result<(u16, serde_json::Value)> {
-    let frame = build_http_frame(method, target, token, org, body)?;
+    let frame = build_native_op_frame(method, target, token, org, body)?;
     let mut conn = tokio::net::UnixStream::connect(sock).await?;
-    let reply = exchange_be_frame(&mut conn, &frame).await?;
-    decode_json_reply(&reply)
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if trimmed.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    trimmed.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    let (status, raw) = exchange_native_zap(&mut conn, &frame).await?;
+    Ok(decode_json_body(status, raw))
 }
 
 fn parse_zap_host_port(authority: &str, default_port: u16) -> io::Result<(String, u16)> {
@@ -798,18 +853,19 @@ fn zap_tls_connector() -> tokio_rustls::TlsConnector {
             ta.name_constraints,
         )
     }));
-    let mut cfg = rustls::ClientConfig::builder()
+    // Pure Native Binary PQ ZAP uses empty ALPN (`NextProtos: nil`).
+    let cfg = rustls::ClientConfig::builder()
         .with_safe_defaults()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"zap/2".to_vec(), b"zap/1".to_vec()];
     tokio_rustls::TlsConnector::from(Arc::new(cfg))
 }
 
-/// Send one ZAP-HTTP request over a configured ZAP endpoint (`unix://`, loopback
-/// `zap://127.0.0.1:PORT`, or TLS `zap+pq://host[:port]` / `zaps://host[:port]`).
-/// Remote plaintext `zap://` is rejected fail-closed.
-pub async fn send_endpoint_zap_http(
+/// Send one Pure Native Binary ZAP (`0x82`/`0x83`/`0x84`) request over a configured
+/// endpoint (`unix://` / `zap+unix://` / `/path`, or TLS `zap+pq://` / `zap+purepq://` /
+/// `zap+native+pq://` / `zaps://` / `zap+tls://`). Plaintext `zap://`, `zap+tcp://`,
+/// and legacy ZAP-HTTP schemes are rejected fail-closed.
+pub async fn send_endpoint_zap(
     endpoint: &str,
     method: &str,
     target: &str,
@@ -823,7 +879,8 @@ pub async fn send_endpoint_zap_http(
         let path = s.split_once("://").map(|(_, r)| r).unwrap_or(s);
         #[cfg(unix)]
         {
-            return send_local_zap_http(std::path::Path::new(path), method, target, token, org, body).await;
+            return send_local_zap(std::path::Path::new(path), method, target, token, org, body)
+                .await;
         }
         #[cfg(not(unix))]
         {
@@ -834,31 +891,36 @@ pub async fn send_endpoint_zap_http(
             ));
         }
     }
-    let frame = build_http_frame(method, target, token, org, body)?;
-    if lower.starts_with("zap+pq://") || lower.starts_with("zaps://") || lower.starts_with("zap+tls://") {
+    if lower.starts_with("zap://")
+        || lower.starts_with("zap+tcp://")
+        || lower.starts_with("zap-http://")
+        || lower.starts_with("zap+http://")
+        || lower.starts_with("zaphttp://")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "fail-closed: plaintext or legacy ZAP-HTTP endpoint is forbidden ({s}); use zap+pq:// or unix://"
+            ),
+        ));
+    }
+    if lower.starts_with("zap+pq://")
+        || lower.starts_with("zap+purepq://")
+        || lower.starts_with("zap+native+pq://")
+        || lower.starts_with("zaps://")
+        || lower.starts_with("zap+tls://")
+    {
+        let frame = build_native_op_frame(method, target, token, org, body)?;
         let rest = s.split_once("://").map(|(_, r)| r).unwrap_or_default();
         let (host, port) = parse_zap_host_port(rest, DEFAULT_ZAP_TLS_PORT)?;
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
         let _ = tcp.set_nodelay(true);
-        let server_name = rustls::ServerName::try_from(host.as_str())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid TLS host {host}")))?;
+        let server_name = rustls::ServerName::try_from(host.as_str()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid TLS host {host}"))
+        })?;
         let mut tls = zap_tls_connector().connect(server_name, tcp).await?;
-        let reply = exchange_be_frame(&mut tls, &frame).await?;
-        return decode_json_reply(&reply);
-    }
-    if lower.starts_with("zap://") || lower.starts_with("zap+tcp://") {
-        let rest = s.split_once("://").map(|(_, r)| r).unwrap_or_default();
-        let (host, port) = parse_zap_host_port(rest, DEFAULT_ZAP_TCP_PORT)?;
-        if !is_loopback_host(&host) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("fail-closed: remote plaintext zap:// is forbidden ({s}); use zap+pq://"),
-            ));
-        }
-        let mut tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
-        let _ = tcp.set_nodelay(true);
-        let reply = exchange_be_frame(&mut tcp, &frame).await?;
-        return decode_json_reply(&reply);
+        let (status, raw) = exchange_native_zap(&mut tls, &frame).await?;
+        return Ok(decode_json_body(status, raw));
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -1048,50 +1110,107 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn send_local_zap_http_roundtrips_with_hanzod_wire() {
+    async fn send_local_zap_roundtrips_native_0x82_0x83_0x84_wire() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::UnixListener;
 
-        const GOLDEN_RESP: &[u8] = &[
-            0x5a, 0x41, 0x50, 0x00, 0x01, 0x00, 0x00, 0x02, 0x10, 0x00, 0x00, 0x00, 0x81, 0x00, 0x00,
-            0x00, 0xc8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x02, 0x00,
-            0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x28,
-            0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x4f, 0x4b, 0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x01,
-            0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d,
-            0x54, 0x79, 0x70, 0x65, 0x10, 0x00, 0x00, 0x00, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61,
-            0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x6a, 0x73, 0x6f, 0x6e, 0x7b, 0x22, 0x73, 0x74, 0x61, 0x74,
-            0x75, 0x73, 0x22, 0x3a, 0x22, 0x6f, 0x6b, 0x22, 0x7d,
-        ];
+        fn make_op_resp(status: u32, edge_flags: u32, payload: &[u8]) -> Vec<u8> {
+            let mut f = Vec::with_capacity(HEADER + NATIVE_OP_RESP_SLOTS + payload.len());
+            f.extend_from_slice(MAGIC);
+            f.extend_from_slice(&NATIVE_ZAP_VERSION_V2.to_le_bytes());
+            f.extend_from_slice(&(NATIVE_ZAP_MSG_OP_RESPONSE << 8).to_le_bytes());
+            f.extend_from_slice(&(HEADER as u32).to_le_bytes());
+            f.extend_from_slice(&0u32.to_le_bytes());
+            let obj = f.len();
+            f.resize(obj + NATIVE_OP_RESP_SLOTS, 0);
+            f[obj + NATIVE_OP_RESP_STATUS..obj + NATIVE_OP_RESP_STATUS + 4]
+                .copy_from_slice(&status.to_le_bytes());
+            f[obj + NATIVE_OP_RESP_EDGE_FLAGS..obj + NATIVE_OP_RESP_EDGE_FLAGS + 4]
+                .copy_from_slice(&edge_flags.to_le_bytes());
+            put_var(&mut f, obj + NATIVE_OP_RESP_PAYLOAD, payload);
+            let size = f.len() as u32;
+            f[12..16].copy_from_slice(&size.to_le_bytes());
+            f
+        }
+
+        fn make_stream_frame(seq: u64, flags: u32, data: &[u8]) -> Vec<u8> {
+            let mut f = Vec::with_capacity(HEADER + NATIVE_SF_SLOTS + data.len());
+            f.extend_from_slice(MAGIC);
+            f.extend_from_slice(&NATIVE_ZAP_VERSION_V2.to_le_bytes());
+            f.extend_from_slice(&(NATIVE_ZAP_MSG_STREAM_FRAME << 8).to_le_bytes());
+            f.extend_from_slice(&(HEADER as u32).to_le_bytes());
+            f.extend_from_slice(&0u32.to_le_bytes());
+            let obj = f.len();
+            f.resize(obj + NATIVE_SF_SLOTS, 0);
+            f[obj..obj + 8].copy_from_slice(&seq.to_le_bytes());
+            f[obj + NATIVE_SF_FLAGS..obj + NATIVE_SF_FLAGS + 4]
+                .copy_from_slice(&flags.to_le_bytes());
+            put_var(&mut f, obj + NATIVE_SF_DATA, data);
+            let size = f.len() as u32;
+            f[12..16].copy_from_slice(&size.to_le_bytes());
+            f
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("hanzod.zap.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let srv = tokio::spawn(async move {
+            // 1. Unary 0x82 -> 0x83
             let (mut conn, _) = listener.accept().await.unwrap();
             let mut pfx = [0u8; 4];
             conn.read_exact(&mut pfx).await.unwrap();
             let len = u32::from_be_bytes(pfx) as usize;
             let mut req = vec![0u8; len];
             conn.read_exact(&mut req).await.unwrap();
-            conn.write_all(&(GOLDEN_RESP.len() as u32).to_be_bytes()).await.unwrap();
-            conn.write_all(GOLDEN_RESP).await.unwrap();
+            assert_eq!(u16::from_le_bytes([req[6], req[7]]) >> 8, NATIVE_ZAP_MSG_OP_REQUEST);
+            let resp = make_op_resp(200, 0, br#"{"status":"ok"}"#);
+            conn.write_all(&(resp.len() as u32).to_be_bytes()).await.unwrap();
+            conn.write_all(&resp).await.unwrap();
+
+            // 2. Streaming 0x82 -> 0x83 (EdgeFlagStreaming) + 0x84 StreamFrames
+            let (mut conn2, _) = listener.accept().await.unwrap();
+            conn2.read_exact(&mut pfx).await.unwrap();
+            let len2 = u32::from_be_bytes(pfx) as usize;
+            let mut req2 = vec![0u8; len2];
+            conn2.read_exact(&mut req2).await.unwrap();
+            let head = make_op_resp(200, NATIVE_ZAP_EDGE_FLAG_STREAMING, b"");
+            let sf1 = make_stream_frame(0, 0, br#"{"stream":"#);
+            let sf2 = make_stream_frame(1, NATIVE_ZAP_STREAM_FLAG_END, br#"true}"#);
+            for frame in [&head, &sf1, &sf2] {
+                conn2.write_all(&(frame.len() as u32).to_be_bytes()).await.unwrap();
+                conn2.write_all(frame).await.unwrap();
+            }
             req
         });
-        let (st, body) = send_local_zap_http(&sock, "GET", "/v1/node", None, None, None)
+
+        let (st, body) = send_local_zap(&sock, "GET", "/v1/node", None, None, None)
             .await
             .unwrap();
         assert_eq!(st, 200);
         assert_eq!(body["status"], "ok");
+
+        let (st2, body2) = send_local_zap(&sock, "GET", "/v1/stream", None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(st2, 200);
+        assert_eq!(body2["stream"], true);
+
         let req = srv.await.unwrap();
         assert_eq!(&req[0..4], MAGIC);
     }
 
     #[tokio::test]
-    async fn send_endpoint_zap_http_rejects_remote_plaintext_fail_closed() {
-        let err = send_endpoint_zap_http("zap://remote.hanzo.ai:9650", "GET", "/v1/node", None, None, None)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("fail-closed"), "{err}");
+    async fn send_endpoint_zap_rejects_plaintext_and_legacy_schemes_fail_closed() {
+        for bad in [
+            "zap://remote.hanzo.ai:9650",
+            "zap://127.0.0.1:9650",
+            "zap+tcp://127.0.0.1:9650",
+            "zap-http://127.0.0.1:9650",
+        ] {
+            let err = send_endpoint_zap(bad, "GET", "/v1/node", None, None, None)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("fail-closed"), "{bad}: {err}");
+        }
     }
 }
