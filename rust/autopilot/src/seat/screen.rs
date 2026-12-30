@@ -247,6 +247,9 @@ impl Sight {
 fn hear(told: Told, watchers: &mut Vec<Watcher>, sight: &mut Sight) {
     match told {
         Told::Watch(mut new) => {
+            // What was pushed and not yet taken stays on its way: watching again
+            // puts no second picture beside it.
+            new.flying = watchers.iter().any(|w| w.who == new.who && w.flying);
             watchers.retain(|w| w.who != new.who);
             if watchers.len() < WATCHERS {
                 watchers.push(new);
@@ -650,6 +653,23 @@ mod tests {
         assert!(small(&changed), "{changed:?}");
         eyes.seen(who);
         assert!(pushed.recv_timeout(QUIET).is_err());
+    }
+
+    #[test]
+    fn watching_again_adds_nothing_to_what_is_on_its_way() {
+        let glass = Glass::new();
+        let eyes = eyes(&glass);
+        let (who, pushed) = watch(&eyes, "one");
+        parts(&pushed);
+        // Watched again, as for another size, with that picture not yet taken.
+        let (_, again) = watch(&eyes, "one");
+        assert!(again.recv_timeout(QUIET).is_err());
+        eyes.seen(who);
+        let whole = parts(&again);
+        assert!(
+            matches!(whole[..], [p] if (p.w, p.h) == (W as u32, H as u32)),
+            "{whole:?}"
+        );
     }
 
     #[test]

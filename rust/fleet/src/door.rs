@@ -144,7 +144,11 @@ impl Link {
         })
         .await
         .map_err(|_| anyhow!("the computer did not answer"))??;
-        self.stream = Some(stream);
+        // A watch ends with its circuit: its picture is never taken, so the next
+        // watch on the same one would be sent nothing.
+        if picture.is_none() {
+            self.stream = Some(stream);
+        }
         let mut data = opened(&answer)?;
         if let Some(picture) = picture {
             data["picture"] = json!(base64::engine::general_purpose::STANDARD.encode(picture));
@@ -335,18 +339,24 @@ mod tests {
     async fn one_circuit_serves_requests_and_opens_again_after_it_drops() {
         let mut link = Link {
             id: Id::parse("dev_a").unwrap(),
-            at: Some(far(3).await),
+            at: Some(far(2).await),
             ..Link::default()
         };
+        let circuit = |link: &Link| link.stream.as_ref().unwrap().local_addr().unwrap();
         assert_eq!(run(&mut link, "click").await.unwrap()["did"], "click");
-        let first = link.stream.as_ref().unwrap().local_addr().unwrap();
-        assert_eq!(run(&mut link, "watch").await.unwrap()["picture"], "anBn");
-        assert_eq!(link.stream.as_ref().unwrap().local_addr().unwrap(), first);
+        let first = circuit(&link);
         let refused = run(&mut link, "no").await.unwrap_err();
         assert_eq!(refused.to_string(), "refused here");
+        assert_eq!(circuit(&link), first);
+        // Hung up after two: the next opens another.
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(run(&mut link, "type").await.unwrap()["did"], "type");
-        assert_ne!(link.stream.as_ref().unwrap().local_addr().unwrap(), first);
+        assert_ne!(circuit(&link), first);
+        // A watch leaves no circuit behind, so the next one is sent its picture.
+        for _ in 0..2 {
+            assert_eq!(run(&mut link, "watch").await.unwrap()["picture"], "anBn");
+            assert!(link.stream.is_none());
+        }
     }
 
     /// Two computers of one login behind one name on the network: connections
