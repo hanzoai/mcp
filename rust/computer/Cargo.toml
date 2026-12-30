@@ -20,6 +20,10 @@ rten-tensor = "0.28"
 x11rb = { version = "0.13", features = ["xtest", "xinput", "screensaver", "randr", "shape"] }
 zbus = "5"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Tests talk to an application of their own over a pair of sockets.
+zbus = { version = "5", features = ["p2p"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 dispatch2 = "0.3"

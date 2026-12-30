@@ -41,6 +41,16 @@ test:
       cargo test --manifest-path rust/Cargo.toml --lib broker
       cargo test --manifest-path rust/Cargo.toml --test test_broker --test test_broker_red_review
 
+  - name: computer-tests
+    run: |
+      set -euo pipefail
+      export CARGO_NET_GIT_FETCH_WITH_CLI=true
+      export GIT_CONFIG_GLOBAL=/dev/null
+      export GIT_TERMINAL_PROMPT=0
+      export ZCCACHE_DISABLE=1
+      unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+      cargo test --manifest-path rust/Cargo.toml -p hanzo-computer --lib
+
   - name: science-tool-tests
     run: |
       set -euo pipefail

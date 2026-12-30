@@ -6,6 +6,7 @@
 use super::a11y::{Bus, Node};
 use super::shells::Shells;
 use anyhow::{anyhow, bail, Context, Result};
+use futures_util::future::join_all;
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -260,7 +261,7 @@ impl Watch {
         let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).build();
         let mut stream = zbus::MessageStream::for_match_rule(rule, &bus.0, Some(4096)).await?;
         let registry = ("org.a11y.atspi.Registry", "/org/a11y/atspi/registry");
-        for event in [
+        let events = [
             "object:state-changed",
             "object:children-changed",
             "object:property-change",
@@ -270,12 +271,16 @@ impl Watch {
             "object:selection-changed",
             "object:active-descendant-changed",
             "window:",
-        ] {
+        ];
+        join_all(events.map(|event| async move {
             let body = (event, Vec::<&str>::new(), "");
             super::a11y::call::<_, ()>(&bus.0, registry, "org.a11y.atspi.Registry", "RegisterEvent", &body)
                 .await
-                .with_context(|| format!("cannot listen for {event}"))?;
-        }
+                .with_context(|| format!("cannot listen for {event}"))
+        }))
+        .await
+        .into_iter()
+        .collect::<Result<()>>()?;
         bus.0
             .executor()
             .spawn(

@@ -10,6 +10,8 @@
 
 mod a11y;
 mod desk;
+#[cfg(test)]
+mod fake;
 mod input;
 mod menu;
 mod ocr;
@@ -313,14 +315,11 @@ impl Linux {
         for app in &own {
             self.tell(&bus, app).await;
         }
-        let mut frames = Vec::new();
-        for app in &own {
-            for f in bus.children(app).await.unwrap_or_default() {
-                if let Ok((_, _, e)) = bus.element(&f, window.id, window.pid).await {
-                    frames.push((f, e));
-                }
-            }
-        }
+        let listed = join_all(own.iter().map(|app| bus.children(app))).await;
+        let listed: Vec<Node> = listed.into_iter().flat_map(Result::unwrap_or_default).collect();
+        let read = join_all(listed.iter().map(|f| bus.element(f, window.id, window.pid))).await;
+        let mut frames: Vec<(Node, Element)> =
+            listed.into_iter().zip(read).filter_map(|(f, r)| r.ok().map(|r| (f, r.2))).collect();
         if frames.is_empty() {
             bail!("{} describes no controls to accessibility", window.app);
         }
@@ -727,7 +726,8 @@ impl Native for Linux {
             let walked = async {
                 let top = self.frame(&window).await?;
                 let bus = self.bus().await?;
-                let found = bus.walk(top, Vec::new(), 0, window.id, window.pid, true).await;
+                let items = bus.items(&top.bus).await;
+                let found = bus.walk(top, Vec::new(), 0, window.id, window.pid, true, &items).await;
                 // Menu items, check menu items and radio menu items.
                 let commands =
                     found.into_iter().filter(|f| matches!(f.role, 8 | 35 | 45) && !f.element.name.is_empty());
