@@ -148,6 +148,8 @@ pub(super) struct Core {
     was: Mode,
     /// When an act was last sent and the screen not yet waited for.
     pub(super) stirred: Option<Instant>,
+    /// What has been said unasked.
+    pub(super) hints: super::hint::Hints,
 }
 
 /// The question without the cursor, so moving it does not look like a new one.
@@ -264,6 +266,7 @@ impl Core {
             open: None,
             was: Mode::default(),
             stirred: None,
+            hints: super::hint::Hints::new(pace.gap),
         };
         match core.parts.store.get("mode") {
             Ok(Some(mode)) => {
@@ -355,6 +358,7 @@ impl Core {
         // round a question is looked at afresh.
         self.waiting.clear();
         self.handled.clear();
+        self.unhint();
         if mode != Mode::Autopilot {
             self.rests.clear();
         }
@@ -367,6 +371,7 @@ impl Core {
         self.rests.values_mut().for_each(super::rest::Rest::end);
         self.lent.clear();
         self.unask();
+        self.unhint();
         self.end_all();
     }
 
@@ -837,6 +842,9 @@ impl Core {
 
     pub(super) fn answer(&mut self, id: u64, allow: bool, always: bool, at: Instant, epoch: u64) {
         if !self.live(epoch) {
+            return;
+        }
+        if self.heed(id, allow, at, epoch) {
             return;
         }
         let Some(mut job) = self.held.remove(&id) else {

@@ -427,6 +427,23 @@ fn rig_with(desk: Desk, local: &str, habits: &[(&str, &str)]) -> Rig {
 
 /// A pilot over a desk and a memory that may both have been used before.
 fn start(desk: Fake, home: tempfile::TempDir, local: &str, habits: &[(&str, &str)]) -> Rig {
+    let pace = Pace {
+        tick: Duration::from_millis(20),
+        quiet: Duration::from_millis(400),
+        settle: Duration::from_millis(200),
+        open: Duration::from_millis(300),
+        ..Pace::default()
+    };
+    start_at(pace, desk, home, local, habits)
+}
+
+fn start_at(
+    pace: Pace,
+    desk: Fake,
+    home: tempfile::TempDir,
+    local: &str,
+    habits: &[(&str, &str)],
+) -> Rig {
     let path = home.path().join("memory/autopilot.db");
     let config = Config {
         local: local.into(),
@@ -437,12 +454,6 @@ fn start(desk: Fake, home: tempfile::TempDir, local: &str, habits: &[(&str, &str
         .map(|(q, a)| (q.to_string(), a.to_string()))
         .collect();
     let theirs = desk.clone();
-    let pace = Pace {
-        tick: Duration::from_millis(20),
-        quiet: Duration::from_millis(400),
-        settle: Duration::from_millis(200),
-        open: Duration::from_millis(300),
-    };
     let pilot = Pilot::paced(
         move || {
             let mut store = Store::open(&path, 30)?;
@@ -900,7 +911,7 @@ fn without_a_model_rules_work_and_the_rest_says_so() {
     r.pilot.ask("make everything nicer");
     let said = r.said();
     assert!(
-        said.contains("No model is ready") && said.contains("cloud: off"),
+        said.contains("This needs Zen") && said.contains("Built-in commands"),
         "{said}"
     );
     r.pilot.ask("what is each terminal doing");
@@ -1122,7 +1133,7 @@ fn zen(review: impl Fn(&str) -> serde_json::Value + Send + 'static) -> Stub {
         if r.line.contains("/engine/status") {
             ok(json!({"active_models": [{"id": "zen7"}]}))
         } else if r.line.contains("/models") {
-            ok(json!({"data": []}))
+            ok(json!({"data": [{"id": "zen7", "loaded": true}]}))
         } else {
             let user = r.body["messages"][1]["content"]
                 .as_str()
@@ -1581,4 +1592,74 @@ fn cowork_asks_before_waiting_and_manual_only_shows() {
     let (step, verdict) = r.proposed();
     assert!(matches!(verdict, Verdict::Hold { .. }), "{step:?}");
     assert!(r.desk.sent().is_empty());
+}
+
+/// A person who has just paused beside a model that has one thing to say.
+fn paused_at(mode: Mode) -> (Rig, Stub) {
+    let stub = Stub::hanzod(
+        "zen7",
+        json!({"answer": "Seven is all that is missing.", "request": "press 7"}),
+    );
+    let mut desk = desk();
+    desk.idle = Duration::from_millis(50);
+    let pace = Pace {
+        tick: Duration::from_millis(20),
+        quiet: Duration::from_millis(40),
+        settle: Duration::from_millis(200),
+        open: Duration::from_millis(300),
+        look: Duration::from_millis(60),
+        gap: Duration::from_millis(80),
+    };
+    let home = tempfile::tempdir().expect("dir");
+    let rig = start_at(pace, Fake(Arc::new(Mutex::new(desk))), home, &stub.url, &[]);
+    rig.pilot.set_mode(mode);
+    (rig, stub)
+}
+
+impl Rig {
+    fn hinted(&self) -> Hint {
+        self.until("hint", |e| match e {
+            Event::Hint { hint } => hint.clone(),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn a_hint_taken_up_is_the_person_s_request() {
+    for by_word in [false, true] {
+        let (r, _stub) = paused_at(Mode::Cowork);
+        let hint = r.hinted();
+        assert_eq!(hint.text, "Seven is all that is missing.");
+        assert_eq!(hint.request, "press 7");
+        assert_eq!(r.pilot.snapshot().hint.as_ref(), Some(&hint));
+        assert!(r.desk.sent().is_empty(), "nothing is done unasked");
+        match by_word {
+            true => drop(r.pilot.ask("yes")),
+            false => r.pilot.answer(hint.id, true, false),
+        }
+        let (step, _) = r.proposed();
+        assert_eq!(step.acts, presses(&[8]));
+        assert_eq!(r.pilot.snapshot().hint, None);
+    }
+}
+
+#[test]
+fn a_hint_turned_down_is_gone_and_the_same_screen_brings_no_other() {
+    let (r, stub) = paused_at(Mode::Cowork);
+    r.hinted();
+    r.pilot.ask("no");
+    r.until("its end", |e| {
+        matches!(e, Event::Hint { hint: None }).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(stub.chats().len(), 1);
+    assert!(r.desk.sent().is_empty());
+}
+
+#[test]
+fn hanzo_looks_on_only_when_it_is_on() {
+    let (r, stub) = paused_at(Mode::Manual);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(stub.lines().is_empty() && r.pilot.snapshot().hint.is_none());
 }

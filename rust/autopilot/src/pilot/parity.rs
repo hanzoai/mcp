@@ -389,6 +389,7 @@ fn paced(desk: Desk, mode: Mode, local: &str, settle: Duration) -> Rig {
         quiet: Duration::from_millis(400),
         settle,
         open: Duration::from_millis(300),
+        ..Pace::default()
     };
     let notes = |name: &str| App {
         name: name.into(),

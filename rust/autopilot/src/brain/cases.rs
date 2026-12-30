@@ -580,8 +580,8 @@ fn pointing(seen: Value, pointed: fn() -> Reply) -> Stub {
             )
         } else if r.line.contains("/models") {
             ok(json!({"data": [
-                {"id": "pointer", "modalities": ["point"]},
-                {"id": "zen7"},
+                {"id": "pointer", "modalities": ["point"], "loaded": true},
+                {"id": "zen7", "loaded": true},
             ]}))
         } else if r.line.contains("/point") {
             pointed()
@@ -814,7 +814,7 @@ fn a_model_loaded_without_sight_is_shown_no_picture() {
             if r.line.contains("/engine/status") {
                 super::stub::ok(json!({"active_models": [{"id": "zen7", "accepts": accepts}]}))
             } else {
-                super::stub::ok(json!({"data": [{"id": "zen7", "vision": true}]}))
+                super::stub::ok(json!({"data": [{"id": "zen7", "vision": true, "loaded": true}]}))
             }
         });
         let models = brain_at(&stub.url).models;
@@ -847,7 +847,7 @@ fn a_question_is_answered_from_what_the_controls_say() {
                 };
                 ok(json!({"active_models": [{"id": "zen7", "accepts": accepts}]}))
             } else if r.line.contains("/models") {
-                ok(json!({"data": [{"id": "zen7"}]}))
+                ok(json!({"data": [{"id": "zen7", "loaded": true}]}))
             } else {
                 chat(json!({"answer": "Pay rent."}))
             }
@@ -888,7 +888,7 @@ fn a_goal_no_rule_covers_asks_the_model_once_a_screen() {
         if r.line.contains("/engine/status") {
             super::stub::ok(json!({"active_models": [{"id": "zen7"}]}))
         } else if r.line.contains("/models") {
-            super::stub::ok(json!({"data": []}))
+            super::stub::ok(json!({"data": [{"id": "zen7", "loaded": true}]}))
         } else {
             let user = r.body["messages"][1]["content"]
                 .as_str()
@@ -923,7 +923,7 @@ fn what_no_rule_can_do_here_is_left_to_the_model() {
         if r.line.contains("/engine/status") {
             super::stub::ok(json!({"active_models": [{"id": "zen7"}]}))
         } else if r.line.contains("/models") {
-            super::stub::ok(json!({"data": []}))
+            super::stub::ok(json!({"data": [{"id": "zen7", "loaded": true}]}))
         } else {
             let user = r.body["messages"][1]["content"]
                 .as_str()
@@ -952,7 +952,7 @@ fn a_request_goes_on_in_the_application_it_belongs_in() {
         if r.line.contains("/engine/status") {
             super::stub::ok(json!({"active_models": [{"id": "zen7"}]}))
         } else if r.line.contains("/models") {
-            super::stub::ok(json!({"data": []}))
+            super::stub::ok(json!({"data": [{"id": "zen7", "loaded": true}]}))
         } else {
             let user = r.body["messages"][1]["content"]
                 .as_str()

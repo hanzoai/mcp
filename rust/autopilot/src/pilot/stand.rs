@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 impl Core {
     pub(super) fn tick(&mut self) {
+        self.fade();
         let terminals = match self.scan() {
             Ok(terminals) => terminals,
             Err(e) => {
@@ -43,10 +44,9 @@ impl Core {
         if mode == Mode::Manual {
             return;
         }
-        let quiet = match self.parts.native.idle() {
-            Ok(idle) => idle >= self.pace.quiet,
-            Err(_) => false,
-        };
+        // One that cannot tell is never quiet.
+        let idle = self.parts.native.idle().unwrap_or_default();
+        let quiet = idle >= self.pace.quiet;
         if mode == Mode::Autopilot {
             self.note_limits(&terminals);
             if !quiet {
@@ -78,6 +78,9 @@ impl Core {
             if self.propose(terminal) {
                 self.handled.insert(terminal.element, question);
             }
+        }
+        if quiet {
+            self.hint(idle);
         }
     }
 

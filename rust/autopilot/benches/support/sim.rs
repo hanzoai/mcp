@@ -1403,6 +1403,7 @@ pub fn drive(
         quiet: Duration::ZERO,
         settle: Duration::from_millis(60),
         open: Duration::from_millis(60),
+        ..Pace::default()
     };
     let pilot = Pilot::paced(
         move || {
@@ -1484,6 +1485,7 @@ pub fn drive(
             }
             Event::Mode { .. }
             | Event::Terminals { .. }
+            | Event::Hint { .. }
             | Event::Answering { .. }
             | Event::Computers { .. }
             | Event::Alive

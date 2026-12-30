@@ -5,6 +5,7 @@
 mod act;
 mod far;
 mod goals;
+mod hint;
 mod manage;
 #[cfg(test)]
 mod parity;
@@ -21,7 +22,7 @@ use crate::brain::{self, Brain, Goal, Said};
 use crate::guard::Grant;
 use crate::memory::{Record, Store};
 use crate::terminals::Watch;
-use crate::{Act, Caller, Event, Line, Mode, Native, Reported, Step, Terminal};
+use crate::{Act, Caller, Event, Hint, Line, Mode, Native, Reported, Step, Terminal};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -122,6 +123,10 @@ pub struct Pace {
     pub settle: Duration,
     /// How long an application has to open.
     pub open: Duration,
+    /// Between looks for something worth saying unasked.
+    pub look: Duration,
+    /// The quiet kept after something was.
+    pub gap: Duration,
 }
 
 impl Default for Pace {
@@ -131,6 +136,8 @@ impl Default for Pace {
             quiet: Duration::from_secs(5),
             settle: Duration::from_secs(2),
             open: Duration::from_secs(10),
+            look: Duration::from_secs(20),
+            gap: Duration::from_secs(180),
         }
     }
 }
@@ -160,6 +167,9 @@ pub struct Snapshot {
     pub grants: Vec<Grant>,
     /// Why nothing is happening, when something should be.
     pub paused: Option<String>,
+    /// What Hanzo has said unasked, while it may be answered.
+    #[serde(default)]
+    pub hint: Option<Hint>,
 }
 
 #[derive(Default)]

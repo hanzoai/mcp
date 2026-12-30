@@ -227,6 +227,18 @@ pub struct Step {
     pub source: Source,
 }
 
+/// Something Hanzo says unasked while the person works.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hint {
+    /// Answered as a step is: a yes makes `request` the person's.
+    pub id: u64,
+    /// One sentence.
+    pub text: String,
+    /// What Hanzo would then do, in the words the person would ask it with;
+    /// empty when it is theirs to do.
+    pub request: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
 pub enum Verdict {
@@ -281,6 +293,10 @@ pub enum Event {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal: Option<u64>,
+    },
+    /// Said unasked; none when it no longer stands.
+    Hint {
+        hint: Option<Hint>,
     },
     /// An answer being written: all of it so far. The `Reply` follows.
     Answering {

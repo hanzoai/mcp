@@ -6,8 +6,9 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use reqwest::blocking::Client;
 use reqwest::{redirect::Policy, Url};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// hanzod on this computer.
@@ -50,7 +51,8 @@ pub struct Model {
     pub name: String,
     /// It runs on this computer.
     pub local: bool,
-    pub vision: bool,
+    /// It was asked for by what it sees, and sees.
+    vision: bool,
     /// It answers a screenshot and a request with one pixel, and holds no chat.
     points: bool,
     base: String,
@@ -68,6 +70,19 @@ pub struct Said {
 pub struct Models {
     pub config: Config,
     client: Client,
+    /// Whether each model in memory takes pictures, as its engine said.
+    sight: Mutex<HashMap<String, bool>>,
+}
+
+/// Why no model on this computer can be asked.
+fn why(e: &anyhow::Error) -> String {
+    let silent = e
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_connect);
+    match silent {
+        true => "Hanzo is not running on this computer".into(),
+        false => format!("{e:#}"),
+    }
 }
 
 /// Whether the address is this computer's own.
@@ -98,7 +113,11 @@ impl Models {
             .timeout(Duration::from_secs(60))
             .build()
             .context("the model client could not be built")?;
-        Ok(Models { config, client })
+        Ok(Models {
+            config,
+            client,
+            sight: Mutex::default(),
+        })
     }
 
     /// The one way out. An address that is not this computer's needs the cloud on.
@@ -123,7 +142,7 @@ impl Models {
         }
         let response = request
             .send()
-            .map_err(|e| anyhow!("no answer: {}", e.without_url()))?;
+            .map_err(|e| anyhow::Error::new(e.without_url()).context("no answer"))?;
         let status = response.status();
         if !status.is_success() {
             bail!("{}", reason(status, &response.text().unwrap_or_default()));
@@ -147,20 +166,6 @@ impl Models {
         Ok((value, ran))
     }
 
-    /// The models hanzod has in memory now, each as its engine describes it.
-    /// Asked before any chat request, because naming a model that is not loaded
-    /// would start a load.
-    fn loaded(&self, base: &str) -> Result<Vec<Value>> {
-        let (status, _) = self.send(base, "/engine/status", None, None)?;
-        Ok(status["active_models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| m["loaded"].as_bool() != Some(false) && m["id"].is_string())
-            .cloned()
-            .collect())
-    }
-
     fn listed(&self, base: &str) -> Result<Vec<Value>> {
         Ok(self.send(base, "/models", None, None)?.0["data"]
             .as_array()
@@ -168,75 +173,112 @@ impl Models {
             .unwrap_or_default())
     }
 
+    /// The models that can be asked now. On this computer those are the ones in
+    /// memory: naming any other would start a load.
     fn ready(&self, base: &str) -> Result<Vec<Model>> {
         let local = here(base);
-        let model = |name: String, listed: Option<&Value>| Model {
-            vision: listed.is_some_and(sees) || name == PREFERRED,
-            points: listed.is_some_and(points),
-            name,
-            local,
-            base: base.to_string(),
-        };
-        if !local {
-            // In the cloud only our own models are asked.
-            return Ok(self
-                .listed(base)?
-                .iter()
-                .filter_map(|m| Some(model(m["id"].as_str()?.to_string(), Some(m))))
-                .filter(|m| m.name.to_ascii_lowercase().starts_with("zen"))
-                .collect());
-        }
-        let loaded = self.loaded(base)?;
-        if loaded.is_empty() {
-            bail!("no engine is loaded");
-        }
-        let listed = self.listed(base).unwrap_or_default();
-        Ok(loaded
+        let ready: Vec<Model> = self
+            .listed(base)?
             .iter()
-            .filter_map(|now| {
-                let name = now["id"].as_str()?;
-                let known = listed.iter().find(|m| m["id"].as_str() == Some(name));
-                let mut model = model(name.to_string(), known);
-                // What the engine loaded decides, not what the model is called:
-                // a build without its vision weights still answers a picture,
-                // and makes the answer up.
-                let accepts = now["accepts"].as_array();
-                model.vision = accepts.is_some_and(|a| a.iter().any(sight));
-                Some(model)
+            .filter(|m| !local || m["loaded"].as_bool() == Some(true))
+            .filter_map(|m| {
+                let name = m["id"].as_str()?.to_string();
+                Some(Model {
+                    vision: !local && (sees(m) || name == PREFERRED),
+                    points: points(m),
+                    name,
+                    local,
+                    base: base.to_string(),
+                })
             })
-            .collect())
+            // In the cloud only our own models are asked.
+            .filter(|m| local || m.name.to_ascii_lowercase().starts_with("zen"))
+            .collect();
+        if local {
+            super::held(&self.sight).retain(|name, _| ready.iter().any(|m| m.name == *name));
+        }
+        Ok(ready)
+    }
+
+    /// Whether `model` takes pictures. What its engine loaded decides, not what
+    /// it is called: a build without its vision weights still answers a picture,
+    /// and makes the answer up. The engine is asked once for each model loaded.
+    fn sighted(&self, model: &Model) -> Result<bool> {
+        if !model.local {
+            return Ok(model.vision);
+        }
+        if let Some(known) = super::held(&self.sight).get(&model.name) {
+            return Ok(*known);
+        }
+        let (status, _) = self.send(&model.base, "/engine/status", None, None)?;
+        let mut known = super::held(&self.sight);
+        for now in status["active_models"].as_array().into_iter().flatten() {
+            if let Some(name) = now["id"].as_str() {
+                let accepts = now["accepts"].as_array();
+                let sees = accepts.is_some_and(|a| a.iter().any(sight));
+                known.insert(name.to_string(), sees);
+            }
+        }
+        Ok(*known.entry(model.name.clone()).or_default())
+    }
+
+    /// Why no model is in memory: what has the GPU, where hanzod says.
+    fn vacant(&self, base: &str) -> String {
+        const BARE: &str = "no model is loaded on this computer";
+        let url = format!("{}/research/runs?limit=20", base.trim_end_matches('/'));
+        let runs: Option<Value> = (self.client.get(url).timeout(Duration::from_secs(1)).send())
+            .ok()
+            .and_then(|r| r.json().ok());
+        let running = runs.as_ref().and_then(|runs| {
+            let mut all = runs["data"].as_array()?.iter();
+            all.find(|r| r["status"] == "running")?["benchmark"].as_str()
+        });
+        match running {
+            Some(job) => format!("{BARE} while \"{job}\" runs on it"),
+            None => BARE.into(),
+        }
+    }
+
+    /// `zen7`, else the best one ready there.
+    fn best(&self, base: &str, vision: bool) -> Result<Option<Model>> {
+        let mut ready = self.ready(base)?;
+        ready.retain(|m| !m.points);
+        ready.sort_by_key(|m| rank(&m.name));
+        for model in ready {
+            if !vision || self.sighted(&model)? {
+                return Ok(Some(model));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The model in this computer's memory, if there is one. The cloud is never
+    /// used for what nobody asked.
+    pub fn near(&self) -> Option<Model> {
+        let base = self.config.local.as_str();
+        here(base).then(|| self.best(base, false).ok()?)?
     }
 
     /// The model to use: `zen7`, else the best one ready.
     pub fn pick(&self, vision: bool) -> Result<Model> {
-        let mut why = Vec::new();
+        let mut said = Vec::new();
         let mut bases = vec![self.config.local.as_str()];
         if self.config.cloud {
             bases.push(self.config.remote.as_str());
         }
         for base in bases {
-            let place = if here(base) { "this computer" } else { "cloud" };
-            match self.ready(base) {
-                Ok(mut ready) => {
-                    ready.retain(|m| !m.points && (!vision || m.vision));
-                    ready.sort_by_key(|m| rank(&m.name));
-                    match ready.into_iter().next() {
-                        Some(model) => return Ok(model),
-                        None => why.push(format!(
-                            "{place}: no {}model ready",
-                            if vision { "vision " } else { "" }
-                        )),
-                    }
-                }
-                Err(e) => why.push(format!("{place}: {e}")),
+            match self.best(base, vision) {
+                Ok(Some(model)) => return Ok(model),
+                Ok(None) if vision => said.push("no model that sees pictures is loaded".into()),
+                Ok(None) if here(base) => said.push(self.vacant(base)),
+                Ok(None) => said.push("the cloud lists no Zen model".into()),
+                Err(e) if here(base) => said.push(why(&e)),
+                Err(e) => said.push(format!("the cloud gave {e:#}")),
             }
         }
-        if !self.config.cloud {
-            why.push("cloud: off".into());
-        }
         bail!(
-            "No model is ready ({}). Built-in commands still work.",
-            why.join("; ")
+            "This needs Zen, and {}. Built-in commands still work.",
+            said.join("; ")
         )
     }
 
@@ -257,7 +299,7 @@ impl Models {
         let start = Instant::now();
         let (value, ran) = self
             .send(&model.base, "/ai/point", Some(&body), None)
-            .map_err(|e| anyhow!("{} failed: {e}", model.name))?;
+            .map_err(|e| anyhow!("{} failed: {e:#}", model.name))?;
         Ok(Said {
             value,
             name: ran.unwrap_or_else(|| model.name.clone()),
@@ -325,14 +367,6 @@ impl Models {
         tokens: u32,
         hear: Option<Hear>,
     ) -> Result<Answer> {
-        if model.local
-            && !self
-                .loaded(&model.base)?
-                .iter()
-                .any(|m| m["id"] == model.name.as_str())
-        {
-            bail!("{} is no longer loaded", model.name);
-        }
         let mut body = json!({
             "model": model.name,
             "temperature": 0,
@@ -353,7 +387,7 @@ impl Models {
         let start = Instant::now();
         let (answer, ran) = self
             .send(&model.base, "/chat/completions", Some(&body), hear)
-            .map_err(|e| anyhow!("{} failed: {e}", model.name))?;
+            .map_err(|e| anyhow!("{} failed: {e:#}", model.name))?;
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         if answer["choices"][0]["message"]["content"]
             .as_str()

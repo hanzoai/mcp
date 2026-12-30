@@ -319,7 +319,7 @@ fn a_model_chooses_among_the_controls() {
         .head
         .contains("authorization: bearer here-token"));
     assert!(
-        stub.lines()[0].contains("/engine/status"),
+        stub.lines()[0].contains("/models"),
         "asked what is loaded first"
     );
 }
@@ -369,11 +369,13 @@ fn offered(thought: Result<Thought>) -> String {
 #[test]
 fn zen7_is_preferred() {
     let stub = Stub::on("127.0.0.1", |r| {
-        if r.line.contains("/engine/status") {
-            ok(json!({"active_models": [{"id": "qwen"}, {"id": "zen7-mini"}, {"id": "zen7"}]}))
-        } else {
-            ok(json!({"data": []}))
-        }
+        assert!(r.line.contains("/models"), "{}", r.line);
+        ok(json!({"data": [
+            {"id": "qwen", "loaded": true},
+            {"id": "zen7-mini", "loaded": true},
+            {"id": "zen7", "loaded": true},
+            {"id": "zen7-max", "loaded": false},
+        ]}))
     });
     assert_eq!(
         brain(&stub.url, NONE, false).model().expect("model").name,
@@ -383,10 +385,23 @@ fn zen7_is_preferred() {
 
 #[test]
 fn nothing_is_loaded_by_asking() {
-    let idle = Stub::on("127.0.0.1", |_| ok(json!({"active_models": []})));
+    let idle = Stub::on("127.0.0.1", |r| {
+        ok(match r.line.contains("/research/runs") {
+            true => json!({"data": [
+                {"benchmark": "yesterday", "status": "partial"},
+                {"benchmark": "night school", "status": "running"},
+            ]}),
+            false => json!({"data": [{"id": "zen7", "loaded": false}]}),
+        })
+    });
     let error = offered(plan(&brain(&idle.url, NONE, false), "do the thing"));
     assert!(
-        error.contains("no engine is loaded") && error.contains("cloud: off"),
+        error.contains("no model is loaded on this computer while \"night school\" runs on it"),
+        "{error}"
+    );
+    let error = offered(plan(&brain(NONE, NONE, false), "do the thing"));
+    assert!(
+        error.contains("Hanzo is not running on this computer"),
         "{error}"
     );
     assert!(idle.chats().is_empty(), "a chat request would start a load");
@@ -421,7 +436,7 @@ fn cloud() -> Stub {
 #[test]
 fn with_the_cloud_off_nothing_is_sent() {
     let cloud = cloud();
-    let idle = Stub::on("127.0.0.1", |_| ok(json!({"active_models": []})));
+    let idle = Stub::on("127.0.0.1", |_| ok(json!({"data": []})));
     for local in [NONE, idle.url.as_str()] {
         let brain = brain(local, &cloud.url, false);
         offered(plan(&brain, "do the secret thing"));

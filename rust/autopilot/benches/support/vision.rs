@@ -78,7 +78,7 @@ pub fn stub(x: i64, y: i64) -> anyhow::Result<String> {
             let reply = if head.contains("/engine/status") {
                 json!({"active_models": [{"id": "stub", "loaded": true, "accepts": ["text", "image"]}]})
             } else if head.contains("/models ") {
-                json!({"data": [{"id": "stub"}]})
+                json!({"data": [{"id": "stub", "loaded": true}]})
             } else {
                 let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 let pointing = sent["response_format"]["json_schema"]["schema"]["properties"]

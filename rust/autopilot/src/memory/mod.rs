@@ -295,6 +295,7 @@ impl Store {
             Event::Mode { .. }
             | Event::Paused { .. }
             | Event::Reply { .. }
+            | Event::Hint { .. }
             | Event::Answering { .. } => self.insert(at, event, None, None, None, None, None)?,
             // The record itself is saved by `keep`.
             Event::Goal { .. } | Event::Lines { .. } | Event::Computers { .. } | Event::Alive => {

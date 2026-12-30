@@ -360,6 +360,9 @@ impl Core {
                 Said::Nothing | Said::Stop => return,
                 Said::Yes => {
                     let Some((step, risk)) = last else {
+                        // What Hanzo just said may be what is meant.
+                        let hint = self.hinted().unwrap_or(0);
+                        self.heed(hint, true, at, epoch);
                         return;
                     };
                     // A word is never enough for what cannot be undone.
@@ -373,7 +376,7 @@ impl Core {
                         self.end(open, Status::Stopped, "you turned it down");
                     }
                     self.unask();
-                    if let Some((step, _)) = last {
+                    if let Some(step) = last.map(|(step, _)| step).or(self.hinted()) {
                         self.answer(step, false, false, at, epoch);
                     }
                     return;
@@ -414,6 +417,7 @@ impl Core {
                     }
                 }
             }
+            self.unhint();
             if brain::heard(&text) != Said::Question {
                 self.lent.clear();
                 self.waiting.retain(|job| job.goal != 0);
