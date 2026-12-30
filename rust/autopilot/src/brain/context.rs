@@ -139,6 +139,18 @@ fn a_follow_up_presses_the_control_it_names() {
 }
 
 #[test]
+fn it_is_done_by_the_words_beside_it() {
+    let mut desk = front("Calendar", buttons(&["Tomorrow", "Delete"]));
+    assert_eq!(
+        desk.say("I'm not going to the gym tomorrow, delete it"),
+        "press Delete"
+    );
+    let mut desk = front("Calendar", buttons(&["Tomorrow"]));
+    let got = desk.say("I'm not going to the gym tomorrow, delete it");
+    assert!(!got.starts_with("press"), "{got}");
+}
+
+#[test]
 fn a_follow_up_takes_the_thing_from_the_request_before() {
     let note = control(1, Role::Text, "Interview questions");
     let got = after(

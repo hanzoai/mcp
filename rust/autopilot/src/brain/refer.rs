@@ -114,6 +114,12 @@ impl Cx<'_> {
         let filed = starts(&low, "w.fetch") && any(&low, "w.in_files") && !self.shows(&low);
         let screen = self.screen;
         let words: Vec<&str> = low.split(' ').collect();
+        // "I'm not going tomorrow, delete it" asks for Delete, not Tomorrow.
+        let clause = part
+            .split([',', ';', '，', '、', '；'])
+            .map(plain)
+            .rfind(|c| self::points(c, self.lang));
+        let told: Vec<&str> = clause.as_deref().unwrap_or(&low).split(' ').collect();
         let asked: Vec<&str> = before.split(' ').collect();
         let app = screen
             .window
@@ -153,7 +159,8 @@ impl Cx<'_> {
                             lang::is("w.definite", w) || own(self.lang, "w.demonstrative", w)
                         }));
                 // "highlight the total" formats it; it asks for no button.
-                (points || verb) && !lang::is("w.formats", &label) && said(&label, &words)
+                let words = if verb { &words } else { &told };
+                (points || verb) && !lang::is("w.formats", &label) && said(&label, words)
             })
             .collect();
         match doers.as_slice() {
