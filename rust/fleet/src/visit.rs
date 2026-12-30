@@ -182,7 +182,8 @@ fn saw(f: &Frame) -> Option<(Saw, bool)> {
     }
     let Some((view, mut pictures)) = View::read(&f.payload) else {
         let mut event: Value = serde_json::from_slice(&f.payload).ok()?;
-        return match (event["event"].as_str(), event["lines"].take()) {
+        let lines = event["lines"].take();
+        return match (event["event"].as_str(), lines) {
             (Some("lines"), Value::Array(terminals)) => Some((Saw::Terminals { terminals }, false)),
             _ => None,
         };

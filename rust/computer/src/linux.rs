@@ -98,7 +98,7 @@ pub struct Linux {
     atoms: Atoms,
     handles: HashMap<u64, Handle>,
     /// The window each control was last read in.
-    held: HashMap<u64, u64>,
+    homes: HashMap<u64, u64>,
     ears: Ears,
     cache: HashMap<u64, Cached>,
     /// The windows as last listed, and the watcher's count then.
@@ -149,7 +149,7 @@ impl Linux {
             size,
             atoms,
             handles: HashMap::new(),
-            held: HashMap::new(),
+            homes: HashMap::new(),
             ears: Ears::open()?,
             cache: HashMap::new(),
             listed: None,
@@ -419,7 +419,7 @@ impl Linux {
             Some(Handle::Node(_, offset)) => *offset,
             _ => (0, 0),
         };
-        let held = self.held.get(&id).copied();
+        let held = self.homes.get(&id).copied();
         let windows = self.windows()?;
         let window = windows.iter().find(|w| Some(w.id) == held);
         let (x, y) = window
@@ -518,7 +518,7 @@ impl Linux {
         let shown = kept.snapshot.elements();
         for (node, e) in &shown {
             self.handles.insert(e.id, Handle::Node((*node).clone(), kept.snapshot.offset));
-            self.held.insert(e.id, window.id);
+            self.homes.insert(e.id, window.id);
         }
         kept.tree = Tree { window, elements: shown.into_iter().map(|(_, e)| e).collect() };
         let tree = kept.tree.clone();
@@ -664,7 +664,7 @@ impl Native for Linux {
             element.rect.x += offset.0;
             element.rect.y += offset.1;
             self.handles.insert(element.id, Handle::Node(shell.node, offset));
-            self.held.insert(element.id, element.window);
+            self.homes.insert(element.id, element.window);
             out.push(element);
         }
         out.sort_by_key(|e| e.id);
@@ -754,7 +754,7 @@ impl Native for Linux {
                 (walked, _) => walked,
             }
         })?;
-        self.held.extend(found.iter().map(|(_, e)| (e.id, e.window)));
+        self.homes.extend(found.iter().map(|(_, e)| (e.id, e.window)));
         self.keep(found.iter().map(|(h, e)| (h.clone(), e.id)));
         Ok(found.into_iter().map(|(_, e)| e).collect())
     }

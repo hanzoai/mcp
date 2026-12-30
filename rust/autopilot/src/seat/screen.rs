@@ -5,7 +5,7 @@
 
 use crate::pilot::{Pilot, Snapshot};
 use crate::{Act, Native, Rect, Window};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use hanzo_computer::canvas::Canvas;
 use hanzo_computer::Button;
 use hanzo_fleet::{Part, View};
@@ -563,7 +563,7 @@ mod tests {
             Ok(false)
         }
         fn look(&mut self, _: Option<u64>) -> Result<Tree> {
-            Err(anyhow!("a screen only"))
+            Err(anyhow::anyhow!("a screen only"))
         }
         fn terminals(&mut self) -> Result<Vec<Element>> {
             Ok(Vec::new())

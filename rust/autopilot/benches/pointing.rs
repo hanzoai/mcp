@@ -364,6 +364,7 @@ fn ask(brain: &Brain, picture: Shot, request: &str) -> Answer {
         windows: vec![window],
         elements: Vec::new(),
         terminals: Vec::new(),
+        menus: Default::default(),
     };
     let mut eyes = Picture(picture);
     // "click:" is seen as a request to look and is no rule's own verb.

@@ -76,6 +76,7 @@ fn screen(w: i32, h: i32) -> Screen {
         windows: vec![window],
         elements,
         terminals: Vec::new(),
+        menus: Default::default(),
     }
 }
 

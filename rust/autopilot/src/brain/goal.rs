@@ -920,7 +920,7 @@ mod tests {
             state: State::Waiting,
             since: 0,
             question: None,
-            limit: Some(2_000),
+            limit: Some(crate::Limit { until: Some(2_000) }),
             tail: "quota limit reached".into(),
             own: false,
         };
