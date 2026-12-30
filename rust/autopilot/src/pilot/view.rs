@@ -1,7 +1,6 @@
-//! The desktop as last read. The front window and the window list are read
-//! again only after the platform reports a change, or after an act of ours.
-//! Hanzo's own windows are no part of it: a request typed in the quick prompt
-//! is about the window behind it.
+//! The desktop without Hanzo's own windows: a request typed in the quick prompt
+//! is about the window behind it. What was read is kept by the platform alone,
+//! which knows how long each application's word holds.
 
 use crate::{Act, Element, Native, Rect, Tree, Window};
 use anyhow::Result;
@@ -19,8 +18,6 @@ pub(super) fn front(windows: &[Window]) -> Option<&Window> {
 
 pub(super) struct View {
     inner: Box<dyn Native>,
-    windows: Option<Vec<Window>>,
-    front: Option<Tree>,
     /// Hanzo's own windows, by id.
     own: Vec<u64>,
 }
@@ -29,58 +26,32 @@ impl View {
     pub(super) fn new(inner: Box<dyn Native>) -> View {
         View {
             inner,
-            windows: None,
-            front: None,
             own: Vec::new(),
         }
-    }
-
-    fn forget(&mut self) {
-        self.windows = None;
-        self.front = None;
     }
 
     fn first(&mut self) -> Result<Option<u64>> {
         Ok(front(&self.windows()?).map(|w| w.id))
     }
-
-    /// Drops what has changed since it was read. A platform that cannot say
-    /// is read every time.
-    fn current(&mut self) {
-        if self.inner.wait(Duration::ZERO).unwrap_or(true) {
-            self.forget();
-        }
-    }
 }
 
 impl Native for View {
     fn windows(&mut self) -> Result<Vec<Window>> {
-        self.current();
-        if let Some(windows) = &self.windows {
-            return Ok(windows.clone());
-        }
         let (own, windows): (Vec<Window>, Vec<Window>) = self
             .inner
             .windows()?
             .into_iter()
             .partition(|w| w.pid == std::process::id());
         self.own = own.iter().map(|w| w.id).collect();
-        self.windows = Some(windows.clone());
         Ok(windows)
     }
 
     fn look(&mut self, window: Option<u64>) -> Result<Tree> {
-        if window.is_some() {
-            return self.inner.look(window);
-        }
-        self.current();
-        if let Some(tree) = &self.front {
-            return Ok(tree.clone());
-        }
-        let id = self.first()?;
-        let tree = self.inner.look(id)?;
-        self.front = Some(tree.clone());
-        Ok(tree)
+        let id = match window {
+            Some(id) => Some(id),
+            None => self.first()?,
+        };
+        self.inner.look(id)
     }
 
     fn terminals(&mut self) -> Result<Vec<Element>> {
@@ -92,7 +63,6 @@ impl Native for View {
     }
 
     fn act(&mut self, act: &Act) -> Result<()> {
-        self.forget();
         self.inner.act(act)
     }
 
@@ -131,10 +101,6 @@ impl Native for View {
     }
 
     fn wait(&mut self, within: Duration) -> Result<bool> {
-        let changed = self.inner.wait(within)?;
-        if changed {
-            self.forget();
-        }
-        Ok(changed)
+        self.inner.wait(within)
     }
 }

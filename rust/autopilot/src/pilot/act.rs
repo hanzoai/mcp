@@ -22,6 +22,8 @@ const HOLDS: Duration = Duration::from_millis(30);
 const AGAIN: Duration = Duration::from_millis(40);
 /// How long a scroll has to show before the page counts as at its end.
 const END: Duration = Duration::from_millis(250);
+/// The glow at the end of a page has faded by now.
+const GLOW: Duration = Duration::from_millis(1000);
 
 /// An act that was sent and not seen to do what it was for.
 pub(super) enum Vain {
@@ -103,6 +105,22 @@ fn change(a: &Shot, b: &Shot, side: usize, top: usize) -> (usize, usize) {
 fn scrolled(a: &Shot, b: &Shot) -> bool {
     let (w, h) = (a.w as usize, a.h as usize);
     (a.w, a.h) != (b.w, b.h) || change(a, b, w / 16, h / 16).0 * 1000 > w * h
+}
+
+/// The rows that differ make up a quarter of the window: a page that moved, not
+/// a glow along its edge or a scroll bar beside it.
+fn broad(a: &Shot, b: &Shot) -> bool {
+    let (w, h) = (a.w as usize, a.h as usize);
+    if (a.w, a.h) != (b.w, b.h) {
+        return true;
+    }
+    let differs = |at: &usize| {
+        let row = at * w * 4..(at + 1) * w * 4;
+        let (ours, theirs) = (&a.rgba[row.clone()], &b.rgba[row]);
+        let pairs = ours.as_chunks::<4>().0.iter().zip(theirs.as_chunks().0);
+        pairs.filter(|(x, y)| x != y).count() * 32 > w
+    };
+    (0..h).filter(differs).count() * 4 > h
 }
 
 /// Something wider than a caret differs, anywhere in the window.
@@ -378,8 +396,10 @@ impl Core {
     }
 
     /// Whether the window comes to look different from `before`, as `differs`
-    /// judges it, and holds so; or, with `read`, its controls come to say
-    /// something else than they did.
+    /// judges it, and holds so: at once where `sure`, else for as long as a glow
+    /// lasts. Or, with `read`, its controls come to say something else than they
+    /// did.
+    #[allow(clippy::too_many_arguments)]
     fn shown(
         &mut self,
         job: &Job,
@@ -387,6 +407,7 @@ impl Core {
         before: &Shot,
         limit: Duration,
         differs: fn(&Shot, &Shot) -> bool,
+        sure: fn(&Shot, &Shot) -> bool,
         read: Option<&str>,
     ) -> Result<bool> {
         let start = Instant::now();
@@ -404,11 +425,11 @@ impl Core {
             let now = self.parts.native.shot(rect)?;
             // What holds still is compared: a glow at the end of a page fades.
             let held = last.as_ref().is_some_and(|last| !differs(last, &now));
-            let moving = !held && differs(before, &now);
-            let until = if moving { most } else { limit };
-            let over = start.elapsed() >= until || !self.live(job.epoch);
-            if held && differs(before, &now) || over {
-                return Ok(differs(before, &now));
+            let other = differs(before, &now);
+            let waited = start.elapsed();
+            let over = waited >= if other { most } else { limit } || !self.live(job.epoch);
+            if held && other && (waited >= GLOW || sure(before, &now)) || over {
+                return Ok(other);
             }
             // Unchanged so far may only mean not yet drawn.
             last = Some(now);
@@ -854,7 +875,7 @@ impl Core {
                     };
                     // A page that does not move within a moment is at its end.
                     let moved =
-                        self.shown(job, window, &picture, END.min(limit), scrolled, None)?;
+                        self.shown(job, window, &picture, END.min(limit), scrolled, broad, None)?;
                     // The wait for it to move was wait enough.
                     self.stirred = None;
                     if !moved {
@@ -868,7 +889,8 @@ impl Core {
                         continue;
                     };
                     let ours = context.window.as_ref().map(|w| w.id);
-                    if !self.shown(job, window, &picture, limit, written, Some(&before))?
+                    let sure = |_: &Shot, _: &Shot| true;
+                    if !self.shown(job, window, &picture, limit, written, sure, Some(&before))?
                         || self.hidden(window, ours)?
                     {
                         if !self.live(job.epoch) {
@@ -922,5 +944,31 @@ impl Core {
             }
         }
         Ok(Sent::Yes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A white picture with these rows grey from `x` on.
+    fn picture(rows: std::ops::Range<usize>, x: usize) -> Shot {
+        let (w, h) = (100, 100);
+        let grey = |at: usize| rows.contains(&(at / w)) && at % w >= x;
+        let rgba = (0..w * h).flat_map(|at| [if grey(at) { 200 } else { 255 }; 4]);
+        Shot {
+            w: w as _,
+            h: h as _,
+            rgba: rgba.collect(),
+        }
+    }
+
+    #[test]
+    fn a_page_that_moves_is_told_from_the_glow_at_its_end() {
+        let still = picture(0..0, 0);
+        assert!(broad(&still, &picture(20..80, 0)));
+        assert!(!broad(&still, &picture(85..95, 0)), "a glow");
+        assert!(!broad(&still, &picture(0..100, 98)), "a scroll bar");
+        assert!(!broad(&still, &still));
     }
 }

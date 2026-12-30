@@ -303,14 +303,14 @@ fn said<'a>(want: &Name, pool: &[&'a Element]) -> Vec<&'a Element> {
             found.push(e);
         }
     }
+    // A button and the label drawn on it are one control: the button.
+    if found.iter().any(|e| e.role != Role::Text) {
+        found.retain(|e| e.role != Role::Text);
+    }
     // A row and the cell drawn in it under one name are one control: the inner.
     if found.len() > 1 {
         let all = found.clone();
         found.retain(|outer| !all.iter().any(|inner| wraps(outer, inner)));
-    }
-    // A button and the label drawn on it are one control.
-    if found.iter().any(|e| e.role != Role::Text) {
-        found.retain(|e| e.role != Role::Text);
     }
     if let Some(role) = want.role {
         if found.iter().any(|e| fits(role, e)) {

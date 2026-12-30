@@ -190,10 +190,9 @@ fn elements(desk: &mut dyn Native, window: u64) -> Vec<Element> {
 /// while, with what a field held before.
 fn holds(desk: &mut dyn Native, window: u64, text: &str, whole: bool) -> bool {
     elements(desk, window).iter().any(|e| {
+        // Never a label: the key that types a 7 is itself called "7".
         let value = match e.role {
-            Role::Field | Role::Text | Role::Terminal => {
-                desk.text(e.id, 500).ok().or_else(|| e.value.clone())
-            }
+            Role::Field | Role::Terminal => desk.text(e.id, 500).ok().or_else(|| e.value.clone()),
             _ => None,
         };
         value.is_some_and(|v| {

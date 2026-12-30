@@ -43,6 +43,7 @@ fn a_command_in_a_closed_menu_is_found_by_its_name() {
         ("print the page", "press Print…"),
         ("choose Save As", "press Save As…"),
         ("save", "press Save"),
+        ("save as", "press Save As…"),
         ("view zoom", "press Zoom"),
     ]);
 }
@@ -94,6 +95,31 @@ fn a_later_part_of_a_request_can_be_a_menu_command() {
         desk.say("open the budget and then export as pdf"),
         "press Budget / press PDF…"
     );
+}
+
+#[test]
+fn a_command_of_more_words_is_not_the_button_named_by_its_first() {
+    let mut desk = Desk::new("Test", buttons(&["Save"]));
+    desk.say("press save");
+    assert_eq!(desk.say("save as"), here("@saveas"));
+}
+
+#[test]
+fn a_button_is_pressed_and_not_the_label_drawn_on_it() {
+    let button = control(1, Role::Button, "Yes");
+    let mut label = control(2, Role::Text, "Yes");
+    label.rect = Rect {
+        x: button.rect.x + 30,
+        y: button.rect.y + 4,
+        w: 24,
+        h: 14,
+    };
+    let mut desk = Desk::new("Test", vec![button, label]);
+    let (out, _, _) = desk.brain.decide("press yes", &desk.screen, &mut desk.look);
+    let rules::Out::Act { plan, .. } = out else {
+        panic!("nothing pressed");
+    };
+    assert_eq!(plan.acts, [Act::Press { element: 1 }]);
 }
 
 const WINDOW: &[&str] = &[
