@@ -19,6 +19,7 @@ pub mod think_tool;
 pub mod memory_tool;
 pub mod browser_tool;
 pub mod cdp_tool;
+pub mod headless_cdp;
 pub mod jq_tool;
 pub mod runner;
 pub mod code_tool;
@@ -77,6 +78,7 @@ pub use browser_tool::{
     BrowserReadTool, BrowserReadToolDefinition, BrowserTool, BrowserToolArgs, BrowserToolDefinition,
 };
 pub use cdp_tool::CdpTool;
+pub use headless_cdp::{BrowserSandboxState, HeadlessCdpFallback, SandboxState};
 pub use jq_tool::JqTool;
 pub use personality::{ToolPersonality, PersonalityRegistry};
 // Cloud-backed tools (api.hanzo.ai) — registered via the generic MCPTool seam.
