@@ -5,7 +5,7 @@ use super::view::front;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
 use crate::ask::{Answer, Ask, Question, Reply};
-use crate::brain::{Eyes, Plan, Screen, Status};
+use crate::brain::{Eyes, Menus, Plan, Screen, Status};
 use crate::guard::{self, Context, Grant, Kind, Prompt};
 use crate::{Act, Caller, Element, Event, Mode, Native, Rect, Risk, Role, Step, Terminal, Verdict};
 use anyhow::Result;
@@ -65,6 +65,8 @@ pub(super) enum End {
     Failed(String),
     /// Sent, and not seen to do what it was for.
     Vain(Vain),
+    /// What cannot be taken back was sent, and not seen to land.
+    Unsure(String),
     /// The person is using the computer.
     Yield(Box<Job>),
     /// Stopped; nothing more is said or sent.
@@ -127,6 +129,8 @@ pub(super) struct Core {
     rates: HashMap<u64, VecDeque<Instant>>,
     /// Questions already dealt with, per terminal.
     pub(super) handled: HashMap<u64, String>,
+    /// Agents stopped at a usage limit, per terminal.
+    pub(super) rests: HashMap<u64, super::rest::Rest>,
     pub(super) shown: Vec<Terminal>,
     pub(super) complaint: Option<String>,
     pub(super) retry: Instant,
@@ -249,6 +253,7 @@ impl Core {
             failed: HashSet::new(),
             rates: HashMap::new(),
             handled: HashMap::new(),
+            rests: HashMap::new(),
             shown: Vec::new(),
             complaint: None,
             retry: Instant::now(),
@@ -350,12 +355,16 @@ impl Core {
         // round a question is looked at afresh.
         self.waiting.clear();
         self.handled.clear();
+        if mode != Mode::Autopilot {
+            self.rests.clear();
+        }
         self.unpark();
     }
 
     pub(super) fn stopped(&mut self) {
         self.held.clear();
         self.waiting.clear();
+        self.rests.values_mut().for_each(super::rest::Rest::end);
         self.lent.clear();
         self.unask();
         self.end_all();
@@ -453,6 +462,12 @@ impl Core {
             windows,
             elements,
             terminals,
+            // The menu bar of macOS lists every command.
+            menus: if cfg!(target_os = "macos") {
+                Menus::Complete
+            } else {
+                Menus::Partial
+            },
         })
     }
 
@@ -896,6 +911,9 @@ impl Core {
             }
             times.push_back(Instant::now());
         }
+        // Only a terminal's step is remembered here; a goal keeps its own on the
+        // screen it failed on.
+        let terminal = job.step.terminal.is_some();
         let start = Instant::now();
         let end = self.run(job);
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -914,6 +932,9 @@ impl Core {
             }
             End::Vain(vain) => {
                 let why = vain.to_string();
+                if terminal && !matches!(vain, Vain::Still) {
+                    self.failed.insert(tried);
+                }
                 let ok = match vain {
                     // A scroll that was all there was to do, and showed nothing
                     // new, did not do it. On the way to something else it has.
@@ -921,27 +942,38 @@ impl Core {
                         self.done(goal, &why);
                         true
                     }
-                    Vain::Still => {
+                    // Something did change: the same act is not tried elsewhere.
+                    Vain::Still | Vain::Differs => {
                         self.missed(goal, &why);
                         false
                     }
-                    // A model that can be asked may name another way.
-                    Vain::Unchanged if self.parts.brain.ready() => {
-                        self.failed.insert(tried);
-                        self.persist(goal, &why);
+                    Vain::Unchanged | Vain::Unopened(_) if terminal => {
+                        self.missed(goal, &why);
                         false
                     }
+                    // Nothing came of it: the goal decides again without it.
                     Vain::Unchanged | Vain::Unopened(_) => {
-                        self.failed.insert(tried);
-                        self.missed(goal, &why);
+                        self.persist(goal, &why);
                         false
                     }
                 };
                 self.emit(ran(ok, why));
                 ok
             }
+            End::Unsure(why) => {
+                if terminal {
+                    self.failed.insert(tried);
+                }
+                let why = format!("not confirmed, so it is not tried again: {why}");
+                self.emit(ran(false, why.clone()));
+                self.end(goal, Status::Failed, &why);
+                self.say(goal, why);
+                false
+            }
             End::Failed(detail) => {
-                self.failed.insert(tried);
+                if terminal {
+                    self.failed.insert(tried);
+                }
                 self.emit(ran(false, detail.clone()));
                 self.missed(goal, &detail);
                 false

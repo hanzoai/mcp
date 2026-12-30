@@ -4,10 +4,10 @@
 //! account RPC and the selected workspace's ZAP socket. No selection is inferred.
 //! Requests without a workspace retain the legacy org endpoints below.
 //!
-//!   tracker_boards  GET   /v1/tracker/projects                    the org's boards
-//!   tracker_issues  GET   /v1/tracker/projects/{key}/issues       ?status&kind&source&repo
-//!   tracker_create  POST  /v1/tracker/projects/{key}/issues       open a work item
-//!   tracker_update  PATCH /v1/tracker/projects/{key}/issues/{num} move / assign / link
+//!   tracker_boards  GET   /v1/task/projects                    the org's boards
+//!   tracker_issues  GET   /v1/task/projects/{key}/issues       ?status&kind&source&repo
+//!   tracker_create  POST  /v1/task/projects/{key}/issues       open a work item
+//!   tracker_update  PATCH /v1/task/projects/{key}/issues/{num} move / assign / link
 
 #[path = "tracker_team.rs"]
 mod team;
@@ -42,7 +42,14 @@ fn respond(tool: &'static str, action: &'static str, result: Result<Value>) -> R
 }
 
 fn issues_path(key: &str) -> String {
-    format!("/v1/tracker/projects/{}/issues", key.trim().to_uppercase())
+    format!("/v1/task/projects/{}/issues", key.trim())
+}
+
+fn env_hanzo_org() -> Option<String> {
+    std::env::var("HANZO_ORG")
+        .ok()
+        .map(|o| o.trim().to_string())
+        .filter(|o| !o.is_empty())
 }
 
 fn anchor(session: Option<&str>, ext_ref: Option<&str>) -> Option<String> {
@@ -98,7 +105,29 @@ impl MCPTool for TrackerBoardsTool {
         if let Some(err) = require_key(&self.api, "tracker_boards", "list") {
             return err;
         }
-        let res = self.api.get("/v1/tracker/projects", &[]).await;
+        let res = match self.api.get("/v1/task/projects", &[]).await {
+            Ok(body) => Ok(body),
+            Err(e) if super::task_fallback::is_forge_unavailable(&e.to_string()) => {
+                if let Some(tok) = self.api.key() {
+                    let org = env_hanzo_org();
+                    match super::task_fallback::list_projects(
+                        crate::hanzo_api::shared_http_client_ref(),
+                        self.api.base_url(),
+                        &tok,
+                        org.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(Some(boards)) => Ok(Value::Array(boards)),
+                        Ok(None) => Err(e),
+                        Err(msg) => Err(anyhow::anyhow!(msg)),
+                    }
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) => Err(e),
+        };
         respond("tracker_boards", "list", res)
     }
 }
@@ -172,13 +201,50 @@ impl MCPTool for TrackerIssuesTool {
         }
 
         let mut query: Vec<(&str, String)> = Vec::new();
-        if let Some(s) = args.status { query.push(("status", s)); }
-        if let Some(k) = args.kind { query.push(("kind", k)); }
-        if let Some(s) = args.source { query.push(("source", s)); }
-        if let Some(r) = args.repo { query.push(("repo", r)); }
+        let mut fallback_params = Map::new();
+        fallback_params.insert("key".into(), json!(key));
+        if let Some(s) = args.status {
+            fallback_params.insert("status".into(), json!(s));
+            query.push(("status", s));
+        }
+        if let Some(k) = args.kind {
+            fallback_params.insert("kind".into(), json!(k));
+            query.push(("kind", k));
+        }
+        if let Some(s) = args.source {
+            fallback_params.insert("source".into(), json!(s));
+            query.push(("source", s));
+        }
+        if let Some(r) = args.repo {
+            fallback_params.insert("repo".into(), json!(r));
+            query.push(("repo", r));
+        }
 
         let path = issues_path(key);
-        let res = self.api.get(&path, &query).await;
+        let res = match self.api.get(&path, &query).await {
+            Ok(body) => Ok(body),
+            Err(e) if super::task_fallback::is_forge_unavailable(&e.to_string()) => {
+                if let Some(tok) = self.api.key() {
+                    let org = env_hanzo_org();
+                    match super::task_fallback::list_issues(
+                        crate::hanzo_api::shared_http_client_ref(),
+                        self.api.base_url(),
+                        &tok,
+                        org.as_deref(),
+                        &fallback_params,
+                    )
+                    .await
+                    {
+                        Ok(Some(issues)) => Ok(Value::Array(issues)),
+                        Ok(None) => Err(e),
+                        Err(msg) => Err(anyhow::anyhow!(msg)),
+                    }
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) => Err(e),
+        };
         respond("tracker_issues", "list", res)
     }
 }
@@ -535,5 +601,59 @@ mod tests {
         assert_eq!(anchor(Some("sess-123"), Some("pr-456")), Some("session:sess-123".to_string()));
         assert_eq!(anchor(None, Some("pr-456")), Some("pr-456".to_string()));
         assert_eq!(anchor(None, None), None);
+    }
+
+    #[test]
+    fn issues_path_targets_v1_task_preserving_key() {
+        assert_eq!(issues_path("ENG"), "/v1/task/projects/ENG/issues");
+        assert_eq!(issues_path("  mcp "), "/v1/task/projects/mcp/issues");
+    }
+
+    #[tokio::test]
+    async fn tracker_boards_targets_v1_task_and_falls_back_on_forge_unavailable() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = req.lines().next().unwrap_or("").to_string();
+                seen.push(line.clone());
+                let (status, body) = if line.starts_with("GET /v1/task/projects ") {
+                    ("503 Service Unavailable", r#"{"detail":"forge unavailable","status":503}"#)
+                } else if line.starts_with("GET /v1/task/issues?") {
+                    ("200 OK", r#"{"issues":[{"project":"ENG","number":1,"title":"Work"}],"count":1}"#)
+                } else if line.starts_with("GET /v1/git/repos?") {
+                    ("200 OK", r#"{"data":[{"id":"r1","org":"hanzo","name":"mcp"}]}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"not found"}"#)
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+            seen
+        });
+
+        let tool = TrackerBoardsTool {
+            api: HanzoApi::with(base, Some("sk-test".into()), None, None),
+        };
+        let res = tool.execute(json!({})).await.unwrap();
+        assert_eq!(res.content["ok"], true, "{}", res.content);
+        let keys: Vec<&str> = res.content["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["key"].as_str())
+            .collect();
+        assert_eq!(keys, vec!["ENG", "mcp"]);
+        let seen = srv.await.unwrap();
+        assert!(seen.iter().any(|l| l.starts_with("GET /v1/task/projects ")));
     }
 }

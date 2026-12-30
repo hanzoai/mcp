@@ -29,6 +29,7 @@ fn terminal(element: u64, state: State, question: Option<&str>, tail: &str) -> E
             state,
             since: 1,
             question: question.map(str::to_string),
+            limit: None,
             tail: tail.into(),
             own: false,
         }],

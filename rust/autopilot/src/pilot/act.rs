@@ -3,9 +3,10 @@
 use super::lock;
 use super::run::{same, Core, End, Job, NOISY};
 use super::view::{front, OURS};
+use crate::brain;
 use crate::guard::{self, Context, Kind};
 use crate::terminals::typed;
-use crate::{Act, Element, Rect, State, Verdict, Window};
+use crate::{Act, Element, Rect, Risk, Role, State, Verdict, Window};
 use anyhow::{anyhow, bail, Result};
 use hanzo_computer::Shot;
 use std::collections::HashSet;
@@ -24,12 +25,14 @@ const END: Duration = Duration::from_millis(250);
 
 /// An act that was sent and not seen to do what it was for.
 pub(super) enum Vain {
-    /// Nothing changed, or not what had to.
+    /// Nothing changed.
     Unchanged,
     /// A scroll that showed nothing new.
     Still,
     /// What was to open, by name.
     Unopened(String),
+    /// Something changed, and not what had to.
+    Differs,
 }
 
 impl fmt::Display for Vain {
@@ -38,17 +41,41 @@ impl fmt::Display for Vain {
             Vain::Unchanged => f.write_str("nothing changed, so it is not counted as done"),
             Vain::Still => f.write_str("nothing moved: already at the end"),
             Vain::Unopened(target) => write!(f, "{target} did not open"),
+            Vain::Differs => {
+                f.write_str("what was asked for is not there, so it is not counted as done")
+            }
         }
     }
 }
 
-/// Whether the control the act presses has a name ending in an ellipsis: a
-/// command that asks for more before it does anything.
-fn asks<'a>(act: &Act, mut controls: impl Iterator<Item = &'a Element>) -> bool {
-    let Act::Press { element } = act else {
-        return false;
-    };
-    controls.any(|e| e.id == *element && (e.name.ends_with('…') || e.name.ends_with("...")))
+/// What a look must show, beyond a change, for an act to have worked.
+enum Expect {
+    /// A window or a control that was not among these.
+    Opens(HashSet<u64>),
+    /// The box no longer stands as it did.
+    Flips(u64, bool),
+    /// The field holds the text, in any case of letter.
+    Holds(u64, String),
+}
+
+/// The windows open and the controls showing.
+fn present<'a>(windows: &'a [Window], controls: &'a [Element]) -> impl Iterator<Item = u64> + 'a {
+    let showing = controls.iter().filter(|e| e.showing).map(|e| e.id);
+    windows.iter().map(|w| w.id).chain(showing)
+}
+
+/// Whether the look shows it. A control that is gone says nothing against it.
+fn met(want: &Expect, windows: &[Window], controls: &[Element]) -> bool {
+    match want {
+        Expect::Opens(had) => present(windows, controls).any(|id| !had.contains(&id)),
+        Expect::Flips(element, was) => controls
+            .iter()
+            .all(|e| e.id != *element || e.on != Some(*was)),
+        Expect::Holds(element, text) => controls.iter().filter(|e| e.id == *element).all(|e| {
+            let held = e.value.as_deref();
+            held.is_none_or(|v| v.to_lowercase().contains(text))
+        }),
+    }
 }
 
 /// The widest change a blinking caret makes, in pixels.
@@ -469,29 +496,84 @@ impl Core {
         false
     }
 
-    /// The windows open and the controls showing.
-    fn present(&mut self) -> Result<HashSet<u64>> {
-        let windows = self.parts.native.windows()?;
-        let tree = self.parts.native.look(None).ok();
-        let controls = tree.into_iter().flat_map(|t| t.elements);
-        Ok(windows
-            .iter()
-            .map(|w| w.id)
-            .chain(controls.filter(|e| e.showing).map(|e| e.id))
-            .collect())
+    /// Waits for a find box to take the keyboard. False when none does in time.
+    fn searching(&mut self, job: &Job) -> Result<bool> {
+        let had = job.seen.elements.iter().find(|e| e.focused).map(|e| e.id);
+        let start = Instant::now();
+        loop {
+            let (_, controls) = self.sight()?;
+            if controls.iter().any(|e| brain::search_box(e, had)) {
+                return Ok(true);
+            }
+            if start.elapsed() >= self.pace.settle || !self.live(job.epoch) {
+                return Ok(false);
+            }
+            self.parts.native.wait(AGAIN)?;
+        }
     }
 
-    /// Waits for a window or a control that was not there before. False when
-    /// none comes in time.
-    fn offered(&mut self, job: &Job, had: &HashSet<u64>, limit: Duration) -> Result<bool> {
+    /// The windows and the front one's controls, as they are now.
+    fn sight(&mut self) -> Result<(Vec<Window>, Vec<Element>)> {
+        let windows = self.parts.native.windows()?;
+        let tree = self.parts.native.look(None).ok();
+        Ok((windows, tree.map(|t| t.elements).unwrap_or_default()))
+    }
+
+    /// What has to show after the act, where that can be told before it.
+    fn expect(&mut self, job: &Job, act: &Act, context: &Context) -> Result<Option<Expect>> {
+        Ok(match act {
+            // A row on the screen is clicked where another control is pressed.
+            Act::Press { .. } | Act::Click { .. } => {
+                let pressed = match act {
+                    Act::Press { element } => {
+                        let mut all = context.elements.iter().chain(&job.seen.elements);
+                        all.find(|e| e.id == *element)
+                    }
+                    Act::Click { x, y, .. } => context
+                        .elements
+                        .iter()
+                        .filter(|e| e.showing && e.rect.holds(*x, *y))
+                        .min_by_key(|e| i64::from(e.rect.w) * i64::from(e.rect.h)),
+                    _ => None,
+                };
+                match pressed {
+                    // A name ending in an ellipsis asks for more before it
+                    // does anything.
+                    Some(e) if e.name.ends_with('…') || e.name.ends_with("...") => {
+                        let (windows, controls) = self.sight()?;
+                        Some(Expect::Opens(present(&windows, &controls).collect()))
+                    }
+                    Some(e) if e.role == Role::Check => e.on.map(|was| Expect::Flips(e.id, was)),
+                    _ => None,
+                }
+            }
+            // A field is read back to its last 500 letters, and drops line breaks.
+            Act::Type { text }
+                if job.step.terminal.is_none()
+                    && text.len() < 500
+                    && !text.chars().any(char::is_control) =>
+            {
+                let mut all = context.elements.iter();
+                all.find(|e| e.focused && e.role == Role::Field && !e.secret && e.value.is_some())
+                    .map(|e| Expect::Holds(e.id, text.to_lowercase()))
+            }
+            _ => None,
+        })
+    }
+
+    /// Waits for a look that shows it. False when none does in time.
+    fn shows(&mut self, job: &Job, want: &Expect, limit: Duration) -> Result<bool> {
         let start = Instant::now();
-        while self.present()?.is_subset(had) {
+        loop {
+            let (windows, controls) = self.sight()?;
+            if met(want, &windows, &controls) {
+                return Ok(true);
+            }
             if start.elapsed() >= limit || !self.live(job.epoch) {
                 return Ok(false);
             }
             self.parts.native.wait(AGAIN)?;
         }
-        Ok(true)
     }
 
     /// The window's picture once the pointer's arrival has been drawn, so that
@@ -603,7 +685,15 @@ impl Core {
             Ok(Sent::Stopped) => End::Stopped,
             Ok(Sent::Vain(vain)) => {
                 self.stirred = None;
-                End::Vain(vain)
+                // What sends, pays or deletes is never tried again, and acts
+                // that landed before this one would be sent twice.
+                if job.step.risk == Risk::Final {
+                    End::Unsure(vain.to_string())
+                } else if job.done > 1 {
+                    End::Failed(vain.to_string())
+                } else {
+                    End::Vain(vain)
+                }
             }
             Ok(Sent::Person) => {
                 // Half-typed text is left as it is: clearing it would fight the person.
@@ -620,7 +710,12 @@ impl Core {
             Err(e) => {
                 // The request ends here, so no later step waits on this one.
                 self.stirred = None;
-                End::Failed(format!("{e:#}"))
+                let acted = job.step.terminal.is_none() && job.done > 0;
+                if e.is::<hanzo_computer::Unsure>() || (job.step.risk == Risk::Final && acted) {
+                    End::Unsure(format!("{e:#}"))
+                } else {
+                    End::Failed(format!("{e:#}"))
+                }
             }
         }
     }
@@ -638,6 +733,14 @@ impl Core {
             }
             if self.person(job.since)? {
                 return Ok(Sent::Person);
+            }
+            let after = job.done.checked_sub(1).map(|at| &job.step.acts[at]);
+            if matches!(act, Act::Type { .. })
+                && job.step.terminal.is_none()
+                && after.is_some_and(|a| brain::finds(a, &job.seen.elements))
+                && !self.searching(job)?
+            {
+                bail!("no find box took the keyboard; nothing was typed");
             }
             let context = self.again(job, &act, typed_as.is_some())?;
             let terminal = job.step.terminal.filter(|_| !beside(job));
@@ -684,11 +787,7 @@ impl Core {
             } else {
                 None
             };
-            let had = if asks(&act, context.elements.iter().chain(&job.seen.elements)) {
-                Some(self.present()?)
-            } else {
-                None
-            };
+            let want = self.expect(job, &act, &context)?;
             let front = if matches!(act, Act::Open { .. }) {
                 Some(self.front_window()?)
             } else {
@@ -814,9 +913,9 @@ impl Core {
                         // The change is the proof that the act landed.
                         self.stirred = None;
                     }
-                    if let Some(had) = &had {
-                        if !self.offered(job, had, limit)? {
-                            return Ok(Sent::Vain(Vain::Unchanged));
+                    if let Some(want) = &want {
+                        if !self.shows(job, want, limit)? {
+                            return Ok(Sent::Vain(Vain::Differs));
                         }
                     }
                 }

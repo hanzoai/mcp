@@ -15,7 +15,9 @@ const DEPTH: usize = 100;
 /// Longest value carried on an element; `text` reads the rest.
 const VALUE: usize = 1000;
 
-const ATTRIBUTES: [&str; 10] = [
+/// Asked of every element in one message. The value is last, so a terminal,
+/// whose text areas hold their whole scrollback, is asked for all but it.
+const ATTRIBUTES: [&str; 11] = [
     "AXRole",
     "AXSubrole",
     "AXTitle",
@@ -26,6 +28,7 @@ const ATTRIBUTES: [&str; 10] = [
     "AXFocused",
     "AXChildren",
     "AXPlaceholderValue",
+    "AXValue",
 ];
 
 pub struct Found {
@@ -44,8 +47,8 @@ pub struct Walked {
     pub empty: bool,
 }
 
-fn names() -> CFRetained<CFArray<CFString>> {
-    let names: Vec<_> = ATTRIBUTES
+fn names(terminal: bool) -> CFRetained<CFArray<CFString>> {
+    let names: Vec<_> = ATTRIBUTES[..ATTRIBUTES.len() - usize::from(terminal)]
         .iter()
         .map(|n| CFString::from_static_str(n))
         .collect();
@@ -101,7 +104,7 @@ fn row_name(row: &Ax) -> String {
 }
 
 pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
-    let names = names();
+    let names = names(frame.terminal);
     let deadline = Instant::now() + BUDGET;
     let mut out = Walked::default();
     let mut stack = vec![(root.clone(), 0usize, false, Rc::new(Vec::<String>::new()))];
@@ -143,8 +146,11 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
                 Role::Field | Role::Check | Role::Radio | Role::Tab | Role::Slider | Role::Text
             )
         {
-            value = node.string("AXValue").map(|v| {
-                let mut v = v;
+            let held = match frame.terminal {
+                true => node.string("AXValue"),
+                false => at(10).and_then(|v| ax::text(v)),
+            };
+            value = held.map(|mut v| {
                 if let Some((end, _)) = v.char_indices().nth(VALUE) {
                     v.truncate(end);
                 }

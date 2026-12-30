@@ -125,3 +125,171 @@ fn a_disabled_control_goes_to_the_model() {
     r.say("press 7");
     asked(&stub);
 }
+
+/// Waits for this many acts.
+fn acts(r: &Rig, count: usize) {
+    let start = std::time::Instant::now();
+    while r.sent().len() < count {
+        assert!(start.elapsed() < HUNG, "{:?}", r.sent());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+const FIRST: u64 = 50;
+const SECOND: u64 = 51;
+
+/// Only the second button does anything.
+fn second(f: &Fake) {
+    if matches!(f.desk().sent.last(), Some(Act::Press { element: SECOND })) {
+        show(f, Some("editing".into()));
+    }
+}
+
+#[test]
+fn the_other_button_of_the_name_is_tried_when_the_first_does_nothing() {
+    let mut d = desk();
+    d.elements
+        .push(control(FIRST, Role::Button, "Edit", 100, 100));
+    d.elements
+        .push(control(SECOND, Role::Button, "Edit", 200, 100));
+    d.deaf = true;
+    d.then = Some(second);
+    let r = rig(d, Mode::Autopilot);
+    r.pilot.ask("press Edit");
+    acts(&r, 2);
+    let events = r.heard();
+    assert_eq!(r.sent(), [press(FIRST), press(SECOND)]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Ran { ok: true, .. })),
+        "{events:?}"
+    );
+}
+
+const BOX: u64 = 60;
+
+/// Something else on the screen changes, and the box stays as it was.
+fn elsewhere(f: &Fake) {
+    show(f, Some("12:01".into()));
+}
+
+#[test]
+fn a_box_that_stays_as_it_was_is_not_ticked_by_a_change_elsewhere() {
+    let mut d = desk();
+    let mut bravo = control(BOX, Role::Check, "Bravo", 100, 100);
+    bravo.on = Some(false);
+    d.elements.push(bravo);
+    d.deaf = true;
+    d.then = Some(elsewhere);
+    let r = rig(d, Mode::Autopilot);
+    let events = r.say("press Bravo");
+    assert_eq!(done(&events), Some(false), "{events:?}");
+}
+
+#[test]
+fn what_cannot_be_taken_back_is_not_tried_again() {
+    let stub = first_choice();
+    let mut d = desk();
+    d.elements
+        .push(control(FIRST, Role::Button, "Send", 100, 100));
+    d.deaf = true;
+    let r = start(d, Mode::Autopilot, &stub.url);
+    r.say("press Send");
+    let step = r.held().step.id;
+    let events = r.give(step, true, false);
+    let said = replies(&events);
+    assert!(
+        said.iter().any(|t| t.contains("not confirmed")),
+        "{events:?}"
+    );
+    assert_eq!(r.sent(), [press(FIRST)]);
+    assert_eq!(model_calls(&stub), 0);
+}
+
+/// The find shortcut brings up an empty box.
+fn finder(f: &Fake) {
+    let mut d = f.desk();
+    if matches!(d.sent.last(), Some(Act::Keys { .. } | Act::Press { .. })) {
+        let mut found = control(FIRST, Role::Field, "", 100, 140);
+        (found.focused, found.value) = (true, Some(String::new()));
+        d.elements.push(found);
+    }
+}
+
+#[test]
+fn text_looked_for_is_typed_only_into_a_find_box() {
+    for comes in [false, true] {
+        let mut d = desk();
+        d.then = comes.then_some(finder as fn(&Fake));
+        let r = rig(d, Mode::Autopilot);
+        r.say("find pizza");
+        acts(&r, if comes { 2 } else { 1 });
+        r.heard();
+        assert_eq!(r.sent().contains(&typed("pizza")), comes, "{:?}", r.sent());
+    }
+}
+
+/// A press brings up something that is no find box.
+fn banner(f: &Fake) {
+    let mut d = f.desk();
+    if matches!(d.sent.last(), Some(Act::Press { .. })) {
+        d.elements
+            .push(control(FIRST, Role::Text, "Draft saved", 100, 140));
+    }
+}
+
+#[test]
+fn a_menus_find_command_waits_for_its_box_too() {
+    for comes in [false, true] {
+        let mut d = desk();
+        let mut find = control(SAVE, Role::Item, "Find", 0, 0);
+        find.showing = false;
+        d.elements.push(find);
+        d.then = Some(if comes { finder } else { banner });
+        let r = rig(d, Mode::Autopilot);
+        r.say("find pizza");
+        acts(&r, if comes { 2 } else { 1 });
+        r.heard();
+        assert_eq!(r.sent().contains(&typed("pizza")), comes, "{:?}", r.sent());
+    }
+}
+
+#[test]
+fn an_act_that_gets_no_reply_is_not_tried_again() {
+    let mut d = desk();
+    d.elements
+        .push(control(SAVE, Role::Button, "Save", 100, 100));
+    d.lost = true;
+    let r = rig(d, Mode::Autopilot);
+    let events = r.say("press Save");
+    let said = replies(&events);
+    assert!(
+        said.iter().any(|t| t.contains("not confirmed")),
+        "{events:?}"
+    );
+    assert_eq!(r.sent(), [press(SAVE)]);
+}
+
+#[test]
+fn a_row_that_asks_for_more_is_done_once_something_opens() {
+    let mut d = desk();
+    d.elements
+        .push(control(SAVE, Role::Item, "Save As…", 100, 100));
+    let r = rig(d, Mode::Autopilot);
+    let events = r.say("press save as");
+    assert!(
+        matches!(r.sent()[..], [Act::Click { .. }]),
+        "{:?}",
+        r.sent()
+    );
+    assert_eq!(done(&events), Some(false), "{events:?}");
+}
+
+#[test]
+fn a_nameless_box_the_keyboard_came_to_is_a_find_box_whatever_it_holds() {
+    let mut e = control(FIRST, Role::Field, "", 100, 140);
+    (e.focused, e.value) = (true, Some("pasta".into()));
+    assert!(crate::brain::search_box(&e, None));
+    assert!(!crate::brain::search_box(&e, Some(FIRST)));
+}

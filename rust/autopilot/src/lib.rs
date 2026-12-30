@@ -49,10 +49,35 @@ pub enum State {
     Working,
     /// Stopped at a question only a person or Autopilot can answer.
     Asking,
+    /// Stopped at a usage limit that lifts by itself.
+    Waiting,
     /// Its last job ended in an error.
     Failed,
     /// At a prompt with nothing running.
     Idle,
+}
+
+/// An agent's usage limit, as its screen tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    /// Unix seconds it lifts, where the screen says.
+    pub until: Option<u64>,
+}
+
+impl std::fmt::Display for Limit {
+    /// `waiting until 12:09 AM`, in this computer's time zone.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let at = self
+            .until
+            .and_then(|u| chrono::DateTime::from_timestamp(i64::try_from(u).ok()?, 0));
+        match at {
+            Some(at) => {
+                let at = at.with_timezone(&chrono::Local).format("%-I:%M %p");
+                write!(f, "waiting until {at}")
+            }
+            None => f.write_str("waiting for its limit to reset"),
+        }
+    }
 }
 
 /// One terminal tab.
@@ -73,6 +98,9 @@ pub struct Terminal {
     /// The question it is stopped at, when `Asking`. `None` while `Asking` means
     /// it cannot be read whole, so it is the person's to answer.
     pub question: Option<String>,
+    /// The usage limit its agent is stopped at.
+    #[serde(default)]
+    pub limit: Option<Limit>,
     /// Its last lines, secrets redacted.
     pub tail: String,
     /// This process runs inside it: never typed into.
@@ -121,6 +149,8 @@ pub struct Line {
     /// The terminal program, the multiplexer's session, or the parent.
     pub by: String,
     pub question: Option<String>,
+    #[serde(default)]
+    pub limit: Option<Limit>,
     pub tail: String,
     /// This process runs inside it: never typed into or stopped.
     pub own: bool,

@@ -397,6 +397,7 @@ fn a_full_screen_is_told_by_what_the_goal_is_about() {
         state: State::Working,
         since: 0,
         question: None,
+        limit: None,
         tail: (0..9).map(|n| format!("{program} {n}\n")).collect(),
         own: false,
     };

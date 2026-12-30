@@ -1,6 +1,6 @@
 //! A goal: the person's words, the parts they come to, and where each stands.
 //! A step, a new look, the next step. At most twenty steps for a part, a step
-//! that failed is never taken again, and what is not showing is looked for
+//! that failed is not taken again on that screen, and what is not showing is looked for
 //! before giving up. The whole record is saved, so it outlives the process.
 
 use super::find::{self, Name};
@@ -113,8 +113,11 @@ struct Last {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Memo {
-    /// Acts that led nowhere, in the present part.
-    failed: HashSet<u64>,
+    /// Acts that led nowhere in the present part, and the screen each was on.
+    failed: HashSet<(u64, u64)>,
+    /// An act missed, or a rule refused, and nothing has been seen to work
+    /// since: a model's word that the goal is reached is not taken.
+    unmet: bool,
     /// Steps of the present part recorded as done.
     ran: HashSet<u64>,
     /// Those done before a restart: never taken again.
@@ -302,6 +305,7 @@ impl Goal {
     pub fn answer(&mut self, text: &str) {
         let text = text.trim();
         if !text.is_empty() {
+            self.memo.unmet = false;
             self.rewrite(text.to_string());
             self.memo.answers.push(text.to_string());
         }
@@ -351,6 +355,10 @@ impl Goal {
     pub(crate) fn ran(&mut self) {
         if let Some(last) = &mut self.memo.last {
             let why = last.why;
+            // A look that worked has reached nothing yet.
+            if !last.looking {
+                self.memo.unmet = false;
+            }
             self.memo.ran.insert(why);
         }
     }
@@ -375,11 +383,12 @@ impl Goal {
     pub(crate) fn missed(&mut self) {
         let looking = self.looking();
         if let Some(last) = self.memo.last.take() {
-            self.memo.failed.insert(last.key);
+            self.memo.failed.insert((last.key, last.print));
         }
         if looking {
             return;
         }
+        self.memo.unmet = true;
         self.memo.stalls += 1;
         if self.memo.planned {
             self.memo.vain.extend(self.part());
@@ -447,7 +456,7 @@ impl Goal {
             Some(Wait::Terminal { terminal, .. }) => {
                 match terminals.iter().find(|t| t.element == *terminal) {
                     None => true,
-                    Some(t) if t.state == State::Working => {
+                    Some(t) if matches!(t.state, State::Working | State::Waiting) => {
                         self.memo.worked = true;
                         false
                     }
@@ -499,8 +508,9 @@ impl Goal {
         Next::Act(plan)
     }
 
-    fn tried(&self, acts: &[Act]) -> bool {
-        self.memo.failed.contains(&key(acts))
+    /// Whether these acts came to nothing on this very screen.
+    fn tried(&self, acts: &[Act], print: u64) -> bool {
+        self.memo.failed.contains(&(key(acts), print))
     }
 
     /// Whether the act just taken was all there was to do, so another look
@@ -519,7 +529,8 @@ impl Goal {
         if same && last.unsure {
             // Never seen to be sent, and nothing shows it was: chosen again.
         } else if same && (last.looking || !last.finishes) {
-            self.memo.failed.insert(last.key);
+            self.memo.unmet |= !last.looking;
+            self.memo.failed.insert((last.key, last.print));
         } else if let Some(then) = last.then {
             self.rewrite(then);
         } else if last.finishes {
@@ -585,6 +596,9 @@ impl Goal {
         };
         match found.ahead {
             Ahead::Done => {
+                if self.memo.unmet {
+                    return Ok(Some(self.stuck(found.at)));
+                }
                 if self.memo.planned {
                     // What was still planned turned out not to be needed.
                     self.replace(Vec::new());
@@ -651,7 +665,7 @@ impl Goal {
             self.memo.tongue = tongue;
             match out {
                 Out::Act { plan, then } => {
-                    if self.tried(&plan.acts) {
+                    if self.tried(&plan.acts, print) {
                         self.memo.vain.extend(self.part());
                         let same = say(tongue, "m.same", &[]);
                         if let Some(next) = self.lost(brain, screen, print, same) {
@@ -665,6 +679,17 @@ impl Goal {
                     let finishes = !switch && then.is_none();
                     let looking = then.is_some();
                     return Ok(self.take(plan, print, finishes, then, looking));
+                }
+                Out::Twins(first, rest) => {
+                    let mut all = std::iter::once(first).chain(rest);
+                    if let Some(plan) = all.find(|p| !self.tried(&p.acts, print)) {
+                        return Ok(self.take(plan, print, true, None, false));
+                    }
+                    self.memo.vain.extend(self.part());
+                    let same = say(tongue, "m.same", &[]);
+                    if let Some(next) = self.lost(brain, screen, print, same) {
+                        return Ok(next);
+                    }
                 }
                 Out::Say(text) => {
                     if self.memo.flipped {
@@ -684,6 +709,7 @@ impl Goal {
                     return Ok(Next::Say(text));
                 }
                 Out::Lost(text) => {
+                    self.memo.unmet = true;
                     if let Some(next) = self.lost(brain, screen, print, text) {
                         self.memo.refused = matches!(next, Next::Stuck(_));
                         return Ok(next);
@@ -713,7 +739,7 @@ impl Goal {
                     // Looked everywhere a rule knows; the model sees the controls once.
                     let missing = say(tongue, "m.missing", &[("x", &want.said)]);
                     let why = match brain.guess(&part, screen, eyes, tongue) {
-                        Ok(Thought::Act(plan)) if !self.tried(&plan.acts) => {
+                        Ok(Thought::Act(plan)) if !self.tried(&plan.acts, print) => {
                             return Ok(self.take(plan, print, true, None, false));
                         }
                         // No model: the honest end, with what came nearest.
@@ -753,7 +779,7 @@ impl Goal {
                     asked = true;
                     match brain.step(&part, &self.done_in_part(), screen)? {
                         Some(Some(plan)) => {
-                            if self.tried(&plan.acts) {
+                            if self.tried(&plan.acts, print) {
                                 return Ok(Next::Stuck(say(tongue, "m.same", &[])));
                             }
                             if !self.memo.chosen.insert(key(&plan.acts)) {
@@ -795,7 +821,7 @@ impl Goal {
         let closed = eyes.menu().unwrap_or_default();
         if let [e] = find::matches(want, &closed).as_slice() {
             let plan = self.look_plan(screen, vec![Act::Press { element: e.id }], &e.name);
-            if !self.tried(&plan.acts) {
+            if !self.tried(&plan.acts, print) {
                 return Some(self.take(plan, print, true, None, false));
             }
         }
@@ -806,7 +832,7 @@ impl Goal {
             .next();
         if let Some((acts, name)) = more {
             let plan = self.look_plan(screen, acts, &name);
-            if !self.tried(&plan.acts) {
+            if !self.tried(&plan.acts, print) {
                 return Some(self.take(plan, print, false, None, true));
             }
         }
@@ -823,10 +849,10 @@ impl Goal {
             // Down; and where there is nowhere else to look, once that is
             // done, back up.
             let mut acts = scroll(-5);
-            if self.tried(&acts) && !usable().any(place) {
+            if self.tried(&acts, print) && !usable().any(place) {
                 acts = scroll(5);
             }
-            if self.memo.scrolls < SCROLLS && !self.tried(&acts) {
+            if self.memo.scrolls < SCROLLS && !self.tried(&acts, print) {
                 self.memo.scrolls += 1;
                 let plan = self.look_plan(screen, acts, "scroll");
                 return Some(self.take(plan, print, false, None, true));
@@ -837,7 +863,7 @@ impl Goal {
             .chain(usable().filter(|e| menu(e)));
         for e in places {
             let acts = vec![Act::Press { element: e.id }];
-            if self.memo.looked.contains(&e.name) || self.tried(&acts) {
+            if self.memo.looked.contains(&e.name) || self.tried(&acts, print) {
                 continue;
             }
             self.memo.looked.insert(e.name.clone());
@@ -866,4 +892,45 @@ fn menu(e: &crate::Element) -> bool {
 /// Somewhere else to look: a tab or a menu.
 fn place(e: &crate::Element) -> bool {
     e.role == Role::Tab && !e.focused || menu(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_step_that_ran_settles_a_miss() {
+        let mut goal = Goal::new("press 7");
+        goal.missed();
+        goal.finish();
+        goal.answer("");
+        assert!(goal.memo.unmet);
+        goal.answer("press 8");
+        assert!(!goal.memo.unmet);
+    }
+
+    #[test]
+    fn an_agent_waiting_out_a_limit_has_not_finished() {
+        let mut agent = Terminal {
+            element: 7,
+            tty: None,
+            cwd: None,
+            program: "claude".into(),
+            agent: true,
+            state: State::Waiting,
+            since: 0,
+            question: None,
+            limit: Some(2_000),
+            tail: "quota limit reached".into(),
+            own: false,
+        };
+        let mut goal = Goal::new("wait for claude");
+        goal.wait = Some(Wait::Terminal {
+            terminal: 7,
+            name: "claude".into(),
+        });
+        assert!(!goal.woke(std::slice::from_ref(&agent), &[], 0));
+        agent.state = State::Idle;
+        assert!(goal.woke(&[agent], &[], 0));
+    }
 }

@@ -8,6 +8,7 @@ mod goals;
 mod manage;
 #[cfg(test)]
 mod parity;
+mod rest;
 mod run;
 mod stand;
 #[cfg(test)]
@@ -36,6 +37,11 @@ pub use manage::Request;
 /// Where terminals are read from.
 pub trait Scan {
     fn scan(&mut self, native: &mut dyn Native) -> Result<Vec<Terminal>>;
+
+    /// Unix seconds now, by the clock limits are timed against.
+    fn now(&self) -> u64 {
+        crate::now()
+    }
 
     /// Every terminal and agent, given the windows' of the last scan.
     fn lines(&mut self, _: &[Terminal]) -> Vec<Line> {
@@ -519,7 +525,8 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
                 TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
             })
         } else {
-            inbox.recv_timeout(core.due(next).saturating_duration_since(Instant::now()))
+            let wake = core.lifts(core.due(next));
+            inbox.recv_timeout(wake.saturating_duration_since(Instant::now()))
         };
         match got {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return core.quit(),
@@ -576,6 +583,7 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
             next = Instant::now() + core.pace.tick;
         }
         core.alarm();
+        core.resume_limits();
         core.advance();
     }
 }

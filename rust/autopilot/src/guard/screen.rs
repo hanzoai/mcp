@@ -186,12 +186,17 @@ pub fn open(target: &str, apps: &[String]) -> Result<Risk, &'static str> {
         .strip_prefix("https://")
         .or_else(|| lower.strip_prefix("http://"))
     {
-        // A query or a user part can carry data out or act on a signed-in site.
-        return Ok(if !clean || rest.contains(['?', '@', '#', '%', ' ']) {
-            Risk::Final
-        } else {
-            Risk::Undo
-        });
+        // A fragment stays in the browser. A query or a user part is sent with
+        // the address and can carry data out or act on a signed-in site.
+        let sent = rest.split('#').next().unwrap_or(rest);
+        let host = sent.split(['/', '?']).next().unwrap_or(sent);
+        return Ok(
+            if !clean || target.contains(' ') || sent.contains('?') || host.contains('@') {
+                Risk::Final
+            } else {
+                Risk::Undo
+            },
+        );
     }
     if lower.contains("://") {
         return Ok(Risk::Final);

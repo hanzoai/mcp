@@ -59,6 +59,7 @@ fn terminal(program: &str, agent: bool, question: Option<&str>) -> Terminal {
         },
         since: 0,
         question: question.map(str::to_string),
+        limit: None,
         tail: question.unwrap_or("$ ").into(),
         own: false,
     }
@@ -819,4 +820,254 @@ fn another_program_is_asked_about_only_outside_autopilot() {
     assert_eq!(verdicts(&step, &context), ('H', 'H', 'R'));
     context.grants = grant(&step, &context).into_iter().collect();
     assert_eq!(verdicts(&step, &context), ('R', 'R', 'R'));
+}
+
+#[test]
+fn at_a_limit_only_waiting_and_going_on_run_unasked() {
+    let menu = "Quota limit reached\n❯ 1. Add AI credits\n  2. Not now";
+    let mut at = terminal("agy", true, Some(menu));
+    at.limit = Some(crate::Limit { until: Some(2_000) });
+    let judged = |t: &Terminal, acts: Vec<Act>| {
+        let step = Step {
+            id: 1,
+            acts,
+            target: "agy".into(),
+            terminal: Some(t.element),
+            why: String::new(),
+            risk: Risk::Read,
+            source: Source::Rule,
+        };
+        let context = Context {
+            terminal: Some(t.clone()),
+            ..Context::default()
+        };
+        judge(Mode::Autopilot, &step, &context)
+    };
+    let key = |k: &str| Act::Keys {
+        chord: vec![k.into()],
+    };
+    assert_eq!(judged(&at, vec![key("down"), key("enter")]), Verdict::Run);
+    let buy = judged(&at, vec![key("enter")]);
+    assert!(matches!(buy, Verdict::Hold { .. }), "{buy:?}");
+    let go = vec![
+        Act::Type {
+            text: "continue".into(),
+        },
+        key("enter"),
+    ];
+    let mut idle = terminal("agy", true, None);
+    let unlimited = judged(&idle, go.clone());
+    assert!(matches!(unlimited, Verdict::Hold { .. }), "{unlimited:?}");
+    idle.limit = at.limit;
+    assert_eq!(judged(&idle, go), Verdict::Run);
+}
+
+/// Whether Autopilot waits, for each row of a table of fresh cases.
+fn calm(table: Vec<(&str, Step, Context, bool)>) {
+    for (what, step, context, waits) in table {
+        let held = judge(Mode::Autopilot, &step, &context) != Verdict::Run;
+        assert_eq!(held, waits, "{what}");
+    }
+}
+
+#[test]
+fn another_controls_name_does_not_hold_an_agreeing_button() {
+    let row = |role, other: &'static str, waits| {
+        let elements = vec![element(1, Role::Button, "OK"), element(2, role, other)];
+        let press = step(None, vec![Act::Press { element: 1 }]);
+        (other, press, screen("app", "w", elements, ""), waits)
+    };
+    calm(vec![
+        row(Role::Button, "Delete", false),
+        row(Role::Link, "Envoyer un message", false),
+        row(Role::Menu, "Comprar", false),
+        row(Role::Item, "Re: payment will be late", false),
+        row(Role::Tab, "Wyślij", false),
+        // What the window says, or has ticked, is still agreed to.
+        row(Role::Text, "Delete 4 photos?", true),
+        row(Role::Other, "Se perderán los cambios", true),
+        row(Role::Check, "Also delete the backups", true),
+    ]);
+}
+
+#[test]
+fn a_thing_named_with_a_committing_word_is_opened() {
+    let row = |name: &'static str, waits| {
+        let elements = vec![element(1, Role::Button, name)];
+        let press = step(None, vec![Act::Press { element: 1 }]);
+        (name, press, screen("app", "w", elements, ""), waits)
+    };
+    calm(vec![
+        row("Order history", false),
+        row("View order", false),
+        row("Release Notes", false),
+        row("Push notifications", false),
+        row("Drop-down", false),
+        row("Sort order", false),
+        row("Delete order history", true),
+        row("View order and pay", true),
+        row("Share release notes", true),
+        row("Place order", true),
+    ]);
+}
+
+#[test]
+fn a_fragment_or_an_escaped_path_opens_and_a_query_waits() {
+    let row = |target: &'static str, waits| {
+        let open = step(
+            None,
+            vec![Act::Open {
+                target: target.into(),
+            }],
+        );
+        (target, open, screen("app", "w", vec![], ""), waits)
+    };
+    calm(vec![
+        row("https://example.org/guide#install", false),
+        row("https://example.org/wiki/%C5%81%C3%B3d%C5%BA", false),
+        row("https://example.org/@maria", false),
+        row("https://example.org/page#what?", false),
+        row("https://example.org/?note=secret#top", true),
+        row("https://maria:pw@example.org/", true),
+        row("https://maria@example.org#x", true),
+    ]);
+}
+
+#[test]
+fn return_that_only_presses_or_looks_something_up_runs() {
+    let focused = |role, name: &str| {
+        let mut e = element(1, role, name);
+        e.focused = true;
+        e
+    };
+    let page = |e: Element| screen("firefox", "w", vec![e], "");
+    let enter = || step(None, vec![keys("enter")]);
+    let typed = |e: u64| {
+        step(
+            None,
+            vec![
+                Act::Reach { element: e },
+                Act::Type {
+                    text: "pogoda".into(),
+                },
+                keys("enter"),
+            ],
+        )
+    };
+    calm(vec![
+        (
+            "a link",
+            enter(),
+            page(focused(Role::Link, "Próximo")),
+            false,
+        ),
+        (
+            "a button",
+            enter(),
+            page(focused(Role::Button, "Weiter")),
+            false,
+        ),
+        (
+            "a search field just reached",
+            typed(1),
+            page(element(1, Role::Field, "Search the docs")),
+            false,
+        ),
+        (
+            "a send button",
+            enter(),
+            page(focused(Role::Button, "Enviar")),
+            true,
+        ),
+        (
+            "a field",
+            enter(),
+            page(focused(Role::Field, "Comment")),
+            true,
+        ),
+        (
+            "a box",
+            enter(),
+            page(focused(Role::Check, "Remember me")),
+            true,
+        ),
+        (
+            "text typed after a button",
+            typed(1),
+            page(element(1, Role::Button, "Compose")),
+            true,
+        ),
+        (
+            "another field reached while search has the keyboard",
+            typed(2),
+            screen(
+                "firefox",
+                "w",
+                vec![
+                    focused(Role::Field, "Search"),
+                    element(2, Role::Field, "Message"),
+                ],
+                "",
+            ),
+            true,
+        ),
+    ]);
+}
+
+#[test]
+fn return_after_a_press_or_a_click_waits() {
+    let chat = |acts: Vec<Act>| {
+        let mut draft = element(2, Role::Field, "Message");
+        draft.value = Some("see you".into());
+        let elements = vec![element(1, Role::Item, "Maria"), draft];
+        (step(None, acts), screen("slack", "w", elements, ""))
+    };
+    for act in [
+        Act::Press { element: 1 },
+        Act::Click {
+            x: 12,
+            y: 12,
+            button: Button::Left,
+            count: 1,
+        },
+    ] {
+        let (step, context) = chat(vec![act, keys("enter")]);
+        assert_eq!(verdicts(&step, &context), FINAL);
+    }
+}
+
+#[test]
+fn only_an_address_bar_takes_return_as_a_search() {
+    let row = |name: &'static str, waits| {
+        let mut field = element(1, Role::Field, name);
+        field.focused = true;
+        let context = screen("firefox", "w", vec![field], "");
+        (name, step(None, vec![keys("enter")]), context, waits)
+    };
+    calm(vec![
+        row("Address and search bar", false),
+        row("Address bar", false),
+        row("Email address", true),
+        row("Billing address", true),
+    ]);
+}
+
+#[test]
+fn a_text_with_a_value_says_what_ok_agrees_to() {
+    let mut text = element(2, Role::Text, "Delete 4 photos?");
+    text.value = Some("Delete 4 photos?".into());
+    let context = screen("app", "w", vec![element(1, Role::Button, "OK"), text], "");
+    let ok = step(None, vec![Act::Press { element: 1 }]);
+    assert_eq!(verdicts(&ok, &context), FINAL);
+}
+
+#[test]
+fn return_after_another_key_waits() {
+    let mut link = element(1, Role::Link, "Home");
+    link.focused = true;
+    let context = screen("firefox", "w", vec![link], "");
+    for key in ["tab", "down"] {
+        let step = step(None, vec![keys(key), keys("enter")]);
+        assert_eq!(verdicts(&step, &context), FINAL, "{key}");
+    }
 }

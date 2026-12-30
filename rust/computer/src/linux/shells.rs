@@ -3,9 +3,9 @@
 //! sight of an application walks it, after that only what it says changed is
 //! read again.
 
-use super::a11y::{Bus, Node, ACCESSIBLE, FRAME, TERMINAL};
+use super::a11y::{Bus, Items, Node, ACCESSIBLE, FRAME, TERMINAL};
 use crate::Element;
-use futures_util::future::{join, join3, join_all};
+use futures_util::future::{join3, join_all};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -158,11 +158,13 @@ impl Shells {
         let pairs = match job {
             Job::Walk => {
                 let frames = bus.children(&root).await.unwrap_or_default();
-                let found = join_all(frames.iter().map(|f| terminals(bus, f.clone()))).await;
+                let items = bus.items(&root.bus).await;
+                let found = join_all(frames.iter().map(|f| terminals(bus, f.clone(), &items))).await;
                 frames.into_iter().zip(found).flat_map(|(f, t)| t.into_iter().map(move |t| (t, f.clone()))).collect()
             }
             Job::Read(added) => {
-                let new = join_all(added.into_iter().map(|a| terminals(bus, a))).await;
+                let items = Items::new();
+                let new = join_all(added.into_iter().map(|a| terminals(bus, a, &items))).await;
                 let new: Vec<Node> = new.into_iter().flatten().filter(|n| !known.iter().any(|k| k.0 == *n)).collect();
                 let framed = join_all(new.into_iter().map(|n| async move {
                     let frame = frame_of(bus, &n).await?;
@@ -213,8 +215,8 @@ impl Shells {
     }
 }
 
-/// The terminals at and under `top`. Only roles and children are asked.
-async fn terminals(bus: &Bus, top: Node) -> Vec<Node> {
+/// The terminals at and under `top`. Only what `items` lacks is asked.
+async fn terminals(bus: &Bus, top: Node, items: &Items) -> Vec<Node> {
     let (mut out, mut seen) = (Vec::new(), HashSet::new());
     let mut level = vec![top];
     for _ in 0..DEPTH {
@@ -223,13 +225,9 @@ async fn terminals(bus: &Bus, top: Node) -> Vec<Node> {
         if level.is_empty() || seen.len() >= NODES {
             break;
         }
-        let read = join_all(level.iter().map(|n| async move {
-            let (role, children) = join(bus.role(n), bus.children(n)).await;
-            (n.clone(), role.ok(), children.unwrap_or_default())
-        }))
-        .await;
+        let read = join_all(level.iter().map(|n| async move { (n.clone(), bus.roles(n, items).await) })).await;
         level = Vec::new();
-        for (node, role, children) in read {
+        for (node, (role, children)) in read {
             match role {
                 Some(TERMINAL) => out.push(node),
                 Some(_) => level.extend(children),
@@ -249,4 +247,23 @@ async fn frame_of(bus: &Bus, node: &Node) -> Option<Node> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fake::{self, Cache};
+    use super::*;
+
+    #[test]
+    fn terminals_are_found_from_one_call() {
+        async_io::block_on(async {
+            let mut specs = fake::window();
+            specs[5].role = TERMINAL;
+            let (_app, bus, log) = fake::app(&specs, Cache::Whole, false).await;
+            let items = bus.items(":1.1").await;
+            let found = terminals(&bus, fake::node("/frame"), &items).await;
+            assert_eq!(found, [fake::node("/gone")]);
+            assert_eq!(log.all(), 1);
+        });
+    }
 }

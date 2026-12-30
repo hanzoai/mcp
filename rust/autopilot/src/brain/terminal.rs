@@ -80,10 +80,11 @@ pub(super) fn name_of(i: usize, t: &Terminal) -> String {
 
 fn doing(i: usize, t: &Terminal) -> String {
     let state = match t.state {
-        State::Working => "working",
-        State::Asking => "waiting for an answer",
-        State::Failed => "failed",
-        State::Idle => "idle",
+        State::Working => "working".into(),
+        State::Asking => "waiting for an answer".into(),
+        State::Waiting => t.limit.map_or_else(|| "waiting".into(), |l| l.to_string()),
+        State::Failed => "failed".into(),
+        State::Idle => "idle".to_string(),
     };
     let last = t
         .question

@@ -4,8 +4,8 @@
 use super::lock;
 use super::run::{same, Core};
 use crate::brain::{self, Plan, Screen};
-use crate::guard;
-use crate::{Mode, Source, State, Terminal};
+use crate::guard::{self, Kind};
+use crate::{Act, Mode, Source, State, Terminal};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,7 @@ impl Core {
             Err(_) => false,
         };
         if mode == Mode::Autopilot {
+            self.note_limits(&terminals);
             if !quiet {
                 return;
             }
@@ -86,7 +87,12 @@ impl Core {
         let Some(question) = &terminal.question else {
             return false;
         };
-        if guard::question(question).secret {
+        let prompt = guard::question(question);
+        if prompt.secret {
+            return true;
+        }
+        if let (Some(_), Kind::Menu(choices)) = (terminal.limit, &prompt.kind) {
+            self.sit_out(terminal, choices);
             return true;
         }
         let epoch = self.shared.epoch.load(Ordering::SeqCst);
@@ -124,8 +130,29 @@ impl Core {
         if !self.live(epoch) {
             return true;
         }
+        let why = format!("Answer \"{answer}\" to the waiting question.");
+        self.offer(terminal, acts, why, source, epoch);
+        true
+    }
+
+    /// Puts standing work for one terminal before the guard.
+    pub(super) fn offer(
+        &mut self,
+        terminal: &Terminal,
+        acts: Vec<Act>,
+        why: String,
+        source: Source,
+        epoch: u64,
+    ) {
+        let mut terminals = self.shown.clone();
+        for t in terminals
+            .iter_mut()
+            .filter(|t| t.element == terminal.element)
+        {
+            t.clone_from(terminal);
+        }
         let screen = Screen {
-            terminals: self.shown.clone(),
+            terminals,
             ..Screen::default()
         };
         let plan = Plan {
@@ -136,7 +163,7 @@ impl Core {
                 terminal.cwd.as_deref().unwrap_or("an unknown directory")
             ),
             terminal: Some(terminal.element),
-            why: format!("Answer \"{answer}\" to the waiting question."),
+            why,
             source,
         };
         let job = self.job(
@@ -149,6 +176,5 @@ impl Core {
             epoch,
         );
         self.put(job);
-        true
     }
 }

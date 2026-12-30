@@ -84,6 +84,49 @@ pub struct Screen {
     /// The focused window's controls.
     pub elements: Vec<Element>,
     pub terminals: Vec<Terminal>,
+    pub menus: Menus,
+}
+
+/// Whether a control's name is the command that looks for text.
+pub(crate) fn find_command(name: &str) -> bool {
+    lang::meanings(&find::label(name)).contains(&"search")
+}
+
+/// Whether the act brings up a find box: the shortcut for it, or a press on
+/// the command, which may be among `elements`.
+pub(crate) fn finds(act: &Act, elements: &[Element]) -> bool {
+    match act {
+        Act::Keys { chord } => [false, true]
+            .iter()
+            .any(|terminal| lang::chord("find", *terminal).as_ref() == Some(chord)),
+        Act::Press { element } => elements.iter().any(|e| {
+            e.id == *element
+                && matches!(e.role, Role::Button | Role::Menu | Role::Item)
+                && find_command(&e.name)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether the control is a find box with the keyboard: a field named for
+/// searching, or a nameless one the keyboard has just come to. `had` is what
+/// had the keyboard before.
+pub(crate) fn search_box(e: &Element, had: Option<u64>) -> bool {
+    let label = find::label(&e.name);
+    let named = std::iter::once(label.as_str())
+        .chain(label.split(' '))
+        .any(|word| lang::meanings(word).contains(&"search"));
+    let fresh = label.is_empty() && had != Some(e.id);
+    e.focused && e.role == Role::Field && !e.secret && (named || fresh)
+}
+
+/// Whether a window's menus list every command it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Menus {
+    /// Some keys are in no menu.
+    #[default]
+    Partial,
+    Complete,
 }
 
 /// Acts for the guard to judge.
@@ -227,11 +270,6 @@ impl Brain {
         held(&self.past).offer(Vec::new());
     }
 
-    /// Whether a model can be asked.
-    pub fn ready(&self) -> bool {
-        self.models.pick(false).is_ok()
-    }
-
     /// Turns the cloud on or off.
     pub fn set_cloud(&mut self, on: bool) {
         self.models.config.cloud = on;
@@ -274,7 +312,7 @@ impl Brain {
     fn think(&self, part: &str, screen: &Screen, eyes: &mut dyn Eyes) -> Result<Thought> {
         let (out, tongue, _) = self.decide(part, screen, eyes);
         match out {
-            rules::Out::Act { plan, .. } => Ok(Thought::Act(plan)),
+            rules::Out::Act { plan, .. } | rules::Out::Twins(plan, _) => Ok(Thought::Act(plan)),
             rules::Out::Say(text) | rules::Out::No(text) | rules::Out::Lost(text) => {
                 Ok(Thought::Say(text))
             }

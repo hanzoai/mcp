@@ -41,7 +41,7 @@ test:
       cargo test --manifest-path rust/Cargo.toml --lib broker
       cargo test --manifest-path rust/Cargo.toml --test test_broker --test test_broker_red_review
 
-  - name: autopilot-tests
+  - name: desktop-tests
     run: |
       set -euo pipefail
       export CARGO_NET_GIT_FETCH_WITH_CLI=true

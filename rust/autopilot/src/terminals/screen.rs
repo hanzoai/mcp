@@ -1,6 +1,7 @@
 //! What a terminal's screen says: the question it is stopped at, whether it is
 //! busy, which agent drew it, the prompt it ends on. Pure text in, facts out.
 
+use chrono::{DateTime, TimeZone, Timelike};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -40,7 +41,12 @@ pub(crate) const AGENTS: &[Agent] = &[
     Agent {
         name: "agy",
         bins: &["agy"],
-        signs: &["esc to cancel", "Antigravity", "ctrl+b to send a long task"],
+        signs: &[
+            "esc to cancel",
+            "Antigravity",
+            "ctrl+b to send a long task",
+            "Add AI credits",
+        ],
         busy: &["esc to cancel", "Running command..."],
         failed: &["⚠ Error", "Agent execution terminated"],
         title: &[],
@@ -123,11 +129,67 @@ pub(crate) enum Question {
     Cut,
 }
 
+/// When a screen says its usage limit lifts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reset {
+    /// A time of day, and whether it was called tomorrow.
+    At {
+        hour: u32,
+        minute: u32,
+        tomorrow: bool,
+    },
+    /// So many seconds from now.
+    In(u64),
+    /// Not said in a form that is read.
+    Unsaid,
+}
+
+impl Reset {
+    /// Unix seconds it lifts, settled at `seen`, the first sighting. A time of
+    /// day already past is tomorrow's. One called "tomorrow" is the next
+    /// day's, unless first seen in the hour after midnight with that time still
+    /// ahead: it was said before midnight and means today.
+    pub(crate) fn until<Z: TimeZone>(self, seen: DateTime<Z>) -> Option<u64> {
+        let at = match self {
+            Reset::Unsaid => return None,
+            Reset::In(seconds) => {
+                return u64::try_from(seen.timestamp()).ok()?.checked_add(seconds)
+            }
+            Reset::At {
+                hour,
+                minute,
+                tomorrow,
+            } => {
+                let zone = seen.timezone();
+                let on = |day: chrono::NaiveDate| {
+                    zone.from_local_datetime(&day.and_hms_opt(hour, minute, 0)?)
+                        .earliest()
+                };
+                let day = seen.date_naive();
+                let today = on(day)?;
+                let next = if tomorrow {
+                    !(seen.hour() == 0 && today > seen)
+                } else {
+                    today <= seen
+                };
+                if next {
+                    on(day.succ_opt()?)?
+                } else {
+                    today
+                }
+            }
+        };
+        u64::try_from(at.timestamp()).ok()
+    }
+}
+
 /// The facts read from one screen.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Screen {
     /// A question with its options, waiting for an answer.
     pub question: Option<Question>,
+    /// The agent says its usage limit is reached.
+    pub limit: Option<Reset>,
     /// A spinner or an interrupt hint is on screen.
     pub busy: bool,
     /// The one agent whose frame is visible.
@@ -177,6 +239,30 @@ static FAILURE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     ))
     .ok()
 });
+
+static LIMIT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)you(?:'|’| ha)ve (?:hit|reached) your [^.\n]{0,40}?(?:limit|quota)",
+        r"|(?:quota|usage|session|weekly|\d+-hour) (?:limit )?reached"
+    ))
+    .ok()
+});
+static RESET_AT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:resets?|try again)\s+(?:at\s+)?(?:(?P<day>tomorrow)\s+)?(?:at\s+)?",
+        r"(?P<h>\d{1,2})(?::(?P<m>\d\d))?(?:\s*(?P<half>[ap])\.?m\b)?"
+    ))
+    .ok()
+});
+static RESET_IN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:resets?|try again|reset after)\s+(?:(?:in|after)\s+)?",
+        r"(?P<span>(?:\d+\s*[dhms][a-z]*[\s,]*(?:and\s+)?)+)"
+    ))
+    .ok()
+});
+static SPAN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)(?P<n>\d+)\s*(?P<unit>[dhms])").ok());
 
 fn matches(re: &LazyLock<Option<Regex>>, text: &str) -> bool {
     re.as_ref().is_some_and(|r| r.is_match(text))
@@ -301,6 +387,154 @@ fn options(lines: &[&str]) -> Option<Question> {
     })
 }
 
+/// A menu moved with the arrows and taken with Enter, with no numbers. It is
+/// told by the key hint under it and the one marked option, and is read into a
+/// numbered list, the one form a menu is answered in.
+fn arrows(lines: &[&str]) -> Option<Question> {
+    let filled: Vec<usize> = (0..lines.len())
+        .filter(|&i| !inner(lines[i]).is_empty())
+        .collect();
+    let hint = filled[filled.len().saturating_sub(4)..]
+        .iter()
+        .copied()
+        .rfind(|&i| {
+            let l = lines[i].to_lowercase();
+            l.contains('↑') && l.contains('↓') && (l.contains("select") || l.contains("navigate"))
+        })?;
+    let option = |line: &str| {
+        let rest = line.trim_start().strip_prefix(['>', '›', '❯'])?;
+        (rest.starts_with(' ') && !rest.trim().is_empty())
+            .then(|| line.chars().count() - rest.trim_start().chars().count())
+    };
+    let marked = (0..hint).rev().find(|&i| option(lines[i]).is_some())?;
+    let column = option(lines[marked])?;
+    let indent = |line: &str| line.chars().take_while(|c| c.is_whitespace()).count();
+    let inside = |i: usize| i == marked || lines[i].is_empty() || indent(lines[i]) >= column;
+    let mut start = hint;
+    while start > 0 && inside(start - 1) {
+        start -= 1;
+    }
+    if start > marked {
+        return None;
+    }
+    // Each row: how far in it is, its words, whether it carries the mark.
+    let rows: Vec<(usize, &str, bool)> = (start..hint)
+        .filter(|&i| !inner(lines[i]).is_empty())
+        .map(|i| {
+            let text = lines[i].trim_start();
+            if i == marked {
+                (
+                    column,
+                    text.trim_start_matches(['>', '›', '❯']).trim(),
+                    true,
+                )
+            } else {
+                (indent(lines[i]), text, false)
+            }
+        })
+        .collect();
+    // An option may have a line of description under it: set further in, or
+    // else every second line and longer than the option it describes.
+    let deeper = rows.iter().any(|r| r.0 > column);
+    let paired = !deeper
+        && rows.len() >= 4
+        && rows.len() % 2 == 0
+        && rows
+            .chunks(2)
+            .all(|p| p[1].1.chars().count() > p[0].1.chars().count());
+    if paired && rows.iter().position(|r| r.2)? % 2 == 1 {
+        return Some(Question::Cut);
+    }
+    let options: Vec<&(usize, &str, bool)> = rows
+        .iter()
+        .step_by(if paired { 2 } else { 1 })
+        .filter(|r| r.0 == column)
+        .collect();
+    if !(2..=9).contains(&options.len()) || options.iter().filter(|r| r.2).count() != 1 {
+        return None;
+    }
+    let mut block: Vec<String> = lines[..start]
+        .iter()
+        .rev()
+        .filter(|l| !inner(l).is_empty())
+        .take_while(|l| !rule(l))
+        .take(4)
+        .map(|l| inner(l).to_string())
+        .collect();
+    block.reverse();
+    block.extend(options.iter().enumerate().map(|(n, r)| {
+        let mark = if r.2 { "❯" } else { " " };
+        format!("{mark} {}. {}", n + 1, r.1)
+    }));
+    Some(Question::Whole(block.join("\n")))
+}
+
+/// The reset time said last in `text`.
+fn reset(text: &str) -> Reset {
+    let at = RESET_AT.as_ref().and_then(|re| {
+        let c = re
+            .captures_iter(text)
+            .filter(|c| c.name("m").is_some() || c.name("half").is_some())
+            .last()?;
+        let mut hour: u32 = c.name("h")?.as_str().parse().ok()?;
+        let minute: u32 = c.name("m").map_or(Some(0), |m| m.as_str().parse().ok())?;
+        if let Some(half) = c.name("half") {
+            if !(1..=12).contains(&hour) {
+                return None;
+            }
+            hour = hour % 12
+                + if half.as_str().eq_ignore_ascii_case("p") {
+                    12
+                } else {
+                    0
+                };
+        }
+        (hour < 24 && minute < 60).then(|| {
+            let found = Reset::At {
+                hour,
+                minute,
+                tomorrow: c.name("day").is_some(),
+            };
+            (c.get(0).map_or(0, |m| m.start()), found)
+        })
+    });
+    let after = RESET_IN.as_ref().and_then(|re| {
+        let c = re.captures_iter(text).last()?;
+        let mut seconds = 0u64;
+        for part in SPAN.as_ref()?.captures_iter(c.name("span")?.as_str()) {
+            let unit = match part.name("unit")?.as_str() {
+                "d" | "D" => 86_400,
+                "h" | "H" => 3600,
+                "m" | "M" => 60,
+                _ => 1,
+            };
+            let n: u64 = part.name("n")?.as_str().parse().ok()?;
+            seconds = seconds.saturating_add(n.saturating_mul(unit));
+        }
+        Some((c.get(0)?.start(), Reset::In(seconds)))
+    });
+    [at, after]
+        .into_iter()
+        .flatten()
+        .max_by_key(|found| found.0)
+        .map_or(Reset::Unsaid, |found| found.1)
+}
+
+/// The usage limit the bottom of the screen reports. An agent that has said
+/// more since has gone on, and its own sentences about limits are not one.
+fn limit(filled: &[&str]) -> Option<Reset> {
+    let near = &filled[filled.len().saturating_sub(30)..];
+    let said = |l: &&str| l.starts_with("⏺ ") || l.starts_with("• ") || l.starts_with("● ");
+    let reports = |l: &&str| !said(l) && matches(&LIMIT, l);
+    let first = near.iter().position(reports)?;
+    let last = near.iter().rposition(reports)?;
+    if near[last + 1..].iter().any(said) {
+        return None;
+    }
+    let text: Vec<&str> = near[first..].iter().map(|l| inner(l)).collect();
+    Some(reset(&text.join(" ")))
+}
+
 /// A y/n or password prompt on the last line, with the lines that led to it up
 /// to the command that was typed.
 fn line_prompt(lines: &[&str]) -> Option<Question> {
@@ -393,11 +627,16 @@ pub(crate) fn read(text: &str) -> Screen {
         screen.failed = matches(&FAILURE, &lines[from..end].join("\n"));
         return screen;
     }
-    screen.question = options(recent).or_else(|| line_prompt(recent));
+    screen.question = options(recent)
+        .or_else(|| arrows(recent))
+        .or_else(|| line_prompt(recent));
     screen.busy = AGENTS
         .iter()
         .any(|a| a.busy.iter().any(|b| bottom.contains(b)))
         || matches(&SPINNER, &bottom);
+    if !screen.busy {
+        screen.limit = limit(&filled);
+    }
     if screen.question.is_none() && !screen.busy && agent.is_some() {
         screen.question = prose(recent).map(Question::Whole);
     }

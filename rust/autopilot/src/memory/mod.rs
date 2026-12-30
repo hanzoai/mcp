@@ -138,6 +138,7 @@ fn state_name(state: State) -> &'static str {
     match state {
         State::Working => "working",
         State::Asking => "asking",
+        State::Waiting => "waiting",
         State::Failed => "failed",
         State::Idle => "idle",
     }

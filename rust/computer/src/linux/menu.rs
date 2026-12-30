@@ -262,10 +262,21 @@ async fn models(session: &zbus::Connection, gtk: &[String; 4], window: u64, pid:
 
 /// Runs an exported command.
 pub(super) async fn press(session: &zbus::Connection, handle: &Handle) -> Result<()> {
+    // An error reply is a refusal; any other failure may follow delivery.
+    let sent = |done: Result<()>| {
+        done.map_err(|e| {
+            let refused = matches!(e.downcast_ref(), Some(zbus::Error::MethodError(..)));
+            if refused {
+                e
+            } else {
+                e.context(crate::Unsure)
+            }
+        })
+    };
     match handle {
         Handle::Item { bus, path, item } => {
             let body = (*item, "clicked", Value::from(0i32), 0u32);
-            a11y::call(session, (bus, path), DBUSMENU, "Event", &body).await
+            sent(a11y::call(session, (bus, path), DBUSMENU, "Event", &body).await)
         }
         Handle::Action { bus, path, name, target } => {
             let target: Vec<Value<'_>> = match target {
@@ -273,7 +284,7 @@ pub(super) async fn press(session: &zbus::Connection, handle: &Handle) -> Result
                 None => Vec::new(),
             };
             let body = (name.as_str(), target, HashMap::<&str, Value<'_>>::new());
-            a11y::call(session, (bus, path), ACTIONS, "Activate", &body).await
+            sent(a11y::call(session, (bus, path), ACTIONS, "Activate", &body).await)
         }
         Handle::Node(..) => bail!("not an exported command"),
     }

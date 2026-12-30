@@ -108,7 +108,7 @@ fn a_box_beside_a_row_named_twice_is_ticked() {
         };
         e
     };
-    let mut tick = at(3, "", Role::Check, 20, 20);
+    let mut tick = at(3, "", Role::Check, 70, 20);
     tick.value = Some("off".into());
     let mut desk = settings(vec![
         at(1, "Bravo", Role::Item, 100, 80),
@@ -116,6 +116,54 @@ fn a_box_beside_a_row_named_twice_is_ticked() {
         tick,
     ]);
     desk.check(&[("tick Bravo", "press #3")]);
+}
+
+#[test]
+fn a_box_far_from_a_row_is_not_its_box() {
+    let at = |id, name: &str, role, x, w| {
+        let mut e = control(id, role, name);
+        e.rect = crate::Rect {
+            x,
+            y: 100,
+            w,
+            h: 20,
+        };
+        e
+    };
+    let mut other = at(3, "", Role::Check, 600, 20);
+    other.value = Some("off".into());
+    let mut desk = settings(vec![at(1, "Bravo", Role::Item, 0, 200), other]);
+    let said = desk.say("tick Bravo");
+    assert!(!said.contains("#3"), "{said}");
+}
+
+#[test]
+fn a_box_far_off_a_text_is_not_its_box() {
+    let at = |id, name: &str, role, x, w| {
+        let mut e = control(id, role, name);
+        e.rect = crate::Rect {
+            x,
+            y: 100,
+            w,
+            h: 20,
+        };
+        e
+    };
+    let mut before = at(3, "", Role::Check, 40, 20);
+    before.value = Some("off".into());
+    let mut beyond = at(3, "", Role::Check, 900, 20);
+    beyond.value = Some("off".into());
+    for elements in [
+        vec![before, at(1, "Bravo", Role::Text, 600, 80)],
+        vec![
+            at(1, "Bravo", Role::Text, 0, 80),
+            at(2, "Charlie", Role::Text, 400, 80),
+            beyond,
+        ],
+    ] {
+        let said = settings(elements).say("tick Bravo");
+        assert!(!said.contains("#3"), "{said}");
+    }
 }
 
 #[test]

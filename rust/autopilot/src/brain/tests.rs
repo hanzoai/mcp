@@ -42,6 +42,7 @@ fn terminal(element: u64, program: &str, question: Option<&str>) -> Terminal {
         },
         since: 0,
         question: question.map(str::to_string),
+        limit: None,
         tail: question.unwrap_or("$ ").into(),
         own: false,
     }
@@ -75,6 +76,7 @@ fn screen() -> Screen {
             .map(|(i, n)| element(i as u64 + 1, Role::Button, n))
             .collect(),
         terminals: vec![terminal(50, "codex", Some(ASKS)), terminal(51, "zsh", None)],
+        menus: Menus::default(),
     }
 }
 

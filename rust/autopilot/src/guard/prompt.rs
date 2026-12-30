@@ -48,6 +48,13 @@ pub fn once(label: &str) -> bool {
     ONCE.contains(&label.trim().to_ascii_lowercase().as_str())
 }
 
+/// Whether this option of a usage limit's menu waits it out: it spends nothing
+/// and changes nothing.
+pub fn waits(label: &str) -> bool {
+    let l = label.trim().to_ascii_lowercase();
+    l == "not now" || l.starts_with("stop and wait") || l.starts_with("wait ")
+}
+
 /// Whether this option turns the request down.
 pub fn declines(label: &str) -> bool {
     let l = label.trim().to_ascii_lowercase();

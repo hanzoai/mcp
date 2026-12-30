@@ -1877,6 +1877,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "base64 0.22.1",
+ "chrono",
  "dirs 5.0.1",
  "flate2",
  "futures-util",
