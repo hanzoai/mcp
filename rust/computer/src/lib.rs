@@ -1,7 +1,9 @@
 //! Native desktop control. One trait, one implementation per platform:
-//! Linux (AT-SPI over D-Bus, XTEST, MIT-SHM), macOS (AXUIElement, CGEvent),
+//! Linux (AT-SPI over D-Bus, XTEST, MIT-SHM, DAMAGE), macOS (AXUIElement, CGEvent),
 //! Windows (UI Automation, SendInput). Nothing here starts a process, except
 //! `Act::Open`, whose purpose is to start one.
+
+pub mod canvas;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -203,6 +205,17 @@ pub trait Native: Send {
     /// counts, so none is lost between a look and a wait. False when `within`
     /// passed first.
     fn wait(&mut self, within: Duration) -> Result<bool>;
+    /// Sleeps until pixels of the screen may have changed, at most `within`, and
+    /// says where, in the units of `Rect`; empty when none did. A platform that
+    /// cannot say where gives the whole screen when `wait` hears a change, and
+    /// the reader compares.
+    fn damage(&mut self, within: Duration) -> Result<Vec<Rect>> {
+        if !self.wait(within)? {
+            return Ok(Vec::new());
+        }
+        let (w, h) = self.screen()?;
+        Ok(vec![Rect { x: 0, y: 0, w, h }])
+    }
 }
 
 /// Gets the word reader ready, which on macOS takes tens of seconds the first

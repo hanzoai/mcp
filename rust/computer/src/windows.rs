@@ -4,6 +4,7 @@
 
 #[path = "common.rs"]
 mod common;
+mod damage;
 mod events;
 mod input;
 mod menu;
@@ -60,6 +61,8 @@ pub struct Windows {
     /// Menu commands by element id, as (window, command number).
     commands: HashMap<u64, (u64, u32)>,
     tabs: Tabs,
+    /// Desktop duplication, opened at the first wait for damage.
+    duplication: Option<damage::Damage>,
     trees: Cache<u64, Tree>,
     /// Windows whose page has been waited for.
     waited: HashSet<u64>,
@@ -108,6 +111,7 @@ impl Windows {
             handles: HashMap::new(),
             commands: HashMap::new(),
             tabs: Tabs::default(),
+            duplication: None,
             trees: Cache::new(),
             waited: HashSet::new(),
             _apartment: apartment,
@@ -521,6 +525,25 @@ impl Native for Windows {
                 idle
             }
         }
+    }
+
+    fn damage(&mut self, within: Duration) -> Result<Vec<Rect>> {
+        if self.duplication.is_none() {
+            self.duplication = damage::Damage::open().ok();
+        }
+        if let Some(duplication) = &mut self.duplication {
+            match duplication.wait(within) {
+                Ok(areas) => return Ok(areas),
+                // Lost at a mode change or a secure desktop: opened again next time.
+                Err(_) => self.duplication = None,
+            }
+        }
+        // No duplication here, as in a remote session: the reader compares.
+        if !self.wait(within)? {
+            return Ok(Vec::new());
+        }
+        let (w, h) = screen::size();
+        Ok(vec![Rect { x: 0, y: 0, w, h }])
     }
 
     fn wait(&mut self, within: Duration) -> Result<bool> {

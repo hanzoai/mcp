@@ -10,6 +10,7 @@ use hanzo_autopilot::pilot::{Parts, Scan};
 use hanzo_autopilot::seat::{self, encode, Seat};
 use hanzo_autopilot::{Act, Element, Mode, Native, Rect, Role, Terminal, Tree, Window};
 use hanzo_computer::Shot;
+use hanzo_fleet::View;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -106,11 +107,13 @@ impl Native for Desk {
         self.0.lock().unwrap().push(act.clone());
         Ok(())
     }
-    fn shot(&mut self, _: Option<Rect>) -> Result<Shot> {
+    // A black screen, the size asked for.
+    fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
+        let Rect { w, h, .. } = rect.unwrap_or(RECT);
         Ok(Shot {
-            w: 1,
-            h: 1,
-            rgba: vec![0; 4],
+            w: w as u32,
+            h: h as u32,
+            rgba: [0, 0, 0, 255].repeat((w * h) as usize),
         })
     }
     fn screen(&mut self) -> Result<(i32, i32)> {
@@ -194,19 +197,17 @@ fn call(node: &zapd::Node, action: &str, args: Value) -> Value {
     })
 }
 
-/// One watch: the envelope and the picture after it.
-fn watch(node: &zapd::Node, have: u64) -> (Value, Vec<u8>) {
-    let to = until("the seat", || {
-        zapd::block_on(seat::find(node)).ok().flatten()
-    });
-    let payload = encode(
-        "watch",
-        &[("args".into(), json!({"have": have}).to_string())],
-    );
-    let answer = zapd::block_on(node.call(&to, payload, Duration::from_secs(20))).expect("watch");
-    let n = u32::from_le_bytes(answer[..4].try_into().unwrap()) as usize;
-    let envelope = serde_json::from_slice(&answer[4..4 + n]).expect("JSON");
-    (envelope, answer[4 + n..].to_vec())
+/// Watches over `stream`: how things stand, and the first picture pushed.
+fn watch(stream: &mut UnixStream) -> (Value, View, Vec<u8>) {
+    let answer = ask(stream, "watch", json!({}));
+    let event = loop {
+        let event = next(stream, frame::EVENT);
+        if View::read(&event.payload).is_some() {
+            break event;
+        }
+    };
+    let (view, pictures) = View::read(&event.payload).expect("a view");
+    (answer, view, pictures.to_vec())
 }
 
 /// A client on the router's socket that asked for events.
@@ -372,14 +373,18 @@ fn one_seat_answers_the_login() {
     let stopped = call(&node, "stop", json!({"goal": id.to_string()}));
     assert_eq!(stopped["ok"], true, "{stopped}");
 
-    // A watcher gets the picture, waits for news, and its acts arrive.
-    let (first, picture) = watch(&node, 0);
-    assert_eq!(first["data"]["changed"], true, "{first}");
+    // The person far away was told.
+    let event = next(&mut far, frame::EVENT);
+    serde_json::from_slice::<Value>(&event.payload).expect("an event is JSON");
+
+    // A watcher gets how things stand and the whole picture, and its acts arrive.
+    let (first, view, picture) = watch(&mut far);
+    assert_eq!(first["data"]["screen"]["w"], 100, "{first}");
+    let View::Frame { parts, .. } = view else {
+        panic!("{view:?}");
+    };
+    assert_eq!((parts[0].w, parts[0].h), (100, 100));
     assert_eq!(picture.get(..2), Some(&[0xff, 0xd8][..]), "a JPEG");
-    let view = first["data"]["view"].as_u64().unwrap();
-    let (same, picture) = watch(&node, view);
-    assert_eq!(same["data"]["changed"], false, "{same}");
-    assert!(picture.is_empty());
     let clicked = call(&node, "click", json!({"x": 5, "y": 6}));
     assert_eq!(clicked["ok"], true, "{clicked}");
     let typed = call(&node, "type", json!({"text": "hi"}));
@@ -400,19 +405,7 @@ fn one_seat_answers_the_login() {
     let wrong = call(&node, "focus_window", json!({"title": "no such"}));
     assert_eq!(wrong["ok"], false, "{wrong}");
 
-    // The person far away was told, reads how things stand, asks and stops.
-    let event = next(&mut far, frame::EVENT);
-    serde_json::from_slice::<Value>(&event.payload).expect("an event is JSON");
-    let route = Frame::new(
-        frame::ROUTE,
-        "far/test",
-        seat::PROVIDER,
-        encode("watch", &[("args".into(), "{}".into())]),
-    );
-    far.write_all(&route.encode()).unwrap();
-    let seen = next(&mut far, frame::RESPONSE).payload;
-    let head = 4 + u32::from_le_bytes(seen[..4].try_into().unwrap()) as usize;
-    assert_eq!(seen.get(head..head + 2), Some(&[0xff, 0xd8][..]), "a JPEG");
+    // The person far away reads how things stand, asks and stops.
     for (action, args) in [
         ("status", json!({})),
         ("click", json!({"x": 5, "y": 6})),

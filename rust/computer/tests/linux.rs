@@ -1127,3 +1127,17 @@ fn gedits_text_and_its_search_box_are_both_read() -> Result<()> {
     std::fs::remove_file(file)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "sends input to a private desktop"]
+fn what_is_drawn_is_told_as_damage() {
+    let mut desk = desk();
+    let at = Rect { x: 40, y: 40, w: 120, h: 90 };
+    // What was drawn before is taken first.
+    while !desk.damage(Duration::from_millis(200)).expect("damage").is_empty() {}
+    let _pane = Pane::new("damaged", at, false, false).expect("a window");
+    let drawn = desk.damage(Duration::from_secs(5)).expect("damage");
+    assert!(drawn.iter().any(|r| r.holds(at.x, at.y)), "{drawn:?}");
+    let shot = desk.shot(Some(at)).expect("pixels");
+    assert_eq!((shot.w, shot.h, &shot.rgba[..4]), (120, 90, &[255, 255, 255, 255][..]));
+}

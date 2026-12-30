@@ -745,6 +745,10 @@ impl Native for Mac {
         self.watch.idle()
     }
 
+    fn damage(&mut self, within: Duration) -> Result<Vec<Rect>> {
+        autoreleasepool(|_| self.capture.damage(within))
+    }
+
     fn wait(&mut self, within: Duration) -> Result<bool> {
         // Besides what has been looked at, listen to what is in front now.
         autoreleasepool(|_| self.refresh());

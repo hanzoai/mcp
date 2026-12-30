@@ -180,6 +180,24 @@ impl Stream {
         self.latest.state().ended.is_none()
     }
 
+    /// Sleeps until a frame newer than `after` arrives, at most `within`; when
+    /// it arrived. The stream delivers one only when the display changed.
+    pub fn newer(&self, after: Option<Instant>, within: Duration) -> Option<Instant> {
+        let old = |state: &mut State| {
+            state.ended.is_none() && state.frame.as_ref().is_none_or(|f| Some(f.at) <= after)
+        };
+        let (state, _) = self
+            .latest
+            .arrived
+            .wait_timeout_while(self.latest.state(), within, old)
+            .unwrap_or_else(PoisonError::into_inner);
+        state
+            .frame
+            .as_ref()
+            .map(|f| f.at)
+            .filter(|at| Some(*at) > after)
+    }
+
     /// Copy the part of the newest frame that starts at (`x`, `y`) pixels, `step`
     /// frame pixels to each one of the picture, averaged. A frame that may not
     /// show what was done at `since` is given a moment to be replaced.

@@ -143,6 +143,8 @@ pub struct Capture {
     streams: HashMap<CGDirectDisplayID, (Screen, Stream)>,
     /// When input was last sent, which the next picture should show.
     pub acted: Option<Instant>,
+    /// When the frame last told as damage arrived.
+    told: Option<Instant>,
 }
 
 impl Capture {
@@ -181,6 +183,24 @@ impl Capture {
             self.streams.insert(id, (screen, stream));
         }
         Ok(touched)
+    }
+
+    /// Sleeps until the main display has a new frame, at most `within`. The
+    /// whole of it is given, and the reader compares.
+    pub fn damage(&mut self, within: Duration) -> Result<Vec<Rect>> {
+        let main = CGMainDisplayID();
+        let rect = rect_of(CGDisplayBounds(main));
+        self.open(rect)?;
+        let Some((_, stream)) = self.streams.get(&main) else {
+            bail!("the display cannot be captured");
+        };
+        Ok(match stream.newer(self.told, within) {
+            Some(at) => {
+                self.told = Some(at);
+                vec![rect]
+            }
+            None => Vec::new(),
+        })
     }
 
     /// Copy what every display shows of `rect` into one canvas.

@@ -15,11 +15,16 @@ use hanzo_autopilot::pilot::{Parts, Pilot};
 use hanzo_autopilot::seat;
 use hanzo_autopilot::terminals::Watch;
 use hanzo_autopilot::{apps, Act, Element, Event, Mode, Native, Rect, Tree, Window};
+use hanzo_computer::canvas::Canvas;
 use hanzo_computer::{native, Screen, Shot, Word};
+use hanzo_fleet::View;
 use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use zapd::frame::{self, Descriptor, Frame};
 
 type Calls = Arc<Mutex<Vec<(&'static str, Instant, Duration)>>>;
 
@@ -255,15 +260,59 @@ impl Ask for Unasked {
     }
 }
 
-/// The seat's `watch`: the envelope's data and the picture's length.
-fn watch(node: &zapd::Node, to: &str, have: u64) -> (Value, usize) {
-    let args = json!({ "have": have }).to_string();
-    let payload = seat::encode("watch", &[("args".into(), args)]);
-    let answer = zapd::block_on(node.call(to, payload, Duration::from_secs(20))).expect("watch");
-    let n = u32::from_le_bytes(answer[..4].try_into().unwrap()) as usize;
-    let envelope: Value = serde_json::from_slice(&answer[4..4 + n]).expect("JSON");
-    assert_eq!(envelope["ok"], true, "{envelope}");
-    (envelope["data"].clone(), answer.len() - 4 - n)
+/// A shot packed as the seat packs it.
+fn jpeg(shot: &Shot) -> Vec<u8> {
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        w: shot.w as i32,
+        h: shot.h as i32,
+    };
+    let mut canvas = Canvas::new(shot.w, shot.h, 1);
+    canvas.paint(whole, shot);
+    canvas.pack(whole, 1600).unwrap().1
+}
+
+/// The next view pushed, taken as seen; its pictures' length.
+fn view(stream: &mut UnixStream, to: &str) -> (View, usize) {
+    loop {
+        let frame = read(stream);
+        if let Some((view, pictures)) = View::read(&frame.payload) {
+            send(stream, to, "seen", json!({}));
+            return (view, pictures.len());
+        }
+    }
+}
+
+fn read(stream: &mut UnixStream) -> Frame {
+    let mut head = [0; 4];
+    stream.read_exact(&mut head).expect("frame");
+    let mut body = vec![0; u32::from_le_bytes(head) as usize];
+    stream.read_exact(&mut body).expect("frame");
+    Frame::decode(&[head.to_vec(), body].concat()).expect("a frame")
+}
+
+fn send(stream: &mut UnixStream, to: &str, action: &str, args: Value) {
+    let payload = seat::encode(action, &[("args".into(), args.to_string())]);
+    let route = Frame::new(frame::ROUTE, "cli/watcher", to, payload);
+    stream.write_all(&route.encode()).expect("send");
+}
+
+/// A circuit of its own on the router, as a watcher holds one.
+fn line() -> UnixStream {
+    let mut stream = UnixStream::connect(zapd::socket_path()).expect("router");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let hello = Descriptor {
+        role: frame::ROLE_CONSUMER,
+        brand: "hanzo".into(),
+        caps: Vec::new(),
+        attrs: Vec::new(),
+    };
+    let hello = Frame::new(frame::HELLO, "cli/watcher", "", frame::encode_hello(&hello));
+    stream.write_all(&hello.encode()).expect("hello");
+    stream
 }
 
 fn spread(what: &str, mut times: Vec<Duration>) {
@@ -320,47 +369,41 @@ fn a_watcher_sees_and_drives() {
         assert!(Instant::now() < end, "no seat on the router");
         std::thread::sleep(Duration::from_millis(10));
     };
-    let (mut delivered, mut framed, mut bytes) = (Vec::new(), Vec::new(), 0);
-    let (first, _) = watch(&node, &to, 0);
-    let mut view = first["view"].as_u64().unwrap();
+    let mut stream = line();
+    send(&mut stream, &to, "watch", json!({}));
+    let (mut framed, mut bytes) = (Vec::new(), 0);
+    while !matches!(view(&mut stream, &to).0, View::Frame { .. }) {}
     for i in 0..30 {
         // Past the rate limit, with whatever the last act changed seen.
-        std::thread::sleep(Duration::from_millis(400));
-        let (now, _) = watch(&node, &to, 0);
-        view = view.max(now["view"].as_u64().unwrap());
-        let (to, have) = (to.clone(), view);
-        let waiting = std::thread::scope(|scope| {
-            let node = &node;
-            let frame = scope.spawn(|| {
-                let (data, length) = watch(node, &to, have);
-                (Instant::now(), data, length)
-            });
-            std::thread::sleep(Duration::from_millis(20));
-            let start = Instant::now();
-            let text = if i % 10 == 9 { "\n" } else { "word " };
-            let answer = zapd::block_on(seat::call(
-                node,
-                "type",
-                &json!({ "text": text }),
-                Duration::from_secs(10),
-            ))
-            .expect("type")
-            .expect("the seat");
-            assert_eq!(answer["ok"], true, "{answer}");
-            let done = Instant::now();
-            delivered.push(done - start);
-            let (at, data, length) = frame.join().unwrap();
-            (start, done, at, data, length)
-        });
-        let (start, _, at, data, length) = waiting;
-        view = data["view"].as_u64().unwrap();
-        if data["changed"] == true {
-            framed.push(at - start);
-            bytes = bytes.max(length);
+        stream
+            .set_read_timeout(Some(Duration::from_millis(400)))
+            .unwrap();
+        let mut head = [0; 4];
+        while stream.read_exact(&mut head).is_ok() {
+            let mut body = vec![0; u32::from_le_bytes(head) as usize];
+            stream.read_exact(&mut body).expect("frame");
+            send(&mut stream, &to, "seen", json!({}));
+        }
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let start = Instant::now();
+        let text = if i % 10 == 9 { "\n" } else { "word " };
+        send(&mut stream, &to, "type", json!({ "text": text }));
+        loop {
+            // The act's answer and how things stand come between.
+            let frame = read(&mut stream);
+            if let Some((shown, pictures)) = View::read(&frame.payload) {
+                send(&mut stream, &to, "seen", json!({}));
+                if matches!(shown, View::Frame { .. }) {
+                    framed.push(start.elapsed());
+                    bytes = bytes.max(pictures.len());
+                    break;
+                }
+            }
         }
     }
-    spread("input to delivered", delivered);
-    println!("frames {} of 30, largest {bytes} bytes", framed.len());
+    println!("largest {bytes} bytes");
     spread("input sent to the frame that shows it", framed);
     drop(seat);
 }
@@ -587,11 +630,7 @@ fn a_list_at_its_end_does_not_move() {
         };
         let window = eye.windows().unwrap().into_iter().find(|w| w.focused);
         let shot = eye.shot(window.map(|w| w.rect)).unwrap();
-        std::fs::write(
-            std::path::Path::new(&to).join(name),
-            seat::jpeg(&shot).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(std::path::Path::new(&to).join(name), jpeg(&shot)).unwrap();
     };
     keep(eye.as_mut(), "end-before.jpg");
     let end = finish(&pilot, &events, &calls, "scroll down");

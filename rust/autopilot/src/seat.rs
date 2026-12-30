@@ -9,7 +9,7 @@
 
 mod screen;
 
-pub use screen::{jpeg, Desk};
+pub use screen::Desk;
 
 use crate::ask::{self, Ask};
 use crate::pilot::{Parts, Pending, Pilot, Request};
@@ -22,7 +22,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -489,7 +489,11 @@ pub fn hold_on(
     let pilot = Arc::new(Pilot::seated(parts, Arc::from(ask))?);
     let (end, ended) = watch::channel(false);
     let inner = Arc::new(Inner {
-        eyes: screen::Eyes::start(pilot.clone(), desk.clone())?,
+        eyes: {
+            let pilot = pilot.clone();
+            let state = move || screen::state(&pilot.snapshot());
+            screen::Eyes::start(state, desk.clone())?
+        },
         hands: screen::Hands::start(pilot.clone(), desk)?,
         pilot,
         lock: Mutex::new(Some(lock)),
@@ -732,6 +736,15 @@ fn reply(out: &mpsc::UnboundedSender<Frame>, to: String) -> screen::Reply {
     })
 }
 
+/// Pushes to `to`, for as long as the connection writes.
+fn push(out: &mpsc::UnboundedSender<Frame>, to: String) -> screen::Push {
+    let out = out.clone();
+    Box::new(move |payload| {
+        out.send(Frame::new(frame::EVENT, "", to.as_str(), payload))
+            .is_ok()
+    })
+}
+
 /// One connection: to the router, or from a caller through the daemon.
 /// `person` says the other end is the person, who dialled from another computer.
 async fn session<S>(
@@ -786,6 +799,9 @@ where
     });
     let mut listeners = Listeners::default();
     let mut sound = Sound::default();
+    // Tells this connection's watchers from another's of the same name.
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    let line = LINES.fetch_add(1, Ordering::Relaxed);
     let left = loop {
         let frame = tokio::select! {
             _ = ended.changed() => break false,
@@ -800,12 +816,16 @@ where
                 let id = frame.payload.get(2..).unwrap_or_default();
                 listeners.drop(&String::from_utf8_lossy(id));
                 sound.taps.remove(&*String::from_utf8_lossy(id));
+                inner
+                    .eyes
+                    .gone((line, String::from_utf8_lossy(id).into_owned()));
             }
             frame::ERROR => {
                 let why = String::from_utf8_lossy(&frame.payload);
                 if let Some(gone) = why.strip_prefix("no_route:") {
                     listeners.drop(gone);
                     sound.taps.remove(gone);
+                    inner.eyes.gone((line, gone.to_string()));
                 }
             }
             frame::ROUTE => {
@@ -841,8 +861,20 @@ where
                         Err(e) => answer(Err(e)),
                     },
                     Some((action, args, _)) if action == "watch" => {
-                        let have = args.get("have").and_then(Value::as_u64).unwrap_or(0);
-                        inner.eyes.watch(have, reply(&out, from));
+                        let number = |key: &str| args.get(key).and_then(Value::as_u64);
+                        let edge = number("edge").and_then(|e| u32::try_from(e).ok());
+                        inner.eyes.watch(
+                            (line, from.clone()),
+                            number("have").unwrap_or(0),
+                            edge.unwrap_or(u32::MAX).max(64),
+                            reply(&out, from.clone()),
+                            push(&out, from),
+                        );
+                        continue;
+                    }
+                    Some((action, ..)) if action == "seen" => {
+                        // What was pushed is taken; this is not answered.
+                        inner.eyes.seen((line, from));
                         continue;
                     }
                     Some((action, args, _)) if screen::Hands::does(&action) => {
@@ -882,6 +914,7 @@ where
         }
     };
     listeners.clear();
+    inner.eyes.left(line);
     drop(out);
     if left {
         // The answer is on its way before the connection closes.

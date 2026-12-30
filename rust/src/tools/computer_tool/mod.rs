@@ -192,6 +192,10 @@ async fn elsewhere(name: &str, args: ComputerToolArgs) -> Result<String> {
     let mut sent = serde_json::to_value(&args)?;
     if let Some(fields) = sent.as_object_mut() {
         fields.retain(|key, value| !value.is_null() && key != "action" && key != "machine");
+        // A picture to be read by a model, no longer than 1600 pixels.
+        if action == "watch" {
+            fields.insert("edge".into(), 1600.into());
+        }
     }
     let answer = hanzo_fleet::ask(Caller::Agent, name, &action, &sent).await?;
     Ok(answer.to_string())
@@ -266,8 +270,6 @@ pub struct ComputerToolArgs {
     pub action: String,
     /// Another computer of the organisation; this one when absent.
     pub machine: Option<String>,
-    /// `watch`: the last view held, so it answers when there is news.
-    pub have: Option<u64>,
     /// One line of `terminals`, to `read`, `send`, `answer` or `stop`.
     pub id: Option<String>,
     /// `start`: an agent or a shell.
@@ -1214,7 +1216,6 @@ BATCH & INFO:
                     "enter": {"type": "boolean", "description": "send: whether Enter follows"},
                     "question": {"type": "string", "description": "answer: the question as you saw it"},
                     "lines": {"type": "integer", "description": "read: how many lines"},
-                    "have": {"type": "integer", "description": "look on another computer: the last view you hold, to wait for news"},
                     "x": {"type": "integer", "description": "X coordinate (or drag start X when end_x is set)"},
                     "y": {"type": "integer", "description": "Y coordinate (or drag start Y when end_y is set)"},
                     "start_x": {"type": "integer", "description": "Explicit drag start X"},

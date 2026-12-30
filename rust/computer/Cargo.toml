@@ -8,16 +8,19 @@ description = "Native desktop control: read a window's controls through the plat
 
 [dependencies]
 anyhow = "1"
+fast_image_resize = "5"
+jpeg-encoder = "0.6"
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io = "2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+libc = "0.2"
 # `read`: inference in pure Rust (MIT or Apache-2.0). The two PaddleOCR models it
 # loads from disk are Apache-2.0; see src/linux/ocr.rs.
 rten = "0.28"
 rten-tensor = "0.28"
-x11rb = { version = "0.13", features = ["xtest", "xinput", "screensaver", "randr", "shape"] }
+x11rb = { version = "0.13", features = ["xtest", "xinput", "screensaver", "randr", "shape", "shm", "damage"] }
 zbus = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -42,7 +45,11 @@ windows = { version = "0.62", features = [
     "Media_Ocr",
     "Storage_Streams",
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Com",

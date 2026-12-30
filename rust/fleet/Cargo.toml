@@ -10,6 +10,7 @@ description = "The seats of an organisation's computers, reached over the zero-t
 anyhow = "1"
 base64 = "0.22"
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "net", "process", "rt", "sync", "time", "macros"] }
 zapd = "1.1.9"

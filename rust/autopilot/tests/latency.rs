@@ -9,7 +9,8 @@ use hanzo_autopilot::brain::{Brain, Config};
 use hanzo_autopilot::memory::Store;
 use hanzo_autopilot::pilot::{Parts, Scan};
 use hanzo_autopilot::{seat, Native, Terminal};
-use hanzo_computer::native;
+use hanzo_computer::canvas::Canvas;
+use hanzo_computer::{native, Rect};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -65,7 +66,7 @@ fn spread(what: &str, mut times: Vec<Duration>) {
 
 #[test]
 #[ignore = "measures the desktop it runs on"]
-fn watch_and_input() {
+fn picture_and_input() {
     let home = tempfile::tempdir().unwrap();
     // Its own router and seat, so the one serving this login is left alone.
     // Before any thread of this process exists: the only test in this file.
@@ -79,7 +80,15 @@ fn watch_and_input() {
         let shot = eye.shot(None).expect("a picture of the screen");
         shots.push(start.elapsed());
         let start = Instant::now();
-        let jpeg = seat::jpeg(&shot).expect("a JPEG");
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            w: shot.w as i32,
+            h: shot.h as i32,
+        };
+        let mut canvas = Canvas::new(shot.w, shot.h, 1);
+        canvas.paint(whole, &shot);
+        let (_, jpeg) = canvas.pack(whole, u32::MAX).expect("a JPEG");
         pictures.push(start.elapsed());
         (size, bytes) = ((shot.w, shot.h), jpeg.len());
     }
@@ -117,18 +126,6 @@ fn watch_and_input() {
         let payload = seat::encode(action, &[("args".into(), args.to_string())]);
         zapd::block_on(node.call(&to, payload, Duration::from_secs(30))).expect(action)
     };
-
-    let start = Instant::now();
-    ask("watch", json!({"have": 0}));
-    say(&format!("first watch: {:.1?}", start.elapsed()));
-    let watches = (0..RUNS)
-        .map(|_| {
-            let start = Instant::now();
-            ask("watch", json!({"have": 0}));
-            start.elapsed()
-        })
-        .collect();
-    spread("watch for the picture already taken", watches);
 
     let mut moves = Vec::new();
     for _ in 0..RUNS {

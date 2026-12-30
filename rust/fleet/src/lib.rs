@@ -1,11 +1,14 @@
 //! The computers of an organisation: one asked by name (`ask`), and all of them
 //! watched (`watch`). A watched computer's seat pushes its list over the kept
-//! circuit; nothing is asked twice.
+//! circuit; nothing is asked twice. A watched screen is pushed the same way, as
+//! [`View`]s.
 
 mod door;
+mod view;
 mod watch;
 
 pub use door::ask;
+pub use view::{Part, View};
 pub use watch::{follow, watch, Computer, ALIVE};
 
 /// Who a request is from, as the far computer is told: it holds an agent to

@@ -1,5 +1,5 @@
 //! Linux: controls and text over AT-SPI2 (D-Bus), input over XTEST, windows
-//! over EWMH, displays over RandR, pixels over GetImage, and words in them read
+//! over EWMH, displays over RandR, pixels over MIT-SHM and DAMAGE, and words in them read
 //! on this machine. Every connection is held open, and every change is told to
 //! us by X and AT-SPI events.
 //!
@@ -9,6 +9,7 @@
 //! `Set`, `Press` and menus, which travel over D-Bus, still work.
 
 mod a11y;
+mod capture;
 mod desk;
 mod input;
 mod menu;
@@ -35,7 +36,7 @@ use watch::Ears;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, ImageFormat, InputFocus,
+    self, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus,
     StackMode,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
@@ -103,6 +104,7 @@ pub struct Linux {
     /// Applications already told that an accessibility client is here.
     told: HashSet<String>,
     reader: Option<ocr::Reader>,
+    pixels: Option<capture::Capture>,
     wayland: bool,
 }
 
@@ -149,6 +151,7 @@ impl Linux {
             held: Vec::new(),
             told: HashSet::new(),
             reader: None,
+            pixels: None,
             wayland: std::env::var_os("WAYLAND_DISPLAY").is_some(),
         };
         desk.warm();
@@ -522,6 +525,14 @@ impl Linux {
         tree
     }
 
+    /// The connection pictures are taken on, opened at the first one.
+    fn pixels(&mut self) -> Result<&mut capture::Capture> {
+        if self.pixels.is_none() {
+            self.pixels = Some(capture::Capture::open()?);
+        }
+        self.pixels.as_mut().context("no picture connection")
+    }
+
     /// The part of the screen meant.
     fn area(&mut self, rect: Option<Rect>) -> Result<Rect> {
         let (sw, sh) = self.screen()?;
@@ -746,18 +757,8 @@ impl Native for Linux {
 
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
         self.seat("capture")?;
-        let Rect { x, y, w, h } = self.area(rect)?;
-        let image =
-            self.x.get_image(ImageFormat::Z_PIXMAP, self.root, x as i16, y as i16, w as u16, h as u16, !0)?.reply()?;
-        let mut rgba = image.data;
-        if rgba.len() != (w * h * 4) as usize {
-            bail!("the display is not 32 bits per pixel");
-        }
-        for p in rgba.as_chunks_mut::<4>().0 {
-            p.swap(0, 2);
-            p[3] = 255;
-        }
-        Ok(Shot { w: w as u32, h: h as u32, rgba })
+        let area = self.area(rect)?;
+        self.pixels()?.shot(area)
     }
 
     fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
@@ -799,6 +800,11 @@ impl Native for Linux {
     fn idle(&mut self) -> Result<Duration> {
         self.seat("telling how long the person has been idle")?;
         self.ears.watch.idle()
+    }
+
+    fn damage(&mut self, within: Duration) -> Result<Vec<Rect>> {
+        self.seat("capture")?;
+        self.pixels()?.damage(within)
     }
 
     fn wait(&mut self, within: Duration) -> Result<bool> {

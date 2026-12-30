@@ -9,7 +9,7 @@
 //! login's computers share a network identity, so a connection may land on
 //! another of them: that one refuses, and the next is tried.
 
-use crate::{encode, Caller};
+use crate::{encode, Caller, View};
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -25,7 +25,7 @@ use zapd::frame::{self, Frame};
 const CONTROLLER: &str = "https://api.hanzo.ai/v1/zt";
 /// How long a circuit may take to open.
 const OPEN: Duration = Duration::from_secs(20);
-/// How long one answer may take; a `watch` is held 5 s.
+/// How long one answer may take.
 const ANSWER: Duration = Duration::from_secs(15);
 
 /// One computer's circuit.
@@ -124,42 +124,62 @@ impl Link {
             "desktop/computer",
             encode(action, &[("args".into(), args.to_string())]),
         );
-        let payload = tokio::time::timeout(ANSWER, async {
+        let (answer, picture) = tokio::time::timeout(ANSWER, async {
             stream.write_all(&request.encode()).await?;
-            loop {
-                match Frame::read(&mut stream).await? {
-                    Some(f) if f.typ == frame::RESPONSE => return Ok(f.payload),
-                    Some(_) => {}
-                    None => return Err(anyhow!("the computer closed the circuit")),
+            let answer = loop {
+                let f = read(&mut stream).await?;
+                if f.typ == frame::RESPONSE {
+                    break f.payload;
                 }
-            }
+            };
+            // A watch is answered with how things stand, and the picture follows.
+            // It is not taken as seen, so nothing more is pushed.
+            let watching = action == "watch" && opened(&answer).is_ok();
+            let picture = match watching {
+                true => Some(picture(&mut stream).await?),
+                false => None,
+            };
+            anyhow::Ok((answer, picture))
         })
         .await
         .map_err(|_| anyhow!("the computer did not answer"))??;
         self.stream = Some(stream);
-        opened(action, &payload)
+        let mut data = opened(&answer)?;
+        if let Some(picture) = picture {
+            data["picture"] = json!(base64::engine::general_purpose::STANDARD.encode(picture));
+        }
+        Ok(data)
     }
 }
 
-/// The data of a response; a `watch` carries its picture after the envelope.
-fn opened(action: &str, payload: &[u8]) -> Result<Value> {
-    let (envelope, picture) = if action == "watch" {
-        let n = payload.get(..4).context("a short answer")?;
-        let n = u32::from_le_bytes(n.try_into()?) as usize;
-        let envelope = payload.get(4..4 + n).context("a short answer")?;
-        (envelope, &payload[4 + n..])
-    } else {
-        (payload, &payload[..0])
-    };
-    let mut envelope: Value = serde_json::from_slice(envelope)?;
+async fn read(stream: &mut TcpStream) -> Result<Frame> {
+    Frame::read(stream)
+        .await?
+        .ok_or_else(|| anyhow!("the computer closed the circuit"))
+}
+
+/// The first picture pushed after a watch: the whole screen, one JPEG.
+async fn picture(stream: &mut TcpStream) -> Result<Vec<u8>> {
+    loop {
+        let f = read(stream).await?;
+        if f.typ != frame::EVENT {
+            continue;
+        }
+        match View::read(&f.payload) {
+            Some((View::Frame { .. }, jpeg)) => return Ok(jpeg.to_vec()),
+            Some((View::Gone(why), _)) => bail!("{why}"),
+            _ => {}
+        }
+    }
+}
+
+/// The data of a response.
+fn opened(payload: &[u8]) -> Result<Value> {
+    let mut envelope: Value = serde_json::from_slice(payload)?;
     if envelope["ok"] != true {
         bail!("{}", envelope["error"].as_str().unwrap_or("refused"));
     }
-    let mut data = envelope["data"].take();
-    if !picture.is_empty() {
-        data["picture"] = json!(base64::engine::general_purpose::STANDARD.encode(picture));
-    }
-    Ok(data)
+    Ok(envelope["data"].take())
 }
 
 /// Asks the daemon on the far side for its seat.
@@ -308,13 +328,19 @@ mod tests {
                     let n = u16::from_le_bytes([f.payload[0], f.payload[1]]) as usize;
                     let action = String::from_utf8_lossy(&f.payload[2..2 + n]).into_owned();
                     let envelope = json!({"ok": action != "no", "data": {"did": action}, "error": "refused here"}).to_string();
-                    let mut payload = envelope.into_bytes();
-                    if action == "watch" {
-                        payload =
-                            [&(payload.len() as u32).to_le_bytes()[..], &payload, b"jpg"].concat();
-                    }
-                    let reply = Frame::new(frame::RESPONSE, "", f.from, payload);
+                    let payload = envelope.into_bytes();
+                    let reply = Frame::new(frame::RESPONSE, "", f.from.clone(), payload);
                     s.write_all(&reply.encode()).await.unwrap();
+                    if action == "watch" {
+                        let whole = View::Frame {
+                            at: 1,
+                            w: 1,
+                            h: 1,
+                            parts: Vec::new(),
+                        };
+                        let pushed = Frame::new(frame::EVENT, "", f.from, whole.write(b"jpg"));
+                        s.write_all(&pushed.encode()).await.unwrap();
+                    }
                 }
             }
         });
