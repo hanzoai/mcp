@@ -141,6 +141,17 @@ impl Mute {
     }
 }
 
+/// An application that never says what it holds in time.
+pub(super) struct Still;
+
+#[zbus::interface(name = "org.a11y.atspi.Accessible")]
+impl Still {
+    async fn get_children(&self) -> Vec<(String, OwnedObjectPath)> {
+        async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+        Vec::new()
+    }
+}
+
 struct Listing {
     rows: Vec<Row>,
     log: Log,

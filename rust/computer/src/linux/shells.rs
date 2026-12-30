@@ -15,6 +15,8 @@ const DEPTH: usize = 40;
 /// The most a first sight of an application is waited for. It is finished in
 /// the background and shows up in a later call.
 const FIRST: Duration = Duration::from_millis(1000);
+/// One that has not answered at all by now may never: it is not waited for.
+const MUTE: Duration = Duration::from_millis(250);
 /// The most a re-read of what changed is waited for.
 const AGAIN: Duration = Duration::from_millis(100);
 /// An application that told of nothing is walked again after this, unwaited.
@@ -40,6 +42,8 @@ struct App {
     /// When the walk that is running began.
     started: Option<Instant>,
     busy: bool,
+    /// It has answered once.
+    heard: bool,
     stale: bool,
     added: Vec<Node>,
     /// The walk that is running, so its end can be waited for.
@@ -134,11 +138,20 @@ impl Shells {
         if !wait {
             return Vec::new();
         }
-        let end = Instant::now() + if first { FIRST } else { AGAIN };
+        let start = Instant::now();
         let mut all = self.lock();
         loop {
-            waits.retain(|(name, round)| all.get(name).is_some_and(|a| a.done < *round));
-            let left = end.saturating_duration_since(Instant::now());
+            let waited = start.elapsed();
+            waits.retain(|(name, round)| {
+                all.get(name).is_some_and(|a| a.done < *round && (a.heard || waited < MUTE))
+            });
+            let silent = waits.iter().any(|(name, _)| all.get(name).is_some_and(|a| !a.heard));
+            let most = match (first, silent) {
+                (true, true) => MUTE,
+                (true, false) => FIRST,
+                (false, _) => AGAIN,
+            };
+            let left = most.saturating_sub(waited);
             if waits.is_empty() || left.is_zero() {
                 break;
             }
@@ -158,6 +171,9 @@ impl Shells {
         let pairs = match job {
             Job::Walk => {
                 let frames = bus.children(&root).await.unwrap_or_default();
+                if let Some(app) = self.lock().get_mut(&root.bus) {
+                    app.heard = true;
+                }
                 let items = bus.items(&root.bus).await;
                 let found = join_all(frames.iter().map(|f| terminals(bus, f.clone(), &items))).await;
                 frames.into_iter().zip(found).flat_map(|(f, t)| t.into_iter().map(move |t| (t, f.clone()))).collect()
@@ -264,6 +280,17 @@ mod tests {
             let found = terminals(&bus, fake::node("/frame"), &items).await;
             assert_eq!(found, [fake::node("/gone")]);
             assert_eq!(log.all(), 1);
+        });
+    }
+
+    #[test]
+    fn an_application_that_never_answers_is_not_waited_out() {
+        async_io::block_on(async {
+            let (app, bus, _log) = fake::app(&fake::window(), Cache::Whole, false).await;
+            app.object_server().at("/still", fake::Still).await.unwrap();
+            let start = Instant::now();
+            Arc::new(Shells::default()).list(&bus, &[fake::node("/still")], false, true);
+            assert!(start.elapsed() < FIRST);
         });
     }
 }
