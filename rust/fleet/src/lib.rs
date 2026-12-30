@@ -3,12 +3,16 @@
 //! circuit; nothing is asked twice. A watched screen is pushed the same way, as
 //! [`View`]s.
 
+mod device;
 mod door;
 mod view;
+mod visit;
 mod watch;
 
-pub use door::ask;
+pub use device::{Device, Id};
+pub use door::{ask, computers};
 pub use view::{Part, View};
+pub use visit::{visit, Button, Command, Picture, Saw};
 pub use watch::{follow, watch, Computer, ALIVE};
 
 /// Who a request is from, as the far computer is told: it holds an agent to

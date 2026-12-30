@@ -15,7 +15,7 @@ use zapd::frame::{self, Frame};
 /// A seat with nothing to say says so this often.
 pub const ALIVE: Duration = Duration::from_secs(5);
 /// Silence longer than this is a computer that has gone.
-const SILENT: Duration = Duration::from_secs(16);
+pub(crate) const SILENT: Duration = Duration::from_secs(16);
 /// The longest wait before a gone computer is dialled again.
 const AGAIN: Duration = Duration::from_secs(30);
 /// What is asked once on each circuit, in order.

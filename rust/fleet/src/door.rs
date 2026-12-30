@@ -9,7 +9,8 @@
 //! login's computers share a network identity, so a connection may land on
 //! another of them: that one refuses, and the next is tried.
 
-use crate::{encode, Caller, View};
+use crate::device::{pick, rows};
+use crate::{encode, Caller, Device, Id, View};
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -33,8 +34,8 @@ const ANSWER: Duration = Duration::from_secs(15);
 pub(crate) struct Link {
     /// Who the far side is told dials.
     pub(crate) caller: Caller,
-    /// The computer's device id.
-    id: String,
+    /// The computer's id.
+    id: Id,
     /// Where the tunnel to it listens.
     at: Option<SocketAddr>,
     tunnel: Option<Child>,
@@ -86,14 +87,14 @@ impl Link {
         if self.at.is_none() {
             let token = token().await?;
             self.id = pick(&devices(&token).await?, machine)?;
-            let (child, at) = tunnel(&self.id, &organisation(&token)?)?;
+            let (child, at) = tunnel(self.id.as_str(), &organisation(&token)?)?;
             self.tunnel = Some(child);
             self.at = Some(at);
         }
         let at = self.at.context("no tunnel")?;
         let end = Instant::now() + OPEN;
         loop {
-            match tokio::time::timeout(ANSWER, dial(at, &self.id, self.caller)).await {
+            match tokio::time::timeout(ANSWER, dial(at, self.id.as_str(), self.caller)).await {
                 Ok(Ok(stream)) => {
                     self.stream = Some(stream);
                     return Ok(());
@@ -246,31 +247,9 @@ pub(crate) async fn devices(token: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&answer.bytes().await?)?)
 }
 
-/// The device id of the computer called `machine`, by name or by id.
-fn pick(list: &Value, machine: &str) -> Result<String> {
-    let all = list["devices"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let field = |d: &Value, key: &str| d[key].as_str().unwrap_or_default().to_string();
-    let found: Vec<String> = all
-        .iter()
-        .filter(|d| field(d, "id") == machine || field(d, "name").eq_ignore_ascii_case(machine))
-        .map(|d| field(d, "id"))
-        .filter(|id| id.starts_with("dev_") && id[4..].bytes().all(|b| b.is_ascii_alphanumeric()))
-        .collect();
-    match found.as_slice() {
-        [id] => Ok(id.clone()),
-        [] => {
-            let names: Vec<String> = all.iter().map(|d| field(d, "name")).collect();
-            bail!("no computer `{machine}`; there are: {}", names.join(", "))
-        }
-        many => bail!(
-            "{} computers are called `{machine}`; name one of: {}",
-            many.len(),
-            many.join(", ")
-        ),
-    }
+/// Every computer of the organisation.
+pub async fn computers() -> Result<Vec<Device>> {
+    Ok(rows(&devices(&token().await?).await?))
 }
 
 /// A `hanzo-zt` that carries a loopback port to the computer's service.
@@ -355,7 +334,7 @@ mod tests {
     #[tokio::test]
     async fn one_circuit_serves_requests_and_opens_again_after_it_drops() {
         let mut link = Link {
-            id: "dev_a".into(),
+            id: Id::parse("dev_a").unwrap(),
             at: Some(far(3).await),
             ..Link::default()
         };
@@ -405,28 +384,12 @@ mod tests {
         let at = shared().await;
         for id in ["dev_a", "dev_b"] {
             let mut link = Link {
-                id: id.into(),
+                id: Id::parse(id).unwrap(),
                 at: Some(at),
                 ..Link::default()
             };
             assert_eq!(run(&mut link, "click").await.unwrap()["on"], id);
         }
-    }
-
-    #[test]
-    fn a_computer_is_named_by_the_person_and_found_by_its_id() {
-        let list = json!({"devices": [
-            {"id": "dev_a1", "name": "isis"},
-            {"id": "dev_b2", "name": "Studio"},
-            {"id": "dev_c3", "name": "studio"},
-        ]});
-        assert_eq!(pick(&list, "ISIS").unwrap(), "dev_a1");
-        assert_eq!(pick(&list, "dev_b2").unwrap(), "dev_b2");
-        assert!(pick(&list, "studio")
-            .unwrap_err()
-            .to_string()
-            .contains("dev_b2, dev_c3"));
-        assert!(pick(&list, "ra").unwrap_err().to_string().contains("isis"));
     }
 
     #[test]
