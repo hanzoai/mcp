@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use zapd::frame::{self, Frame};
@@ -26,6 +26,8 @@ use zapd::frame::{self, Frame};
 const CONTROLLER: &str = "https://api.hanzo.ai/v1/zt";
 /// How long a circuit may take to open.
 const OPEN: Duration = Duration::from_secs(20);
+/// The answer of a computer that is not the one asked for.
+const ELSEWHERE: &str = "HTTP/1.1 421 ";
 /// How long one answer may take.
 const ANSWER: Duration = Duration::from_secs(15);
 
@@ -87,30 +89,23 @@ impl Link {
         if self.at.is_none() {
             let token = token().await?;
             self.id = pick(&devices(&token).await?, machine)?;
-            let (child, at) = tunnel(self.id.as_str(), &organisation(&token)?)?;
+            let (child, at) = tunnel(self.id.as_str(), &organisation(&token)?).await?;
             self.tunnel = Some(child);
             self.at = Some(at);
         }
         let at = self.at.context("no tunnel")?;
         let end = Instant::now() + OPEN;
         loop {
-            match tokio::time::timeout(ANSWER, dial(at, self.id.as_str(), self.caller)).await {
-                Ok(Ok(stream)) => {
+            let tried = tokio::time::timeout(ANSWER, dial(at, self.id.as_str(), self.caller));
+            match tried.await.unwrap_or_else(|_| bail!("no answer")) {
+                Ok(stream) => {
                     self.stream = Some(stream);
                     return Ok(());
                 }
-                failed if Instant::now() >= end => {
-                    let why = match failed {
-                        Ok(Err(e)) => e.to_string(),
-                        _ => "no answer".into(),
-                    };
-                    bail!("cannot reach `{machine}`: {why}");
-                }
                 // Another of the login's computers answered: the next try may
-                // reach the right one, so it goes at once.
-                Ok(Err(e)) if e.to_string().starts_with("HTTP/1.1 421 ") => {}
-                // The tunnel is still logging in, or nothing hosts the name yet.
-                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+                // reach the right one.
+                Err(e) if e.to_string().starts_with(ELSEWHERE) && Instant::now() < end => {}
+                Err(e) => bail!("cannot reach `{machine}`: {e}"),
             }
         }
     }
@@ -198,7 +193,8 @@ async fn dial(at: SocketAddr, id: &str, caller: Caller) -> Result<TcpStream> {
         if head.len() > 4096 {
             bail!("not a door");
         }
-        head.push(stream.read_u8().await?);
+        // The tunnel hangs up when nothing answers to the name.
+        head.push(stream.read_u8().await.context("it is not online")?);
     }
     let head = String::from_utf8_lossy(&head);
     if !head.starts_with("HTTP/1.1 101 ") {
@@ -256,11 +252,28 @@ pub async fn computers() -> Result<Vec<Device>> {
     Ok(rows(&devices(&token().await?).await?))
 }
 
-/// A `hanzo-zt` that carries a loopback port to the computer's service.
-fn tunnel(id: &str, org: &str) -> Result<(Child, SocketAddr)> {
+/// Waits for the tunnel to say it listens, and reads on for as long as it runs.
+async fn ready(log: impl AsyncRead + Unpin + Send + 'static) -> Result<()> {
+    let mut lines = BufReader::new(log).lines();
+    let mut last = String::new();
+    while let Some(line) = lines.next_line().await? {
+        let said: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+        let said = said["msg"].as_str().unwrap_or(&line);
+        if said == "service is listening" {
+            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+            return Ok(());
+        }
+        last = said.to_string();
+    }
+    bail!("the network could not be joined: {last}")
+}
+
+/// A `hanzo-zt` that carries a loopback port to the computer's service, once it
+/// does.
+async fn tunnel(id: &str, org: &str) -> Result<(Child, SocketAddr)> {
     // A port that is free now; the tunnel takes it next.
     let at = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-    let child = Command::new("hanzo-zt")
+    let mut child = Command::new("hanzo-zt")
         .args(["tunnel", "proxy"])
         .arg(format!(
             "{}-computer.{org}:{}",
@@ -276,10 +289,13 @@ fn tunnel(id: &str, org: &str) -> Result<(Child, SocketAddr)> {
         ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .context("run `hanzo-zt`")?;
+    let log = child.stderr.take().context("no log")?;
+    (tokio::time::timeout(OPEN, ready(log)).await)
+        .context("the network took too long to join")??;
     Ok((child, at))
 }
 
@@ -387,6 +403,40 @@ mod tests {
             }
         });
         at
+    }
+
+    /// A computer that is off: the tunnel takes each connection and drops it.
+    #[tokio::test]
+    async fn a_computer_that_is_off_is_dialled_once() {
+        let on = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut link = Link {
+            id: Id::parse("dev_a").unwrap(),
+            at: Some(on.local_addr().unwrap()),
+            ..Link::default()
+        };
+        let dialled = tokio::spawn(async move {
+            let mut count = 0;
+            let quiet = Duration::from_millis(300);
+            while let Ok(taken) = tokio::time::timeout(quiet, on.accept()).await {
+                drop(taken);
+                count += 1;
+            }
+            count
+        });
+        let why = link.ensure("isis").await.unwrap_err().to_string();
+        assert_eq!(why, "cannot reach `isis`: it is not online");
+        assert_eq!(dialled.await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_tunnel_is_used_once_it_says_it_listens() {
+        let log = concat!(
+            "{\"msg\":\"signing in\"}\n",
+            "{\"msg\":\"service is listening\",\"addr\":\"127.0.0.1:1\"}\n"
+        );
+        ready(log.as_bytes()).await.unwrap();
+        let why = ready(&b"{\"msg\":\"signed out\"}\n"[..]).await.unwrap_err();
+        assert!(why.to_string().ends_with("signed out"), "{why}");
     }
 
     #[tokio::test]
