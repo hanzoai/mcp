@@ -1,6 +1,6 @@
 //! A goal: the person's words, the parts they come to, and where each stands.
 //! A step, a new look, the next step. At most twenty steps for a part, a step
-//! that failed is never taken again, and what is not showing is looked for
+//! that failed is not taken again on that screen, and what is not showing is looked for
 //! before giving up. The whole record is saved, so it outlives the process.
 
 use super::find::{self, Name};
@@ -113,8 +113,8 @@ struct Last {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Memo {
-    /// Acts that led nowhere, in the present part.
-    failed: HashSet<u64>,
+    /// Acts that led nowhere in the present part, and the screen each was on.
+    failed: HashSet<(u64, u64)>,
     /// Steps of the present part recorded as done.
     ran: HashSet<u64>,
     /// Those done before a restart: never taken again.
@@ -375,7 +375,7 @@ impl Goal {
     pub(crate) fn missed(&mut self) {
         let looking = self.looking();
         if let Some(last) = self.memo.last.take() {
-            self.memo.failed.insert(last.key);
+            self.memo.failed.insert((last.key, last.print));
         }
         if looking {
             return;
@@ -499,8 +499,9 @@ impl Goal {
         Next::Act(plan)
     }
 
-    fn tried(&self, acts: &[Act]) -> bool {
-        self.memo.failed.contains(&key(acts))
+    /// Whether these acts came to nothing on this very screen.
+    fn tried(&self, acts: &[Act], print: u64) -> bool {
+        self.memo.failed.contains(&(key(acts), print))
     }
 
     /// Whether the act just taken was all there was to do, so another look
@@ -519,7 +520,7 @@ impl Goal {
         if same && last.unsure {
             // Never seen to be sent, and nothing shows it was: chosen again.
         } else if same && (last.looking || !last.finishes) {
-            self.memo.failed.insert(last.key);
+            self.memo.failed.insert((last.key, last.print));
         } else if let Some(then) = last.then {
             self.rewrite(then);
         } else if last.finishes {
@@ -651,7 +652,7 @@ impl Goal {
             self.memo.tongue = tongue;
             match out {
                 Out::Act { plan, then } => {
-                    if self.tried(&plan.acts) {
+                    if self.tried(&plan.acts, print) {
                         self.memo.vain.extend(self.part());
                         let same = say(tongue, "m.same", &[]);
                         if let Some(next) = self.lost(brain, screen, print, same) {
@@ -665,6 +666,17 @@ impl Goal {
                     let finishes = !switch && then.is_none();
                     let looking = then.is_some();
                     return Ok(self.take(plan, print, finishes, then, looking));
+                }
+                Out::Twins(first, rest) => {
+                    let mut all = std::iter::once(first).chain(rest);
+                    if let Some(plan) = all.find(|p| !self.tried(&p.acts, print)) {
+                        return Ok(self.take(plan, print, true, None, false));
+                    }
+                    self.memo.vain.extend(self.part());
+                    let same = say(tongue, "m.same", &[]);
+                    if let Some(next) = self.lost(brain, screen, print, same) {
+                        return Ok(next);
+                    }
                 }
                 Out::Say(text) => {
                     if self.memo.flipped {
@@ -713,7 +725,7 @@ impl Goal {
                     // Looked everywhere a rule knows; the model sees the controls once.
                     let missing = say(tongue, "m.missing", &[("x", &want.said)]);
                     let why = match brain.guess(&part, screen, eyes, tongue) {
-                        Ok(Thought::Act(plan)) if !self.tried(&plan.acts) => {
+                        Ok(Thought::Act(plan)) if !self.tried(&plan.acts, print) => {
                             return Ok(self.take(plan, print, true, None, false));
                         }
                         // No model: the honest end, with what came nearest.
@@ -753,7 +765,7 @@ impl Goal {
                     asked = true;
                     match brain.step(&part, &self.done_in_part(), screen)? {
                         Some(Some(plan)) => {
-                            if self.tried(&plan.acts) {
+                            if self.tried(&plan.acts, print) {
                                 return Ok(Next::Stuck(say(tongue, "m.same", &[])));
                             }
                             if !self.memo.chosen.insert(key(&plan.acts)) {
@@ -795,7 +807,7 @@ impl Goal {
         let closed = eyes.menu().unwrap_or_default();
         if let [e] = find::matches(want, &closed).as_slice() {
             let plan = self.look_plan(screen, vec![Act::Press { element: e.id }], &e.name);
-            if !self.tried(&plan.acts) {
+            if !self.tried(&plan.acts, print) {
                 return Some(self.take(plan, print, true, None, false));
             }
         }
@@ -806,7 +818,7 @@ impl Goal {
             .next();
         if let Some((acts, name)) = more {
             let plan = self.look_plan(screen, acts, &name);
-            if !self.tried(&plan.acts) {
+            if !self.tried(&plan.acts, print) {
                 return Some(self.take(plan, print, false, None, true));
             }
         }
@@ -823,10 +835,10 @@ impl Goal {
             // Down; and where there is nowhere else to look, once that is
             // done, back up.
             let mut acts = scroll(-5);
-            if self.tried(&acts) && !usable().any(place) {
+            if self.tried(&acts, print) && !usable().any(place) {
                 acts = scroll(5);
             }
-            if self.memo.scrolls < SCROLLS && !self.tried(&acts) {
+            if self.memo.scrolls < SCROLLS && !self.tried(&acts, print) {
                 self.memo.scrolls += 1;
                 let plan = self.look_plan(screen, acts, "scroll");
                 return Some(self.take(plan, print, false, None, true));
@@ -837,7 +849,7 @@ impl Goal {
             .chain(usable().filter(|e| menu(e)));
         for e in places {
             let acts = vec![Act::Press { element: e.id }];
-            if self.memo.looked.contains(&e.name) || self.tried(&acts) {
+            if self.memo.looked.contains(&e.name) || self.tried(&acts, print) {
                 continue;
             }
             self.memo.looked.insert(e.name.clone());

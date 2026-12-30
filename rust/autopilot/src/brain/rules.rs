@@ -7,9 +7,9 @@ use super::find::{self, name, Name};
 use super::lang::{self, say, Request};
 use super::sum::{pad, sequence, sum};
 use super::terminal::{into, name_of, one, reply, status, terminals, typed};
-use super::{Eyes, Plan, Screen, Thought};
+use super::{Eyes, Menus, Plan, Screen, Thought};
 use crate::guard;
-use crate::{Act, Element, Rect, Role, Source, State};
+use crate::{Act, Element, Rect, Risk, Role, Source, State, Step};
 use hanzo_computer::Button;
 use std::sync::Mutex;
 
@@ -130,6 +130,9 @@ pub(super) enum Out {
         /// What is left of this part once the act has had its effect.
         then: Option<String>,
     },
+    /// Controls of one name, each a press that can be taken back: one and then
+    /// the others.
+    Twins(Plan, Vec<Plan>),
     /// Answered, or already as asked.
     Say(String),
     /// Declined, or cannot be done.
@@ -628,8 +631,56 @@ impl Cx<'_> {
                     .or_else(|| self.worded(&want))
                     .unwrap_or(Out::Missing(want))
             }
+            Err(Out::Ask(question)) => self.twins(&found).unwrap_or(Out::Ask(question)),
             Err(out) => out,
         }
+    }
+
+    /// Controls alike in name and kind, none of which sends, pays or deletes,
+    /// are tried in turn. `None` where the person has to say which.
+    fn twins(&mut self, found: &[&Element]) -> Option<Out> {
+        let live: Vec<&Element> = found.iter().copied().filter(|e| e.enabled).collect();
+        let (first, rest) = live.split_first()?;
+        let alike = |e: &Element| {
+            matches!(e.role, Role::Button | Role::Link | Role::Tab | Role::Item)
+                && e.role == first.role
+                && find::label(&e.name) == find::label(&first.name)
+        };
+        if !live.iter().all(|e| alike(e) && !self.commits(e)) {
+            return None;
+        }
+        let mut others = Vec::new();
+        for e in rest {
+            if let Out::Act { plan, .. } = self.press(e, Vec::new(), false) {
+                others.push(plan);
+            }
+        }
+        let peers = live.iter().map(|e| e.id).collect();
+        self.past.asked.clear();
+        match self.press(first, peers, false) {
+            Out::Act { plan, .. } => Some(Out::Twins(plan, others)),
+            _ => None,
+        }
+    }
+
+    /// Whether pressing the control cannot be taken back.
+    fn commits(&self, e: &Element) -> bool {
+        let step = Step {
+            id: 0,
+            acts: vec![Act::Press { element: e.id }],
+            target: String::new(),
+            terminal: None,
+            why: String::new(),
+            risk: Risk::Read,
+            source: Source::Rule,
+        };
+        let context = guard::Context {
+            window: self.screen.window.clone(),
+            elements: self.screen.elements.clone(),
+            own: std::process::id(),
+            ..guard::Context::default()
+        };
+        guard::risk(&step, &context) == Risk::Final
     }
 
     fn switch(&mut self, said: &str, on: bool) -> Out {
@@ -1267,11 +1318,11 @@ impl Cx<'_> {
             .filter(|e| e.enabled)
             .find(|e| lang::meanings(&find::label(&e.name)).contains(&"search"))
             .map(|e| Act::Press { element: e.id });
-        // The menu bar of macOS lists every command, so one without a find
-        // command has none. Elsewhere menus leave keys out.
+        // Menus that list every command and hold no find command mean there is
+        // none.
         let open = match command {
             Some(act) => Some(act),
-            None if menu.is_empty() || !cfg!(target_os = "macos") => {
+            None if menu.is_empty() || self.screen.menus == Menus::Partial => {
                 lang::chord("find", terminal).map(|chord| Act::Keys { chord })
             }
             None => None,
@@ -2056,7 +2107,9 @@ impl Cx<'_> {
         self.past.hear(part);
         let out = self.stated(part);
         match out {
-            Out::Unknown { .. } | Out::Missing(_) | Out::Ask(_) if self.row(part).is_some() => {
+            Out::Unknown { .. } | Out::Missing(_) | Out::Ask(_) | Out::Twins(..)
+                if self.row(part).is_some() =>
+            {
                 self.row(part).unwrap_or(out)
             }
             Out::Unknown { .. } | Out::Missing(_) | Out::No(_) | Out::Lost(_) => self

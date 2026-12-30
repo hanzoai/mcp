@@ -59,6 +59,7 @@ pub(super) fn screen(app: &str, elements: Vec<Element>) -> Screen {
         windows: vec![window(1, app, app)],
         elements,
         terminals: Vec::new(),
+        menus: Menus::default(),
     }
 }
 
@@ -234,6 +235,10 @@ impl Desk {
                 format!("say {text}")
             }
             rules::Out::Ask(text) => format!("ask {text}"),
+            rules::Out::Twins(plan, _) => {
+                let acts: Vec<String> = plan.acts.iter().map(|a| self.act(a)).collect();
+                acts.join(", ")
+            }
             rules::Out::Missing(name) => format!("missing {}", name.bare),
             rules::Out::Unknown { question: true } => "question".into(),
             rules::Out::Unknown { question: false } => "model".into(),

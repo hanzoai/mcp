@@ -69,6 +69,7 @@ fn screen_of(elements: Vec<Element>) -> Screen {
             tail: "$ ".into(),
             own: false,
         }],
+        menus: Menus::default(),
     }
 }
 
@@ -1232,6 +1233,7 @@ fn around(front: &str, running: bool) -> Screen {
             vec![element(200, Role::Field, "Text", 0, 0)]
         },
         terminals: Vec::new(),
+        menus: Menus::default(),
     }
 }
 
@@ -1356,15 +1358,17 @@ fn text_is_found_with_the_applications_own_command() {
         menu: vec![element(100, Role::Item, "About", 0, 0)],
         ..Look::default()
     };
-    // Only the menu bar of macOS lists every command.
-    let expected = if cfg!(target_os = "macos") {
-        "say studio has no find command.".to_string()
-    } else {
-        here("@find, type lighthouse")
-    };
     assert_eq!(
         think(&brain, &screen, &mut without, "find lighthouse"),
-        expected
+        here("@find, type lighthouse")
+    );
+    let whole = Screen {
+        menus: Menus::Complete,
+        ..screen.clone()
+    };
+    assert_eq!(
+        think(&brain, &whole, &mut without, "find lighthouse"),
+        "say studio has no find command."
     );
 }
 

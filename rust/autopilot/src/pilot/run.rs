@@ -5,7 +5,7 @@ use super::view::front;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
 use crate::ask::{Answer, Ask, Question, Reply};
-use crate::brain::{Eyes, Plan, Screen, Status};
+use crate::brain::{Eyes, Menus, Plan, Screen, Status};
 use crate::guard::{self, Context, Grant, Kind, Prompt};
 use crate::{Act, Caller, Element, Event, Mode, Native, Rect, Risk, Role, Step, Terminal, Verdict};
 use anyhow::Result;
@@ -453,6 +453,12 @@ impl Core {
             windows,
             elements,
             terminals,
+            // The menu bar of macOS lists every command.
+            menus: if cfg!(target_os = "macos") {
+                Menus::Complete
+            } else {
+                Menus::Partial
+            },
         })
     }
 
@@ -896,6 +902,9 @@ impl Core {
             }
             times.push_back(Instant::now());
         }
+        // Only a terminal's step is remembered here; a goal keeps its own on the
+        // screen it failed on.
+        let terminal = job.step.terminal.is_some();
         let start = Instant::now();
         let end = self.run(job);
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -914,6 +923,9 @@ impl Core {
             }
             End::Vain(vain) => {
                 let why = vain.to_string();
+                if terminal && !matches!(vain, Vain::Still) {
+                    self.failed.insert(tried);
+                }
                 let ok = match vain {
                     // A scroll that was all there was to do, and showed nothing
                     // new, did not do it. On the way to something else it has.
@@ -921,19 +933,18 @@ impl Core {
                         self.done(goal, &why);
                         true
                     }
-                    Vain::Still => {
+                    // Something did change: the same act is not tried elsewhere.
+                    Vain::Still | Vain::Differs => {
                         self.missed(goal, &why);
                         false
                     }
-                    // A model that can be asked may name another way.
-                    Vain::Unchanged if self.parts.brain.ready() => {
-                        self.failed.insert(tried);
-                        self.persist(goal, &why);
+                    Vain::Unchanged | Vain::Unopened(_) if terminal => {
+                        self.missed(goal, &why);
                         false
                     }
+                    // Nothing came of it: the goal decides again without it.
                     Vain::Unchanged | Vain::Unopened(_) => {
-                        self.failed.insert(tried);
-                        self.missed(goal, &why);
+                        self.persist(goal, &why);
                         false
                     }
                 };
@@ -941,7 +952,9 @@ impl Core {
                 ok
             }
             End::Failed(detail) => {
-                self.failed.insert(tried);
+                if terminal {
+                    self.failed.insert(tried);
+                }
                 self.emit(ran(false, detail.clone()));
                 self.missed(goal, &detail);
                 false

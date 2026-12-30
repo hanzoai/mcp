@@ -84,6 +84,16 @@ pub struct Screen {
     /// The focused window's controls.
     pub elements: Vec<Element>,
     pub terminals: Vec<Terminal>,
+    pub menus: Menus,
+}
+
+/// Whether a window's menus list every command it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Menus {
+    /// Some keys are in no menu.
+    #[default]
+    Partial,
+    Complete,
 }
 
 /// Acts for the guard to judge.
@@ -227,11 +237,6 @@ impl Brain {
         held(&self.past).offer(Vec::new());
     }
 
-    /// Whether a model can be asked.
-    pub fn ready(&self) -> bool {
-        self.models.pick(false).is_ok()
-    }
-
     /// Turns the cloud on or off.
     pub fn set_cloud(&mut self, on: bool) {
         self.models.config.cloud = on;
@@ -274,7 +279,7 @@ impl Brain {
     fn think(&self, part: &str, screen: &Screen, eyes: &mut dyn Eyes) -> Result<Thought> {
         let (out, tongue, _) = self.decide(part, screen, eyes);
         match out {
-            rules::Out::Act { plan, .. } => Ok(Thought::Act(plan)),
+            rules::Out::Act { plan, .. } | rules::Out::Twins(plan, _) => Ok(Thought::Act(plan)),
             rules::Out::Say(text) | rules::Out::No(text) | rules::Out::Lost(text) => {
                 Ok(Thought::Say(text))
             }
