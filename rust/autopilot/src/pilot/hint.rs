@@ -7,7 +7,7 @@ use super::lock;
 use super::run::Core;
 use crate::brain;
 use crate::{Caller, Event, Hint, State, Terminal};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,8 @@ pub(super) struct Hints {
     began: HashMap<u64, u64>,
     /// Terminals whose work is over and the person not told, the latest last.
     ended: Vec<u64>,
+    /// Terminals seen before.
+    met: HashSet<u64>,
 }
 
 impl Hints {
@@ -51,6 +53,7 @@ impl Hints {
             gap,
             began: HashMap::new(),
             ended: Vec::new(),
+            met: HashSet::new(),
         }
     }
 }
@@ -105,11 +108,18 @@ impl Core {
     /// Takes down which terminals are at work, and which no longer are.
     pub(super) fn note(&mut self, terminals: &[Terminal]) {
         let now = self.parts.watch.now();
-        let Hints { began, ended, .. } = &mut self.hints;
+        let Hints {
+            began, ended, met, ..
+        } = &mut self.hints;
         let there = |id: &u64| terminals.iter().any(|t| t.element == *id);
         began.retain(|id, _| there(id));
         ended.retain(there);
+        met.retain(there);
         for t in terminals.iter().filter(|t| !t.own) {
+            // One that was asking before Hanzo came still needs an answer.
+            if met.insert(t.element) && t.state == State::Asking {
+                ended.push(t.element);
+            }
             match t.state {
                 State::Working => {
                     began.entry(t.element).or_insert(now);

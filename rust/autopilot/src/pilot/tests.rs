@@ -1710,6 +1710,20 @@ fn a_question_in_another_terminal_is_told_however_soon_it_comes() {
 }
 
 #[test]
+fn a_question_asked_before_hanzo_came_is_told_once() {
+    let mut desk = with(Tab::shell(70));
+    let mut waiting = Tab::shell(80);
+    waiting.question = Some("Deploy now?".into());
+    desk.tabs.push(waiting);
+    let r = paused(desk, NONE, Mode::Cowork);
+    let hint = r.hinted();
+    assert_eq!(hint.text, "zsh (work) is waiting for your answer.");
+    r.pilot.answer(hint.id, false, false);
+    looks();
+    assert_eq!(r.pilot.snapshot().hint, None);
+}
+
+#[test]
 fn work_soon_over_is_not_remarked_on() {
     let r = beside(Mode::Cowork);
     over(&r, 5, |_| {});
