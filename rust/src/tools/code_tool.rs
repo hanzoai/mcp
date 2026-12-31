@@ -8,7 +8,6 @@
 /// - definition: Go to definition
 /// - references: Find all references
 /// - search_symbol: Find symbols across project
-/// - transform: Codemod → Patch
 /// - summarize: Compress to summary
 /// - metrics: Count files/lines by extension
 /// - exports: Extract public exports
@@ -20,7 +19,7 @@
 use anyhow::{anyhow, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use tree_sitter::{Language, Node, Parser};
@@ -41,7 +40,6 @@ pub enum CodeAction {
     Definition,
     References,
     SearchSymbol,
-    Transform,
     Summarize,
     Metrics,
     Exports,
@@ -70,7 +68,6 @@ impl std::str::FromStr for CodeAction {
             "definition" | "goto" => Ok(Self::Definition),
             "references" | "refs" => Ok(Self::References),
             "search_symbol" | "search" => Ok(Self::SearchSymbol),
-            "transform" | "codemod" => Ok(Self::Transform),
             "summarize" | "summary" => Ok(Self::Summarize),
             "metrics" => Ok(Self::Metrics),
             "exports" => Ok(Self::Exports),
@@ -93,7 +90,6 @@ pub struct CodeToolArgs {
     pub symbol: Option<String>,
     pub language: Option<String>,
     pub query: Option<String>,
-    pub spec: Option<String>,
     pub text: Option<String>,
     pub pattern: Option<String>,
     pub new_name: Option<String>,
@@ -103,21 +99,49 @@ pub struct CodeToolArgs {
     pub ast: Option<Value>,
 }
 
+/// Every action and what it does and needs: the schema and `help` are both this list.
+const ACTIONS: &[(&str, &str)] = &[
+    ("search_symbol", "Find symbols across project (requires query)"),
+    ("symbols", "List symbols in file (requires uri)"),
+    ("outline", "Symbols with imports/exports (requires uri)"),
+    ("definition", "Go to symbol definition (requires uri, symbol/query)"),
+    ("references", "Find all references (requires uri, symbol/query)"),
+    ("types", "Find type definitions (requires uri)"),
+    ("exports", "Extract public exports (requires uri)"),
+    ("hierarchy", "Build class inheritance tree (requires query)"),
+    ("diagnostics", "Errors and warnings in a file of an indexed repository (requires repo, uri)"),
+    ("lsp", "Ask the language server (requires uri, line, character and op: definition, references, type, implementation, hover, completion, code_action, organize_imports; type and implementation need repo)"),
+    ("rename", "Rename symbols across files (requires query, new_name)"),
+    ("grep_replace", "Pattern replacement across files (requires query, replacement)"),
+    ("refactor", "Change code by structure. op: inline (symbol), move (symbol, from, to), change_signature (uri, symbol, newSignature), extract_function (uri, startLine, endLine, name), extract_variable (uri, line, name, expression), organize_imports (uri). Shows the change unless dryRun is false"),
+    ("parse", "Parse source to AST (requires uri)"),
+    ("serialize", "Convert AST to text (round-trip; requires ast, or text/uri)"),
+    ("summarize", "Compress to summary (requires uri or text)"),
+    ("metrics", "Count files/lines by extension (optional uri for dir)"),
+    ("jq", "Query JSON (requires filter, and uri or text)"),
+    ("search", "With repo, search that repository's code in the cloud; without, the same as search_symbol (requires query)"),
+    ("context", "The indexed code that bears on a question (requires query)"),
+    ("ask", "Answer a question from the indexed code (requires query)"),
+    ("index", "Send a directory to the cloud index (requires path; repo names it)"),
+    ("help", "This list"),
+];
+
 /// Tool definition for MCP registration
 pub struct CodeToolDefinition;
 
 impl CodeToolDefinition {
     pub fn schema() -> Value {
+        let actions: Vec<&str> = ACTIONS.iter().map(|(name, _)| *name).collect();
         json!({
             "name": "code",
-            "description": "Unified code intelligence: AST symbols (parse, serialize, symbols, outline, definition, references, search_symbol, transform, summarize, metrics, exports, types, hierarchy, rename, grep_replace), LSP (diagnostics, lsp), refactoring (refactor), JSON queries (jq), and Cloud RAG (search/rag_search, context/rag_context, ask/rag_ask, index/rag_index)",
+            "description": "Code intelligence on this computer: symbols, definitions, references, renames, diagnostics, JSON queries. `context`, `ask` and `index` work on the code indexed in Hanzo Cloud, as does `search` with a `repo`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["parse", "serialize", "symbols", "outline", "definition", "references", "diagnostics", "search_symbol", "transform", "summarize", "metrics", "exports", "types", "hierarchy", "rename", "grep_replace", "lsp", "refactor", "jq", "search", "rag_search", "context", "rag_context", "ask", "rag_ask", "index", "rag_index", "help"],
-                        "description": "Code action"
+                        "enum": actions,
+                        "description": "action=help says what each one does and needs"
                     },
                     "repo": { "type": "string", "description": "Cloud repository slug (LSP / Cloud RAG)" },
                     "filter": { "type": "string", "description": "jq filter expression (action=jq)" },
@@ -126,13 +150,15 @@ impl CodeToolDefinition {
                     "symbol": { "type": "string", "description": "Symbol name" },
                     "language": { "type": "string", "description": "Programming language" },
                     "query": { "type": "string", "description": "Search query or symbol name" },
-                    "spec": { "type": "string", "description": "Transform specification" },
                     "text": { "type": "string", "description": "Raw text input" },
                     "pattern": { "type": "string", "description": "File glob pattern" },
                     "new_name": { "type": "string", "description": "New name for rename" },
                     "replacement": { "type": "string", "description": "Replacement for grep_replace" },
                     "max_results": { "type": "number", "default": 20 },
                     "scope": { "type": "string", "description": "Search scope" },
+                    "op": { "type": "string", "description": "lsp / refactor: the operation" },
+                    "line": { "type": "integer", "description": "lsp: 1-based line" },
+                    "character": { "type": "integer", "description": "lsp: 0-based column" },
                     "ast": { "type": "object", "description": "Pre-parsed AST node to serialize back to text" }
                 },
                 "required": ["action"]
@@ -230,7 +256,6 @@ impl CodeTool {
             CodeAction::Definition => self.definition(&args).await,
             CodeAction::References => self.references(&args).await,
             CodeAction::SearchSymbol => self.search_symbol(&args).await,
-            CodeAction::Transform => self.transform(&args).await,
             CodeAction::Summarize => self.summarize(&args).await,
             CodeAction::Metrics => self.metrics(&args).await,
             CodeAction::Exports => self.exports(&args).await,
@@ -508,15 +533,6 @@ impl CodeTool {
         }))
     }
 
-    async fn transform(&self, _args: &CodeToolArgs) -> Result<Value> {
-        Ok(json!({
-            "ok": false,
-            "data": null,
-            "error": { "code": "NOT_IMPLEMENTED", "message": "Transform requires tree-sitter; use fs(action=apply_patch) for edits" },
-            "meta": { "tool": "code", "action": "transform" }
-        }))
-    }
-
     async fn summarize(&self, args: &CodeToolArgs) -> Result<Value> {
         let uri = self.resolve_uri(args);
         let content = if let Some(text) = &args.text {
@@ -725,31 +741,9 @@ impl CodeTool {
     }
 
     fn help(&self) -> Value {
-        json!({
-            "ok": true,
-            "data": {
-                "tool": "code",
-                "actions": {
-                    "parse": "Parse source to AST (requires uri)",
-                    "serialize": "Convert AST to text (round-trip; requires ast, or text/uri)",
-                    "symbols": "List symbols in file (requires uri)",
-                    "outline": "Symbols with imports/exports (requires uri)",
-                    "definition": "Go to symbol definition (requires uri, symbol/query)",
-                    "references": "Find all references (requires uri, symbol/query)",
-                    "search_symbol": "Find symbols across project (requires query)",
-                    "transform": "Codemod → Patch (requires uri, spec)",
-                    "summarize": "Compress to summary (requires uri or text)",
-                    "metrics": "Count files/lines by extension (optional uri for dir)",
-                    "exports": "Extract public exports (requires uri)",
-                    "types": "Find type definitions (requires uri)",
-                    "hierarchy": "Build class inheritance tree (requires query)",
-                    "rename": "Rename symbols across files (requires query, new_name)",
-                    "grep_replace": "Pattern replacement across files (requires query, replacement)"
-                }
-            },
-            "error": null,
-            "meta": { "tool": "code", "action": "help" }
-        })
+        let actions: Map<String, Value> =
+            ACTIONS.iter().map(|(name, what)| ((*name).to_string(), json!(what))).collect();
+        super::envelope_ok("code", "help", json!({ "tool": "code", "actions": actions }))
     }
 }
 

@@ -197,7 +197,7 @@ export const workspaceTool: Tool = {
             tools: {
               fs: 'Local filesystem & search: read, write, edit, apply_patch, list, tree, search_text, stat, mkdir, rm, mv, cp',
               exec: 'Process execution & package runners: exec, ps, logs, kill, wait, npx, uvx',
-              code: 'Code intelligence: symbols, outline, definition, references, diagnostics, rename, refactor, lsp, jq, search/rag_search, context, ask, index',
+              code: 'Code intelligence: symbols, outline, definition, references, diagnostics, rename, refactor, lsp, jq, search, context, ask, index',
               git: 'Git operations: status, diff, log, commit, branch, checkout, blame, stash, worktree',
               fetch: 'Network, web search, markdown reader & vision: get, request, search, read, vision',
               workspace: 'Project discovery, config, mode, host info & 99-app discovery/launch registry: detect, projects, config, system, mode, apps_list, app_info, app_route, app_status, app_coverage, app_enroll, app_revoke',

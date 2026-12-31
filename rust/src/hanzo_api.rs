@@ -613,6 +613,9 @@ impl HanzoApi {
             return Err(r.into());
         }
         let refused = parsed.as_ref().is_some_and(refused);
+        if status >= 500 && parsed.is_none() {
+            return Err(silent(status));
+        }
         if !(200..300).contains(&status) || refused {
             return Err(anyhow!("{}: {}", status, reason(parsed.as_ref(), &text)));
         }
@@ -759,6 +762,11 @@ const ENVELOPE: &[&str] = &["status", "msg", "data", "data2", "sub", "name", "er
 fn refused(body: &Value) -> bool {
     body.as_object().is_some_and(|o| o.keys().all(|k| ENVELOPE.contains(&k.as_str())))
         && body["status"] == "error"
+}
+
+/// A 5xx that is the gateway's page and not the cloud's answer. The request may still have run.
+pub(crate) fn silent(status: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!("{status}: the Hanzo cloud did not answer. Wait a few seconds and repeat a read; check whether a write happened before repeating it")
 }
 
 fn reason(body: Option<&Value>, text: &str) -> String {

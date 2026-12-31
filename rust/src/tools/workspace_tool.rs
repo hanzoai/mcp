@@ -1,10 +1,8 @@
 /// Workspace context tool (HIP-0300)
-///
-/// Actions: detect, capabilities, help
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::path::Path;
 use which::which;
 
@@ -43,19 +41,33 @@ pub struct WorkspaceToolArgs {
     pub path: Option<String>,
 }
 
+/// Every action and what it does: the schema and `help` are both this list.
+const ACTIONS: &[(&str, &str)] = &[
+    ("detect", "Detect project languages, build systems, VCS, test frameworks"),
+    ("projects", "The projects under path"),
+    ("schema", "Extract project manifest schemas (package.json, Cargo.toml, etc.)"),
+    ("config", "Read or change this server's configuration: sub_action list (default)|get|set|toggle, with key and value"),
+    ("mode", "List or change the working mode: sub_action list (default)|show|current|activate, with name"),
+    ("system", "This computer's load, memory and disk use"),
+    ("version", "The version of this server"),
+    ("capabilities", "List available system tools and runtimes"),
+    ("help", "This list"),
+];
+
 pub struct WorkspaceToolDefinition;
 
 impl WorkspaceToolDefinition {
     pub fn schema() -> Value {
+        let actions: Vec<&str> = ACTIONS.iter().map(|(name, _)| *name).collect();
         json!({
             "name": "workspace",
-            "description": "Workspace discovery, roots, config, mode & host system info: detect, projects, config, system, mode, capabilities, schema, help",
+            "description": "The project and the computer this server runs on: what is here, and how the server is set up",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["detect", "projects", "config", "system", "mode", "version", "capabilities", "schema", "help"],
+                        "enum": actions,
                         "description": "Workspace action"
                     },
                     "path": { "type": "string", "description": "Project root", "default": "." },
@@ -158,7 +170,7 @@ impl WorkspaceTool {
                     "python": which("python3").is_ok(),
                     "rust": which("cargo").is_ok(),
                 },
-                "tools": ["fs", "exec", "code", "git", "fetch", "computer", "workspace", "browser", "think", "llm", "memory", "hanzo", "plan", "tasks", "mode"]
+                "tools": crate::CANONICAL_TOOLS
             },
             "error": null,
             "meta": { "tool": "workspace", "action": "capabilities" }
@@ -221,20 +233,9 @@ impl WorkspaceTool {
     }
 
     fn help(&self) -> Value {
-        json!({
-            "ok": true,
-            "data": {
-                "tool": "workspace",
-                "actions": {
-                    "detect": "Detect project languages, build systems, VCS, test frameworks",
-                    "capabilities": "List available system tools and runtimes",
-                    "schema": "Extract project manifest schemas (package.json, Cargo.toml, etc.)",
-                    "help": "Show tool help"
-                }
-            },
-            "error": null,
-            "meta": { "tool": "workspace", "action": "help" }
-        })
+        let actions: Map<String, Value> =
+            ACTIONS.iter().map(|(name, what)| ((*name).to_string(), json!(what))).collect();
+        super::envelope_ok("workspace", "help", json!({ "tool": "workspace", "actions": actions }))
     }
 }
 

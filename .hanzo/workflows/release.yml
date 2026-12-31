@@ -46,7 +46,7 @@ jobs:
           - { target: darwin-amd64,  triple: x86_64-apple-darwin,       bin: hanzo-mcp, apple: true }
           - { target: darwin-arm64,  triple: aarch64-apple-darwin,      bin: hanzo-mcp, apple: true }
           - { target: windows-amd64, triple: x86_64-pc-windows-gnu,     bin: hanzo-mcp.exe }
-    runs-on: linux-amd64
+    runs-on: [linux-amd64]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -144,7 +144,7 @@ jobs:
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/rust-v')
-    runs-on: linux-amd64
+    runs-on: [linux-amd64]
     steps:
       - name: Publish the draft
         env:
