@@ -170,8 +170,10 @@ impl Input {
         moved
     }
 
-    /// `lines` positive is up; `across` positive is right.
+    /// `lines` positive is up; `across` positive is right. The pointer then
+    /// goes back where it was.
     pub fn scroll(&self, at: (i32, i32), lines: i32, across: i32) -> Result<()> {
+        let was = self.pointer()?;
         self.moved(at)?;
         // The second wheel counts leftward.
         let event = CGEvent::new_scroll_wheel_event2(
@@ -185,7 +187,11 @@ impl Input {
         .ok_or_else(|| anyhow!("could not create a scroll event"))?;
         CGEvent::set_flags(Some(&event), CGEventFlags(self.flags()));
         Self::post(&event);
-        Ok(())
+        // Events arrive in the order posted: the wheel before the move back.
+        match crate::page::home(was, at, self.pointer()?) {
+            Some(was) => self.moved(was),
+            None => Ok(()),
+        }
     }
 
     fn key(&self, code: u16, down: bool, flags: u64, text: Option<&[u16]>) -> Result<()> {

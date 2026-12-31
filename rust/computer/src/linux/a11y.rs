@@ -37,8 +37,14 @@ pub(super) const PASSWORD: u32 = 40;
 pub(super) const SLIDER: u32 = 51;
 pub(super) const SPIN: u32 = 52;
 pub(super) const TERMINAL: u32 = 60;
+pub(super) const BUTTON: u32 = 43;
+pub(super) const SCROLLBAR: u32 = 48;
+pub(super) const TOOLBAR: u32 = 63;
+/// A document, and one that is a web page.
+pub(super) const DOCUMENTS: [u32; 2] = [82, 95];
 
 /// AtspiStateType bit numbers.
+pub(super) const BUSY: u32 = 3;
 const CHECKED: u32 = 4;
 const DEFUNCT: u32 = 6;
 const ENABLED: u32 = 8;

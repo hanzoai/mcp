@@ -43,11 +43,10 @@ const TERMINALS: &[&str] = &[
     "co.zeit.hyper",
 ];
 
-/// Browsers that build their page tree only when asked.
+/// Browsers that build their page tree only when asked. A channel of one (beta,
+/// dev, canary) has its identifier with more after it.
 const CHROMIUM: &[&str] = &[
     "com.google.Chrome",
-    "com.google.Chrome.beta",
-    "com.google.Chrome.canary",
     "org.chromium.Chromium",
     "com.brave.Browser",
     "com.microsoft.edgemac",
@@ -61,7 +60,7 @@ pub fn terminal(bundle: &str) -> bool {
 }
 
 pub fn chromium(bundle: &str) -> bool {
-    CHROMIUM.contains(&bundle)
+    CHROMIUM.iter().any(|family| bundle.starts_with(family))
 }
 
 pub fn secret(subrole: &str) -> bool {
@@ -139,6 +138,31 @@ pub fn usable(display: Rect, top: i32, dock: Option<Rect>) -> Rect {
         out.x = dock.x + dock.w;
     } else {
         out.w = dock.x - out.x;
+    }
+    out
+}
+
+/// Of the reader's languages, those the person has, in the person's order. A
+/// language matches by its first part, and by script where both name one.
+pub fn languages(own: &[String], known: &[String]) -> Vec<String> {
+    fn parts(tag: &str) -> (&str, Option<&str>) {
+        let mut parts = tag.split('-');
+        let language = parts.next().unwrap_or_default();
+        (language, parts.find(|p| p.len() == 4))
+    }
+    let mut out: Vec<String> = Vec::new();
+    for mine in own {
+        let (language, script) = parts(mine);
+        let fits = |k: &&String| {
+            let (other, written) = parts(k);
+            other == language && (script.is_none() || written.is_none() || script == written)
+        };
+        let exact = known.iter().find(|k| *k == mine);
+        if let Some(found) = exact.or_else(|| known.iter().find(fits)) {
+            if !out.contains(found) {
+                out.push(found.clone());
+            }
+        }
     }
     out
 }

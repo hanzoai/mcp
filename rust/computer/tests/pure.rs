@@ -11,6 +11,22 @@ mod mac;
 mod win;
 
 #[test]
+fn the_persons_languages_are_read_first() {
+    let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let known = list(&["en-US", "fr-FR", "zh-Hans", "zh-Hant", "de-DE"]);
+    let own = list(&["zh-Hant-TW", "fr-CA", "tlh", "fr-FR"]);
+    assert_eq!(mac::languages(&own, &known), list(&["zh-Hant", "fr-FR"]));
+}
+
+#[test]
+fn a_channel_of_a_browser_is_that_browser() {
+    for bundle in ["com.google.Chrome.dev", "com.microsoft.edgemac.Beta", "com.brave.Browser.nightly"] {
+        assert!(mac::chromium(bundle), "{bundle}");
+    }
+    assert!(!mac::chromium("com.apple.Safari"));
+}
+
+#[test]
 fn ids_are_stable_and_distinct_across_processes() {
     assert_eq!(common::id(10, 99), common::id(10, 99));
     assert_ne!(common::id(10, 99), common::id(11, 99));

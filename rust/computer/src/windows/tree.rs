@@ -16,13 +16,16 @@ use ::windows::Win32::UI::Accessibility::{
     UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId, UIA_NamePropertyId,
     UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
-    UIA_ValueValuePropertyId, UIA_PROPERTY_ID,
+    UIA_ValueValuePropertyId, UIA_PROPERTY_ID, UIA_AutomationIdPropertyId,
+    UIA_ScrollVerticallyScrollablePropertyId,
 };
 use anyhow::{bail, Context, Result};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const NODES: usize = 4000;
 const DEPTH: usize = 100;
+/// The control type of a button.
+const BUTTON: i32 = 50000;
 /// The control type of a document, a web page above all.
 const DOCUMENT: i32 = 50030;
 /// Longest value carried on an element; `text` reads the rest.
@@ -44,6 +47,16 @@ pub struct Walked {
     pub page: bool,
     /// A document with nothing in it yet was seen.
     pub empty: bool,
+    pub marks: Marks,
+}
+
+/// The elements that say more of a window than its controls do.
+#[derive(Clone, Default)]
+pub struct Marks {
+    /// The largest element that scrolls up and down, with its area.
+    pub scroll: Option<(IUIAutomationElement, i64)>,
+    /// A browser's reload button, and whether it is the one that stops.
+    pub reload: Option<(IUIAutomationElement, bool)>,
 }
 
 pub struct Reader {
@@ -122,6 +135,8 @@ impl Reader {
                 UIA_IsTogglePatternAvailablePropertyId,
                 UIA_SelectionItemIsSelectedPropertyId,
                 UIA_ToggleToggleStatePropertyId,
+                UIA_AutomationIdPropertyId,
+                UIA_ScrollVerticallyScrollablePropertyId,
             ] {
                 cache.AddProperty(property)?;
             }
@@ -153,6 +168,7 @@ impl Reader {
             pid,
             host,
             nodes: 0,
+            page: false,
             within: Vec::new(),
             out: Walked::default(),
         };
@@ -175,6 +191,8 @@ struct Walk {
     pid: u32,
     host: String,
     nodes: usize,
+    /// Inside a document.
+    page: bool,
     within: Vec<String>,
     out: Walked,
 }
@@ -218,6 +236,21 @@ impl Walk {
                 uia.CachedIsPassword().map_or(true, |b| b.as_bool()),
             )
         };
+        if cached(&uia, UIA_ScrollVerticallyScrollablePropertyId) == Some(1) {
+            let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+            if self.out.marks.scroll.as_ref().is_none_or(|(_, largest)| area > *largest) {
+                self.out.marks.scroll = Some((uia.clone(), area));
+            }
+        }
+        // Chrome and Edge name the button's class, Firefox its identifier. A
+        // page is not searched for it: it could pretend.
+        if control == BUTTON && !self.page && self.out.marks.reload.is_none() {
+            // SAFETY: the property is in the cache request.
+            let id = unsafe { uia.CachedAutomationId() }.map(|s| s.to_string()).unwrap_or_default();
+            if class == "ReloadButton" || id == "reload-button" || id == "stop-button" {
+                self.out.marks.reload = Some((uia.clone(), id == "stop-button"));
+            }
+        }
         let has_text = cached(&uia, UIA_IsTextPatternAvailablePropertyId) == Some(1);
         let role = rules::role(control, &class, &self.host, has_text);
         // An element that vanished since the query is left out.
@@ -291,7 +324,10 @@ impl Walk {
         if holds {
             self.within.push(name);
         }
+        let outer = self.page;
+        self.page |= control == DOCUMENT;
         let filled = self.children(&uia);
+        self.page = outer;
         if holds {
             self.within.pop();
         }

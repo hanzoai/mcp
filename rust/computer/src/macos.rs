@@ -10,6 +10,7 @@ mod ax;
 mod common;
 mod input;
 mod menu;
+mod page;
 mod rules;
 mod screen;
 mod stream;
@@ -18,7 +19,8 @@ mod walk;
 mod watch;
 mod window;
 
-use crate::{Act, Button, Element, Native, Rect, Role, Screen, Shape, Shot, Tree, Window, Word};
+use crate::page::Reload;
+use crate::{Act, Button, Element, Native, Rect, Role, Screen, Shape, Shot, Status, Tree, Window, Word};
 use anyhow::{anyhow, bail, Result};
 use ax::Ax;
 use common::{Cache, Changes, Tabs};
@@ -74,6 +76,9 @@ pub struct Mac {
     /// The elements that are menu commands.
     commands: HashSet<u64>,
     tabs: Tabs,
+    /// Where the last walk of each window found its page and scroll state.
+    marks: HashMap<u64, walk::Marks>,
+    reload: Reload,
     trees: Cache<u64, Tree>,
     /// The terminals found in each window that has any to find.
     shells: Cache<u64, Vec<Element>>,
@@ -110,6 +115,8 @@ impl Mac {
             handles: HashMap::new(),
             commands: HashSet::new(),
             tabs: Tabs::default(),
+            marks: HashMap::new(),
+            reload: Reload::default(),
             trees: Cache::new(),
             shells: Cache::new(),
             capture: screen::Capture::default(),
@@ -152,6 +159,7 @@ impl Mac {
             self.windows.insert(window.id, Known { window, number });
         }
         self.elements.retain(|id, _| self.windows.contains_key(id));
+        self.marks.retain(|id, _| self.windows.contains_key(id));
         out
     }
 
@@ -222,11 +230,13 @@ impl Mac {
         let window = self.known(id)?.window.clone();
         let bundle = self.bundle(window.pid);
         let (terminal, chromium) = (rules::terminal(bundle), rules::chromium(bundle));
+        let bundle_is_safari = bundle.starts_with("com.apple.Safari");
         let frame = Frame {
             id,
             pid: window.pid,
             rect: window.rect,
             terminal,
+            browser: chromium || bundle_is_safari,
         };
         let mut walked = walk::walk(&root, &frame)?;
         // Once for each window: one with no page is not waited on again.
@@ -244,6 +254,7 @@ impl Mac {
                 walked = self.page(&root, &frame)?;
             }
         }
+        self.marks.insert(id, walked.marks.clone());
         // Asked for after the walk, so the two do not queue behind each other.
         self.watch.observe(window.pid);
         self.keep(&walked.found);
@@ -710,6 +721,24 @@ impl Native for Mac {
             self.keep(&found);
             self.commands.extend(found.iter().map(|f| f.element.id));
             Ok(found.into_iter().map(|f| f.element).collect())
+        })
+    }
+
+    fn status(&mut self, window: u64) -> Result<Status> {
+        autoreleasepool(|_| {
+            if !self.marks.contains_key(&window) {
+                self.read_window(window)?;
+            }
+            Ok(self.marks.get(&window).map_or_else(Status::default, |marks| {
+                page::status(marks, &mut self.reload, window)
+            }))
+        })
+    }
+
+    fn help(&mut self, element: u64) -> Result<String> {
+        autoreleasepool(|_| {
+            let (ax, held) = self.handle(element)?;
+            Ok(page::help(ax, &held.name))
         })
     }
 

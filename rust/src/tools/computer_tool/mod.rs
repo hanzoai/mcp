@@ -10,7 +10,7 @@
 /// - Keypress: <2ms
 /// - Screenshot: <50ms
 use anyhow::{anyhow, Result};
-use hanzo_computer::{Act, Tree};
+use hanzo_computer::{Act, Rect, Screen};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -23,6 +23,8 @@ pub mod health;
 pub mod mac_apps;
 
 mod goals;
+
+mod listing;
 
 mod native;
 
@@ -37,6 +39,8 @@ mod windows;
 
 const DEFAULT_OP_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_SLOW_OP_TIMEOUT_MS: u64 = 30_000;
+/// The widest a picture for a model is, unless full size is asked for.
+const WIDE: u32 = 1440;
 
 /// Platform-independent action types
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -80,6 +84,7 @@ pub enum UiAction {
     // Controls
     Look,
     Act,
+    Explain,
     // Goals, carried by whoever has the seat
     Status,
     History,
@@ -153,6 +158,7 @@ impl std::str::FromStr for UiAction {
             "position" => Ok(Self::Position),
             "look" => Ok(Self::Look),
             "act" => Ok(Self::Act),
+            "explain" => Ok(Self::Explain),
             "ask" => Ok(Self::Ask),
             "status" => Ok(Self::Status),
             "history" => Ok(Self::History),
@@ -192,9 +198,9 @@ async fn elsewhere(name: &str, args: ComputerToolArgs) -> Result<String> {
     let mut sent = serde_json::to_value(&args)?;
     if let Some(fields) = sent.as_object_mut() {
         fields.retain(|key, value| !value.is_null() && key != "action" && key != "machine");
-        // A picture to be read by a model, no longer than 1600 pixels.
-        if action == "watch" {
-            fields.insert("edge".into(), 1600.into());
+        // A picture to be read by a model, its long edge no longer than [`WIDE`].
+        if action == "watch" && args.full != Some(true) {
+            fields.insert("edge".into(), WIDE.into());
         }
     }
     let answer = hanzo_fleet::ask(Caller::Agent, name, &action, &sent).await?;
@@ -214,6 +220,7 @@ pub const READS: &[&str] = &[
     "screenshot",
     "screenshot_region",
     "look",
+    "explain",
     "status",
     "history",
     "goals",
@@ -337,6 +344,12 @@ pub struct ComputerToolArgs {
     pub window: Option<u64>,
     /// `act`: what to do.
     pub input: Option<Act>,
+    /// `look`: only what says these words, and a little around it.
+    pub find: Option<String>,
+    /// `explain`: the control to ask about.
+    pub element: Option<u64>,
+    /// `screenshot`: every pixel, however wide.
+    pub full: Option<bool>,
     /// `goals`, `stop`, `answer`: a goal's number.
     pub goal: Option<Value>,
     /// `answer`: a held step's number, and whether it may run.
@@ -425,8 +438,8 @@ pub trait NativeControl: Send + Sync {
     fn type_text(&self, text: &str, interval: f64) -> Result<()>;
 
     // Screen Capture
-    /// Take screenshot
-    fn screenshot(&self, region: Option<&[i32]>) -> Result<Vec<u8>>;
+    /// A PNG of `region`, else of the display in use, no wider than `width`.
+    fn screenshot(&self, region: Option<&[i32]>, width: Option<u32>) -> Result<Picture>;
 
     /// Get pixel color at position
     fn get_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8)>;
@@ -460,11 +473,34 @@ pub trait NativeControl: Send + Sync {
     fn open_app(&self, app: &str) -> Result<bool>;
 
     // Controls
-    /// The controls of one window, the focused one when `None`
-    fn look(&self, window: Option<u64>) -> Result<Tree>;
+    /// One window as text, the focused one when `None`; with `find`, what says it.
+    fn look(&self, window: Option<u64>, find: Option<&str>) -> Result<String>;
+
+    /// A control's tooltip or description, empty when it has none
+    fn help(&self, element: u64) -> Result<String>;
 
     /// Press, click, type, focus or open
     fn act(&self, act: &Act) -> Result<()>;
+}
+
+/// A picture of part of the screen.
+pub struct Picture {
+    pub png: Vec<u8>,
+    /// Its own size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The part of the screen it shows.
+    pub area: Rect,
+}
+
+/// The display to take a picture of: the one with the window in front, else the
+/// one with the pointer. `None`, for all that is captured, where there is one.
+pub(crate) fn display(screens: &[Screen], front: Option<Rect>, pointer: Option<(i32, i32)>) -> Option<Rect> {
+    if screens.len() < 2 {
+        return None;
+    }
+    let at = front.map(|r| r.center()).or(pointer)?;
+    screens.iter().find(|s| s.rect.holds(at.0, at.1)).map(|s| s.rect)
 }
 
 /// Probe native computer control platform capabilities for diagnostics (`hanzo-mcp doctor`).
@@ -770,12 +806,16 @@ impl ComputerTool {
 
             UiAction::Screenshot | UiAction::ScreenshotRegion => {
                 let region: Option<Vec<i32>> = args.region.clone();
+                let file = args.name.or(args.path);
+                // A file keeps every pixel; a model gets no more than it reads.
+                let width = (file.is_none() && args.full != Some(true)).then_some(WIDE);
                 // Capture blocks until the frame arrives
-                let data = tokio::task::spawn_blocking(move || ctrl.screenshot(region.as_deref()))
+                let picture = tokio::task::spawn_blocking(move || ctrl.screenshot(region.as_deref(), width))
                     .await??;
+                let data = picture.png;
 
                 // If name provided, save to file
-                if let Some(name) = args.name.or(args.path) {
+                if let Some(name) = file {
                     let path = if name.starts_with('/') || name.starts_with('~') {
                         shellexpand::tilde(&name).to_string()
                     } else {
@@ -796,12 +836,16 @@ impl ComputerTool {
                     })
                 } else {
                     use base64::{engine::general_purpose::STANDARD, Engine};
-                    let b64 = STANDARD.encode(&data);
+                    // A point of the picture is at (x, y) + scale * it on the screen.
                     json!({
                         "success": true,
                         "format": "png",
-                        "size": data.len(),
-                        "base64": b64
+                        "width": picture.width,
+                        "height": picture.height,
+                        "x": picture.area.x,
+                        "y": picture.area.y,
+                        "scale": f64::from(picture.area.w) / f64::from(picture.width.max(1)),
+                        "image": {"data": STANDARD.encode(&data), "mimeType": "image/png"}
                     })
                 }
             }
@@ -928,14 +972,23 @@ impl ComputerTool {
             }
 
             UiAction::Look => {
-                let window = args.window;
+                let (window, find) = (args.window, args.find);
                 let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
-                match run_blocking(timeout_ms, move || ctrl.look(window)).await? {
-                    Some(tree) => {
-                        json!({"success": true, "window": tree.window, "elements": tree.elements})
-                    }
+                match run_blocking(timeout_ms, move || ctrl.look(window, find.as_deref())).await? {
+                    Some(text) => Value::String(text),
                     None => {
                         json!({"success": false, "timed_out": true, "error": format!("look timed out after {timeout_ms}ms")})
+                    }
+                }
+            }
+
+            UiAction::Explain => {
+                let element = args.element.ok_or_else(|| anyhow!("element required: an id from look"))?;
+                let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_OP_TIMEOUT_MS);
+                match run_blocking(timeout_ms, move || ctrl.help(element)).await? {
+                    Some(help) => json!({"success": true, "element": element, "help": help}),
+                    None => {
+                        json!({"success": false, "timed_out": true, "error": format!("explain timed out after {timeout_ms}ms")})
                     }
                 }
             }
@@ -1079,10 +1132,12 @@ impl ComputerTool {
                 let mut results = Vec::new();
 
                 for (i, action_val) in actions.iter().enumerate() {
-                    let action_args: ComputerToolArgs =
-                        serde_json::from_value(action_val.clone()).unwrap_or_default();
-
-                    match Box::pin(self.execute(action_args)).await {
+                    // One that does not fit is told so: it is not run as another.
+                    let done = match serde_json::from_value::<ComputerToolArgs>(action_val.clone()) {
+                        Ok(args) => Box::pin(self.execute(args)).await,
+                        Err(e) => Err(e.into()),
+                    };
+                    match done {
                         Ok(_) => {
                             results.push(json!({"index": i, "success": true}));
                         }
@@ -1168,11 +1223,14 @@ KEYBOARD (< 2ms native):
 - hotkey(keys): Key combination ["command", "c"]
 
 SCREEN (< 50ms native):
-- screenshot() / screenshot_region(region) / get_pixel(x, y)
+- screenshot(full) / screenshot_region(region) / get_pixel(x, y): a picture is of the display in use,
+  at most 1440 pixels wide unless full; on the screen its point (px, py) is (x + scale*px, y + scale*py)
 - get_screens() / screen_size() / position()
 
 CONTROLS (prefer these to pixels):
-- look(window): the controls of a window (the focused one by default), each with id, role, name, value and rect
+- look(window, find): a window (the focused one by default) as text in reading order; a control's line
+  starts with its [id]. find: only the lines and menu commands that say those words
+- explain(element): a control's tooltip or description
 - act(input), where input is one of
   {{"act":"press","element":id}} {{"act":"reach","element":id}} {{"act":"focus","window":id}}
   {{"act":"type","text":"..."}} {{"act":"keys","chord":["ctrl","c"]}}
@@ -1207,7 +1265,7 @@ BATCH & INFO:
                     "action": {
                         "type": "string",
                         "enum": READS.iter().chain(ACTS).chain(&["gimp"]).collect::<Vec<_>>(),
-                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, status, history, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
+                        "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, explain, act, get_screens, screen_size, position, ask, goals, status, history, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
                         "default": "info"
                     },
                     "machine": {"type": "string", "description": "Another computer of your organisation, by name; this one when absent. There: look, click, double_click, right_click, move, scroll, type, press, hotkey, focus_window, status, ask, stop, answer, goals, history, terminals, read, send, start. \"all\" with terminals lists every computer"},
@@ -1273,6 +1331,9 @@ BATCH & INFO:
                     "limit": {"type": "integer", "description": "Max items for mac_* list/search"},
                     "timeout_ms": {"type": "integer", "description": "Per-action timeout in milliseconds"},
                     "window": {"type": "integer", "description": "look: window id from a previous look"},
+                    "find": {"type": "string", "description": "look: only what says these words, with a little around it, menu commands included"},
+                    "element": {"type": "integer", "description": "explain: a control's id from look"},
+                    "full": {"type": "boolean", "description": "screenshot: every pixel; otherwise at most 1440 wide", "default": false},
                     "input": {"type": "object", "description": "act: {act, ...} as listed in the tool description"},
                     "goal": {"type": "integer", "description": "goals, stop, answer: a goal's number"},
                     "step": {"type": "integer", "description": "answer: a held step's number"},
@@ -1391,6 +1452,31 @@ mod tests {
             resolve_drag_coords(Some(80), Some(90), None, None, None, None, (12, 34)).unwrap(),
             ((12, 34), (80, 90))
         );
+    }
+
+    #[test]
+    fn a_picture_is_of_the_display_with_the_window_else_the_pointer() {
+        let screen = |x| Screen { name: "d".into(), rect: Rect { x, y: 0, w: 100, h: 100 }, scale: 100 };
+        let both = [screen(0), screen(100)];
+        let window = Rect { x: 110, y: 10, w: 20, h: 20 };
+        assert_eq!(display(&both, Some(window), Some((5, 5))), Some(both[1].rect));
+        assert_eq!(display(&both, None, Some((150, 5))), Some(both[1].rect));
+        assert_eq!(display(&both, None, Some((5, 5))), Some(both[0].rect));
+        assert_eq!(display(&both, None, None), None);
+        assert_eq!(display(&both[..1], None, Some((5, 5))), None);
+    }
+
+    #[tokio::test]
+    async fn a_missing_argument_is_named() {
+        let mut tool = ComputerTool::new();
+        for (action, wanted) in [("click", "x required"), ("explain", "element required")] {
+            let args = ComputerToolArgs { action: action.into(), ..Default::default() };
+            let error = tool.execute(args).await.unwrap_err().to_string();
+            assert!(error.contains(wanted), "{error}");
+        }
+        let args = serde_json::from_value(json!({"action": "batch", "actions": [{"action": "move", "x": "left"}]}));
+        let out: Value = serde_json::from_str(&tool.execute(args.unwrap()).await.unwrap()).unwrap();
+        assert!(out["results"][0]["error"].as_str().unwrap_or_default().contains("invalid type"), "{out}");
     }
 
     #[test]

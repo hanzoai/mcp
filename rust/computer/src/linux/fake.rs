@@ -16,6 +16,12 @@ pub(super) struct Spec {
     pub defunct: bool,
     pub at: (i32, i32, i32, i32),
     pub parent: &'static str,
+    pub busy: bool,
+    /// The one attribute it has, as (name, value).
+    pub attribute: (&'static str, &'static str),
+    pub description: &'static str,
+    /// Where a scroll bar stands, between 0 and 100.
+    pub value: Option<f64>,
 }
 
 /// What the application answers `GetItems` with.
@@ -56,8 +62,9 @@ fn path(p: &str) -> OwnedObjectPath {
 }
 
 fn state(spec: &Spec) -> Vec<u32> {
-    // Sensitive, and showing or destroyed where it is.
-    vec![1 << 24 | u32::from(spec.showing) << 25 | u32::from(spec.defunct) << 6, 0]
+    // Sensitive, and showing, busy or destroyed where it is.
+    let busy = u32::from(spec.busy) << 3;
+    vec![1 << 24 | u32::from(spec.showing) << 25 | u32::from(spec.defunct) << 6 | busy, 0]
 }
 
 pub(super) fn node(p: &str) -> Node {
@@ -76,6 +83,15 @@ impl Object {
     fn name(&self) -> String {
         self.log.note("Name", self.spec.path);
         self.spec.name.into()
+    }
+    #[zbus(property)]
+    fn description(&self) -> String {
+        self.log.note("Description", self.spec.path);
+        self.spec.description.into()
+    }
+    fn get_attributes(&self) -> std::collections::HashMap<String, String> {
+        self.log.note("GetAttributes", self.spec.path);
+        [(self.spec.attribute.0.to_owned(), self.spec.attribute.1.to_owned())].into()
     }
     fn get_role(&self) -> u32 {
         self.log.note("GetRole", self.spec.path);
@@ -108,6 +124,24 @@ impl Component {
         } else {
             (x, y, w, h)
         }
+    }
+}
+
+struct Bar(f64);
+
+#[zbus::interface(name = "org.a11y.atspi.Value")]
+impl Bar {
+    #[zbus(property)]
+    fn current_value(&self) -> f64 {
+        self.0
+    }
+    #[zbus(property)]
+    fn minimum_value(&self) -> f64 {
+        0.0
+    }
+    #[zbus(property)]
+    fn maximum_value(&self) -> f64 {
+        100.0
     }
 }
 
@@ -200,6 +234,9 @@ pub(super) async fn app(specs: &[Spec], cache: Cache, local: bool) -> (zbus::Con
         let children = specs.iter().filter(|s| s.parent == spec.path).map(|s| s.path).collect();
         let object = Object { spec: *spec, children, log: log.clone() };
         server = server.serve_at(spec.path, object).unwrap();
+        if let Some(value) = spec.value {
+            server = server.serve_at(spec.path, Bar(value)).unwrap();
+        }
         server = server.serve_at(spec.path, Component { spec: *spec, local, log: log.clone() }).unwrap();
     }
     let listed = match cache {
@@ -217,7 +254,19 @@ pub(super) async fn app(specs: &[Spec], cache: Cache, local: bool) -> (zbus::Con
 
 /// A window holding a tool bar of two buttons, and a hidden panel of one.
 pub(super) fn window() -> Vec<Spec> {
-    let spec = |path, role, name, showing, at, parent| Spec { path, role, name, showing, defunct: false, at, parent };
+    let spec = |path, role, name, showing, at, parent| Spec {
+        path,
+        role,
+        name,
+        showing,
+        defunct: false,
+        at,
+        parent,
+        busy: false,
+        attribute: ("class", ""),
+        description: "",
+        value: None,
+    };
     vec![
         spec("/frame", 23, "win", true, (5, 5, 400, 300), ""),
         spec("/bar", 63, "Tools", true, (5, 5, 400, 40), "/frame"),

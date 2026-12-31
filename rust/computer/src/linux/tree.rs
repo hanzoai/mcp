@@ -5,7 +5,7 @@ use super::a11y::{holds, Bus, Found, Items, Node};
 use super::watch::Change;
 use crate::{Element, Rect, Role, Window};
 use futures_util::future::join_all;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 struct Item {
     element: Element,
@@ -139,13 +139,14 @@ impl Snapshot {
         }
     }
 
-    /// The controls on the screen, level by level.
+    /// The controls on the screen, in the order they are read: each before what
+    /// it holds, and that before what follows it.
     pub fn elements(&self) -> Vec<(&Node, Element)> {
         let (mut out, mut seen) = (Vec::new(), HashSet::new());
-        let mut queue = VecDeque::from([&self.top]);
-        while let Some(node) = queue.pop_front() {
+        let mut stack = vec![&self.top];
+        while let Some(node) = stack.pop() {
             let Some(item) = self.items.get(node).filter(|_| seen.insert(node)) else { continue };
-            queue.extend(&item.children);
+            stack.extend(item.children.iter().rev());
             let e = &item.element;
             if e.showing && (e.role != Role::Other || !e.name.is_empty()) {
                 let mut e = e.clone();
@@ -155,6 +156,11 @@ impl Snapshot {
             }
         }
         out
+    }
+
+    /// Every object held: its AT-SPI role, itself, and what it holds.
+    pub fn objects(&self) -> impl Iterator<Item = (&Node, u32, &Element, &[Node])> {
+        self.items.iter().map(|(node, i)| (node, i.role, &i.element, i.children.as_slice()))
     }
 }
 

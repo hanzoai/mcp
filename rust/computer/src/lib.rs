@@ -4,8 +4,11 @@
 //! `Act::Open`, whose purpose is to start one.
 
 pub mod canvas;
+mod page;
 
 use anyhow::Result;
+use fast_image_resize::images::{Image, ImageRef};
+use fast_image_resize::{PixelType, ResizeOptions, Resizer};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -116,6 +119,17 @@ pub struct Screen {
     pub scale: u32,
 }
 
+/// What a window says beyond its controls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    /// A page in it is still loading.
+    pub loading: bool,
+    /// Its largest scrolling area has more above what shows.
+    pub above: bool,
+    /// And more below.
+    pub below: bool,
+}
+
 /// Text found in pixels, for what the platform does not describe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Word {
@@ -183,6 +197,20 @@ pub struct Shot {
     pub rgba: Vec<u8>,
 }
 
+impl Shot {
+    /// This picture, made narrower where it is wider than `width`.
+    pub fn fit(self, width: u32) -> Result<Shot> {
+        if self.w <= width || width == 0 {
+            return Ok(self);
+        }
+        let h = (u64::from(self.h) * u64::from(width) / u64::from(self.w)).max(1) as u32;
+        let from = ImageRef::new(self.w, self.h, &self.rgba, PixelType::U8x4)?;
+        let mut to = Image::new(width, h, PixelType::U8x4);
+        Resizer::new().resize(&from, &mut to, &ResizeOptions::new().use_alpha(false))?;
+        Ok(Shot { w: width, h, rgba: to.into_vec() })
+    }
+}
+
 pub trait Native: Send {
     /// Front first. The `focused` one has the keyboard; none is while a window
     /// that is not listed has it.
@@ -199,6 +227,16 @@ pub trait Native: Send {
     /// The commands in a window's menus, closed ones included, each `within` the
     /// menus that lead to it. Nothing opens on the screen; `Act::Press` runs one.
     fn menu(&mut self, window: Option<u64>) -> Result<Vec<Element>>;
+    /// Whether a window's page is loading and whether there is more to scroll
+    /// to, as far as the platform says. Cheap enough to ask after every `wait`.
+    fn status(&mut self, _window: u64) -> Result<Status> {
+        Ok(Status::default())
+    }
+    /// A control's tooltip or description, empty when it has none. Asked of one
+    /// control at a time: no walk reads it.
+    fn help(&mut self, _element: u64) -> Result<String> {
+        Ok(String::new())
+    }
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot>;
     /// The words in that part of the screen, read on this machine.
     fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>>;
@@ -248,4 +286,18 @@ pub fn native() -> Result<Box<dyn Native>> {
     return Ok(Box::new(windows::Windows::new()?));
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     anyhow::bail!("no desktop control on this platform")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_picture_is_made_narrower() {
+        let shot = |w: u32, h: u32| Shot { w, h, rgba: vec![9; (w * h * 4) as usize] };
+        let small = shot(2880, 1800).fit(1440).unwrap();
+        assert_eq!((small.w, small.h, small.rgba.len()), (1440, 900, 1440 * 900 * 4));
+        assert_eq!(small.rgba[..4], [9, 9, 9, 9]);
+        assert_eq!(shot(800, 600).fit(1440).unwrap(), shot(800, 600));
+    }
 }

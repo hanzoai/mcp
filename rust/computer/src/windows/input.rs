@@ -144,7 +144,9 @@ pub fn drag(from: (i32, i32), to: (i32, i32), button: Button) -> Result<()> {
 }
 
 /// `lines` positive is up; `across` positive is right.
+/// The pointer goes back where it was once the wheel has turned.
 pub fn scroll(at: (i32, i32), lines: i32, across: i32) -> Result<()> {
+    let was = pointer()?;
     over(at)?;
     for (wheel, count) in [(MOUSEEVENTF_WHEEL, lines), (MOUSEEVENTF_HWHEEL, across)] {
         if count != 0 {
@@ -152,7 +154,10 @@ pub fn scroll(at: (i32, i32), lines: i32, across: i32) -> Result<()> {
             send(&[mouse(wheel, 0, 0, delta)])?;
         }
     }
-    Ok(())
+    match crate::page::home(was, at, pointer()?) {
+        Some(was) => over(was),
+        None => Ok(()),
+    }
 }
 
 fn tap(vk: u16) -> [INPUT; 2] {

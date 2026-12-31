@@ -16,11 +16,12 @@ mod fake;
 mod input;
 mod menu;
 mod ocr;
+mod page;
 mod shells;
 mod tree;
 mod watch;
 
-use crate::{Act, Element, Native, Rect, Role, Screen, Shot, Tree, Window, Word};
+use crate::{Act, Element, Native, Rect, Role, Screen, Shot, Status, Tree, Window, Word};
 use a11y::FOCUSED;
 use a11y::{
     Bus, Node, ACCESSIBLE, ACTION, APPLICATION, COMPONENT, DIALOG, EDITABLE, FRAME, PASSWORD, SELECTION, SLIDER, SPIN,
@@ -108,6 +109,8 @@ pub struct Linux {
     /// Applications already told that an accessibility client is here.
     told: HashSet<String>,
     reader: Option<ocr::Reader>,
+    /// What each window's status was last read from.
+    pages: page::Pages,
     pixels: Option<capture::Capture>,
     wayland: bool,
 }
@@ -156,6 +159,7 @@ impl Linux {
             held: Vec::new(),
             told: HashSet::new(),
             reader: None,
+            pages: page::Pages::default(),
             pixels: None,
             wayland: std::env::var_os("WAYLAND_DISPLAY").is_some(),
         };
@@ -759,6 +763,25 @@ impl Native for Linux {
         Ok(found.into_iter().map(|(_, e)| e).collect())
     }
 
+    fn status(&mut self, window: u64) -> Result<Status> {
+        // The window as last read says where to ask; it is read if it never was.
+        if !self.cache.contains_key(&window) {
+            self.look(Some(window))?;
+        }
+        let Some(kept) = self.cache.get(&window) else { return Ok(Status::default()) };
+        let bus = block_on(self.bus())?.clone();
+        Ok(block_on(self.pages.status(&bus, &kept.snapshot, window)))
+    }
+
+    fn help(&mut self, element: u64) -> Result<String> {
+        if let Some(Handle::Item { .. } | Handle::Action { .. }) = self.handles.get(&element) {
+            return Ok(String::new());
+        }
+        let node = self.node(element)?;
+        let bus = block_on(self.bus())?.clone();
+        block_on(bus.read::<String>(&node, ACCESSIBLE, "Description")).context("that control is gone")
+    }
+
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
         self.seat("capture")?;
         let area = self.area(rect)?;
@@ -797,8 +820,7 @@ impl Native for Linux {
 
     fn pointer(&mut self) -> Result<(i32, i32)> {
         self.seat("the pointer")?;
-        let p = self.x.query_pointer(self.root)?.reply()?;
-        Ok((i32::from(p.root_x), i32::from(p.root_y)))
+        self.at()
     }
 
     fn idle(&mut self) -> Result<Duration> {

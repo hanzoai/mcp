@@ -9,6 +9,7 @@ mod events;
 mod input;
 mod menu;
 mod ocr;
+mod page;
 mod rules;
 mod screen;
 mod system;
@@ -16,7 +17,8 @@ mod tree;
 mod watch;
 mod window;
 
-use crate::{Act, Button, Element, Native, Rect, Role, Screen, Shot, Tree, Window, Word};
+use crate::page::Reload;
+use crate::{Act, Button, Element, Native, Rect, Role, Screen, Shot, Status, Tree, Window, Word};
 use ::windows::core::{Interface, BSTR};
 use ::windows::Win32::UI::Accessibility::{
     ExpandCollapseState_Collapsed, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -64,6 +66,9 @@ pub struct Windows {
     /// Desktop duplication, opened at the first wait for damage.
     duplication: Option<damage::Damage>,
     trees: Cache<u64, Tree>,
+    /// Where the last walk of each window found its page and scroll state.
+    marks: HashMap<u64, tree::Marks>,
+    reload: Reload,
     /// Windows whose page has been waited for.
     waited: HashSet<u64>,
     _apartment: system::Apartment,
@@ -113,6 +118,8 @@ impl Windows {
             tabs: Tabs::default(),
             duplication: None,
             trees: Cache::new(),
+            marks: HashMap::new(),
+            reload: Reload::default(),
             waited: HashSet::new(),
             _apartment: apartment,
         })
@@ -122,6 +129,7 @@ impl Windows {
         let windows = system::windows()?;
         let open: Vec<u64> = windows.iter().map(|w| w.id).collect();
         self.events.keep(&open);
+        self.marks.retain(|id, _| open.contains(id));
         if let Some(front) = windows.iter().find(|w| w.focused) {
             self.events.front(front.id);
         }
@@ -171,6 +179,7 @@ impl Windows {
             }
         };
         self.waited.insert(window.id);
+        self.marks.insert(window.id, walked.marks.clone());
         if self.handles.len() + walked.found.len() > HANDLES {
             self.handles.clear();
         }
@@ -489,6 +498,22 @@ impl Native for Windows {
             out.push(element);
         }
         Ok(out)
+    }
+
+    fn status(&mut self, window: u64) -> Result<Status> {
+        if !self.marks.contains_key(&window) {
+            self.look(Some(window))?;
+        }
+        Ok(self.marks.get(&window).map_or_else(Status::default, |marks| {
+            page::status(marks, &mut self.reload, window)
+        }))
+    }
+
+    fn help(&mut self, element: u64) -> Result<String> {
+        if self.commands.contains_key(&element) {
+            return Ok(String::new());
+        }
+        Ok(page::help(&self.handle(element)?.0))
     }
 
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {

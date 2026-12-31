@@ -16,8 +16,8 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput,
-    SCStreamOutputType,
+    SCContentFilter, SCDisplay, SCRunningApplication, SCStream, SCStreamConfiguration,
+    SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
 };
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -108,6 +108,8 @@ pub struct Stream {
     stream: Retained<SCStream>,
     _output: Retained<Output>,
     latest: Arc<Latest>,
+    /// Whether this process's windows are left out of it.
+    pub hides: bool,
 }
 
 // SAFETY: SCStream is used from one thread at a time, and its callbacks only
@@ -115,17 +117,26 @@ pub struct Stream {
 unsafe impl Send for Stream {}
 
 impl Stream {
-    /// Stream a display at `width` by `height` pixels.
-    pub fn new(display: &SCDisplay, width: usize, height: usize) -> Result<Self> {
+    /// Stream a display at `width` by `height` pixels, with no window of `own`
+    /// in it, this process where the system lists it as an application.
+    pub fn new(
+        display: &SCDisplay,
+        own: Option<&SCRunningApplication>,
+        width: usize,
+        height: usize,
+    ) -> Result<Self> {
         let latest: Arc<Latest> = Arc::default();
         let output = Output::alloc().set_ivars(latest.clone());
         // SAFETY: NSObject's init.
         let output: Retained<Output> = unsafe { msg_send![super(output), init] };
-        // SAFETY: a live display and an empty exclusion list.
+        let apps: Vec<&SCRunningApplication> = own.into_iter().collect();
+        // Excluding the application leaves out the windows it opens later too.
+        // SAFETY: a live display and applications, and an empty exception list.
         let filter = unsafe {
-            SCContentFilter::initWithDisplay_excludingWindows(
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
                 SCContentFilter::alloc(),
                 display,
+                &NSArray::from_slice(&apps),
                 &NSArray::new(),
             )
         };
@@ -173,6 +184,7 @@ impl Stream {
             stream,
             _output: output,
             latest,
+            hides: own.is_some(),
         })
     }
 

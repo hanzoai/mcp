@@ -15,6 +15,7 @@
         "screenshot",
         "screenshot_region",
         "look",
+        "explain",
         "status",
         "history",
         "goals",
@@ -60,7 +61,7 @@
         "start",
         "gimp"
       ],
-      "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, act, get_screens, screen_size, position, ask, goals, status, history, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
+      "description": "Action: click, double_click, right_click, middle_click, move, move_relative, drag, drag_relative, scroll, type, write, press, key_down, key_up, hotkey, screenshot, screenshot_region, get_pixel, get_active_window, list_windows, focus_window, minimize_window, maximize_window, resize_window, move_window, close_window, open_app, look, explain, act, get_screens, screen_size, position, ask, goals, status, history, stop, answer, terminals, read, send, start, health, mac_calendar, mac_reminders, mac_notes, mac_mail_draft, mac_contacts, mac_shortcuts, sleep, batch, info",
       "default": "info"
     },
     "machine": {
@@ -275,6 +276,19 @@
     "window": {
       "type": "integer",
       "description": "look: window id from a previous look"
+    },
+    "find": {
+      "type": "string",
+      "description": "look: only what says these words, with a little around it, menu commands included"
+    },
+    "element": {
+      "type": "integer",
+      "description": "explain: a control's id from look"
+    },
+    "full": {
+      "type": "boolean",
+      "description": "screenshot: every pixel; otherwise at most 1440 wide",
+      "default": false
     },
     "input": {
       "type": "object",

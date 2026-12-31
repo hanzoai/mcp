@@ -44,6 +44,26 @@ pub fn listed() -> Vec<Listed> {
     out
 }
 
+/// Whether this process has a window on the screen.
+pub fn shown() -> bool {
+    let options = CGWindowListOption::OptionOnScreenOnly;
+    let Some(list) = CGWindowListCopyWindowInfo(options, 0) else {
+        return false;
+    };
+    // SAFETY: the window list is an array of dictionaries keyed by strings.
+    let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
+        unsafe { CFRetained::cast_unchecked(list) };
+    // SAFETY: an immutable constant CoreGraphics provides.
+    let owner = unsafe { kCGWindowOwnerPID };
+    let own = i64::from(std::process::id());
+    let found = list.iter().any(|info| {
+        info.get(owner)
+            .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+            == Some(own)
+    });
+    found
+}
+
 /// One window, without listing the others.
 pub fn one(number: u32) -> Option<Listed> {
     described(CGWindowListOption::OptionIncludingWindow, number).pop()

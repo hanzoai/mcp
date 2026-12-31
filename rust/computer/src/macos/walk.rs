@@ -45,6 +45,17 @@ pub struct Walked {
     pub page: bool,
     /// A web area with nothing in it yet was seen.
     pub empty: bool,
+    pub marks: Marks,
+}
+
+/// The elements that say more of a window than its controls do.
+#[derive(Clone, Default)]
+pub struct Marks {
+    pub pages: Vec<Ax>,
+    /// The tallest vertical scroll bar.
+    pub bar: Option<(Ax, i32)>,
+    /// A browser's reload button, which stops the page while it is fetched.
+    pub reload: Option<Ax>,
 }
 
 fn names(terminal: bool) -> CFRetained<CFArray<CFString>> {
@@ -81,6 +92,17 @@ pub struct Frame {
     pub pid: u32,
     pub rect: Rect,
     pub terminal: bool,
+    pub browser: bool,
+}
+
+/// Chrome names the button's class, Safari its identifier.
+fn reloads(button: &Ax) -> bool {
+    button.string("AXIdentifier").as_deref() == Some("ReloadButton")
+        || button
+            .attr("AXDOMClassList")
+            .ok()
+            .and_then(|v| v.downcast::<CFArray>().ok())
+            .is_some_and(|list| ax::strings(&list).iter().any(|c| c == "ReloadButton"))
 }
 
 /// A list row has no name of its own: the first two texts in it name it.
@@ -107,9 +129,9 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
     let names = names(frame.terminal);
     let deadline = Instant::now() + BUDGET;
     let mut out = Walked::default();
-    let mut stack = vec![(root.clone(), 0usize, false, Rc::new(Vec::<String>::new()))];
+    let mut stack = vec![(root.clone(), 0usize, false, false, Rc::new(Vec::<String>::new()))];
     let mut visited = 0;
-    while let Some((node, depth, tabbed, within)) = stack.pop() {
+    while let Some((node, depth, tabbed, inside, within)) = stack.pop() {
         if visited >= NODES || Instant::now() >= deadline {
             break;
         }
@@ -125,7 +147,18 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
         let axrole = string(0).unwrap_or_default();
         let subrole = string(1).unwrap_or_default();
         let mut children = at(8).map(ax::elements).unwrap_or_default();
+        if axrole == "AXScrollBar" {
+            let bar = rect(at(4), at(5));
+            if bar.h > bar.w && out.marks.bar.as_ref().is_none_or(|(_, tallest)| bar.h > *tallest) {
+                out.marks.bar = Some((node.clone(), bar.h));
+            }
+        }
+        // A page is not searched for it: it can be huge, and could pretend.
+        if frame.browser && !inside && axrole == "AXButton" && out.marks.reload.is_none() && reloads(&node) {
+            out.marks.reload = Some(node.clone());
+        }
         if axrole == "AXWebArea" {
+            out.marks.pages.push(node.clone());
             out.page |= !children.is_empty();
             out.empty |= children.is_empty();
         }
@@ -201,6 +234,7 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
         let closed = axrole == "AXMenu" && rect(at(4), at(5)).w <= 0;
         if depth < DEPTH && !closed {
             let tabbed = axrole == "AXTabGroup";
+            let inside = inside || axrole == "AXWebArea";
             // The window's own title is not a container's name.
             let within = match string(2).or_else(|| string(3)) {
                 Some(label) if depth > 0 => holding(&within, label),
@@ -211,7 +245,7 @@ pub fn walk(root: &Ax, frame: &Frame) -> Result<Walked> {
                 children
                     .into_iter()
                     .rev()
-                    .map(|c| (c, depth + 1, tabbed, within.clone())),
+                    .map(|c| (c, depth + 1, tabbed, inside, within.clone())),
             );
         }
     }

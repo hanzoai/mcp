@@ -1,6 +1,7 @@
 //! Capture through ScreenCaptureKit (macOS 14 and later): a stream to each
 //! display, and pictures cut from its newest frame.
 
+use super::app;
 use super::stream::{Picture, Stream};
 use crate::{Rect, Screen, Shot};
 use anyhow::{anyhow, bail, Result};
@@ -160,7 +161,10 @@ impl Capture {
         let stale = |(id, screen): &&(CGDirectDisplayID, Screen)| {
             self.streams
                 .get(id)
-                .is_none_or(|(was, stream)| was != screen || !stream.alive())
+                // A stream opened before this process had a window shows them.
+                .is_none_or(|(was, stream)| {
+                    was != screen || !stream.alive() || (!stream.hides && app::shown())
+                })
         };
         let needed: Vec<_> = touched.iter().filter(stale).cloned().collect();
         if needed.is_empty() {
@@ -172,6 +176,12 @@ impl Capture {
         let content = content()?;
         // SAFETY: reading properties of the live content object.
         let displays = unsafe { content.displays() };
+        // SAFETY: as above.
+        let apps = unsafe { content.applications() };
+        let own = apps
+            .iter()
+            // SAFETY: as above.
+            .find(|a| unsafe { a.processID() } as u32 == std::process::id());
         for (id, screen) in needed {
             let display = displays
                 .iter()
@@ -179,7 +189,8 @@ impl Capture {
                 .find(|d| unsafe { d.displayID() } == id)
                 .ok_or_else(|| anyhow!("the display cannot be captured"))?;
             let pixels = |points: i32| points.max(0) as usize * screen.scale as usize / 100;
-            let stream = Stream::new(&display, pixels(screen.rect.w), pixels(screen.rect.h))?;
+            let (w, h) = (pixels(screen.rect.w), pixels(screen.rect.h));
+            let stream = Stream::new(&display, own.as_deref(), w, h)?;
             self.streams.insert(id, (screen, stream));
         }
         Ok(touched)

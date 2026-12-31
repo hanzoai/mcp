@@ -2,6 +2,13 @@
 
 use super::rules;
 use crate::{Rect, Shot};
+use ::windows::core::BOOL;
+use ::windows::Win32::Foundation::{HWND, LPARAM};
+use ::windows::Win32::Graphics::Dwm::DwmFlush;
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindowVisible,
+    SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WINDOW_DISPLAY_AFFINITY,
+};
 use ::windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC,
@@ -46,6 +53,49 @@ impl Drop for Bitmap {
     }
 }
 
+/// This process's windows while they are left out of a capture, each with what
+/// it was set to before. Nothing changes on the person's screen.
+struct Hidden(Vec<(HWND, u32)>);
+
+unsafe extern "system" fn ours(window: HWND, found: LPARAM) -> BOOL {
+    let mut pid = 0;
+    // SAFETY: a window being enumerated, and the vector `hidden` passed, which
+    // outlives the enumeration.
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if pid == std::process::id() && IsWindowVisible(window).as_bool() {
+            let mut was = 0;
+            if GetWindowDisplayAffinity(window, &mut was).is_ok() && was != WDA_EXCLUDEFROMCAPTURE.0 {
+                (*(found.0 as *mut Vec<(HWND, u32)>)).push((window, was));
+            }
+        }
+    }
+    true.into()
+}
+
+fn hidden() -> Hidden {
+    let mut found: Vec<(HWND, u32)> = Vec::new();
+    // SAFETY: the callback only uses the vector during this call.
+    let _ = unsafe { EnumWindows(Some(ours), LPARAM(&mut found as *mut _ as isize)) };
+    // SAFETY: windows of this process. One that refuses stays in the picture.
+    found.retain(|(window, _)| unsafe { SetWindowDisplayAffinity(*window, WDA_EXCLUDEFROMCAPTURE) }.is_ok());
+    if !found.is_empty() {
+        // The compositor takes it in with its next frame.
+        // SAFETY: no arguments; an error leaves the windows in this picture.
+        let _ = unsafe { DwmFlush() };
+    }
+    Hidden(found)
+}
+
+impl Drop for Hidden {
+    fn drop(&mut self) {
+        for (window, was) in &self.0 {
+            // SAFETY: a window of this process; one that has closed refuses.
+            let _ = unsafe { SetWindowDisplayAffinity(*window, WINDOW_DISPLAY_AFFINITY(*was)) };
+        }
+    }
+}
+
 /// What `shot(None)` covers: the primary monitor, in pixels.
 pub fn size() -> (i32, i32) {
     // SAFETY: GetSystemMetrics only reads.
@@ -65,6 +115,7 @@ pub fn shot(rect: Option<Rect>) -> Result<Shot> {
     if w == 0 || h == 0 || w.saturating_mul(h) > PIXELS {
         bail!("cannot capture a {}x{} rectangle", rect.w, rect.h);
     }
+    let _hidden = hidden();
     // SAFETY: GDI calls on objects owned by the guards above; the pixel slice
     // covers exactly the w*h*4 bytes of the DIB and is copied before it is freed.
     // Guards drop in reverse order: the memory DC releases the bitmap first.

@@ -3,13 +3,13 @@
 //! what it does not add is refused by name.
 
 use anyhow::{anyhow, Context, Result};
-use hanzo_computer::{Act, Button, Native, Rect, Shape, Tree, Window};
+use hanzo_computer::{Act, Button, Native, Rect, Shape, Status, Window};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::{NativeControl, PlatformInfo, WindowInfo};
+use super::{display, listing, NativeControl, Picture, PlatformInfo, WindowInfo};
 
 fn absent<T>(what: &str) -> Result<T> {
     Err(anyhow!(
@@ -19,6 +19,8 @@ fn absent<T>(what: &str) -> Result<T> {
 
 /// The longest one native call may take before the desktop is let go of it.
 const ANSWER: Duration = Duration::from_secs(10);
+/// The longest a look waits for a page to finish loading.
+const LOAD: Duration = Duration::from_secs(4);
 
 /// Linux does keys, drags and windows with acts; macOS and Windows still
 /// through [`Extra`].
@@ -182,8 +184,27 @@ impl<P: Extra> Control<P> {
         })
     }
 
-    fn png(&self, rect: Option<Rect>) -> Result<Vec<u8>> {
-        let shot = self.with(move |n| n.shot(rect))?;
+    fn png(&self, rect: Option<Rect>, width: Option<u32>) -> Result<Picture> {
+        let (shot, area) = self.with(move |n| {
+            let rect = rect.or_else(|| {
+                let screens = n.screens().ok()?;
+                let front = n.windows().ok()?.into_iter().find(|w| w.focused).map(|w| w.rect);
+                display(&screens, front, n.pointer().ok())
+            });
+            let shot = n.shot(rect)?;
+            let area = match rect {
+                Some(rect) => rect,
+                None => {
+                    let (w, h) = n.screen()?;
+                    Rect { x: 0, y: 0, w, h }
+                }
+            };
+            Ok((shot, area))
+        })?;
+        let shot = match width {
+            Some(width) => shot.fit(width)?,
+            None => shot,
+        };
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, shot.w, shot.h);
         encoder.set_color(png::ColorType::Rgba);
@@ -191,8 +212,34 @@ impl<P: Extra> Control<P> {
         let mut writer = encoder.write_header().context("png")?;
         writer.write_image_data(&shot.rgba).context("png")?;
         writer.finish().context("png")?;
-        Ok(out)
+        Ok(Picture { png: out, width: shot.w, height: shot.h, area })
     }
+}
+
+/// A window as text. A page still loading is waited for, at most `load`: the
+/// desktop says when something changed.
+fn read(n: &mut dyn Native, window: Option<u64>, find: Option<&str>, load: Duration) -> Result<String> {
+    let mut tree = n.look(window)?;
+    let id = tree.window.id;
+    // What cannot be told of a window leaves its controls to be read.
+    let mut status: Status = n.status(id).unwrap_or_default();
+    if status.loading {
+        let end = Instant::now() + load;
+        while status.loading {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || n.wait(left).is_err() {
+                break;
+            }
+            status = n.status(id).unwrap_or_default();
+        }
+        tree = n.look(Some(id))?;
+    }
+    // Menus are asked for only when something is looked for.
+    let menus = match find {
+        Some(_) => n.menu(Some(id)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Ok(listing::listing(&tree, status, &menus, find))
 }
 
 impl<P: Extra> NativeControl for Control<P> {
@@ -208,8 +255,13 @@ impl<P: Extra> NativeControl for Control<P> {
         self.with(|n| n.screen())
     }
 
-    fn look(&self, window: Option<u64>) -> Result<Tree> {
-        self.with(move |n| n.look(window))
+    fn look(&self, window: Option<u64>, find: Option<&str>) -> Result<String> {
+        let find = find.map(str::to_string);
+        self.with(move |n| read(n, window, find.as_deref(), LOAD))
+    }
+
+    fn help(&self, element: u64) -> Result<String> {
+        self.with(move |n| n.help(element))
     }
 
     fn act(&self, act: &Act) -> Result<()> {
@@ -310,13 +362,13 @@ impl<P: Extra> NativeControl for Control<P> {
         Ok(())
     }
 
-    fn screenshot(&self, region: Option<&[i32]>) -> Result<Vec<u8>> {
+    fn screenshot(&self, region: Option<&[i32]>, width: Option<u32>) -> Result<Picture> {
         let rect = match region {
             Some(&[x, y, w, h]) => Some(Rect { x, y, w, h }),
             Some(_) => return Err(anyhow!("region is [x, y, width, height]")),
             None => None,
         };
-        self.png(rect)
+        self.png(rect, width)
     }
 
     fn get_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8)> {
@@ -405,8 +457,82 @@ impl<P: Extra> NativeControl for Control<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hanzo_computer::{Element, Screen, Shot, Tree, Word};
     use std::sync::mpsc;
     use std::time::Instant;
+
+    /// A page that loads until something has changed twice.
+    #[derive(Default)]
+    struct Loading {
+        waits: u32,
+        looks: u32,
+        menus: u32,
+    }
+
+    impl Native for Loading {
+        fn windows(&mut self) -> Result<Vec<Window>> {
+            Ok(Vec::new())
+        }
+        fn look(&mut self, _: Option<u64>) -> Result<Tree> {
+            self.looks += 1;
+            let title = format!("read {}", self.looks);
+            let window = Window { id: 3, pid: 1, app: "web".into(), title, rect: Rect::default(), focused: true };
+            Ok(Tree { window, elements: Vec::new() })
+        }
+        fn terminals(&mut self) -> Result<Vec<Element>> {
+            absent("terminals")
+        }
+        fn text(&mut self, _: u64, _: usize) -> Result<String> {
+            absent("text")
+        }
+        fn act(&mut self, _: &Act) -> Result<()> {
+            absent("acting")
+        }
+        fn menu(&mut self, _: Option<u64>) -> Result<Vec<Element>> {
+            self.menus += 1;
+            Ok(Vec::new())
+        }
+        fn status(&mut self, _: u64) -> Result<Status> {
+            Ok(Status { loading: self.waits < 2, ..Status::default() })
+        }
+        fn shot(&mut self, _: Option<Rect>) -> Result<Shot> {
+            absent("capture")
+        }
+        fn read(&mut self, _: Option<Rect>) -> Result<Vec<Word>> {
+            absent("reading")
+        }
+        fn screen(&mut self) -> Result<(i32, i32)> {
+            absent("the screen")
+        }
+        fn screens(&mut self) -> Result<Vec<Screen>> {
+            absent("screens")
+        }
+        fn over(&mut self, _: i32, _: i32) -> Result<Option<u64>> {
+            absent("over")
+        }
+        fn pointer(&mut self) -> Result<(i32, i32)> {
+            absent("the pointer")
+        }
+        fn idle(&mut self) -> Result<Duration> {
+            absent("idle")
+        }
+        fn wait(&mut self, _: Duration) -> Result<bool> {
+            self.waits += 1;
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_loading_page_is_waited_for_and_read_again() {
+        let mut page = Loading::default();
+        let text = read(&mut page, None, None, Duration::from_secs(1)).unwrap();
+        assert_eq!((page.waits, page.looks, page.menus), (2, 2, 0));
+        assert!(text.contains("read 2") && !text.contains("still loading"), "{text}");
+        let mut page = Loading::default();
+        let text = read(&mut page, None, Some("x"), Duration::ZERO).unwrap();
+        assert_eq!((page.waits, page.menus), (0, 1));
+        assert!(text.contains("still loading"), "{text}");
+    }
 
     #[test]
     fn a_stuck_call_ends_and_the_next_one_runs() {

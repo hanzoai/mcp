@@ -85,7 +85,15 @@ impl Linux {
         moved
     }
 
+    /// Where the pointer is.
+    pub(super) fn at(&self) -> Result<(i32, i32)> {
+        let p = self.x.query_pointer(self.root)?.reply()?;
+        Ok((i32::from(p.root_x), i32::from(p.root_y)))
+    }
+
+    /// The wheel turns under the pointer, which then goes back where it was.
     pub(super) fn scroll(&self, x: i32, y: i32, lines: i32, across: i32) -> Result<()> {
+        let was = self.at()?;
         self.fake(MOTION, 0, x, y)?;
         // Wheel buttons: up, down, left, right.
         for (steps, forward, back) in [(lines, 4, 5), (across, 7, 6)] {
@@ -95,7 +103,11 @@ impl Linux {
                 self.fake(UP, button, 0, 0)?;
             }
         }
-        self.settle()
+        self.settle()?;
+        match crate::page::home(was, (x, y), self.at()?) {
+            Some((x, y)) => self.point(x, y),
+            None => Ok(()),
+        }
     }
 
     fn map(&self) -> Result<Keys> {

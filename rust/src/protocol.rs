@@ -11,11 +11,11 @@ use serde_json::Value;
 /// to start. The tools were listed, the binary was on PATH, the server answered
 /// a hand-written handshake perfectly, and no agent could use any of it.
 ///
-/// The list is what this server can SERVE, not what exists. Across these three
+/// The list is what this server can SERVE, not what exists. Across these
 /// revisions the shapes it implements — initialize, tools/list, tools/call — are
 /// unchanged; the later ones add capabilities (elicitation, structured content,
 /// resource links) that are optional and that this server does not advertise.
-pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The newest revision this server speaks, and what it answers a client whose
 /// request it cannot honour.
@@ -186,7 +186,7 @@ mod tests {
         // leaves the client to decide whether that is acceptable.
         assert_eq!(negotiate_version(Some("1999-01-01")), PROTOCOL_VERSION);
         assert_eq!(negotiate_version(None), PROTOCOL_VERSION);
-        assert_eq!(PROTOCOL_VERSION, "2025-06-18");
+        assert_eq!(PROTOCOL_VERSION, "2025-11-25");
     }
 
     #[test]

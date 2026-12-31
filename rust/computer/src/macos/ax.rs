@@ -251,6 +251,13 @@ fn failed(value: &CFType) -> bool {
         .is_some_and(|v| unsafe { v.r#type() } == AXValueType::AXError)
 }
 
+/// The strings of an array.
+pub fn strings(array: &CFArray) -> Vec<String> {
+    // SAFETY: a CFArray holds CF objects only.
+    let array = unsafe { &*(array as *const CFArray).cast::<CFArray<CFType>>() };
+    array.iter().filter_map(|v| text(&v)).collect()
+}
+
 pub fn elements(value: &CFRetained<CFType>) -> Vec<Ax> {
     let Ok(array) = value.clone().downcast::<CFArray>() else {
         return Vec::new();
