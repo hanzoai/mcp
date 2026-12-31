@@ -1184,9 +1184,20 @@ impl Broker {
                     }
                     return Ok(Some(seg.to_string()));
                 }
-            } else if let Some(prov) = param_prov {
+            } else if let Some(prov) = param_prov.clone() {
                 return Ok(Some(prov));
             }
+        }
+        // `provider.<name>.<verb>` is bound to <name>, whatever the params say.
+        let mut dotted = norm_action.split('.');
+        if let (Some("provider"), Some(seg), Some(_)) = (dotted.next(), dotted.next(), dotted.next()) {
+            if param_prov.as_deref().is_some_and(|supplied| supplied != seg) {
+                return Err((
+                    "PERMISSION_DENIED",
+                    format!("provider parameter does not match action target {seg:?}; refusing cross-provider spoof"),
+                ));
+            }
+            return Ok(Some(seg.to_string()));
         }
         if let Some(id) = p.get("id").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()) {
             if let Ok(all) = load::<Connections>(&self.paths.connections()) {

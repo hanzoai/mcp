@@ -100,7 +100,7 @@ try {
   // 2
   const CANONICAL = [
     "fs", "shell", "repl", "code", "git", "fetch", "workspace", "browser", "computer", "ui",
-    "kai", "think", "plan", "memory", "tasks", "tracker", "coding", "research", "science", "rsi", "skills", "zoo", "hanzo",
+    "think", "plan", "memory", "rsi", "skills", "hanzo",
   ];
   const list = await call("tools/list", {});
   if (!Array.isArray(list?.tools) || list.tools.length !== CANONICAL.length) {
@@ -110,29 +110,14 @@ try {
   for (const required of CANONICAL) {
     if (!names.has(required)) die(`missing required canonical tool: ${required}`);
   }
-  for (const forbidden of ["exec", "kai_decide", "kai_choice", "tracker_boards", "vault", "connectors", "llm", "npx"]) {
+  for (const forbidden of ["exec", "kai_decide", "tracker_boards", "vault", "connectors", "kai", "tasks", "llm", "npx"]) {
     if (names.has(forbidden)) die(`legacy alias leaked into tools/list: ${forbidden}`);
   }
   for (const name of ["shell", "exec"]) {
     const result = await call("tools/call", { name, arguments: { action: "ps" } });
     if (result.isError || !JSON.parse(result.content[0].text).ok) die(`${name} ps failed`);
   }
-  // Verify both canonical kai(action=command_guard) and silent legacy alias kai_command_guard work on tools/call
-  const guardCanonical = await call("tools/call", {
-    name: "kai",
-    arguments: { action: "command_guard", command: "git status" },
-  });
-  if (!JSON.stringify(guardCanonical).includes("allow")) {
-    die(`canonical kai command_guard failed: ${JSON.stringify(guardCanonical)}`);
-  }
-  const guardAlias = await call("tools/call", {
-    name: "kai_command_guard",
-    arguments: { command: "git status" },
-  });
-  if (!JSON.stringify(guardAlias).includes("allow")) {
-    die(`silent alias kai_command_guard failed: ${JSON.stringify(guardAlias)}`);
-  }
-  ok(`tools/list → ${list.tools.length} canonical tools (${[...names].slice(0, 6).join(", ")}…) + silent legacy aliases verified`);
+  ok(`tools/list → ${list.tools.length} canonical tools (${[...names].slice(0, 6).join(", ")}…)`);
 
   // 3 — read the probe file we just created
   const read = await call("tools/call", {

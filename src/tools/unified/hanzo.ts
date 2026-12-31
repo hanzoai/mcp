@@ -1,41 +1,268 @@
 /**
- * hanzo — Unified Hanzo Cloud platform router (HIP-0300).
+ * `hanzo`: the door to Hanzo Cloud (HIP-0300). Mirrors rust/src/tools/hanzo_tool.rs.
  *
- * Absorbs `auth`, `vault` (`kms` / `vault`), and `connectors` (`connection`),
- * alongside `describe` and all 120+ generated `catalog.json` fleet subsystems.
+ * `list`, `describe` and `call` over what the cloud publishes at `GET /v1` and `GET /v1/<svc>`,
+ * read on demand and revalidated by ETag. A unary or job call goes through `/v1/mcp`, which keeps
+ * credential and authority operations off the agent surface; a stream is read at its own address
+ * once that same door says it serves the operation. `iam` `whoami` and `use` are answered here.
+ * A failure is `{code, why}`.
  */
 
-import { Tool } from '../../types/index.js';
-import { APP_ACTIONS, handleAppRegistryAction } from '../app-registry.js';
-import { cloudTools } from '../cloud.js';
-import { connectorsTool } from '../connectors.js';
-import { crmTool, CRM_ACTIONS } from '../crm.js';
-import { envHanzoKey, hanzoClaims, liveHanzoIdentities, NO_KEY, resolveHanzoToken } from '../hanzo-auth.js';
-import { vaultTool } from '../vault.js';
+import { randomUUID } from 'node:crypto';
+import { Tool, ToolResult } from '../../types/index.js';
+import {
+  envHanzoKey,
+  hanzoClaims,
+  liveHanzoIdentities,
+  NO_KEY,
+  resolveHanzoApiBase,
+  resolveHanzoToken,
+  SIGNED_OUT_TEXT,
+  useHanzoIdentity,
+  usingHanzoIdentity,
+} from '../hanzo-auth.js';
+import { send } from '../retry.js';
 
-const cloudToolMap = new Map(cloudTools.map((t) => [t.name, t]));
-const VAULT_ACTIONS = ['status', 'list', 'seal', 'sync_lastpass', 'totp', 'browser_login'];
-const CONNECTOR_ACTIONS = ['list', 'request', 'view', 'act', 'configure'];
-const AUTH_ACTIONS = ['whoami', 'list'];
-const AUTH_MEANT: Record<string, string> = {
-  show: 'use `whoami`',
-  status: 'use `whoami`',
-  me: 'use `whoami`',
-  ls: 'use `list`',
-  login: 'the hanzo CLI signs in: run `hanzo auth login`',
-  logout: 'the hanzo CLI signs out: run `hanzo auth logout`',
-  refresh: 'the hanzo CLI refreshes: run `hanzo auth token`',
-  token: 'a token never reaches an agent; the hanzo CLI prints it: `hanzo auth token`',
-};
+const ACTIONS = ['list', 'describe', 'call'];
+const LOCAL: Record<string, string> = { whoami: 'Who is acting', use: 'Act as another identity in this process: args {identity}' };
+const FIELDS = ['action', 'svc', 'verb', 'args', 'as', 'org'];
+/** The write that starts a coding run: a request id makes a repeat answer the first run. */
+const STARTS_A_RUN = 'post_agent_coding';
+const STREAM_BYTES = 1 << 20;
+const STREAM_MS = 600_000;
 
-const RESOURCES = [...new Set(['apps', 'auth', 'vault', 'connectors', 'crm', ...cloudTools.map((t) => t.name)])].sort();
-
-function envelope(data: any, action: string) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, data, error: null, meta: { tool: 'hanzo', action } }, null, 2) }] };
+class Fail extends Error {
+  constructor(readonly code: string, why: string) {
+    super(why);
+  }
 }
 
-function fail(code: string, message: string) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, data: null, error: { code, message }, meta: { tool: 'hanzo' } }, null, 2) }], isError: true };
+interface Who {
+  token: string;
+  org: string;
+}
+
+/** ETag and body by (url, token, org): what one identity may see is never answered to another. */
+const cache = new Map<string, { etag: string; body: any }>();
+
+function headers(who: Who): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (who.token) h.Authorization = `Bearer ${who.token}`;
+  if (who.org) h['X-Org-Id'] = who.org;
+  return h;
+}
+
+function statusFail(status: number, raw: string): Fail {
+  if (status === 401) return new Fail('SIGNED_OUT', SIGNED_OUT_TEXT);
+  let body: any = {};
+  try {
+    body = JSON.parse(raw) ?? {};
+  } catch {
+    // Not JSON: the status says it.
+  }
+  const why = [body.why, body.message, body.detail, body.error].find((v) => typeof v === 'string') ?? `HTTP ${status}`;
+  const code =
+    status === 410 ? 'GONE'
+    : typeof body.code === 'string' ? body.code
+    : status === 403 ? 'FORBIDDEN'
+    : status === 404 ? 'NOT_FOUND'
+    : 'UPSTREAM';
+  return new Fail(code, why);
+}
+
+async function read(path: string, who: Who): Promise<any> {
+  const url = `${resolveHanzoApiBase()}${path}`;
+  const key = JSON.stringify([url, who.token, who.org]);
+  const held = cache.get(key);
+  const res = await send(
+    url,
+    { headers: { ...headers(who), ...(held ? { 'If-None-Match': held.etag } : {}) }, redirect: 'manual' },
+    true,
+  );
+  if (res.status === 304 && held) return held.body;
+  const raw = await res.text();
+  if (!res.ok) throw statusFail(res.status, raw);
+  let body: any;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw new Fail('UPSTREAM', `unreadable answer: ${raw.slice(0, 200)}`);
+  }
+  const etag = res.headers.get('etag');
+  if (etag) cache.set(key, { etag, body });
+  return body;
+}
+
+let seq = 0;
+
+/** One `tools/call` on `/v1/mcp`: the answer's text, parsed where it is JSON. */
+async function mcp(name: string, args: unknown, who: Who, repeat: boolean): Promise<any> {
+  const res = await send(
+    `${resolveHanzoApiBase()}/v1/mcp`,
+    {
+      method: 'POST',
+      headers: { ...headers(who), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++seq, method: 'tools/call', params: { name, arguments: args } }),
+      redirect: 'manual',
+    },
+    repeat,
+  );
+  const raw = await res.text();
+  if (!res.ok) throw statusFail(res.status, raw);
+  let body: any;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw new Fail('UPSTREAM', `unreadable answer: ${raw.slice(0, 200)}`);
+  }
+  if (body.error) throw new Fail('REFUSED', body.error.message || 'refused');
+  const result = body.result ?? body;
+  const said = result?.content?.[0]?.text;
+  if (result?.isError) throw new Fail('REFUSED', said ?? 'refused');
+  if (typeof said !== 'string') return result;
+  try {
+    return JSON.parse(said);
+  } catch {
+    return said;
+  }
+}
+
+/** The operations `GET /v1/<svc>` lists. A svc that reads its own root has no index. */
+async function operations(svc: string, who: Who): Promise<any[]> {
+  const index = await read(`/v1/${svc}`, who);
+  if (index?.name === svc && Array.isArray(index.operations)) return index.operations;
+  throw new Fail('NO_INDEX', `GET /v1/${svc} publishes no verbs`);
+}
+
+async function list(who: Who) {
+  const root = await read('/v1', who);
+  if (!Array.isArray(root?.capabilities)) throw new Fail('UPSTREAM', 'GET /v1 lists no capabilities');
+  const rows = root.capabilities.map((c: any) => ({ svc: c.name, does: c.description }));
+  if (!rows.some((r: any) => r.svc === 'iam')) rows.push({ svc: 'iam', does: 'Identity' });
+  return rows;
+}
+
+async function describe(svc: string, verb: string, who: Who) {
+  const local = svc === 'iam' ? LOCAL : {};
+  if (verb) {
+    if (Object.hasOwn(local, verb)) return { in: { type: 'object' }, out: {}, does: local[verb] };
+    const detail = await read(`/v1/${svc}?verb=${encodeURIComponent(verb)}`, who);
+    if (detail?.verb !== verb) throw new Fail('NOT_FOUND', `${svc} describes no verb ${verb}`);
+    return { in: detail.in, out: detail.out };
+  }
+  const rows: any[] = Object.entries(local).map(([v, does]) => ({ verb: v, kind: 'unary', does }));
+  try {
+    for (const o of await operations(svc, who)) {
+      if (!Object.hasOwn(local, o.verb)) rows.push({ verb: o.verb, kind: o.kind, does: o.does });
+    }
+  } catch (e) {
+    if (!rows.length) throw e;
+  }
+  return rows;
+}
+
+/** A published address with its `{name}` segments taken out of `input`; only `/v1/...` on this cloud. */
+export function address(href: string, input: Record<string, unknown>): string {
+  if (!href.startsWith('/v1/') || /\/\/|[?#\\%]|(^|\/)\.\.?(\/|$)/.test(href)) {
+    throw new Fail('BAD_ADDRESS', `not a cloud address: ${href}`);
+  }
+  return href.replace(/\{([^}/]+)\}/g, (_, name) => {
+    const v = input[name];
+    if (typeof v !== 'string' && typeof v !== 'number') throw new Fail('INVALID_ARGS', `Required: ${name}`);
+    delete input[name];
+    const s = String(v);
+    if (s === '' || s === '.' || s === '..') throw new Fail('INVALID_ARGS', `not a path value: ${name}`);
+    return encodeURIComponent(s);
+  });
+}
+
+/** A server-sent stream, read until it ends or a bound is reached. */
+async function stream(row: any, input: Record<string, unknown>, who: Who) {
+  // The same door that withholds an operation from a unary call withholds it here.
+  await mcp('describe', { op: row.operationId, input: {} }, who, true);
+  const method = String(row.method ?? '').toUpperCase();
+  let url = `${resolveHanzoApiBase()}${address(String(row.href ?? ''), input)}`;
+  const query = method === 'GET' || method === 'DELETE';
+  if (query && Object.keys(input).length) {
+    url += `?${new URLSearchParams(Object.entries(input).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]))}`;
+  }
+  const res = await fetch(url, {
+    method,
+    headers: { ...headers(who), Accept: 'text/event-stream', ...(query ? {} : { 'Content-Type': 'application/json' }) },
+    body: query ? undefined : JSON.stringify(input),
+    redirect: 'manual',
+    signal: AbortSignal.timeout(STREAM_MS),
+  });
+  if (!res.ok || !res.body) throw statusFail(res.status, await res.text());
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let truncated = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+      size += value.length;
+      if (size >= STREAM_BYTES) {
+        truncated = true;
+        await reader.cancel();
+        break;
+      }
+    }
+  } catch (e) {
+    if ((e as Error).name !== 'TimeoutError') throw e;
+    truncated = true;
+  }
+  const events = Buffer.concat(chunks)
+    .subarray(0, STREAM_BYTES)
+    .toString('utf8')
+    .split('\n')
+    .filter((l) => l.startsWith('data:'))
+    .map((l) => l.slice(5).trim())
+    .filter((d) => d !== '[DONE]')
+    .map((d) => {
+      try {
+        return JSON.parse(d);
+      } catch {
+        return d;
+      }
+    });
+  return { events, truncated };
+}
+
+/** A connection's raw token stays with the cloud broker. */
+function gate(svc: string, op: string) {
+  const id = op.toLowerCase();
+  const of = (name: string) => svc === name || id.startsWith(`${name}.`) || id.split(/[_-]/)[1] === name;
+  if ((of('provider') || of('connection')) && id.includes('token')) {
+    throw new Fail('WITHHELD', "a connection's token stays with the cloud broker");
+  }
+}
+
+async function call(svc: string, verb: string, input: Record<string, unknown>, who: Who) {
+  // The id as the cloud spells it: the verb itself where it is still a whole id.
+  const spelled = verb.includes('_') ? verb : `${svc}.${verb}`;
+  gate(svc, spelled);
+  if (!who.token) throw new Fail('NOT_AUTHENTICATED', NO_KEY);
+  // The operation is one `svc` lists, never a name the caller spells past it.
+  let row: any;
+  try {
+    row = (await operations(svc, who)).find((o) => o.verb === verb);
+    if (!row) throw new Fail('NOT_FOUND', `${svc} has no verb ${verb}`);
+  } catch (e) {
+    if (!(e instanceof Fail) || e.code !== 'NO_INDEX') throw e;
+    row = { operationId: `${svc}.${verb}` };
+  }
+  const op = String(row.operationId);
+  gate(svc, op);
+  if (row.kind === 'stream') return stream(row, input, who);
+  if (op === STARTS_A_RUN) input.requestId ||= randomUUID();
+  const repeat = String(row.method).toUpperCase() === 'GET' || typeof input.requestId === 'string';
+  const out: any = await mcp(svc, { op, input }, who, repeat);
+  if (row.kind !== 'job') return out;
+  const id = out?.id ?? out?.data?.id;
+  return id === undefined || id === null ? out : { id };
 }
 
 function keyPrefix(k: string): string {
@@ -45,17 +272,20 @@ function keyPrefix(k: string): string {
 }
 
 /** Who is acting, and how that was decided. Never a token: a key is its prefix. */
-function whoami() {
+function whoami(as?: string) {
+  const using = usingHanzoIdentity();
+  const named = as ?? using;
   const envKey = envHanzoKey();
-  if (envKey) return { authenticated: true, source: 'env', key: keyPrefix(envKey) };
-  const token = resolveHanzoToken();
-  if (!token) return { authenticated: false, source: null, message: NO_KEY };
+  if (envKey && !named) return { authenticated: true, source: 'env', using, key: keyPrefix(envKey) };
+  const token = resolveHanzoToken(as);
+  if (!token) return { authenticated: false, source: null, using, message: NO_KEY };
   const claims = hanzoClaims(token) ?? {};
   const claim = (k: string): string | null => (typeof claims[k] === 'string' && claims[k] ? claims[k] : null);
-  const active = liveHanzoIdentities()?.find((i) => i.active)?.key;
+  const active = named ?? liveHanzoIdentities()?.find((i) => i.active)?.key;
   return {
     authenticated: true,
     source: 'login',
+    using,
     identity: active ?? (claim('owner') && claim('name') ? `${claim('owner')}/${claim('name')}` : null),
     email: claim('email'),
     name: claim('displayName') ?? claim('name'),
@@ -64,128 +294,68 @@ function whoami() {
   };
 }
 
+function identity(verb: string, input: Record<string, unknown>, as?: string) {
+  if (verb === 'whoami') return whoami(as);
+  const id = typeof input.identity === 'string' ? input.identity.trim() : '';
+  if (!useHanzoIdentity(id || null)) throw new Fail('NOT_AUTHENTICATED', `no usable login for ${id}`);
+  return id ? { ...whoami(), scope: 'this MCP process only' } : { using: null, scope: 'this MCP process only' };
+}
+
+async function answer(raw: unknown): Promise<unknown> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Fail('INVALID_ARGS', 'arguments: an object');
+  const stray = Object.keys(raw).filter((k) => !FIELDS.includes(k));
+  if (stray.length) throw new Fail('INVALID_ARGS', `unknown: ${stray.join(', ')}; the verb's input goes in args`);
+  const { action, args, ...rest } = raw as any;
+  const { as: asked, org: scope, ...named } = rest;
+  if ([asked, scope].some((v) => v != null && typeof v !== 'string')) throw new Fail('INVALID_ARGS', 'as and org: strings');
+  const as: string | undefined = asked?.trim() || undefined;
+  const org: string | undefined = scope?.trim() || undefined;
+  const [svc, verb] = [named.svc ?? '', named.verb ?? ''].map((n) => (typeof n === 'string' ? n.trim() : n));
+  if ([svc, verb].some((n) => typeof n !== 'string' || (n !== '' && !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(n)))) {
+    throw new Fail('INVALID_ARGS', 'svc and verb are names (letters, digits, . _ -)');
+  }
+  if (org !== undefined && (typeof org !== 'string' || !/^[A-Za-z0-9._-]{0,64}$/.test(org))) {
+    throw new Fail('INVALID_ARGS', 'org: a slug (letters, digits, . _ -)');
+  }
+  if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args))) {
+    throw new Fail('INVALID_ARGS', 'args: an object');
+  }
+  if (!ACTIONS.includes(action)) throw new Fail('UNKNOWN_ACTION', `hanzo: no verb \`${action}\`. Verbs: ${ACTIONS.join(', ')}`);
+  if (action === 'describe' && !svc) throw new Fail('INVALID_ARGS', 'Required: svc');
+  if (action === 'call' && (!svc || !verb)) throw new Fail('INVALID_ARGS', 'Required: svc, verb');
+  const input: Record<string, unknown> = { ...(args ?? {}) };
+  if (action === 'call' && svc === 'iam' && Object.hasOwn(LOCAL, verb)) return identity(verb, input, as);
+
+  const token = resolveHanzoToken(as);
+  if (as && !token) throw new Fail('NOT_AUTHENTICATED', `no usable login for ${as}`);
+  const who: Who = { token, org: org || process.env.HANZO_ORG?.trim() || '' };
+  if (action === 'list') return list(who);
+  if (action === 'describe') return describe(svc, verb, who);
+  return call(svc, verb, input, who);
+}
+
 export const hanzoTool: Tool = {
   name: 'hanzo',
   description:
-    'Hanzo Cloud platform router: resource names a subsystem (apps for 99-app discovery/launch, auth, iam, kms/vault, connectors, crm, platform, compute, billing, s3, social, and all 120+ fleet services), action one of its operations, args its arguments. ' +
-    'No resource lists the subsystems; no action lists the resource\'s actions; ' +
-    'resource "describe" with args {subsystem, op} says what an operation takes.',
+    'Hanzo Cloud. list: every svc. describe svc: its verbs; with verb: in and out schema. call svc verb args. Identity: call svc=iam verb=whoami|use.',
   inputSchema: {
     type: 'object',
     properties: {
-      resource: { type: 'string', enum: RESOURCES, description: 'The fleet subsystem to act on (alias: service), or describe.' },
-      service: { type: 'string', description: 'Alias for resource.' },
-      action: { type: 'string', description: 'The operation to run.' },
-      args: { type: 'object', description: "The operation's own arguments." },
+      action: { type: 'string', enum: ACTIONS },
+      svc: { type: 'string' },
+      verb: { type: 'string' },
+      args: { type: 'object', description: "The verb's input" },
+      as: { type: 'string', description: 'Identity for this call: owner or owner/name' },
+      org: { type: 'string', description: 'Org for this call (X-Org-Id)' },
     },
-    required: [],
+    required: ['action'],
   },
-  handler: async (rawInput: any = {}) => {
+  handler: async (raw: any = {}): Promise<ToolResult> => {
     try {
-      if (rawInput !== undefined && (rawInput === null || typeof rawInput !== 'object' || Array.isArray(rawInput))) {
-        return fail('INVALID_ARGS', 'Tool arguments must be an object.');
-      }
-      const { resource, service, action, args = {}, ...stray }: any = rawInput ?? {};
-      const target = String(resource ?? service ?? '').trim();
-      if (!target) {
-        return envelope(
-          {
-            resources: RESOURCES,
-            hint: 'Call hanzo(resource="graph") to see that resource\'s actions',
-          },
-          'list',
-        );
-      }
-
-      const normalized = target.toLowerCase() === 'connection' ? 'connectors' : target;
-
-      if (normalized === 'apps') {
-        if (!action) {
-          return envelope({ resource: 'apps', actions: [...APP_ACTIONS] }, 'help');
-        }
-        const extra = Object.keys(stray);
-        if (extra.length || typeof args !== 'object' || args === null || Array.isArray(args)) {
-          return fail('INVALID_ARGS', `Pass the arguments as one object in args${extra.length ? `, not in ${extra.join(', ')}` : ''}.`);
-        }
-        return handleAppRegistryAction(String(action), args, 'hanzo');
-      }
-
-      if (normalized === 'auth') {
-        if (!action) {
-          return envelope({ resource: 'auth', actions: AUTH_ACTIONS }, 'help');
-        }
-        if (typeof action !== 'string' || !AUTH_ACTIONS.includes(action)) {
-          const word = String(action);
-          const hint = AUTH_MEANT[word] ? `; ${AUTH_MEANT[word]}` : '';
-          return fail('INVALID_ARGS', `auth: no verb \`${word}\`${hint}. Verbs: ${AUTH_ACTIONS.join(', ')}`);
-        }
-        if (action === 'list') {
-          const identities = liveHanzoIdentities();
-          if (identities === null) {
-            return fail('NOT_AUTHENTICATED', 'the `hanzo` CLI did not list identities: install it from hanzo.sh and run `hanzo auth login`');
-          }
-          return envelope({ identities, active: identities.find((i) => i.active)?.key ?? null }, action);
-        }
-        return envelope(whoami(), action);
-      }
-
-      if (normalized === 'vault' || (normalized === 'kms' && action && VAULT_ACTIONS.includes(action))) {
-        if (!action) {
-          return envelope({ resource: 'vault', actions: VAULT_ACTIONS }, 'help');
-        }
-        return vaultTool.handler({ ...(typeof args === 'object' && args ? args : {}), action });
-      }
-
-      if (normalized === 'connectors') {
-        if (!action) {
-          return envelope({ resource: 'connectors', actions: CONNECTOR_ACTIONS }, 'help');
-        }
-        return connectorsTool.handler({ ...(typeof args === 'object' && args ? args : {}), action });
-      }
-
-      if (normalized === 'crm') {
-        if (!action) {
-          return envelope({ resource: 'crm', actions: [...CRM_ACTIONS] }, 'help');
-        }
-        return crmTool.handler({ ...(typeof args === 'object' && args ? args : {}), action });
-      }
-
-      if (normalized === 'provider' && typeof action === 'string') {
-        const normAction = action.trim().toLowerCase().replace(/-/g, '_');
-        if (normAction === 'get_connection_by_id_token') {
-          return fail(
-            'WITHHELD',
-            "a connection's token stays with the cloud broker; run the call through it with hanzo resource=broker action=use",
-          );
-        }
-      }
-
-      const tool = cloudToolMap.get(normalized);
-      if (!tool) return fail('NOT_FOUND', `Unknown resource: ${target}. Available: ${RESOURCES.join(', ')}`);
-
-      const extra = Object.keys(stray);
-      if (extra.length || typeof args !== 'object' || args === null || Array.isArray(args)) {
-        return fail('INVALID_ARGS', `Pass the arguments as one object in args${extra.length ? `, not in ${extra.join(', ')}` : ''}.`);
-      }
-
-      if (normalized === 'describe') return await tool.handler(args);
-
-      if (!action) {
-        return envelope(
-          {
-            resource: normalized,
-            actions: tool.inputSchema.properties.op?.enum ?? [],
-            hint:
-              `Call hanzo(resource="describe", args={subsystem: "${normalized}", op: "<action>"}) to read what one takes, ` +
-              `then hanzo(resource="${normalized}", action="<action>", args={...})`,
-          },
-          'help',
-        );
-      }
-
-      return await tool.handler({ op: action, input: args });
-    } catch (error: any) {
-      return fail('ERROR', error.message);
+      return { content: [{ type: 'text', text: JSON.stringify(await answer(raw)) }] };
+    } catch (e) {
+      const failure = { code: e instanceof Fail ? e.code : 'UPSTREAM', why: (e as Error).message };
+      return { content: [{ type: 'text', text: JSON.stringify(failure) }], isError: true };
     }
   },
 };

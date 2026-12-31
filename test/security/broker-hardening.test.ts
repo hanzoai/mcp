@@ -7,7 +7,6 @@ import * as path from 'path';
 import { fsTool } from '../../src/tools/unified/fs.js';
 import { execTool } from '../../src/tools/unified/exec.js';
 import { hanzoTool } from '../../src/tools/unified/hanzo.js';
-import { cloudTools } from '../../src/tools/cloud.js';
 
 const CLI_PATH = path.resolve(process.cwd(), 'dist', 'cli.js');
 
@@ -171,17 +170,11 @@ describe('MCP #84 cross-runtime security hardening', () => {
     expect(body.data.stdout).toBe('1');
   });
 
-  test('TS hanzo and cloud provider tools withhold raw connection tokens', async () => {
-    for (const action of ['get_connection_by_id_token', ' Get-Connection-By-Id-Token ']) {
-      const res = await hanzoTool.handler({ resource: 'provider', action, args: { id: 'github:default' } });
-      const body = JSON.parse(res.content[0].text!);
-      expect(body.ok).toBe(false);
-      expect(body.error.code).toBe('WITHHELD');
+  test('the door withholds raw connection tokens', async () => {
+    for (const verb of ['get_connection_by_id_token', ' Get-Connection-By-Id-Token ']) {
+      const res = await hanzoTool.handler({ action: 'call', svc: 'provider', verb, args: { id: 'github:default' } });
+      expect(res.isError).toBe(true);
+      expect(JSON.parse(res.content[0].text!).code).toBe('WITHHELD');
     }
-    const providerTool = cloudTools.find((t) => t.name === 'provider');
-    expect(providerTool).toBeDefined();
-    const direct = await providerTool!.handler({ op: 'get_connection_by_id_token', input: { id: 'github:default' } });
-    expect(direct.isError).toBe(true);
-    expect(direct.content[0].text).toContain('WITHHELD');
   });
 });

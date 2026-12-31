@@ -345,6 +345,17 @@ async fn the_door_never_hands_an_agent_a_connections_raw_token() {
     assert_eq!(got.content["code"], "WITHHELD", "{}", got.content);
 }
 
+#[tokio::test]
+async fn a_dotted_provider_id_cannot_borrow_another_grant() {
+    let w = world(Mode::Hybrid, "http://127.0.0.1:9");
+    grant(&w, None, &["connector:github"], None).await;
+    for params in [json!({ "id": "github:1" }), json!({ "provider": "github" })] {
+        let (code, why) = w.agent.authorize_provider_op("provider.slack.send", params.as_object().unwrap()).unwrap_err();
+        assert_eq!(code, "PERMISSION_DENIED");
+        assert!(why.contains("slack"), "{why}");
+    }
+}
+
 fn door(svc: &str, verb: &str, args: Value) -> hanzo_mcp::tools::HanzoToolArgs {
     serde_json::from_value(json!({ "action": "call", "svc": svc, "verb": verb, "args": args })).unwrap()
 }

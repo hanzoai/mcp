@@ -1,7 +1,7 @@
 /**
  * Tool registry for Hanzo MCP — HIP-0300 Unified Architecture
  *
- * Default: 8 core + optional tools (fs, shell, repl, code, git, fetch, workspace, ui + think, llm, memory, hanzo, plan, tasks, mode)
+ * Default: 8 core + optional tools (fs, shell, repl, code, git, fetch, workspace, ui + think, llm, memory, hanzo, plan, mode)
  * Legacy: Individual tools (read, write, edit, bash, etc.) available via enableLegacy
  */
 
@@ -31,21 +31,8 @@ import { codeTool } from './unified/code.js';
 import { fetchTool } from './unified/fetch.js';
 import { workspaceTool } from './unified/workspace.js';
 import { hanzoTool } from './unified/hanzo.js';
-import {
-  kaiToolSelectTool,
-  kaiNextActionTool,
-  kaiCommandGuardTool,
-  kaiRecoverTool,
-} from './kai.js';
-
-// Opt-in Beta Safe surface: deterministic tool resolution, approved actions, loop breaker, command guard
-export const betaSafeTools: Tool[] = [
-  ...unifiedCoreTools,
-  kaiToolSelectTool,
-  kaiNextActionTool,
-  kaiCommandGuardTool,
-  kaiRecoverTool,
-];
+// Opt-in safe surface: the core local tools.
+export const betaSafeTools: Tool[] = [...unifiedCoreTools];
 
 // Individual tools (legacy, available for backwards compat)
 import { fileTools } from './file-ops.js';
@@ -55,9 +42,7 @@ import { editTools } from './edit.js';
 import { thinkTools as aiTools } from './think.js';
 import { astTools } from './ast-search.js';
 import { vectorTools } from './vector-search.js';
-import { tasksTools as todoTools } from './tasks.js';
 import { modePresetTools } from './mode-preset.js';
-import { cloudTools } from './cloud.js';
 import { gitTools as vcsTools } from './git.js';
 import { gimpTools } from './gimp.js';
 import { refactorTools } from './refactor.js';
@@ -112,23 +97,12 @@ export {
   optionalTools,
   computerTool,
   computerTools,
-  codingTool,
-  codingTools,
-  researchTool,
-  researchTools,
-  scienceTool,
-  scienceTools,
   replTool,
   replTools,
   rsiTool,
   rsiTools,
   skillsTool,
   skillsTools,
-  zooTool,
-  zooTools,
-  ZOO_ACTIONS,
-  ZOO_SPECIES,
-  trackerTool,
 } from './unified/index.js';
 
 // Re-export legacy tools (for backwards compat imports)
@@ -139,55 +113,13 @@ export { editTools } from './edit.js';
 export { thinkTools as aiTools, thinkTools } from './think.js';
 export { astTools } from './ast-search.js';
 export { vectorTools } from './vector-search.js';
-export { tasksTools as todoTools, tasksTools } from './tasks.js';
 export { modePresetTools, modeUtils } from './mode-preset.js';
-export { cloudTools, operations as cloudOperations } from './cloud.js';
 export { gitTools as vcsTools } from './git.js';
 export { gimpTools, gimpTool } from './gimp.js';
 export { codeIntelTools, codeSearchTool, codeContextTool, codeAskTool, codeIndexTool } from './code-intel.js';
-export { trackerTools, trackerBoardsTool, trackerIssuesTool, trackerCreateTool, trackerUpdateTool } from './tracker.js';
-export {
-  kaiTools,
-  kaiDecideTool,
-  kaiChoiceTool,
-  kaiScoreTool,
-  kaiNoulTool,
-  kaiAgentStepTool,
-  kaiAgentTools,
-  kaiPurposeBuiltTools,
-  kai8Tools,
-  kaiToolSelectTool,
-  kaiNextActionTool,
-  kaiCommandGuardTool,
-  kaiInjectionScreenTool,
-  kaiExtractTool,
-  kaiLogTriageTool,
-  kaiRecoverTool,
-} from './kai.js';
-export { kaiCompactTool } from './compact.js';
-export { kaiActionTool, kaiActionTools } from './kai-action.js';
 export { llmTools, llmTool } from './llm.js';
 export { browserTools, browserTool, browserReadTool, cdpTool, diagnoseBrowserError } from './browser.js';
 export { packageTools, npxTool, uvxTool, jqTool } from './packages.js';
-export { vaultTools, vaultTool } from './vault.js';
-export { connectorsTools, connectorsTool, CONNECTORS, COMPATIBLE_16_APPS } from './connectors.js';
-export { crmTools, crmTool, CRM_OBJECTS, CRM_ACTIONS, resolveCrmObject } from './crm.js';
-export {
-  APP_CATALOG,
-  APP_ACTIONS,
-  APP_RUNTIME_BINDINGS,
-  buildLaunchLinks,
-  resolveApp,
-  listApps,
-  getAppInfo,
-  routeApp,
-  getAppStatus,
-  getAppCoverage,
-  enrollLocalApp,
-  revokeLocalApp,
-  handleAppRegistryAction,
-} from './app-registry.js';
-export { SCIENCE_ACTIONS } from './science.js';
 export { REPL_LANGS, parseReplLang, resetReplSession, resetAllReplSessions } from './repl.js';
 export { RSI_ACTIONS, exactMcNemarPValue } from './rsi.js';
 export { refactorTools } from './refactor.js';
@@ -228,9 +160,7 @@ export interface ToolConfig {
   enableAI?: boolean;
   enableAST?: boolean;
   enableVector?: boolean;
-  enableTodo?: boolean;
   enableModes?: boolean;
-  enableCloud?: boolean;
   enableVCS?: boolean;
   enableRefactor?: boolean;
   enableMemory?: boolean;
@@ -262,7 +192,7 @@ function dedupeByName(tools: Tool[]): Tool[] {
 
 /**
  * Get tools based on configuration.
- * Default: HIP-0300 unified surface (fs, shell, repl, code, git, fetch, workspace, ui, think, llm, memory, hanzo, plan, tasks, mode)
+ * Default: HIP-0300 unified surface (fs, shell, repl, code, git, fetch, workspace, ui, think, llm, memory, hanzo, plan, mode)
  */
 export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
   const {
@@ -313,9 +243,7 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
       enableAI = true,
       enableAST = true,
       enableVector = true,
-      enableTodo = true,
       enableModes = true,
-      enableCloud = true,
       enableVCS = true,
       enableRefactor = true,
       enableMemory = true,
@@ -338,9 +266,7 @@ export function getConfiguredTools(config: ToolConfig = {}): Tool[] {
     if (enableAI) tools.push(...aiTools);
     if (enableAST) tools.push(...astTools);
     if (enableVector) tools.push(...vectorTools);
-    if (enableTodo) tools.push(...todoTools);
     if (enableModes) tools.push(...modePresetTools);
-    if (enableCloud) tools.push(...cloudTools);
     if (enableVCS) tools.push(...vcsTools);
     if (enableRefactor) tools.push(...refactorTools);
     if (enableMemory) tools.push(...memoryTools);

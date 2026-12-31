@@ -93,9 +93,35 @@ export function envHanzoKey(): string {
   ).trim();
 }
 
-/** The env key, else what `hanzo auth token` prints now; '' when neither (signed out, or no CLI). */
-export function resolveHanzoToken(): string {
-  if (process.env.HANZO_API_KEY_FILE !== undefined) return envHanzoKey();
+/** An identity as `--as` takes it: `owner` or `owner/name`, never a flag. */
+const IDENTITY = /^[A-Za-z0-9_][\w.@+-]*(\/[\w.@+-]+)?$/;
+
+let using: string | null = null;
+
+/** The identity this process acts as, when `use` chose one. */
+export function usingHanzoIdentity(): string | null {
+  return using;
+}
+
+function tokenAs(identity: string): string {
+  return IDENTITY.test(identity) ? runCli(['auth', 'token', '--as', identity]) || '' : '';
+}
+
+/** Act as `identity` in this process (null: the CLI's active one). False when it holds no login. */
+export function useHanzoIdentity(identity: string | null): boolean {
+  if (identity !== null && (process.env.HANZO_API_KEY_FILE !== undefined || !tokenAs(identity))) return false;
+  using = identity;
+  return true;
+}
+
+/**
+ * The token of the identity named (`who`, else the one `use` chose), else the env key, else what
+ * `hanzo auth token` prints now; '' when none. A run credential file admits no other identity.
+ */
+export function resolveHanzoToken(who?: string): string {
+  const named = who ?? using ?? undefined;
+  if (process.env.HANZO_API_KEY_FILE !== undefined) return who === undefined ? envHanzoKey() : '';
+  if (named !== undefined) return tokenAs(named);
   return envHanzoKey() || runCli(['auth', 'token']) || '';
 }
 

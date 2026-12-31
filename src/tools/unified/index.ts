@@ -1,10 +1,10 @@
 /**
- * HIP-0300: Canonical 23-Tool MCP Surface ("One and One Way to Do Everything")
+ * HIP-0300: Canonical 16-Tool MCP Surface ("One and One Way to Do Everything")
  *
- * Exact same 23 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
+ * Exact same 16 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
  * and Python (`hanzo-mcp`):
  *   fs, shell, repl, code, git, fetch, workspace, browser, computer, ui,
- *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, zoo, hanzo
+ *   think, plan, memory, rsi, skills, hanzo
  */
 
 import { Tool } from '../../types/index.js';
@@ -21,52 +21,21 @@ import { browserTool, browserReadTool, cdpTool } from '../browser.js';
 import { computerTool } from '../computer.js';
 import { unifiedUITool } from '../unified-ui.js';
 
-// Canonical reasoning, planning, memory & cloud domain tools
-import { kaiActionTool } from '../kai-action.js';
+// Canonical reasoning, planning, memory & cloud tools
 import { thinkTool } from '../think.js';
 import { planTool } from '../plan.js';
 import { memoryTool } from '../memory.js';
-import { tasksTool } from '../tasks.js';
-import { trackerTool, trackerTools } from '../tracker.js';
-import { codingTool } from '../coding.js';
-import { researchTool } from '../research.js';
-import { scienceTool } from '../science.js';
 import { rsiTool } from '../rsi.js';
 import { skillsTool } from '../skills.js';
-import { zooTool } from '../zoo.js';
 import { hanzoTool } from './hanzo.js';
 
 // Absorbed tools kept as silent `tools/call` aliases & library exports (never advertised in `tools/list`)
 import { gimpTool } from '../gimp.js';
 import { codeIntelTools } from '../code-intel.js';
-import {
-  kaiTools,
-  kaiAgentTools,
-  kaiPurposeBuiltTools,
-  kai8Tools,
-  kaiDecideTool,
-  kaiChoiceTool,
-  kaiScoreTool,
-  kaiNoulTool,
-  kaiAgentStepTool,
-  kaiToolSelectTool,
-  kaiNextActionTool,
-  kaiCommandGuardTool,
-  kaiInjectionScreenTool,
-  kaiExtractTool,
-  kaiLogTriageTool,
-  kaiRecoverTool,
-} from '../kai.js';
-import { kaiActionTools } from '../kai-action.js';
 import { npxTool, uvxTool, jqTool } from '../packages.js';
 import { llmTool } from '../llm.js';
 import { modeTool } from '../mode-preset.js';
-import { kaiCompactTool } from '../compact.js';
-import { vaultTool } from '../vault.js';
-import { connectorsTool } from '../connectors.js';
-import { crmTool } from '../crm.js';
 import { refactorTool } from '../refactor.js';
-import { researchPlaneTools } from '../research-plane.js';
 
 export const CANONICAL_TOOL_NAMES = [
   'fs',
@@ -79,18 +48,11 @@ export const CANONICAL_TOOL_NAMES = [
   'browser',
   'computer',
   'ui',
-  'kai',
   'think',
   'plan',
   'memory',
-  'tasks',
-  'tracker',
-  'coding',
-  'research',
-  'science',
   'rsi',
   'skills',
-  'zoo',
   'hanzo',
 ] as const;
 
@@ -110,22 +72,15 @@ export const coreTools: Tool[] = [
 export const optionalTools: Tool[] = [
   browserTool,
   computerTool,
-  kaiActionTool,
   thinkTool,
   planTool,
   memoryTool,
-  tasksTool,
-  trackerTool,
-  codingTool,
-  researchTool,
-  scienceTool,
   rsiTool,
   skillsTool,
-  zooTool,
   hanzoTool,
 ];
 
-// The exact 23-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
+// The exact 16-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
 export const allUnifiedTools: Tool[] = [
   fsTool,
   execTool,
@@ -137,18 +92,11 @@ export const allUnifiedTools: Tool[] = [
   browserTool,
   computerTool,
   unifiedUITool,
-  kaiActionTool,
   thinkTool,
   planTool,
   memoryTool,
-  tasksTool,
-  trackerTool,
-  codingTool,
-  researchTool,
-  scienceTool,
   rsiTool,
   skillsTool,
-  zooTool,
   hanzoTool,
 ];
 
@@ -198,13 +146,7 @@ const systemAlias: Tool = {
 
 export const legacyAliasTools: Tool[] = [
   { ...execTool, name: 'exec' },
-  ...kaiTools,
-  ...kaiPurposeBuiltTools,
-  ...kaiAgentTools,
-  kaiCompactTool,
-  ...trackerTools,
   ...codeIntelTools,
-  ...researchPlaneTools,
   llmTool,
   agentAlias,
   modeTool,
@@ -214,9 +156,6 @@ export const legacyAliasTools: Tool[] = [
   npxTool,
   uvxTool,
   jqTool,
-  vaultTool,
-  connectorsTool,
-  crmTool,
   refactorTool,
   lspAlias,
   configAlias,
@@ -236,53 +175,10 @@ export { fetchTool } from './fetch.js';
 export { workspaceTool } from './workspace.js';
 export { hanzoTool } from './hanzo.js';
 export { computerTool, computerTools } from '../computer.js';
-export { codingTool, codingTools } from '../coding.js';
-export { researchTool, researchTools } from '../research.js';
-export { scienceTool, scienceTools, SCIENCE_ACTIONS } from '../science.js';
 export { replTool, replTools, REPL_LANGS, parseReplLang, resetReplSession, resetAllReplSessions } from '../repl.js';
 export { rsiTool, rsiTools, RSI_ACTIONS, exactMcNemarPValue } from '../rsi.js';
 export { skillsTool, skillsTools } from '../skills.js';
-export { zooTool, zooTools, ZOO_ACTIONS, ZOO_SPECIES } from '../zoo.js';
 export { codeIntelTools, codeSearchTool, codeContextTool, codeAskTool, codeIndexTool } from '../code-intel.js';
-export { trackerTool, trackerTools, trackerBoardsTool, trackerIssuesTool, trackerCreateTool, trackerUpdateTool } from '../tracker.js';
-export {
-  kaiTools,
-  kaiDecideTool,
-  kaiChoiceTool,
-  kaiScoreTool,
-  kaiNoulTool,
-  kaiAgentStepTool,
-  kaiAgentTools,
-  kaiPurposeBuiltTools,
-  kai8Tools,
-  kaiToolSelectTool,
-  kaiNextActionTool,
-  kaiCommandGuardTool,
-  kaiInjectionScreenTool,
-  kaiExtractTool,
-  kaiLogTriageTool,
-  kaiRecoverTool,
-} from '../kai.js';
-export { kaiActionTool, kaiActionTools } from '../kai-action.js';
-export { kaiCompactTool } from '../compact.js';
 export { llmTools, llmTool } from '../llm.js';
 export { browserTools, browserTool, browserReadTool, cdpTool, diagnoseBrowserError } from '../browser.js';
 export { packageTools, npxTool, uvxTool, jqTool } from '../packages.js';
-export { vaultTools, vaultTool } from '../vault.js';
-export { connectorsTools, connectorsTool, CONNECTORS, COMPATIBLE_16_APPS } from '../connectors.js';
-export { crmTools, crmTool, CRM_OBJECTS, CRM_ACTIONS, resolveCrmObject } from '../crm.js';
-export {
-  APP_CATALOG,
-  APP_ACTIONS,
-  APP_RUNTIME_BINDINGS,
-  buildLaunchLinks,
-  resolveApp,
-  listApps,
-  getAppInfo,
-  routeApp,
-  getAppStatus,
-  getAppCoverage,
-  enrollLocalApp,
-  revokeLocalApp,
-  handleAppRegistryAction,
-} from '../app-registry.js';

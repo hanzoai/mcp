@@ -5,7 +5,7 @@ build:
 	pnpm exec tsc --noEmit && pnpm build
 
 test:
-	node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/cloud.test.ts test/security/ test/tools/science.test.ts
+	node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/security/ test/tools/door.test.ts
 
 clean:
 	rm -rf dist

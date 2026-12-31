@@ -4,10 +4,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { hanzoFetch, liveHanzoIdentities, requireHanzoToken, resolveHanzoToken, SignedOut, SIGNED_OUT_TEXT } from '../../src/tools/hanzo-auth.js';
 import { hanzoTool } from '../../src/tools/unified/hanzo.js';
-import { trackerBoardsTool } from '../../src/tools/tracker.js';
 
 const KEYS = ['HANZO_API_KEY_FILE', 'HANZO_API_KEY', 'HANZO_USER_KEY', 'API_KEY', 'API_TOKEN', 'HANZO_TOKEN', 'HANZO_BIN', 'HANZO_AUTH_CLI', 'HOME', 'API_URL'];
 
+const KMS = { action: 'call', svc: 'kms', verb: 'list' };
 const jwt = (claims: Record<string, unknown>): string =>
   [{ alg: 'RS256' }, claims, 'sig'].map((p) => (typeof p === 'string' ? p : Buffer.from(JSON.stringify(p)).toString('base64url'))).join('.');
 const now = () => Math.floor(Date.now() / 1000);
@@ -97,13 +97,14 @@ esac
     const bearers: string[] = [];
     globalThis.fetch = jest.fn(async (_url: any, init: any) => {
       bearers.push(init?.headers?.Authorization ?? '');
-      return new Response('[]', { status: 200 });
+      const body = init?.method === 'POST' ? { result: { content: [{ type: 'text', text: '[]' }] } } : { name: 'kms', operations: [{ operationId: 'kms.list', verb: 'list', method: 'GET' }] };
+      return new Response(JSON.stringify(body), { status: 200 });
     }) as any;
     process.env.API_URL = 'https://api.example.test';
 
-    const first = await trackerBoardsTool.handler({});
+    const first = await hanzoTool.handler(KMS);
     expect(first.isError).toBeFalsy();
-    expect(bearers).toHaveLength(1);
+    expect(bearers).toHaveLength(2);
     expect(bearers[0]).toMatch(/^Bearer \S{20,}/);
 
     fs.writeFileSync(
@@ -111,10 +112,10 @@ esac
       '#!/bin/sh\necho "$@" >> "' + dir + '/asked"\necho "Error: not signed in — run \\`hanzo auth login\\`" >&2\nexit 1\n',
       { mode: 0o755 },
     );
-    const second = await trackerBoardsTool.handler({});
+    const second = await hanzoTool.handler(KMS);
     expect(second.isError).toBe(true);
     expect(second.content[0].text).toContain('signed out — sign in');
-    expect(bearers).toHaveLength(1);
+    expect(bearers).toHaveLength(2);
     expect(resolveHanzoToken()).toBe('');
   });
 
@@ -153,7 +154,7 @@ echo tok-fresh
     process.env.HANZO_AUTH_CLI = '1';
     process.env.API_URL = 'https://api.example.test';
     expect(resolveHanzoToken()).toBe('');
-    const out = await trackerBoardsTool.handler({});
+    const out = await hanzoTool.handler(KMS);
     expect(out.isError).toBe(true);
     expect(out.content[0].text).toContain('signed out — sign in');
   });
@@ -187,32 +188,24 @@ echo tok-fresh
     expect(resolveHanzoToken()).toBe('');
   });
 
-  test('auth list is the CLI rows with live: true, whoami says who and holds no token', async () => {
+  test('iam whoami says who and holds no token', async () => {
     cli(jwt({ owner: 'hanzo', name: 'z', email: 'z@hanzo.ai', displayName: 'Z', exp: now() + 3600, orgs: [{ org: 'hanzo', role: 'admin' }] }));
     expect(liveHanzoIdentities()?.map((i) => i.key)).toEqual(['hanzo/a', 'hanzo/z']);
+    const whoami = { action: 'call', svc: 'iam', verb: 'whoami' };
 
-    const list = JSON.parse((await hanzoTool.handler({ resource: 'auth', action: 'list' })).content[0].text!);
-    expect(list.ok).toBe(true);
-    expect(list.data.identities.map((i: any) => i.key)).toEqual(['hanzo/a', 'hanzo/z']);
-    expect(list.data.active).toBe('hanzo/z');
-
-    const me = JSON.parse((await hanzoTool.handler({ resource: 'auth', action: 'whoami' })).content[0].text!);
-    expect(me.data).toMatchObject({ authenticated: true, source: 'login', identity: 'hanzo/z', email: 'z@hanzo.ai', name: 'Z', org: 'hanzo' });
+    const me = JSON.parse((await hanzoTool.handler(whoami)).content[0].text!);
+    expect(me).toMatchObject({ authenticated: true, source: 'login', identity: 'hanzo/z', email: 'z@hanzo.ai', name: 'Z', org: 'hanzo' });
     expect(JSON.stringify(me)).not.toContain('sig');
 
     process.env.HANZO_API_KEY = 'sk-secretvalue';
-    const env = JSON.parse((await hanzoTool.handler({ resource: 'auth', action: 'whoami' })).content[0].text!);
-    expect(env.data).toEqual({ authenticated: true, source: 'env', key: 'sk-…' });
+    const env = JSON.parse((await hanzoTool.handler(whoami)).content[0].text!);
+    expect(env).toEqual({ authenticated: true, source: 'env', using: null, key: 'sk-…' });
   });
 
-  test('auth whoami with no credential is not authenticated, and duplicate status alias is refused', async () => {
-    cli('');
-    const me = JSON.parse((await hanzoTool.handler({ resource: 'auth', action: 'whoami' })).content[0].text!);
-    expect(me.data.authenticated).toBe(false);
-    expect(me.data.source).toBeNull();
-
-    const bad = await hanzoTool.handler({ resource: 'auth', action: 'status' });
+  test('iam use refuses a flag as an identity', async () => {
+    cli('tok');
+    const bad = await hanzoTool.handler({ action: 'call', svc: 'iam', verb: 'use', args: { identity: '--raw' } });
     expect(bad.isError).toBe(true);
-    expect(bad.content[0].text).toContain('use `whoami`');
+    expect(bad.content[0].text).toContain('NOT_AUTHENTICATED');
   });
 });

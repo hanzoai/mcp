@@ -156,57 +156,25 @@ Tool names and action schemas are the same in every runtime; [LLM.md](LLM.md) ha
 | Group | Tools | Description |
 | :--- | :--- | :--- |
 | **core** | `fs`, `exec`, `code`, `git`, `fetch`, `workspace`, `ui` | File read/write, shell execution, AST code edits, git operations, HTTP calls, UI components. |
-| **optional** | `think`, `memory`, `hanzo`, `plan`, `tasks`, `mode`, `gimp` | CoT scratchpads, semantic memory, Hanzo Cloud resource dispatch, task coordination, canvas. |
+| **optional** | `think`, `memory`, `hanzo`, `plan`, `mode`, `gimp` | CoT scratchpads, semantic memory, the Hanzo Cloud door, planning, canvas. |
 | **code intelligence** | `code_search`, `code_context`, `code_ask`, `code_index` | Dense vector code search, symbol index lookup, context graph resolution. |
-| **tracker** | `tracker_boards`, `tracker_issues`, `tracker_create`, `tracker_update` | Visible engineering work items and live session status tracking on `hanzo.app`. |
-| **coding** | `coding` (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `merge`, `stop`) | Autonomous coding runs: a repo and a task in, a pushed branch out; a pull request when the work is ready (Rust runtime). |
-| **kai (governance)** | `kai_decide`, `kai_choice`, `kai_score`, `kai_noul`, `kai_tool_select`, `kai_next_action`, `kai_command_guard`, `kai_injection_screen`, `kai_extract`, `kai_log_triage`, `kai_recover`, `kai_agent_step` | Typed policy evaluation, behavioral consistency benchmarking, command guards, failure recovery. The native server carries `kai_decide`; the rest are in the TypeScript server (below). |
 
-### The `hanzo` Cloud Dispatcher
-
-The unified `hanzo` tool gives agents access to all 2,400+ endpoints across the Hanzo Cloud platform:
-- `resource`: Names the subsystem (e.g., `ai`, `studio`, `models`, `graph`, `iam`, `kms`, `billing`, `chain`, `network`).
-- `action`: Names the operation. Calling with no action lists available operations.
-- `args`: Arguments passed to the operation.
+### `hanzo`: the door to Hanzo Cloud
 
 ```json
-{
-  "resource": "ai",
-  "action": "aiFrameGenerate",
-  "args": {
-    "model": "iro",
-    "prompt": "A white canvas with a soft dot-grid, one dark rounded terminal showing a small diff, thin black contour lines flowing out of it, monochrome",
-    "headline": "Describe the change.",
-    "accent": "Dev ships it.",
-    "layout": "split-left",
-    "theme": "light"
-  }
-}
+{"action": "list"}
+{"action": "describe", "svc": "ai"}
+{"action": "call", "svc": "iam", "verb": "whoami"}
 ```
 
-Subsequent edits (`aiFrameEdit` on `/v1/frame/edits`) redesign text, swap themes (`light`, `glass`, `dark`), reposition panels (`split-left`, `split-right`, `center-stack`), or patch composable `layers` in ~15ms with zero diffusion cost when `background_b64` is supplied, or re-run background diffusion (`qwen-image-edit`, `iro`) when `edit_background: true`.
-
-### Kai Decision Primitives & Local Acceleration
-
-Kai tools ask Hanzo's decision model typed questions (`POST /v1/decisions` on `https://api.hanzo.ai` or a local instance via `LOCAL_KAI_URL=http://127.0.0.1:8080`) and return calibrated probabilities and audit rationales:
-Only `kai_decide` is in the native server; the others below are served by the TypeScript server.
-
-- `kai_choice`: Multi-class categorical decision matching policy criteria.
-- `kai_score`: Ordinal scoring and confidence assessment.
-- `kai_noul`: Evaluates the probability that a behavioral statement holds true.
-- `kai_command_guard`: Pre-execution command check (ALLOW, ASK, or DENY).
-- `kai_injection_screen`: Prompt injection and jailbreak barrier.
-- `kai_decide`: Batch evaluation of up to 100 questions in a single call.
-
-See the [cookbook](cookbook/README.md) for 15+ runnable recipes.
+`describe` with a `verb` shows its input and output. A stream op streams; a job answers `{id}`.
 
 ---
 
 ## TypeScript server (`@hanzo/mcp`)
 
 The TypeScript runtime is still published as [`@hanzo/mcp`](https://www.npmjs.com/package/@hanzo/mcp)
-(Node 18+) for anyone who wants it specifically, e.g. for the `kai_*` governance tools the
-[cookbook](cookbook/README.md) uses: `npx -y @hanzo/mcp serve`. Its own flags (`--core-only`,
+(Node 18+) for anyone who wants it specifically: `npx -y @hanzo/mcp serve`. Its own flags (`--core-only`,
 `--disable-tools <names>`, `--enable-ui`, `--enable-desktop`, `--full-surface`) are listed by
 `npx -y @hanzo/mcp serve --help`.
 

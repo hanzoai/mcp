@@ -32,7 +32,7 @@ const modes: Mode[] = [
   { name: 'editor', description: 'Code editing', tools: ['read', 'write', 'edit', 'patch', 'create', 'delete', 'grep', 'ast'], skills: ['dev', 'code-review', 'ui'] },
   { name: 'terminal', description: 'Shell operations', tools: ['bash', 'bg', 'kill', 'ps', 'read'], skills: ['dev', 'it', 'auto'] },
   { name: 'cloud_admin', description: 'Cloud administration', tools: ['iam', 'kms', 'paas', 'commerce', 'storage', 'auth', 'api'], skills: ['hanzo-cloud', 'it', 'cyber', 'comp'] },
-  { name: 'devops', description: 'DevOps', tools: ['read', 'write', 'edit', 'bash', 'paas', 'git', 'tasks'], skills: ['auto', 'it', 'cyber', 'hanzo-cloud'] },
+  { name: 'devops', description: 'DevOps', tools: ['read', 'write', 'edit', 'bash', 'paas', 'git', 'plan'], skills: ['auto', 'it', 'cyber', 'hanzo-cloud'] },
   { name: 'minimal', description: 'Minimal', tools: ['read', 'write', 'edit', 'grep', 'bash'], skills: ['dev', 'code-review'] },
   { name: '10x', description: 'All tools and all 32 agent seat skills', tools: ['*'], skills: DEFAULT_ENABLED_SKILLS },
 ];

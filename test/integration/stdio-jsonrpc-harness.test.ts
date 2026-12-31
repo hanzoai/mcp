@@ -37,7 +37,6 @@ const REQUIRED_13_UNIFIED_TOOLS = [
   'memory',
   'hanzo',
   'plan',
-  'tasks',
   'ui',
 ] as const;
 
@@ -478,26 +477,14 @@ describe('Stdio JSON-RPC E2E Harness (Issue #73)', () => {
     expect(badActionResp.result?.isError).toBe(true);
   });
 
-  test('hanzo: happy-path resource discovery/auth status and invalid-argument error path', async () => {
-    const listResp = await client.callTool('hanzo', {});
-    expect(listResp.result?.isError).toBeFalsy();
-    const listJson = JSON.parse(extractText(listResp.result));
-    expect(listJson.ok).toBe(true);
-    expect(listJson.data.resources).toContain('auth');
+  test('hanzo: whoami and invalid-argument error path', async () => {
+    const who = await client.callTool('hanzo', { action: 'call', svc: 'iam', verb: 'whoami' });
+    expect(who.result?.isError).toBeFalsy();
+    expect(JSON.parse(extractText(who.result)).authenticated).toBe(false);
 
-    const authStatusResp = await client.callTool('hanzo', { resource: 'auth', action: 'status' });
-    expect(authStatusResp.result?.isError).toBeFalsy();
-    const authJson = JSON.parse(extractText(authStatusResp.result));
-    expect(authJson.ok).toBe(true);
-    expect(authJson.data.authenticated).toBe(false);
-
-    const badAuthActionResp = await client.callTool('hanzo', { resource: 'auth', action: 'invalid_auth_action' });
-    expect(badAuthActionResp.result?.isError).toBe(true);
-    expect(JSON.parse(extractText(badAuthActionResp.result)).error?.code).toBe('INVALID_ARGS');
-
-    const unknownResResp = await client.callTool('hanzo', { resource: 'nonexistent_subsystem_xyz' });
-    expect(unknownResResp.result?.isError).toBe(true);
-    expect(JSON.parse(extractText(unknownResResp.result)).error?.code).toBe('NOT_FOUND');
+    const bad = await client.callTool('hanzo', { action: 'nope' });
+    expect(bad.result?.isError).toBe(true);
+    expect(JSON.parse(extractText(bad.result)).code).toBe('UNKNOWN_ACTION');
   });
 
   test('plan: happy-path create/list and invalid-argument error path', async () => {
@@ -518,25 +505,6 @@ describe('Stdio JSON-RPC E2E Harness (Issue #73)', () => {
     expect(missingStepsResp.result?.isError).toBe(true);
 
     const badActionResp = await client.callTool('plan', { action: 'invalid_plan_action' });
-    expect(badActionResp.result?.isError).toBe(true);
-  });
-
-  test('tasks: happy-path add/list and invalid-argument error path', async () => {
-    const addResp = await client.callTool('tasks', {
-      action: 'add',
-      content: 'Verify stdio task persistence',
-    });
-    expect(addResp.result?.isError).toBeFalsy();
-    expect(extractText(addResp.result)).toContain('Verify stdio task persistence');
-
-    const listResp = await client.callTool('tasks', { action: 'list' });
-    expect(listResp.result?.isError).toBeFalsy();
-    expect(extractText(listResp.result)).toContain('Verify stdio task persistence');
-
-    const missingContentResp = await client.callTool('tasks', { action: 'add' });
-    expect(missingContentResp.result?.isError).toBe(true);
-
-    const badActionResp = await client.callTool('tasks', { action: 'invalid_tasks_action' });
     expect(badActionResp.result?.isError).toBe(true);
   });
 

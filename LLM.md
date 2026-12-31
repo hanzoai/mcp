@@ -9,7 +9,7 @@ Guidance for AI agents working in this repo.
 - **Location**: `San Francisco, CA` (do not share street addresses publicly).
 
 ## What this is
-The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
+The Rust and TypeScript servers advertise the same 16 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
 2. `shell` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
@@ -21,21 +21,14 @@ The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accep
 8. `browser` — Web browser & CDP automation over ZAP (`navigate`, `snapshot`, `click`, `type`, `screenshot`, `evaluate`, `cdp`)
 9. `computer` — The desktop through one engine, plus GIMP image scripting. TypeScript hands every action to the installed native `hanzo-mcp` over stdio; the Rust tool alone decides what goes to the holder of the seat (`desktop/<host>/computer` on the ZAP router: status, history, ask, goals, stop, answer, terminals, read, send, start) and does the rest itself. Its input schema is `src/tools/computer.json`
 10. `ui` — `@hanzo/ui` & `@hanzo/gui` component registry (`search`, `get`, `blocks`, `install`, `tokens`)
-11. `kai` — Unified Kai decision model & verified action engine (`decide`, `choice`, `score`, `noul`, `run`, `plan`, `list`, `triggers`, `compact`, `tool_select`, `next_action`, `command_guard`, `injection_screen`, `extract`, `log_triage`, `recover`, `agent_step`)
-12. `think` — Structured reasoning, multi-voice consensus, LLM & sub-agent delegation (`think`, `critic`, `consensus`, `llm`, `query`, `models`, `limits`, `feedback`, `agent`)
-13. `plan` — Execution plan creation & step tracking (`create`, `update`, `get`, `list`, `complete`)
-14. `memory` — Persistent memory & recall (`store`, `recall`, `search`, `list`, `delete`)
-15. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
-16. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
-17. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
-18. `research` — source-cited web research: one `query` to `/v1/ask`; `science` — Hanzo Science (`run`, `record`, `start`, `runs`, `status`, `cancel`, `machines`, `live`, `scientists`, `studies`, `hypotheses`, `ledger`, `evidence`, `artifacts`, `candidates`, `compare`, `correlate`, `evaluations`, `lineage`, `replicate`, `release_status`)
-19. `rsi` — Pure-Rust `hanzo-rsi` Recursive Self-Improvement toolkit enforcing HIP-0369 §14 immutable safety boundaries (`corpus`, `probe`, `edit`, `quant`, `memory`, `harness`, `eval`)
-20. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
-21. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
+11. `think` — Structured reasoning, multi-voice consensus, LLM & sub-agent delegation (`think`, `critic`, `consensus`, `llm`, `query`, `models`, `limits`, `feedback`, `agent`)
+12. `plan` — Execution plans, steps and tasks (`create`, `update`, `get`, `list`, `complete`)
+13. `memory` — Persistent memory & recall (`store`, `recall`, `search`, `list`, `delete`)
+14. `rsi` — Pure-Rust `hanzo-rsi` Recursive Self-Improvement toolkit enforcing HIP-0369 §14 immutable safety boundaries (`corpus`, `probe`, `edit`, `quant`, `memory`, `harness`, `eval`)
+15. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
+16. `hanzo` — the door to Hanzo Cloud (`list`, `describe`, `call`)
 
-Legacy fragmented names (`kai_decide`, `kai_choice`, `kai_score`, `kai_noul`, `kai_compact`, `kai_tool_select`, `tracker_boards`, `tracker_issues`, `tracker_create`, `tracker_update`, `code_search`, `web_search`, `vault`, `connectors`, `llm`, `npx`, `uvx`, `jq`, `cdp`, `gimp`, `lsp`, `refactor`, `config`, `system`, `mode`, `agent`, etc.) remain callable via silent `tools/call` aliases for backward compatibility while never polluting `tools/list`.
-
-The `ai` subsystem in `src/tools/catalog.json` and `rust/catalog.json` includes `aiFrameGenerate` (`POST /v1/frame/generations`) and `aiFrameEdit` (`POST /v1/frame/edits`) for Hyperframe graphic composites (strictly text-free diffusion backgrounds via `iro`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `flux-3` + composable `@hanzo/font` `Zen` and `Zen Mono` typography/terminal/card/HTML layers).
+Silent `tools/call` aliases (`code_search`, `web_search`, `llm`, `npx`, `uvx`, `jq`, `cdp`, `gimp`, `lsp`, `refactor`, `config`, `system`, `mode`, `agent`, ...) stay out of `tools/list`.
 
 On Linux a window is read from one AT-SPI `Cache.GetItems` per application; an
 object the reply lacks, or whose listed children fall short of its count, is asked on its
@@ -54,138 +47,28 @@ is a desktop of its own), asks the model hanzod has loaded and loads none, and w
 An agent stopped at a usage limit is `State::Waiting` with a `Limit`. In Autopilot `pilot/rest.rs` picks the menu option
 that waits, and sends `continue` when the limit lifts if the terminal still shows what it did.
 
-## `tracker_*` — work items, and why they are not `tasks`
+## `hanzo` — the door
 
-`tracker_boards`, `tracker_issues`, `tracker_create`, `tracker_update`
-(`src/tools/tracker.ts`) are the Hanzo Cloud `/v1/tracker` surface: the ONE
-work-item primitive, the board a human actually looks at. They are how an agent
-reports its own progress somewhere visible.
+`rust/src/tools/hanzo_tool.rs`, `src/tools/unified/hanzo.ts`. `list` reads `GET /v1`; `describe svc` reads
+`GET /v1/<svc>`, with `verb` one op's `in` and `out`; `call svc verb args` runs it. A unary or job op goes through
+cloud's `/v1/mcp`, which applies the agent-surface refusal; a stream is checked with `describe` there, then read
+from its REST href. A job answers `{id}`. Errors are `{code, why}`. A service that reads its own root publishes no
+index, so its op is addressed as `<svc>.<verb>`.
 
-Three planes are easy to braid, and cloud `apps/tracker/contract.go` is law about
-it:
+`iam` `whoami` and `use` are answered locally (`use` is this process only). `as` names an identity and `org` is sent
+as `X-Org-Id`. `provider` and `connection` calls go through the broker's checks before any request. Rust also
+answers `broker` and the local `node`, `chain`, `mine` and `validate` verbs.
 
-| plane | what it is | here |
-|---|---|---|
-| tracker Issue | engineering WORK ITEM on a board | `tracker_*` |
-| hanzoai/tasks | durable ASYNC EXECUTION (Temporal fork) | not exposed |
-| `tasks` tool | a private todo file at `~/.hanzo/todos.json` | `src/tools/tasks.ts` |
+### Credentials
 
-So the local `tasks` tool is NOT the board — it never leaves the machine. Naming
-these `tasks_*` would have collided with it and pointed callers at the one plane
-no human can see.
-
-An agent's run is a **session** (`/v1/agents/sessions`), never a "mission" —
-nothing in the fleet models that word. Pass `session` to `tracker_create` /
-`tracker_update` and the tool writes the anchor `session:<id>` into `extRef`,
-which the tracker contract defines as "a link INTO another plane". hanzo.app's
-board renders that session's live status on the row.
-
-`tracker_create` defaults `source` to `agent`, because the board's "an agent's
-work" filter (`?source=agent`) is only true if agents say so.
-
-## `coding` — runs, one tool (Rust)
-
-`coding` (`rust/src/tools/coding_tool.rs`) is cloud's autonomous coding run: a repo
-and a task in, a pushed branch out, and a pull request when the work is ready. One tool, `action` picks the
-operation: `start` (`POST /v1/agent/coding`) answers at once with `{session,
-branch}` (`session` is the server's `sessionId` said under the name every later
-action takes); `progress` (`/v1/agent/sessions/{id}/progress`) is polled until
-`phase` is `done` or `error`; `changes`, `artifacts`, `tree`, `blob` read what the
-run left (`/v1/agent/coding/{session}/…`); `steer`, `merge` act on it; `stop` ends
-it. `start` with `after=<session>` continues an earlier run.
-
-It exists because the generated catalog reaches these only as ops of the `agent`
-tool under generated names, and `rust/catalog.json` can lag the API: a bot working
-from the catalog found `post_agent_coding` and none of the reads. The tool uses
-`HanzoApi::call`, so a 402, 404 or 503 is an `UPSTREAM` error carrying the server's
-sentence, never an empty success. A session id must be one plain path segment.
-TypeScript does not carry it.
-
-## `kai_*` — decisions
-
-`kai_decide`, `kai_choice`, `kai_score`, `kai_noul` (`src/tools/kai.ts`) ask Kai,
-Hanzo's decision model, at `POST /v1/decisions` on `API_URL` or
-`https://api.hanzo.ai`, with the bearer from `HANZO_API_KEY` (else `API_KEY`,
-`API_TOKEN`, `HANZO_TOKEN`), as the tracker tools do. `kai_decide` sends a whole
-request (`state`, named `questions`, `model` defaulting to `kai`) and returns the
-decision as served; the other three send one question of their type, named by the
-type, and return `{answer, id, model, usage}`. They check the shape the frozen
-wire contract fixes: `state` is text, an object or an array; `instructions` is
-optional on every question and, when given, the same; 1 to 100 questions; a
-choice names at least 2 labels (a repeated list label is one); a score lists at
-least 1 level, none null; a noul's sides are `true` and `false` only.
-`/v1/decisions` caps no label or level count (a wide choice is narrowed by
-retrieval), so neither do the tools; only `/v1/systemone` caps them, at Jev's 255
-and 10. Whether a request fits the token budget is the server's to say (422
-`state_too_long`). A plan refusal is the error result `llm` returns (below); any
-other non-2xx returns `<status>: <the server's sentence>` (decision's
-`error.message`, the gateway's `msg`). A 401 is never that: it is `signed out — sign in`,
-then `run hanzo auth login` (error code `SIGNED_OUT`), whatever the tool. A call with no
-credential begins with the same words (`hanzo_api::NO_KEY`).
-
-The descriptions call `instructions` recommended and steer a noul to a statement
-with both sides described, or to a choice whose labels name the outcomes (not
-yes and no), because Kai reads a bare question-form yes/no poorly. They say to act on a score's argmax: `score` is the
-mean level index, and `confidence` describes the likeliest level. A noul's
-`confidence` is |2p − 1|.
-
-Tools that run a whole decision program arrive with Kai's joint decoder.
-The Rust runtime carries `kai_decide` (`rust/src/tools/kai_tool.rs`); the other
-three, like `tracker_*`, are TypeScript only, and Python `hanzo-mcp` carries none.
-The Rust runtime's key (`rust/src/hanzo_api.rs`), in this order: `HANZO_API_KEY`
-(explicit), else the person's `hanzo` login, read as `hanzo auth token` from the
-`hanzo` beside the binary or at `~/.local/bin/hanzo`. No token is held: every request
-asks the CLI (`hanzo auth token`), which alone knows whether the person is still signed
-in and refreshes an expired login under its own lock, so a sign-out in another process
-is a sign-out here on the very next call and N concurrent requests on an expired login
-are one refresh. The TypeScript runtime (`src/tools/hanzo-auth.ts`) asks the same way.
-A CLI that says `not signed in` is `signed out — sign in`. Never a `hanzo`
-off PATH: Debian's `hanzo-ide` package installs a GUI at `/usr/bin/hanzo`. A desktop
-app's MCP entry therefore needs no env block once the person has signed in. The CLI's
-credential store is the only one: the MCP never reads `~/.hanzo/config.json` or any
-other file for a key, and keeps no copy of a token; the CLI owns refresh.
-
-A login holds several identities. The `hanzo` router tool chooses among them:
-`auth whoami` (source `env`/`login`; for a login the identity key, email,
-name, `org` and `orgs` from the token's claims; for a key its prefix only; never
-a token), `auth list` (`hanzo auth list --json`, a bare array, only rows with `live: true`: an identity the CLI indexes but holds no credential for is not listed), `auth use {identity}` (this
-process only, kept in `hanzo_api::USING`, so every tool follows it) and `auth
-switch {identity}` (`hanzo auth switch`: the CLI's active identity, GLOBAL for
-every tool and session on the machine). Every networked router call takes `as`
-(an identity, `hanzo auth token --as <owner|owner/name>`; beats `use`; a named
-identity is always the login's, even with `HANZO_API_KEY` set) and `org` (sent as
-`X-Org-Id`; the gateway honours it for members and answers a non-member as the
-token's own org; an operation's own `org` parameter goes inside `args`). The CLI
-contract this relies on, in both CLIs that answer to `hanzo`: `auth token
-[--as ...]`, `auth list --json` (`[{key, owner, subject, expiry, active, live}]`),
-`auth switch <identity>`.
-
-One verb per operation, spelled the same on the `hanzo` CLI, `hanzo-research` and here; a word that is
-no verb is refused in one line that names the right one (`tools::no_verb`:
-``auth: no verb `status`; use `whoami`. Verbs: whoami, list, switch, use``), never a silent twin:
-
-| operation | `hanzo` CLI | `hanzo-research` | MCP | answer (`data`) |
-|---|---|---|---|---|
-| who am I | `auth whoami [--json]` | | `hanzo resource=auth action=whoami` | `{authenticated, source, using, identity?, email?, name?, org?, orgs?}` |
-| identities | `auth list [--json]` | | `auth list` | `[{key, owner, subject, expiry, active, live}]` |
-| make one active | `auth switch ID` | | `auth switch` (machine), `auth use` (this process, MCP only) | |
-| sign in / out, token | `auth login`, `auth logout`, `auth token` | | refused, naming the CLI verb | |
-| runs | `science runs` | | `science runs` | server's answer |
-| start | `science run` | | `science run` | the run |
-| one run | | | `science status id=` | server's answer |
-| stop | `science cancel ID` | | `science cancel` | server's answer |
-| machines | `science machines` | | `science machines` | `{count, data}` |
-| evidence | `science ledger` | `ledger` | `science ledger` | `{data, total}` |
-
-`limit` takes the first N items of a list. The MCP wraps the server's answer in `{ok, data, error, meta}`;
-a waiting run says why in that answer. An old action name is refused with the new one in one line.
-Release coupling: this MCP shells `hanzo auth list --json`, which
-only a CLI released with the verb change answers, and an MCP released before it calls `auth list -o json`,
-which that CLI refuses: release the two together.
+`HANZO_API_KEY`, else the person's login read as `hanzo auth token` from the `hanzo` beside the binary or at
+`~/.local/bin/hanzo`, never one off PATH. No token is held or copied: the CLI owns sign-in and refresh, and a
+named identity (`--as`) is always the login's. A 401 is `signed out — sign in` (`SIGNED_OUT`).
+The Rust reader is `rust/src/hanzo_api.rs`, the TypeScript one `src/tools/hanzo-auth.ts`.
 
 ## `broker` — local signed tools and consented connections (Rust)
 
-`hanzo resource=broker` (`rust/src/broker/`, hanzoai/mcp#72; full write-up `docs/broker.md`).
+`call svc=broker` (`rust/src/broker/`, hanzoai/mcp#72; full write-up `docs/broker.md`).
 One-click install of a signed local MCP server, run with no network and no inherited
 environment, called only with a person's grant, and connections to outside accounts held by
 Hanzo Cloud's `provider` broker so no token reaches this machine. Every decision is a receipt on
@@ -293,59 +176,31 @@ hop), Claude Code and Codex call the same code over MCP.
   name and arguments, JavaScript/other-language *files* (judged by where they are), values that only the running shell knows,
   `zsh`-only syntax beyond glob qualifiers and parameter flags (asked about). `HANZO_MCP_FORCE_SHELL` is the server's own choice.
 
-**The surface a client is charged for.** Every schema in `tools/list` is paid for each turn. The whole Rust list is 34
-tools and 38 KB (about 9.5K tokens); `--tools fs,code,exec` lists and serves only those, 4.6 KB (about 1.1K tokens); with `kai` 6.5 KB (about 1.6K).
+**The surface a client is charged for.** Every schema in `tools/list` is paid for each turn. `--tools fs,code,exec` lists and serves only those.
 A name the server does not carry fails at startup; a call outside the list answers `Unknown tool`. The list is in one
 order on every start (built-ins in fixed order, registered tools by name; it was `HashMap` order, different in every
 process, which no prompt cache survives). `rust/tests/test_tool_surface.rs` holds the order and keeps fs, code, exec and
-kai_decide under 16 KB.
+hanzo under 16 KB.
 
 **Turning it on.**
 
     cargo build --release --locked --manifest-path rust/Cargo.toml --bin hanzo-mcp   # or the release artifact
-    claude mcp add hanzo -- hanzo __mcp -- hanzo-mcp --tools fs,code,exec,kai
-    codex mcp add hanzo -- hanzo __mcp -- hanzo-mcp --tools fs,code,exec,kai
+    claude mcp add hanzo -- hanzo __mcp -- hanzo-mcp --tools fs,code,exec,hanzo
+    codex mcp add hanzo -- hanzo __mcp -- hanzo-mcp --tools fs,code,exec,hanzo
 
 `hanzo __mcp -- <server> [args]` is the launcher that answers the handshake at once; `hanzo-mcp --tools ...` alone works
 the same without it. Dev links crates instead: `hanzo-trigram` for search, `hanzo-actions` for Kai Actions, `hanzo-mcp` for `ExecTool`.
 
-## `kai` — actions, and why the executor is Rust
+## Kai Actions
 
-`kai` (schema `schema/kai.json`, the same text in `rust/schema/kai.json` and `src/tools/kai-action.ts`;
-`test/tools/kai-action.test.ts` and the Rust test fail if the three differ) runs a request as a saved, typed, verified
-*action*. The executor is the Rust crate `hanzo-actions` (`rust/actions`, re-exported as `hanzo_mcp::actions`; tool
-`rust/src/tools/actions_tool.rs`, CLI `hanzo-mcp kai run|plan|list|triggers`). It is its own light crate so Dev can link
-it without this crate's browser, desktop and parser dependencies; Claude Code reaches it over MCP, and the
-TypeScript tool only carries the schema and runs the native binary named by `HANZO_MCP_NATIVE`. One implementation,
-three doors. A *workflow* is a plan of several actions; the *cache* holds proofs and reusable results.
-
-- **Kai never writes a command.** `perform` matches a request to the actions and workflows whose triggers fit
-  (`bind::triggered`), binds their inputs from the request and from values read out of the repository
-  (`bind::plan`), and asks Kai (`ask::Kai`, the Decisions API; any `ask::Chooser`) only when several actions or
-  values remain. Kai's choice includes an `abstain` option; a pick is taken when Kai's abstain mass is at most
-  `max_abstain` and its lead over the next real option at least `min_margin`, and it must be grounded in the request.
-  Exactly one action with every input named or single-valued runs with no Kai request (`source: rule`).
-- **Declined means the caller's own agent.** No match, a part of the request no action serves, a missing or ambiguous
-  input, a failed precondition, an action without a proof here, a workspace that moved, an option-like value (starts with a
-  dash), a request that asks for something to be written (`bind::authoring`), approval missing, Kai needed and not reachable.
-- **Authorization is not a match.** `Effect` is read, write, outside, remote or destroy. The last three need `approve: true`
-  on the call (`run::Grant`; the default `run::Refuse` declines with the reason), so the client's own approval flow
-  decides, and each record says whether one was needed and given.
-- **Cache.** A *proof* (action, version, tools) must be recorded in `cache` before an action runs on its own (`prove: true`
-  in a proving workspace); a *memo* of a pure action is keyed by what it declares it reads, uncommitted edits included,
-  and recomputed just before running. Records carry a stable id, both revisions, the preconditions as checked, the
-  authorization, the asks to Kai, the steps with milliseconds and the verifier's verdict; credentials are redacted
-  (`actions::redact`) and a child process gets no variable named KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or AUTH.
-- **Shipped.** find, slice, touched, ahead, changed, worktree, publish, sync, suite, rebuild, wait, listen, stop, pairs,
-  note, stage; workflows isolate (worktree, then suite there) and ship (suite, then publish only if none failed).
-  `hanzoai/kai` `bench/chores` measures it against native Claude Code on the same tasks.
-- The module began as a Dev crate (`hanzoai/dev` branch `actions`, commits c8707d8087a to 73683458037) and moved here;
-  `reqwest` gained its `blocking` feature, so the tool runs the executor under `spawn_blocking`.
+The executor is the crate `hanzo-actions` (`rust/actions`), run as `hanzo-mcp kai run|plan|list|triggers`. It matches
+a request to saved actions, asks Kai (`/v1/decisions`) only to choose between several, and never writes a command.
+An effect that is `outside`, `remote` or `destroy` needs approval.
 
 ## `llm` — models, limits, who paid
 
 `llm` (`src/tools/llm.ts`, Rust `rust/src/tools/llm_tool.rs`) is the AI plane
-by action over `api.hanzo.ai`, with the same bearer as `kai_*`. Both runtimes
+by action over `api.hanzo.ai`, with the same bearer as `hanzo`. Both runtimes
 answer the four actions below the same way; Rust also keeps `consensus` and
 `list`, which TypeScript serves from `think`:
 
@@ -363,21 +218,11 @@ result names it. `capability` is `tools`, `vision`, `reasoning` (the catalog's
 `decision`, ...). `variable` marks a router SKU billed at the answering model's
 cost, whose listed price is not what a call costs.
 
-Why `llm` and not `hanzo`: `hanzo` is generated from the catalog and holds no
-hand-written route. Limits are per model class and say which models are paused
-and what answers for them, so they sit beside `models` and `query`: pick a model,
-see where the plan stands, ask, see who paid. Repositories add nothing to the
-fleet's own operation, so they stay on `hanzo`: `resource=sync action=get_sync`
-lists the links, `action=post_sync_by_id_run args={id}` syncs one now.
-Decisions stay with `kai_decide`. A `decide` action on `llm` would be a second
-way in to `/v1/decisions`.
-
 **No figures.** `limits` copies named fields only (percent, state, paying,
 resets_at, actions), so an amount, count or cap in an answer never reaches a
 result. `PUT /v1/ai/limits` is not offered here.
 
-**Refusals** (`src/tools/refusal.ts`, Rust `hanzo_api::refusal`; shared by `llm`
-and `kai_*`): a 402 or 429
+**Refusals** (`src/tools/refusal.ts`, Rust `hanzo_api::refusal`): a 402 or 429
 whose code is `plan_allowance_used`, `paid_plan_required`, `free_plan_cap`,
 `model_cap`, `usage_cap_exceeded` or `insufficient_balance` is the error result
 `{"error": {status, code, message, class?, model?, fallback?, window?,
@@ -388,38 +233,6 @@ spent window, is passed on as `window`. The gate's `{error: {...}}` and a
 controller's `{status: "error", msg, code}` read the same. A 401 is
 `signed out — sign in` (code `SIGNED_OUT`), never the status or the server's body. Any other non-2xx
 stays `<status>: <sentence>` (in Rust, the `UPSTREAM` envelope).
-
-## `science` — one door for runs
-
-`science` (Rust `rust/src/tools/science_tool.rs`, TypeScript `src/tools/science.ts`) starts every build, test,
-bench, eval, train and serve at `POST /v1/science/runs` with `dispatch: true`; `target` is a device id or a
-name that cloud resolves. `record` files a finished bench, eval or train at the same route without `dispatch`
-(cloud refuses a finished build, test or serve). `start` registers an experiment, which neither does; a study is
-`studies`. `live` joins `/v1/research/scientists/live`, machines and runs. `scientists` groups a study's runs by
-the `by` declaration on the ledger row, which `/v1/science/runs` does not take, so `record`ed runs list as
-unattributed. Evidence, experiments, evaluations, claims, artifacts, candidates, compare, correlate and release
-decisions stay on `/v1/research`.
-Rust also stamps the agent's model, harness and host (`rust/src/tools/attribution.rs`) on writes.
-
-## `research` — one door, one question
-
-`research` (Rust `rust/src/tools/cloud_web.rs`) is POST `/v1/ask` with
-`mode: "research"` and `Accept: text/event-stream`. Deep research is a MODE of
-that one endpoint, never a second route, and the plan → search → read → rank →
-synthesize → cite loop runs server-side where it is bounded and billed — so the
-tool reads a stream and folds it, it does not re-implement the loop.
-
-The frames are the `@hanzo/ai` `SearchEvent` union verbatim —
-`status | sources | text | follow_ups | done | error`, data-only JSON that
-self-describes via `type`. One rule the wire depends on:
-
-- the terminal `data: [DONE]` is an OpenAI-convention marker, NOT an event
-
-`web_search`, `web_read` and `research` are the same web capability at three
-depths (a snippet, a page, a report), so `ToolsConfig::web_search` governs all
-three — research is not a second flag to toggle.
-
-Contracts: cloud `apps/answer/{mode,stream}.go`, SDK `hanzo-js/ai/src/search.ts`.
 
 ## `lsp` — one tool, two planes
 
@@ -475,77 +288,6 @@ are the flat row, except users: `{"user":{…},"password":"…"}`.
 the server resolve the rest from the credential — a hardcoded org answers 403 to
 everyone outside it, and IAM's capability allowlists decide the rest.
 `/v1/iam/applications` is the one list that requires `owner`; ask for it.
-
-Two callers: `src/tools/cloud.ts` (the generated `iam` subsystem tool, which `auth` folded into) and
-`rust/src/tools/hanzo_tool.rs` (the `hanzo` router's `iam` service). Identity
-questions belong to `iam` alone — `platform` answers for deployments.
-
-## The cloud surface is GENERATED, and it is not written here
-
-`src/tools/cloud.ts` offers the fleet the way the fleet offers itself: one tool
-per subsystem carrying that subsystem's operation names in an enum, plus
-`describe`, which answers one operation's prose and schema. The names come from
-`src/tools/catalog.json`, generated out of cloud's own typed operations
-(`plugin/gen-mcp-catalog`). Nothing in it is hand-written, so this client cannot
-come to disagree with the API about what exists.
-
-It replaced 1,051 hand-written lines offering seven resources — `iam`, `kms`,
-`paas`, `commerce`, `storage`, `auth`, `api` — against a fleet serving 114
-subsystems. Two of those names had already moved (`paas` is `platform`, `storage`
-is `s3`) and `auth` had folded into `iam`, which alone carries 97 operations
-where the hand-written tool carried a handful. It also dialled four hosts
-(`api.` / `iam.` / `kms.` / `platform.`) for one API; every call now goes to
-`api.hanzo.ai`.
-
-**It is a catalog and not a fetch because a tool list is assembled
-synchronously**, before any request has been made, and a client that needs the
-network to say what it can do has nothing to say when the network is what failed.
-
-**Refresh it FROM CLOUD, which is where the operations are declared:**
-`make -f mk/fleet.mk mcp` in `hanzoai/cloud` writes `fleet/mcp.json` and every
-sibling checkout's copy in one pass — this file and python-sdk's. A sibling that
-is not checked out beside cloud is skipped, never created. It REFUSES to write a
-smaller catalog than it replaces without `--shrink`: a fleet answering partially
-and a fleet that lost capabilities look identical, and the quiet direction of that
-mistake is a client that stops offering operations the API still serves.
-
-There was a `pnpm sync:catalog` here doing the same job in JavaScript. Two
-generators for one projection is how they come to disagree about the rule, and
-the rule is cloud's — so the script is deleted and the Go one writes every copy.
-
-**The withholding rule is applied ONCE, in cloud.** The endpoint keeps an
-operation off the agent surface when its name discloses a bearer secret at any
-verb, or when a mutating verb acts on identity or authority — 124 of 1,540 here.
-The generator asks `fleet.Withheld`, the same predicate the endpoint asks, rather
-than carrying a second copy of the words: a client deriving its set from the raw
-catalog offers what the fleet refuses, so the policy would hold on one transport
-and not on the other, and the half left unenforced is the one where an agent is
-already holding the tool. `get_iam_users` survives and `post_iam_users` does not,
-which is the rule's own distinction — knowing who holds a role is not granting
-one.
-
-**The fleet does not grow the default surface.** `getConfiguredTools({})` is 26 tools;
-the fleet sits behind `hanzo`, whose `resource` enum is derived from the catalog
-rather than listed, so a subsystem the fleet gains is reachable the day it is
-generated. The 114 individual tools appear only on the legacy branch.
-
-A `tools/call` answer IS a tool result and is returned as one. Re-wrapping it
-buries the fleet's own `isError` inside a body that reads as a success — a
-refusal a client cannot see is worse than no answer, because it is acted on.
-
-**The Rust runtime reads the SAME file** (`rust/src/catalog.rs`,
-`include_str!("../../src/tools/catalog.json")`), which is what makes "the runtimes
-mirror one-to-one" true rather than aspirational. Its `hanzo` tool went from 1,017
-lines to 460: nine hand-written service routers over four hosts became one
-dispatch to `api.hanzo.ai/v1/mcp`, and its `SERVICES` list became a read of the
-catalog. Two things that list had were worse than stale — it named `paas` and
-`commerce`, which the fleet no longer serves, and `base_url("commerce")` was
-`https://api.hanzo.ai/api/v1`, an `/api/` prefix this estate does not serve.
-
-**The aliases are gone, not renamed.** `platform -> paas`, `identity -> iam`,
-`payments -> billing`, `store -> commerce` pointed at the OLD names, so three of
-the four mapped a caller off the surface the fleet serves. `resolve_service`
-normalises spelling and renames nothing; one thing has one name.
 
 ## Calls to the cloud are tried again, and heavy tools are optional peers
 
@@ -623,8 +365,8 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 | hanzo (api) | yes `src/tools/unified/hanzo.ts` | yes `rust/src/tools/hanzo_tool.rs` |
 | api (api) ‡ | missing | missing |
 | auth (auth) ‡ | missing | partial `hanzo_tool.rs` (no login) |
-| billing, commerce, iam, ingress, kms, team, s3 (†) | partial `hanzo.ts` (resource=…, catalog ops) | partial `hanzo_tool.rs` (resource=…) |
-| paas (paas) † | partial `hanzo.ts` (resource=platform) | partial `hanzo_tool.rs` (resource=platform) |
+| billing, commerce, iam, ingress, kms, team, s3 (†) | partial `hanzo.ts` (`call svc=…`) | partial `hanzo_tool.rs` (`call svc=…`) |
+| paas (paas) † | partial `hanzo.ts` (`call svc=platform`) | partial `hanzo_tool.rs` (`call svc=platform`) |
 | mpc (mpc) ‡ | missing | missing |
 | browser (browser) | partial `src/tools/browser.ts` (all 88 names; Playwright fallback core/navigation/tabs) | yes `rust/src/tools/browser_tool.rs` (no Firefox BiDi fast path) |
 | cdp (browser) | yes `src/tools/browser.ts` | yes `rust/src/tools/cdp_tool.rs` |
@@ -646,7 +388,7 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 | lsp (lsp) | missing | yes `rust/src/tools/lsp_tool.rs` |
 | mcp, mcp_add, mcp_remove, mcp_stats, proxy (mcp) † | missing | missing |
 | memory (memory) | partial `src/tools/memory.ts` (no create, kb) | yes `rust/src/tools/memory_tool.rs` |
-| fetch (net) | partial `src/tools/unified/fetch.ts` (no web_read, research) | partial `rust/src/tools/fetch_tool.rs` (web_read/research are tools) |
+| fetch (net) | partial `src/tools/unified/fetch.ts` (no web_read, research) | partial `rust/src/tools/fetch_tool.rs` (web_read is a tool) |
 | vision (net) | missing | partial `rust/src/tools/vision_tool.rs` (ask only) |
 | plan (plan) † | partial `src/tools/plan.ts` (no get, clear, intent, route, compose, chains) | partial `rust/src/tools/plan_tool.rs` (no intent, route, compose, chains) |
 | think (reasoning) | partial `think.ts` (no review) | yes `rust/src/tools/think_tool.rs` |
@@ -657,13 +399,13 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 | open, curl, wget (shell) | yes `fetch.ts` (open, request, download) | yes `fetch_tool.rs` (same) |
 | npx, uvx, jq (shell) | yes `src/tools/packages.ts` | yes `rust/src/tools/runner.rs`, `rust/src/tools/jq_tool.rs` |
 | test (test) † | missing | missing |
-| tasks (todo) | partial `src/tools/tasks.ts` (no clear, remove) | yes `rust/src/tools/tasks_tool.rs` |
+| tasks (todo) | `plan` | `plan` |
 | ui (ui) | partial `src/tools/unified-ui.ts` (no ask, semantic_search, index) | partial `rust/src/tools/ui_tool.rs` (7 of 18 actions) |
 | git (vcs) | yes `src/tools/git.ts` | yes `rust/src/tools/git_tool.rs` |
 | vector (vector) † | partial `src/tools/vector-search.ts` (legacy; no embed) | missing |
 | version, stats (system) | missing | yes `rust/src/tools/system_tool.rs` |
 | tool (system) | missing | partial `system_tool.rs` (no install, upgrade, reload, self_update) |
-| kai (Kai Actions) — not in Python | schema and delegation `src/tools/kai-action.ts` | yes `rust/src/tools/actions_tool.rs`, executor `rust/actions` |
+| kai (Kai Actions), not in Python | missing | CLI `hanzo-mcp kai`, executor `rust/actions` |
 
 A grouped row counts once per Python tool it names. `npx` and `uvx` are
 `exec` of the argv they build, with no shell and a two-minute auto-background,
@@ -671,15 +413,13 @@ so a package server lands in `exec ps` / `exec logs`; in Rust a backgrounded
 exec drains output to a log and records its exit. Rust `shell logs` counts
 all lines while retaining at most the last 4 MiB of log bytes. It reports
 `truncated` when that window omits part of the requested tail. Not in Python: TS
-`code_*`, `tracker_*`, `kai_*`; Rust `code_*`, `web_search`, `web_read`,
-`research`, `system`. Rust's `search` alias of fs is gone: `fs action=search_text`
+`code_*`; Rust `code_*`, `web_search`, `web_read`, `system`. Rust's `search` alias of fs is gone: `fs action=search_text`
 is the one search. Recount after closing a gap and update both numbers.
 
 ## Canonical role
 Part of the AI/agents SDK line. This TS package (`@hanzo/mcp`) is canonical; the
 Python `hanzo-mcp` (PyPI) and Rust `hanzo-mcp::brain` mirror the same tool surface
-1-to-1 — tool names and action schemas identical across runtimes — except
-`tracker_*` and `kai_choice`/`kai_score`/`kai_noul`, which are TypeScript only. Where they do not yet, the
+1-to-1 — tool names and action schemas identical across runtimes. Where they do not yet, the
 parity table above says so. DRY: one impl
 per tool in its canonical home; do not duplicate tool logic across runtimes beyond
 the shared schema. Full model: `~/work/hanzo/SDK-ARCHITECTURE.md`.
@@ -709,7 +449,7 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 
 ## Key entry points
 - `src/tools/unified/` — HIP-0300 action-routed tools (fs, shell, repl, code, fetch, workspace, hanzo)
-- `src/tools/` — individual/legacy tools (git, think, memory, tasks, plan, mode)
+- `src/tools/` — individual/legacy tools (git, think, memory, plan, mode)
 - `rust/src/tools/` — Rust native tools (exec, git, fetch, code, computer)
 - `scripts/smoke-mcp.ts` — protocol smoke test run in CI
 
@@ -721,7 +461,7 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 - Voice: "Hanzo — the Open AI Cloud." Modern, crisp, developer-first. Hanzo AI is Techstars '17.
 
 ## Cross-Runtime Parity (TypeScript, Rust, Python)
-- Rust and TypeScript share the 21 canonical names listed above. Pure Python has a separate registry.
+- Rust and TypeScript share the 16 canonical names listed above. Pure Python has a separate registry.
 - Unified auth across Rust (`rust/src/hanzo_api.rs`), TypeScript (`src/tools/hanzo-auth.ts`), and Python (`hanzo_mcp/tools/canonical.py`):
   `HANZO_API_KEY` -> `HANZO_USER_KEY` -> `API_KEY` / `HANZO_TOKEN` -> active CLI login (`hanzo auth token`, never `/usr/bin/hanzo`; asked on every request, never held), respecting `HANZO_API_BASE` / `HANZO_API_URL` / `HANZO_CLOUD_API` (default `https://api.hanzo.ai`), `HANZO_ORG` (`X-Org-Id`), and `LOCAL_KAI_URL`.
 - Binaries:

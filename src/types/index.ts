@@ -15,15 +15,13 @@ export interface Tool {
 }
 
 /**
- * The tools that read, decide or hand work to Hanzo's models and indexes, and change nothing on
+ * The tools that read or hand work to Hanzo's models and indexes, and change nothing on
  * this machine, listed with `readOnlyHint`. A client that asks before any tool that may write calls
  * these without asking: Codex, Hanzo Dev and Open Interpreter refuse every unannotated call in a
  * run that never asks. `llm`'s one write is the rating its `feedback` gives an answer it returned.
  */
 export const READ_ONLY = new Set([
-  'kai_decide', 'kai_choice', 'kai_score', 'kai_noul', 'kai_agent_step', 'kai_tool_select',
-  'kai_next_action', 'kai_command_guard', 'kai_injection_screen', 'kai_extract', 'kai_log_triage',
-  'kai_recover', 'kai_compact', 'llm', 'think', 'code_search', 'code_context', 'code_ask',
+  'llm', 'think', 'code_search', 'code_context', 'code_ask',
   'catalog_search', 'catalog_load', 'whoami',
 ]);
 

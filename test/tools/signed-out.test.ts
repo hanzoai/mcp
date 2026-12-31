@@ -5,17 +5,11 @@
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { SIGNED_OUT_TEXT } from '../../src/tools/hanzo-auth.js';
-import { trackerBoardsTool } from '../../src/tools/tracker.js';
-import { kaiDecideTool } from '../../src/tools/kai.js';
-import { codingTool } from '../../src/tools/coding.js';
-import { researchTool } from '../../src/tools/research.js';
-import { scienceTool } from '../../src/tools/science.js';
-import { crmTool } from '../../src/tools/crm.js';
 import { llmTool } from '../../src/tools/llm.js';
 import { codeSearchTool } from '../../src/tools/code-intel.js';
 import { hanzoTool } from '../../src/tools/unified/hanzo.js';
 
-const KEYS = ['HANZO_API_KEY', 'HANZO_USER_KEY', 'API_KEY', 'API_TOKEN', 'HANZO_TOKEN', 'HANZO_API_URL', 'HANZO_API_BASE', 'HANZO_CLOUD_API', 'API_URL', 'LOCAL_KAI_URL', 'KAI_URL', 'RESEARCH_BASE'];
+const KEYS = ['HANZO_API_KEY', 'HANZO_USER_KEY', 'API_KEY', 'API_TOKEN', 'HANZO_TOKEN', 'HANZO_API_URL', 'HANZO_API_BASE', 'HANZO_CLOUD_API', 'API_URL'];
 
 describe('a 401 is signed out, in every tool', () => {
   const saved: Record<string, string | undefined> = {};
@@ -46,15 +40,9 @@ describe('a 401 is signed out, in every tool', () => {
   });
 
   const cases: Array<[string, () => Promise<any>]> = [
-    ['tracker_boards', () => trackerBoardsTool.handler({})],
-    ['kai_decide', () => kaiDecideTool.handler({ state: 'x', questions: { q: { type: 'noul', instructions: 'is it?' } } })],
-    ['coding', () => codingTool.handler({ action: 'progress', session: 's1' })],
-    ['research', () => researchTool.handler({ query: 'x' })],
-    ['science', () => scienceTool.handler({ action: 'runs' })],
-    ['crm', () => crmTool.handler({ action: 'objects' })],
     ['llm models', () => llmTool.handler({ action: 'models' })],
     ['code search', () => codeSearchTool.handler({ q: 'x' })],
-    ['hanzo router (fleet)', () => hanzoTool.handler({ resource: 'iam', action: 'get_iam_users' })],
+    ['hanzo door', () => hanzoTool.handler({ action: 'call', svc: 'iam', verb: 'list' })],
   ];
 
   test.each(cases)('%s', async (_name, call) => {

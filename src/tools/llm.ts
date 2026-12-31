@@ -219,7 +219,7 @@ export const llmTool: Tool = {
     'and the actions (upgrade, credits, topup) with their links. ' +
     'A refusal (402 or 429) is an error naming its code (plan_allowance_used, paid_plan_required, free_plan_cap, model_cap, usage_cap_exceeded, insufficient_balance) and its actions. ' +
     'feedback: tell Enso how a routed answer went: request_id is the completion id, signal one of ' + SIGNALS.join(', ') +
-    ', and rating 1 to 3 with signal rating. Typed decisions are kai_decide\'s, not a completion\'s.',
+    ', and rating 1 to 3 with signal rating.',
   inputSchema: {
     type: 'object',
     properties: {

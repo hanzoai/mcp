@@ -6,10 +6,10 @@ import {
 } from '../setup.js';
 import * as path from 'path';
 
-// HIP-0300 canonical 19-tool set ("one and one way to do everything")
+// HIP-0300 canonical 16-tool set ("one and one way to do everything")
 const UNIFIED_TOOLS = [
-  'fs', 'exec', 'code', 'git', 'fetch', 'workspace', 'browser', 'computer', 'ui',
-  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'science', 'skills', 'hanzo',
+  'fs', 'shell', 'repl', 'code', 'git', 'fetch', 'workspace', 'browser', 'computer', 'ui',
+  'think', 'plan', 'memory', 'rsi', 'skills', 'hanzo',
 ];
 
 describe('MCP Server Integration', () => {

@@ -29,7 +29,7 @@ const __dirname = dirname(__filename);
 
 // Import our tools
 import {
-  getConfiguredTools, ToolConfig, coreTools, optionalTools, codeIntelTools, trackerTools, kaiTools, uiTools,
+  getConfiguredTools, ToolConfig, coreTools, optionalTools, codeIntelTools, uiTools,
   orchestrationTools, uiRegistryTools, githubUITools, desktopTools, cryptuonCommunityTools,
   resolveTool,
 } from './tools/index.js';
@@ -58,7 +58,7 @@ program
   .option('--project <path>', 'Project path for context', process.cwd())
   .option('--allow-path <path...>', 'Allowed paths for client operations')
   .option('--project-dir <path...>', 'Filesystem root the server may operate under; the native hanzo-mcp spelling, which `hanzo dev` passes')
-  .option('--beta-safe', 'Offer only the safe validated beta tools (core + tool resolution, next action, command guard, loop breaker)')
+  .option('--beta-safe', 'Offer only the safe validated beta tools (the core tools)')
   .option('--code-mode', 'Expose compact 4-tool Code Mode surface (catalog_search, catalog_load, execute, whoami)')
   .option('--full-surface', 'Enable full legacy tool surface (multi-word aliases and optional categories)')
   .option('--enable-ui', 'Enable UI tools')
@@ -134,7 +134,7 @@ program
   .option('--disable-ui', 'Exclude UI tools from listing')
   .option('--disable-orchestration', 'Exclude orchestration tools from listing')
   .option('--core-only', 'List only the core tools')
-  .option('--category <group>', 'List one group: core, optional, code intelligence, tracker, kai, ui, orchestration, ui registry, github ui, desktop, community, other')
+  .option('--category <group>', 'List one group: core, optional, code intelligence, ui, orchestration, ui registry, github ui, desktop, community, other')
   .action(async (options) => {
     const tools = getConfiguredTools(surface(options));
     const left = new Map(tools.map(t => [t.name, t]));
@@ -144,8 +144,6 @@ program
       ['core', coreTools],
       ['optional', optionalTools],
       ['code intelligence', codeIntelTools],
-      ['tracker', trackerTools],
-      ['kai', kaiTools],
       ['ui', uiTools],
       ['orchestration', orchestrationTools],
       ['ui registry', uiRegistryTools],
