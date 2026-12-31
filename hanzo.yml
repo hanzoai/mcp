@@ -1,33 +1,27 @@
-# hanzoai/mcp — the Hanzo MCP server/toolkit (TypeScript + Rust). Publishes to
-# npm; the image lane is not declared here, so this is a gate and nothing else.
-#
-# TYPECHECK, THEN BUNDLE, and the order is the whole point. `pnpm build` is
-# esbuild, and esbuild does not typecheck — it happily bundles a tree full of
-# type errors. So the bundle alone is a gate that cannot go red for the defect
-# this codebase is most likely to have. `tsc --noEmit` against the repo's own
-# tsconfig asks the question esbuild skips; the bundle then proves the entry
-# points still resolve and that the externals list has not gone stale.
-#
-# Not full `pnpm test`: five of the eighteen jest suites reach a network or a
-# live tool surface (search-engine, unified/fetch, tracker, code-intel,
-# configuration). Those belong in an integration lane with the services they
-# need, not in the gate every push must pass. Deterministic offline security
-# test gates (TypeScript + Rust broker/red-review) run on every push below.
+# hanzoai/mcp — the Hanzo MCP server/toolkit (TypeScript + Rust).
 test:
   - name: typecheck-and-build
     run: |
-      set -e
-      export COREPACK_NPM_REGISTRY=https://registry.npmjs.org
-      pnpm install --frozen-lockfile
-      pnpm exec tsc --noEmit
-      pnpm build
+      set -euo pipefail
+      command -v bun >/dev/null 2>&1 || curl -fsSL https://bun.sh/install | bash
+      export PATH="$HOME/.bun/bin:$PATH"
+      bun install
+      bunx tsc --noEmit
+      bun run build:lib
+      bunx esbuild src/cli.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/cli.js \
+        --external:@modelcontextprotocol/sdk --external:glob --external:commander --external:zod \
+        --external:zod-to-json-schema --external:mime-types --external:@lancedb/lancedb \
+        --external:@xenova/transformers --external:path --external:fs --external:fs/promises \
+        --external:os --external:url
+      chmod 0755 dist/cli.js
 
   - name: ts-security-tests
     run: |
       set -euo pipefail
+      export PATH="$HOME/.bun/bin:$PATH"
       unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
-      node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/security/
+      bun test test/security/
 
   - name: rust-broker-security-tests
     run: |
@@ -55,11 +49,9 @@ test:
       cargo test --manifest-path rust/Cargo.toml -p hanzo-redact
       cargo test --manifest-path rust/Cargo.toml -p hanzo-fleet
       cargo test --manifest-path rust/Cargo.toml -p hanzo-shell
-      # Its other tests need the speech models.
       cargo test --manifest-path rust/Cargo.toml -p hanzo-voice --lib
       cargo test --manifest-path rust/Cargo.toml -p hanzo-computer --lib --test pure
       cargo test --manifest-path rust/Cargo.toml -p hanzo-computer --release --test live -- --nocapture
-      # The other platforms' halves, which this pool can check and not run.
       rustup target add aarch64-apple-darwin x86_64-pc-windows-gnu
       cargo check --manifest-path rust/Cargo.toml -p hanzo-computer --target aarch64-apple-darwin
       cargo check --manifest-path rust/Cargo.toml -p hanzo-computer --target x86_64-pc-windows-gnu
@@ -67,12 +59,13 @@ test:
   - name: science-tool-tests
     run: |
       set -euo pipefail
+      export PATH="$HOME/.bun/bin:$PATH"
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
       export GIT_CONFIG_GLOBAL=/dev/null
       export GIT_TERMINAL_PROMPT=0
       export ZCCACHE_DISABLE=1
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
-      node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/tools/science.test.ts
+      bun test test/tools/science.test.ts
       cargo test --manifest-path rust/Cargo.toml --lib -- science_tool:: cloud_web:: hanzo_tool:: code_tool:: workspace_tool::
       cargo test --manifest-path rust/Cargo.toml --test test_science_tool --test test_tool_surface
