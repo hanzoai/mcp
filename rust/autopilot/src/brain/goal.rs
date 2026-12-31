@@ -933,4 +933,107 @@ mod tests {
         agent.state = State::Idle;
         assert!(goal.woke(&[agent], &[], 0));
     }
+
+    fn running(element: u64, state: State, tail: &str) -> Terminal {
+        Terminal {
+            element,
+            tty: None,
+            cwd: None,
+            program: "cargo".into(),
+            agent: false,
+            state,
+            since: 0,
+            question: None,
+            limit: None,
+            tail: tail.into(),
+            own: false,
+        }
+    }
+
+    /// A goal gone to sleep on terminal 7 while it showed `shown`.
+    fn asleep(shown: Terminal) -> Goal {
+        let mut screen = crate::brain::desk::screen("Files", Vec::new());
+        screen.terminals = vec![shown];
+        let mut goal = Goal::new("wait for cargo");
+        let wait = Wait::Terminal {
+            terminal: 7,
+            name: "cargo".into(),
+        };
+        goal.sleep(wait, &screen);
+        goal
+    }
+
+    #[test]
+    fn a_goal_wakes_only_when_its_own_terminal_has_done_something() {
+        let other = running(8, State::Idle, "done");
+        let same = running(7, State::Idle, "$ ");
+        let mut goal = asleep(same.clone());
+        assert!(!goal.woke(&[same.clone(), other.clone()], &[], 0));
+        assert!(goal.woke(&[running(7, State::Idle, "ok\n$ ")], &[], 0));
+        assert_eq!(goal.wait, None);
+        assert!(!goal.woke(&[], &[], 0), "it wakes once");
+        assert!(asleep(same.clone()).woke(&[other], &[], 0), "it is gone");
+        // Seen at work, it has run even when it leaves the screen as it was.
+        let mut goal = asleep(same.clone());
+        assert!(!goal.woke(&[running(7, State::Working, "$ ")], &[], 0));
+        assert!(goal.woke(std::slice::from_ref(&same), &[], 0));
+        assert!(asleep(running(7, State::Working, "$ ")).woke(&[same], &[], 0));
+    }
+
+    #[test]
+    fn a_goal_wakes_at_its_time_or_when_its_window_shows() {
+        let mut goal = Goal::new("wait");
+        goal.wait = Some(Wait::Time { at: 100 });
+        assert!(!goal.woke(&[], &[], 99));
+        assert!(goal.woke(&[], &[], 100));
+        let window = |app, title| crate::brain::desk::window(2, app, title);
+        for (app, title, woke) in [
+            ("x", "Setup", false),
+            ("Installer-GUI", "Setup", true),
+            ("x", "The INSTALLER", true),
+        ] {
+            goal.wait = Some(Wait::Window {
+                name: "installer".into(),
+            });
+            assert_eq!(
+                goal.woke(&[], &[window(app, title)], 0),
+                woke,
+                "{app} {title}"
+            );
+            assert_eq!(goal.wait.is_none(), woke);
+        }
+    }
+
+    #[test]
+    fn after_a_restart_a_held_step_and_work_in_hand_wait_again() {
+        let mut goal = Goal::new("press 7");
+        goal.state = Status::Held;
+        goal.step = Some(3);
+        goal.resume();
+        assert_eq!((goal.state, goal.step), (Status::Waiting, None));
+        goal.state = Status::Working;
+        goal.resume();
+        assert_eq!(goal.state, Status::Waiting);
+        goal.state = Status::Done;
+        goal.resume();
+        assert_eq!(goal.state, Status::Done);
+    }
+
+    #[test]
+    fn a_stored_goal_is_the_persons_only_when_it_says_so() {
+        let mut value = serde_json::to_value(Goal::new("press 7")).unwrap();
+        for (by, is) in [
+            (serde_json::json!({"caller": "person"}), Caller::Person),
+            (serde_json::json!({}), Caller::Agent { name: "".into() }),
+            (
+                serde_json::json!({"caller": "Person", "name": "mcp"}),
+                Caller::Agent { name: "mcp".into() },
+            ),
+        ] {
+            value["by"] = by;
+            let goal: Goal = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(goal.by, is);
+        }
+        assert_eq!(Goal::new("press 7").view().get("memo"), None);
+    }
 }

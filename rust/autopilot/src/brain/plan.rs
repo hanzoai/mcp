@@ -408,3 +408,105 @@ fn a_full_screen_is_told_by_what_the_goal_is_about() {
     assert!(told.contains("cargo 0") && told.contains("vim 8"), "{told}");
     assert!(!told.contains("vim 6"), "{told}");
 }
+
+#[test]
+fn a_password_field_and_what_is_not_shown_are_not_told_to_a_model() {
+    let control = |id, role, name| super::desk::control(id, role, name);
+    let mut password = control(1, Role::Field, "Password");
+    password.secret = true;
+    password.value = Some("hunter2".into());
+    let mut hidden = control(2, Role::Button, "Purge");
+    hidden.showing = false;
+    let mut city = control(3, Role::Field, "City");
+    city.value = Some("Oslo".into());
+    let name = control(4, Role::Field, "Name");
+    let mut alerts = control(5, Role::Check, "Alerts");
+    alerts.on = Some(false);
+    let screen = super::desk::screen("Form", vec![password, hidden, city, name, alerts]);
+    let told = seen("sign in", &screen);
+    let schema = answer("sign in", &screen).to_string();
+    for kept in ["Password", "hunter2", "Purge"] {
+        assert!(!told.contains(kept) && !schema.contains(kept), "{told}");
+    }
+    for line in [
+        "\"City\" field = \"Oslo\"\n",
+        "\"Name\" field that does not say what is in it\n",
+        "\"Alerts\" check = off\n",
+    ] {
+        assert!(told.contains(line), "{told}");
+    }
+}
+
+#[test]
+fn a_wait_is_bound_to_what_the_goal_or_the_screen_shows() {
+    let mut screen = super::desk::screen("Files", Vec::new());
+    let terminal = |element, state, own| crate::Terminal {
+        element,
+        tty: None,
+        cwd: None,
+        program: "cargo".into(),
+        agent: false,
+        state,
+        since: 0,
+        question: None,
+        limit: None,
+        tail: String::new(),
+        own,
+    };
+    screen.terminals = vec![
+        terminal(1, State::Working, true),
+        terminal(2, State::Idle, false),
+        terminal(3, State::Working, false),
+    ];
+    let bound = |step| wait("when the installer opens, press go", &step, &screen);
+    let cargo = Wait::Terminal {
+        terminal: 3,
+        name: "cargo".into(),
+    };
+    assert_eq!(bound(json!({"terminal": "cargo"})), Some(cargo));
+    let window = Wait::Window {
+        name: "installer".into(),
+    };
+    assert_eq!(bound(json!({"window": " installer "})), Some(window));
+    for nothing in [
+        json!({"window": "bank"}),
+        json!({"window": " "}),
+        json!({"seconds": 0}),
+        json!({}),
+    ] {
+        assert_eq!(bound(nothing.clone()), None, "{nothing}");
+    }
+}
+
+#[test]
+fn a_step_of_a_model_is_written_as_a_request_a_rule_reads() {
+    for (step, said) in [
+        (json!({"press": " Save "}), Some("press Save")),
+        (json!({"set": "Wifi", "to": "off"}), Some("turn off Wifi")),
+        (
+            json!({"set": "Volume", "to": "40"}),
+            Some("set Volume to 40"),
+        ),
+        (json!({"open": "notes"}), Some("open notes")),
+        (json!({"search": "rust"}), Some("search the web for rust")),
+        (json!({"run": "ls"}), Some("run ls in the terminal")),
+        (json!({"fill": "Name"}), None),
+        (json!({"press": "  "}), None),
+        (json!({"delete": "all"}), None),
+    ] {
+        assert_eq!(request("go", &step).as_deref(), said, "{step}");
+    }
+}
+
+#[test]
+fn the_controls_are_the_same_until_one_comes_or_goes() {
+    let of = |names: &[&str]| {
+        let screen = super::desk::screen("Files", super::desk::buttons(names));
+        controls(&screen)
+    };
+    let mut filled = super::desk::screen("Files", super::desk::buttons(&["Save", "Open"]));
+    filled.elements[0].value = Some("x".into());
+    assert_eq!(controls(&filled), of(&["Open", "Save"]));
+    assert_ne!(of(&["Save", "Open"]), of(&["Save", "Open", "Undo"]));
+    assert_ne!(of(&["Save", "Open"]), of(&["Save"]));
+}
