@@ -44,7 +44,24 @@ fn cost(name: &str, mut desk: Desk, stub: Stub, requests: &[&str], want: (usize,
 
 /// A model that sees nothing to press.
 fn none() -> Stub {
-    Stub::hanzod("zen7", serde_json::json!({"id": "none"}))
+    Stub::on("127.0.0.1", |r| {
+        if r.line.contains("/engine/status") {
+            crate::brain::stub::ok(
+                serde_json::json!({"active_models": [{"id": "zen7", "loaded": true}]}),
+            )
+        } else if r.line.contains("/models") {
+            crate::brain::stub::ok(serde_json::json!({"data": [{"id": "zen7", "loaded": true}]}))
+        } else if r.body["grammar"].is_object() {
+            crate::brain::stub::ok(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "0"},
+                    "logprobs": {"content": [{"logprob": -0.01}]},
+                }]
+            }))
+        } else {
+            crate::brain::stub::chat(serde_json::json!({"id": "none"}))
+        }
+    })
 }
 
 #[test]
@@ -71,7 +88,7 @@ fn what_a_request_costs() {
         (2, 2, 0),
     );
     cost("a sum", desk(), none(), &["add 2 and 2"], (4, 4, 0));
-    cost("scroll", desk(), none(), &["scroll down"], (1, 1, 0));
+    cost("scroll", desk(), none(), &["scroll down"], (2, 1, 0));
     cost(
         "open an application",
         desk(),

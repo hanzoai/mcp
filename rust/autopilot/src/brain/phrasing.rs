@@ -92,7 +92,7 @@ fn what_is_on_the_screen_wins_over_an_application_that_sounds_like_it() {
 #[test]
 fn a_polite_word_in_text_to_type_is_text() {
     desk().check(&[
-        ("please type thank you, please", "type thank you, please"),
+        ("please type thank you, please", "type thank you"),
         ("type please", "type please"),
         ("Please", "-"),
         ("History of Rome", "-"),

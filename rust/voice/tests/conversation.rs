@@ -343,3 +343,50 @@ fn the_request_is_told_with_its_words_put_right() {
     }]);
     assert_eq!(requests(&room.say("Ask han so.")), ["Ask Hanzo."]);
 }
+
+#[test]
+fn progressive_glances_emit_every_quarter_second() {
+    let glances = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Glance(job) => Some(job.turn),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut room = Room::new();
+    room.core.pace(true);
+    room.hear(&quiet(500));
+    let piece = &sentence()[..5_120];
+    let first = glances(&room.hear(piece));
+    assert_eq!(first.len(), 1);
+    let partial = told(room.core.glanced(first[0], "Please".into()));
+    assert_eq!(partial, [Event::Partial("Please".into())]);
+    let second = glances(&room.hear(&sentence()[5_120..10_240]));
+    assert_eq!(second.len(), 1);
+    let partial = told(room.core.glanced(second[0], "Please open".into()));
+    assert_eq!(partial, [Event::Partial("Please open".into())]);
+}
+
+#[test]
+fn fillers_thinking_pauses_and_self_corrections_merge() {
+    let mut room = Room::new();
+    assert!(requests(&room.say("um...")).is_empty());
+    assert!(requests(&room.say("open um")).is_empty());
+    // Pause ~1050 ms total (> 700ms JOIN, < 1200ms THINKING_JOIN) then continue.
+    let mut effects = room.hear(&quiet(700));
+    effects.extend(room.hear(sentence()));
+    effects.extend(room.hear(&quiet(800)));
+    let merged = room.write(effects, "Safari.");
+    assert_eq!(requests(&merged), ["open Safari."]);
+    assert_eq!(
+        requests(&room.say("open Safari, I mean Mail.")),
+        ["open Mail."]
+    );
+    assert!(requests(&room.say("Show me.")).is_empty());
+    let mut effects = room.hear(sentence());
+    effects.extend(room.hear(&quiet(800)));
+    let repaired = room.write(effects, "no wait Notes");
+    assert_eq!(requests(&repaired), ["Show Notes"]);
+}

@@ -191,10 +191,27 @@ impl Cx<'_> {
         let screen = self.screen;
         let words: Vec<&str> = low.split(' ').collect();
         // "I'm not going tomorrow, delete it" asks for Delete, not Tomorrow.
-        let clause = part
+        // A negated clause ("don't send it yet") never picks a button to press.
+        let negated = |s: &str| {
+            let trimmed = s.trim();
+            [
+                "don't ", "dont ", "do not ", "never ", "nie ", "no ", "ne ", "不要", "别",
+            ]
+            .iter()
+            .any(|p| trimmed.starts_with(p))
+        };
+        let clauses: Vec<String> = part
             .split([',', ';', '，', '、', '；'])
             .map(plain)
-            .rfind(|c| self::points(c, self.lang));
+            .collect();
+        if clauses.iter().any(|c| self::points(c, self.lang) && negated(c))
+            && !clauses.iter().any(|c| self::points(c, self.lang) && !negated(c))
+        {
+            return None;
+        }
+        let clause = clauses
+            .into_iter()
+            .rfind(|c| self::points(c, self.lang) && !negated(c));
         let told: Vec<&str> = clause.as_deref().unwrap_or(&low).split(' ').collect();
         let asked: Vec<&str> = before.split(' ').collect();
         let app = screen
@@ -272,7 +289,9 @@ impl Cx<'_> {
             .past
             .opened()
             .map(|t| (t.to_lowercase(), t))
-            .filter(|(low, _)| *low != app && asked.iter().any(|w| low.contains(w) && w.len() > 3))?
+            .filter(|(low, _)| {
+                *low != app && asked.iter().any(|w| *w == low || low.split(' ').any(|t| t == *w))
+            })?
             .1;
         // "Open it" is done once it shows; anything else is done there.
         let only = lang::read(part).is_some_and(|r| matches!(r.kind, "open" | "show" | "switch"));
@@ -385,13 +404,15 @@ impl Cx<'_> {
         if let Some(e) = new {
             return Some(self.press(e, Vec::new(), false));
         }
-        // "this email" is the one in front.
+        // "this email" / "the last message" is the one in front.
         if !starts(&low, "w.fetch") && !jots(&low)
             || any(&low, "w.the_word")
             || low.split(' ').any(|w| {
                 lang::list(self.lang, "w.demonstrative")
                     .iter()
                     .any(|d| d == w)
+                    || lang::is("w.ord", w)
+                    || lang::is("w.last", w)
             })
         {
             return None;
@@ -451,10 +472,11 @@ impl Cx<'_> {
             let mut windows = self.screen.windows.iter();
             windows.find(|w| w.pid != std::process::id() && called(w, name))
         });
-        if let Some(w) = open {
-            if self.screen.window.as_ref().is_some_and(|f| f.id == w.id) {
-                return None;
-            }
+        let already = open.is_some_and(|w| self.screen.window.as_ref().is_some_and(|f| f.id == w.id));
+        if already && !self.screen.elements.is_empty() {
+            return None;
+        }
+        if let Some(w) = open.filter(|_| !already) {
             let why = format!("Switch to {}.", w.app);
             return match self.act(vec![Act::Focus { window: w.id }], why) {
                 Out::Act { plan, .. } => Some(Out::Act {

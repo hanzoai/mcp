@@ -886,6 +886,64 @@ fn every_agent_is_listed_once_with_who_started_it() {
 }
 
 #[test]
+fn interactive_window_agent_without_tty_or_with_non_fg_pgrp_emits_once() {
+    // Case 1: unmapped window (tty = None, emulator unknown / 0) owning an interactive pty agent,
+    // while a headless hanzod agent still appears separately.
+    let procs = Procs::default();
+    procs.add(200, 1, 201, 1, "/home/ada/app", "claude");
+    headless(&procs, 50, 1, "/", "hanzod");
+    headless(&procs, 60, 50, "/srv/a", "claude");
+    let mut watch = Watch::over(Box::new(procs));
+    let win = Terminal {
+        element: 10,
+        tty: None,
+        cwd: Some("/home/ada/app".into()),
+        program: "claude".into(),
+        agent: true,
+        state: State::Idle,
+        since: 1,
+        question: None,
+        limit: None,
+        tail: String::new(),
+        own: false,
+    };
+    let lines = watch.listed(&[win], 1_000_000);
+    let shown: Vec<(&str, Kind, Option<&str>)> = lines
+        .iter()
+        .map(|l| (l.program.as_str(), l.kind, l.folder.as_deref()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("claude", Kind::Window, Some("/home/ada/app")),
+            ("claude", Kind::Process, Some("/srv/a")),
+        ]
+    );
+
+    // Case 2: interactive window on /dev/pts/2 where agent process has pgrp != tpgid.
+    let procs = Procs::default();
+    procs.add(300, 1, 301, 2, "/home/ada/api", "codex");
+    let mut watch = Watch::over(Box::new(procs));
+    let win = Terminal {
+        element: 20,
+        tty: Some("/dev/pts/2".into()),
+        cwd: Some("/home/ada/api".into()),
+        program: "codex".into(),
+        agent: true,
+        state: State::Working,
+        since: 1,
+        question: None,
+        limit: None,
+        tail: String::new(),
+        own: false,
+    };
+    let lines = watch.listed(&[win], 1_000_000);
+    assert_eq!(lines.len(), 1, "expected single window row: {lines:?}");
+    assert_eq!(lines[0].kind, Kind::Window);
+    assert_eq!(lines[0].program, "codex");
+}
+
+#[test]
 fn an_agent_in_a_pane_is_read_there_and_an_agent_that_ends_is_gone() {
     let procs = Procs::default();
     headless(&procs, 40, 1, "/", "tmux");

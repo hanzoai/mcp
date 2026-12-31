@@ -552,6 +552,9 @@ fn words_of(said: &str, tongue: usize) -> &str {
 
 /// The key a verb for typing also presses: "tape entrée".
 fn struck(said: &str, tongue: usize) -> Option<Vec<String>> {
+    if unquote(said) != said.trim() {
+        return None;
+    }
     let low = lang::plain(said);
     let named = lang::list(tongue, "w.typed_key").contains(&low);
     named.then(|| chord(&low)).flatten()
@@ -718,12 +721,50 @@ impl Cx<'_> {
     fn twins(&mut self, found: &[&Element]) -> Option<Out> {
         let live: Vec<&Element> = found.iter().copied().filter(|e| e.enabled).collect();
         let (first, rest) = live.split_first()?;
+        let name = find::label(&first.name);
+        if name == "save" {
+            return None;
+        }
         let alike = |e: &Element| {
             matches!(e.role, Role::Button | Role::Link | Role::Tab | Role::Item)
                 && e.role == first.role
-                && find::label(&e.name) == find::label(&first.name)
+                && find::label(&e.name) == name
         };
         if !live.iter().all(|e| alike(e) && !self.commits(e)) {
+            return None;
+        }
+        // Duplicate controls nested inside distinct items or beside distinct
+        // item cards ask the person which item they meant.
+        if let Some(base) = live.first().map(|e| &e.within) {
+            if live.iter().any(|e| &e.within != base) {
+                return None;
+            }
+        }
+        let apart = |a: &Element, b: &Element| {
+            let ((ax, ay), (bx, by)) = (a.rect.center(), b.rect.center());
+            i64::from(ax - bx).pow(2) + i64::from(ay - by).pow(2)
+        };
+        let mut labels: Vec<Option<String>> = vec![None; live.len()];
+        for other in &self.screen.elements {
+            if !matches!(other.role, Role::Link | Role::Item)
+                || live.iter().any(|e| e.id == other.id)
+            {
+                continue;
+            }
+            if let Some((at, d2)) = live
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (i, apart(e, other)))
+                .min_by_key(|(_, d2)| *d2)
+            {
+                if d2 <= 150 * 150 && labels[at].is_none() {
+                    labels[at] = Some(find::label(&other.name));
+                }
+            }
+        }
+        let distinct: std::collections::HashSet<&str> =
+            labels.iter().filter_map(|l| l.as_deref()).collect();
+        if distinct.len() >= 2 {
             return None;
         }
         let mut others = Vec::new();
@@ -820,7 +861,9 @@ impl Cx<'_> {
         let e = match pool.as_slice() {
             [e] => *e,
             // "turn on the radio" of an application that is not open opens it.
-            [] if self.known(said) => {
+            // A system setting toggle ("bluetooth", "wi-fi") must not open a
+            // utility application whose name holds that word.
+            [] if self.known(said) && !lang::is("w.in_settings", &want.bare) => {
                 return if on {
                     self.open(said)
                 } else {
@@ -2248,9 +2291,9 @@ impl Cx<'_> {
     /// What the rules make of one part: what it says, and failing that what it
     /// does to a thing, points back at or implies.
     pub fn read(&mut self, part: &str) -> Out {
-        self.past.hear(part);
         let meant = super::deed::meant(part);
         let part = meant.as_deref().unwrap_or(part);
+        self.past.hear(part);
         // "Set a reminder to buy milk" says more of a reminder than of setting.
         let said = lang::read(part).map_or(usize::MAX, |r| r.weight);
         if let Some(deed) = lang::deed(part).filter(|d| d.weight > said) {
@@ -2271,7 +2314,15 @@ impl Cx<'_> {
             {
                 self.row(part).unwrap_or(out)
             }
-            Out::Unknown { .. } | Out::Missing(_) | Out::No(_) | Out::Lost(_) => self
+            Out::Unknown { question: true } => self
+                .referred(part)
+                .or_else(|| {
+                    lang::deed(part)
+                        .filter(|d| matches!(d.kind, "time" | "recall" | "phone" | "address"))
+                        .and_then(|_| self.deed(part).or_else(|| self.away(part)))
+                })
+                .unwrap_or(out),
+            Out::Unknown { question: false } | Out::Missing(_) | Out::Lost(_) => self
                 .deed(part)
                 .or_else(|| self.referred(part))
                 .or_else(|| self.implied(part))

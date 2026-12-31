@@ -24,7 +24,10 @@ unicode-normalization = "0.1"
 cpal = { version = "0.18", features = ["pulseaudio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
 objc2-av-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSError", "NSLocale", "NSString", "NSURL"] }
 
 [dev-dependencies]
 hound = "3.5"

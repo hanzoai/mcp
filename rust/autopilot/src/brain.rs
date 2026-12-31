@@ -261,7 +261,7 @@ const BATCHES: usize = 4;
 /// The widest picture a model is sent.
 const WIDEST: u32 = 1440;
 /// With this much text in the window, a question is answered from it alone.
-const ENOUGH: usize = 120;
+const ENOUGH: usize = 100;
 /// What an answer may hold, in tokens and in characters.
 const SPOKEN: (u32, usize) = (400, 1200);
 /// What "it", "again" and "the other one" mean is forgotten after this long
@@ -360,6 +360,11 @@ impl Brain {
             used: Mutex::new(Instant::now()),
             ahead: Mutex::default(),
         })
+    }
+
+    /// Uses a fixed list of installed applications instead of scanning the system.
+    pub(crate) fn set_apps(&self, installed: &[crate::apps::App]) {
+        *held(&self.apps) = Some(apps::Apps::from_installed(installed));
     }
 
     /// Whether `text` chooses among the controls just asked about.

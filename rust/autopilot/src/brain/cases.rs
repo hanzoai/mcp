@@ -742,7 +742,8 @@ fn a_goal_in_parts_is_carried_through() {
 #[test]
 fn what_is_not_showing_is_looked_for_on_other_tabs() {
     // Nothing scrolls here, so the scroll changes nothing and is not repeated.
-    let (end, done) = Sim::new(settings_app).run(&brain_at(NONE), "turn on wifi");
+    let (b, _dir) = brain();
+    let (end, done) = Sim::new(settings_app).run(&b, "turn on wifi");
     assert!(matches!(end, Next::Done(_)), "{end:?} {done:?}");
     assert_eq!(done, ["scroll -5", "press 8", "press 4"]);
 }

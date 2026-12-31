@@ -569,9 +569,237 @@ pub fn answer(question: &mut Option<Question>, word: Word, began: Instant) -> Op
     Some(answer)
 }
 
+const FILLERS: &[&str] = &[
+    "um", "uh", "uhm", "uhh", "er", "err", "erm", "ah", "ahh", "hmm", "hm", "euh", "eh", "em",
+    "yyy", "eee", "那个", "呃", "嗯", "음", "어",
+];
+
+const REPAIR_MARKERS: &[&str] = &[
+    "scratch that",
+    "never mind",
+    "nevermind",
+    "no wait",
+    "wait no",
+    "wait actually",
+    "i mean",
+    "or rather",
+    "actually",
+    "rather",
+    "sorry",
+    "en fait",
+    "je veux dire",
+    "plutôt",
+    "pardon",
+    "nie czekaj",
+    "właściwie",
+    "znaczy",
+    "mejor dicho",
+    "quiero decir",
+    "o sea",
+    "perdón",
+    "我是说",
+    "不对",
+    "还是",
+    "아니면",
+    "아니",
+    "다시",
+];
+
+const ACTION_HEADS: &[&str] = &[
+    "open", "close", "quit", "click", "press", "tap", "hit", "type", "write", "enter", "scroll",
+    "show", "find", "search", "go", "switch", "focus", "turn", "set", "make", "create", "delete",
+    "remove", "move", "reply", "send", "answer", "read", "ouvre", "ferme", "clique", "tape",
+    "otwórz", "zamknij", "kliknij", "wpisz", "abre", "cierra", "escribe", "打开", "关闭", "点击",
+    "输入", "열어", "닫아", "눌러",
+];
+
+fn is_filler_word(word: &str) -> bool {
+    let low = plain(word);
+    !low.is_empty() && FILLERS.contains(&low.as_str())
+}
+
+/// Whether `text` is pure hesitation/filler sounds with no substantive words.
+pub fn filler_only(text: &str) -> bool {
+    let tokens: Vec<String> = plain(text)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    !tokens.is_empty() && tokens.iter().all(|t| FILLERS.contains(&t.as_str()))
+}
+
+/// Removes standalone filler hesitations unless the utterance is a literal
+/// typing instruction.
+pub fn strip_fillers(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let low = plain(trimmed);
+    if low.starts_with("type ") || low.starts_with("write ") || low.starts_with("enter ") {
+        return trimmed.to_string();
+    }
+    let kept: Vec<&str> = trimmed
+        .split_whitespace()
+        .filter(|tok| !is_filler_word(tok))
+        .collect();
+    kept.join(" ")
+}
+
+/// Whether `text` ends mid-thought or on a hesitation/pause cue where the
+/// speaker is likely to continue after a thinking pause.
+pub fn thinking_pause(language: Language, text: &str) -> bool {
+    let trimmed = text.trim_end();
+    if trimmed.ends_with("...") || trimmed.ends_with('…') || trimmed.ends_with([',', '，', '—']) {
+        return true;
+    }
+    if let Some(last) = trimmed.split_whitespace().last() {
+        if is_filler_word(last) {
+            return true;
+        }
+    }
+    unfinished(language, trimmed)
+}
+
+fn replace_tail_target(previous: &str, target: &str) -> String {
+    let prev = strip_fillers(previous);
+    let head = prev
+        .split_whitespace()
+        .next()
+        .map(plain)
+        .unwrap_or_default();
+    let target_first = target
+        .split_whitespace()
+        .next()
+        .map(plain)
+        .unwrap_or_default();
+    let target_words = target.split_whitespace().count();
+    if ACTION_HEADS.contains(&head.as_str())
+        && !ACTION_HEADS.contains(&target_first.as_str())
+        && target_words <= 3
+    {
+        if let Some(first_word) = prev.split_whitespace().next() {
+            return format!("{first_word} {}", target.trim());
+        }
+    }
+    target.trim().to_string()
+}
+
+fn strip_leading_repair(text: &str) -> Option<&str> {
+    let trimmed = text.trim_start();
+    let folded = trimmed.nfkc().flat_map(char::to_lowercase).collect::<String>();
+    for marker in REPAIR_MARKERS {
+        if let Some(rest) = folded.strip_prefix(marker) {
+            let boundary = rest.is_empty()
+                || rest.starts_with(|c: char| !c.is_alphanumeric());
+            if boundary {
+                let offset: usize = trimmed
+                    .chars()
+                    .take(marker.chars().count())
+                    .map(char::len_utf8)
+                    .sum();
+                let after = trimmed[offset..].trim_start_matches(|c: char| {
+                    matches!(c, ',' | '，' | '.' | ':' | ';' | '—' | '-') || c.is_whitespace()
+                });
+                if !after.is_empty() {
+                    return Some(after);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn apply_inline_repair(text: &str) -> String {
+    let trimmed = text.trim();
+    let low = trimmed.nfkc().flat_map(char::to_lowercase).collect::<String>();
+    let mut best: Option<(usize, usize)> = None;
+    for marker in REPAIR_MARKERS {
+        for (idx, _) in low.match_indices(marker) {
+            if idx == 0 {
+                continue;
+            }
+            let before = &low[..idx];
+            let prev_ok = before.ends_with([' ', ',', '，', ';', '.', '—']);
+            let after_slice = &low[idx + marker.len()..];
+            let next_ok = after_slice.starts_with([' ', ',', '，', ':', ';', '—']);
+            if !prev_ok || !next_ok {
+                continue;
+            }
+            let char_idx = low[..idx].chars().count();
+            let byte_idx: usize = trimmed
+                .chars()
+                .take(char_idx)
+                .map(char::len_utf8)
+                .sum();
+            let marker_bytes: usize = trimmed[byte_idx..]
+                .chars()
+                .take(marker.chars().count())
+                .map(char::len_utf8)
+                .sum();
+            if best.is_none_or(|(b, _)| byte_idx > b) {
+                best = Some((byte_idx, byte_idx + marker_bytes));
+            }
+        }
+    }
+    let Some((start, end)) = best else {
+        return trimmed.to_string();
+    };
+    let head = trimmed[..start]
+        .trim_end_matches(|c: char| matches!(c, ',' | '，' | ';' | '.' | '—' | '-') || c.is_whitespace());
+    let tail = trimmed[end..]
+        .trim_start_matches(|c: char| matches!(c, ',' | '，' | ':' | ';' | '.' | '—' | '-') || c.is_whitespace());
+    if head.is_empty() || tail.is_empty() {
+        return trimmed.to_string();
+    }
+    // Recurse in case of multiple chained repairs, then apply target/full replacement.
+    let resolved_tail = apply_inline_repair(tail);
+    replace_tail_target(head, &resolved_tail)
+}
+
+/// Resolves hesitations, thinking pauses, and explicit self-corrections across
+/// `previous` (if waiting in `RequestGate`) and `current`, returning a clean
+/// merged request string.
+pub fn resolve_repair(language: Language, previous: Option<&str>, current: &str) -> String {
+    let cleaned = strip_fillers(current);
+    let cleaned = apply_inline_repair(&cleaned);
+    let Some(prev) = previous.map(strip_fillers).filter(|p| !p.is_empty()) else {
+        return cleaned;
+    };
+    if let Some(after) = strip_leading_repair(&cleaned) {
+        return replace_tail_target(&prev, after);
+    }
+    let first = prev
+        .trim_end()
+        .trim_end_matches(['.', ',', ';', '…', '。', '，']);
+    let space = if language == Language::Zh { "" } else { " " };
+    apply_inline_repair(&format!("{first}{space}{cleaned}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fillers_and_self_corrections_merge_cleanly() {
+        assert!(filler_only("um..."));
+        assert!(filler_only("Uh, hmm"));
+        assert!(!filler_only("open safari"));
+        assert_eq!(strip_fillers("um open uh Safari"), "open Safari");
+        assert!(thinking_pause(Language::En, "open um"));
+        assert!(thinking_pause(Language::En, "open Safari..."));
+        assert_eq!(
+            resolve_repair(Language::En, None, "open Safari, I mean Mail."),
+            "open Mail."
+        );
+        assert_eq!(
+            resolve_repair(Language::En, Some("open Safari"), "actually open Mail"),
+            "open Mail"
+        );
+        assert_eq!(
+            resolve_repair(Language::En, Some("press 7"), "no wait 8"),
+            "press 8"
+        );
+    }
 
     #[test]
     fn only_a_whole_utterance_counts() {

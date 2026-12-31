@@ -593,10 +593,15 @@ impl Goal {
         } else if same && (last.looking || !last.finishes) {
             self.memo.unmet |= !last.looking;
             self.memo.failed.insert((last.key, last.print));
-        } else if let Some(then) = last.then {
-            self.rewrite(then);
-        } else if last.finishes {
-            self.finish();
+        } else {
+            if !same && !last.looking {
+                self.memo.unmet = false;
+            }
+            if let Some(then) = last.then {
+                self.rewrite(then);
+            } else if last.finishes {
+                self.finish();
+            }
         }
     }
 
@@ -784,7 +789,11 @@ impl Goal {
                     let until = *self.memo.awaited.get_or_insert(now + self.patience);
                     let left = until.saturating_duration_since(now);
                     let gone = self.patience.saturating_sub(left);
-                    let wait = self.memo.coming.wait(self.patience);
+                    let wait = if self.steps == 0 {
+                        self.patience
+                    } else {
+                        self.memo.coming.wait(self.patience)
+                    };
                     if gone < wait {
                         return Ok(Next::Await(wait - gone));
                     }

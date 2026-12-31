@@ -258,8 +258,13 @@ impl Watch {
             out.push(shown);
         }
 
-        // Ptys already listed.
+        // Ptys and interactive agents already shown in windows or panes.
         let mut covered: HashSet<String> = terminals.iter().filter_map(|t| t.tty.clone()).collect();
+        let mut covered_agents: HashSet<(String, String)> = terminals
+            .iter()
+            .filter(|t| t.agent)
+            .filter_map(|t| Some((t.tty.clone()?, t.program.clone())))
+            .collect();
         let mut live = HashSet::new();
         for pane in self.procs.panes(&all) {
             let Some(root) = by_pid.get(&pane.pid) else {
@@ -276,8 +281,12 @@ impl Watch {
                 Mux::Screen { .. } => Kind::Screen,
             };
             let label = pane.label.clone();
+            let pane_tty = pane.tty.clone();
             let own = mine.contains(&pane.pid);
             let seen = self.pane(&id, pane, root, &all, &text, own, now);
+            if seen.agent {
+                covered_agents.insert((pane_tty, seen.program.clone()));
+            }
             let mut shown = line(id, kind, &seen, label);
             if let Some(p) = seen.tty.as_deref().and_then(|tty| front.get(tty)) {
                 shown.origin = Some(self.origin(p, &by_pid, &agents));
@@ -288,11 +297,14 @@ impl Watch {
 
         // A window's terminal whose pty could not be told still shows an
         // agent: one process of that program is the one it shows.
-        let mut unplaced: HashMap<(u32, String), usize> = HashMap::new();
-        for t in terminals.iter().filter(|t| t.tty.is_none() && t.agent) {
-            let emulator = self.emulators.get(&t.element).copied().unwrap_or(0);
-            *unplaced.entry((emulator, t.program.clone())).or_default() += 1;
-        }
+        let mut unplaced: Vec<(u32, String, Option<String>)> = terminals
+            .iter()
+            .filter(|t| t.tty.is_none() && t.agent)
+            .map(|t| {
+                let emulator = self.emulators.get(&t.element).copied().unwrap_or(0);
+                (emulator, t.program.clone(), t.cwd.clone())
+            })
+            .collect();
 
         // Agents, then jobs: a Science run's first process, and builds, tests
         // and training anyone else runs.
@@ -332,19 +344,61 @@ impl Watch {
                     }
                 })
             })
-            // In the foreground of a listed pty, it is that line.
-            .filter(|p| !p.tty.as_ref().is_some_and(|t| covered.contains(t)) || p.pgrp != p.tpgid)
+            // In the foreground of a listed pty, or the agent already shown on
+            // that pty even when pgrp != tpgid, is already listed above.
+            .filter(|p| {
+                let Some(tty) = p.tty.as_deref().filter(|t| covered.contains(*t)) else {
+                    return true;
+                };
+                if p.pgrp == p.tpgid {
+                    return false;
+                }
+                !agents
+                    .get(&p.pid)
+                    .is_some_and(|prog| covered_agents.contains(&(tty.to_string(), (*prog).into())))
+            })
             .collect();
         found.sort_by_key(|p| p.pid);
         let mut quiet = HashSet::new();
         for p in found {
             let agent = agents.get(&p.pid);
             let program = agent.map_or_else(|| jobs[&p.pid].clone(), |a| a.to_string());
-            let shown = above(p.pid, &by_pid)
-                .map(|a| (a.pid, program.clone()))
-                .find(|k| unplaced.get(k).is_some_and(|n| *n > 0));
-            if let Some(n) = shown.and_then(|k| unplaced.get_mut(&k)) {
-                *n -= 1;
+            let folder = self.procs.cwd(p.pid).map(|f| clean(&f));
+            let placed = unplaced
+                .iter()
+                .position(|(emulator, prog, cwd)| {
+                    *emulator != 0
+                        && *prog == program
+                        && (cwd.is_none() || cwd.as_deref() == folder.as_deref())
+                        && above(p.pid, &by_pid).any(|a| a.pid == *emulator)
+                })
+                .or_else(|| {
+                    unplaced.iter().position(|(emulator, prog, _)| {
+                        *emulator != 0
+                            && *prog == program
+                            && above(p.pid, &by_pid).any(|a| a.pid == *emulator)
+                    })
+                })
+                .or_else(|| {
+                    (p.tty.is_some() && agent.is_some())
+                        .then(|| {
+                            unplaced
+                                .iter()
+                                .position(|(_, prog, cwd)| {
+                                    *prog == program
+                                        && cwd.is_some()
+                                        && cwd.as_deref() == folder.as_deref()
+                                })
+                                .or_else(|| {
+                                    unplaced.iter().position(|(emulator, prog, cwd)| {
+                                        *emulator == 0 && *prog == program && cwd.is_none()
+                                    })
+                                })
+                        })
+                        .flatten()
+                });
+            if let Some(at) = placed {
+                unplaced.swap_remove(at);
                 continue;
             }
             quiet.insert(p.pid);
@@ -352,7 +406,6 @@ impl Watch {
             let cpu = below.iter().map(|&pid| self.procs.cpu(pid)).sum();
             let started = self.procs.started(p);
             let (state, since) = self.activity(p.pid, cpu, started, now);
-            let folder = self.procs.cwd(p.pid).map(|f| clean(&f));
             let command = clean(&self.command(p).join(" "));
             let origin = self.origin(p, &by_pid, &agents);
             out.push(Line {

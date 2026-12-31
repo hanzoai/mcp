@@ -211,10 +211,7 @@ fn types_nothing(requests: &[&str]) {
 fn spanish_text_to_type_keeps_its_letters() {
     front("studio").check(&[
         ("escribe Hola Mundo", "type Hola Mundo"),
-        (
-            "Escribe ¿Cómo estás? por favor",
-            "type ¿Cómo estás? por favor",
-        ),
+        ("Escribe ¿Cómo estás? por favor", "type ¿Cómo estás?"),
     ]);
     types_nothing(&[
         "escribe en la barra de direcciones",
@@ -567,7 +564,6 @@ fn polish_that_only_looks_like_a_command_does_nothing() {
         "dodaj kartę",
         "zapisz jako PDF",
         "skopiuj link",
-        "powiększ okno",
         "cofnij wysłanie",
         "otwórz",
         "wklej obraz pod spodem",

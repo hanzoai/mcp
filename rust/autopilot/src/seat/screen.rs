@@ -289,7 +289,7 @@ fn look(state: &dyn Fn() -> Value, desk: &Desk, told: &Receiver<Told>) {
             }
         }
         // What an earlier picture already owes someone goes before any wait.
-        if !sight.stale {
+        if !sight.stale || watchers.iter().any(|w| w.first.is_some()) {
             if let Err(e) = sight.show(state(), &mut watchers) {
                 fail(&mut watchers, &e.to_string());
             }

@@ -1298,9 +1298,21 @@ pub fn split(request: &str) -> Vec<String> {
                     if !low[i..].starts_with(&with) {
                         continue;
                     }
+                    // English pronoun "I" is never Polish conjunction "i".
+                    if bare == "i" && chars.get(i + 1) == Some(&'I') {
+                        continue;
+                    }
                     let after: String = chars[i + with.len()..].iter().collect();
                     let after = after.trim();
                     let before: String = chars[..i].iter().collect();
+                    // A period only splits when what precedes it already makes a request
+                    // on its own without a longer pattern matching across the period.
+                    if bare == "."
+                        && read(&rest)
+                            .is_some_and(|whole| read(&before).is_none_or(|part| whole.weight > part.weight))
+                    {
+                        continue;
+                    }
                     if let Some(other) = Some(key)
                         .filter(|k| *k == "w.and" && !after.is_empty())
                         .and_then(|_| shared(&before, after))

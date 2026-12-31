@@ -415,6 +415,7 @@ impl Core {
         // of a list does when pushed: it is watched until it holds.
         let most = self.pace.settle.max(limit);
         let mut last: Option<Shot> = None;
+        let mut changed = start;
         loop {
             // The picture is looked at first: it needs no walk.
             if let Some(read) = read.filter(|_| last.is_some()) {
@@ -423,8 +424,12 @@ impl Core {
                 }
             }
             let now = self.parts.native.shot(rect)?;
+            if last.as_ref().is_none_or(|prev| differs(prev, &now)) {
+                changed = Instant::now();
+            }
             // What holds still is compared: a glow at the end of a page fades.
-            let held = last.as_ref().is_some_and(|last| !differs(last, &now));
+            let held =
+                last.as_ref().is_some_and(|prev| !differs(prev, &now)) && changed.elapsed() >= HOLDS;
             let other = differs(before, &now);
             let waited = start.elapsed();
             let over = waited >= if other { most } else { limit } || !self.live(job.epoch);

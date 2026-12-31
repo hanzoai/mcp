@@ -42,13 +42,34 @@ fn own(said: &str) -> Vec<String> {
     let mut text = plain(said).replace([',', '，', '、'], " ");
     // Several words for one kind, and those of a script without spaces.
     let whole = |w: &&str| w.contains(' ') || wide(w);
-    for word in kinds().chain(lang::all("w.glue")).filter(whole) {
+    for word in kinds()
+        .chain(lang::all("w.glue"))
+        .chain(lang::all("w.mine"))
+        .chain(lang::all("w.please"))
+        .filter(whole)
+    {
         text = without(&text, word);
+    }
+    fn strip_elision(mut w: &str) -> &str {
+        while let Some(rest) = ["qu'", "l'", "d'", "j'", "n'", "s'", "c'", "m'", "t'"]
+            .iter()
+            .find_map(|p| w.strip_prefix(p))
+        {
+            w = rest;
+        }
+        w
     }
     text.split_whitespace()
         .map(|w| w.strip_suffix("'s").or(w.strip_suffix("’s")).unwrap_or(w))
+        .map(strip_elision)
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|w| !w.is_empty() && !lang::is("w.article", w) && !lang::is("w.glue", w))
+        .filter(|w| {
+            !w.is_empty()
+                && !lang::is("w.article", w)
+                && !lang::is("w.glue", w)
+                && !lang::is("w.mine", w)
+                && !lang::is("w.please", w)
+        })
         .map(str::to_string)
         .collect()
 }
@@ -249,21 +270,36 @@ impl Cx<'_> {
             "settings" => subject(request.slot('x')),
             _ => request.slot('x'),
         };
+        let named = own(x).iter().any(|w| !kinds().any(|k| k == w.as_str()));
+        let plain_x = plain(x);
+        // Demonstratives ("abre este correo"), ordinals ("otwórz ostatnią wiadomość"),
+        // or spatial arrangements ("show safari next to notes") point at something
+        // already on the screen rather than opening an implied app.
+        let deictic = request.kind == "show"
+            && (plain_x.contains(" next to ")
+                || plain_x.contains(" beside ")
+                || plain_x.split(' ').any(|w| {
+                    lang::is("w.demonstrative", w) || lang::is("w.ord", w) || lang::is("w.last", w)
+                }));
+        if deictic {
+            return None;
+        }
         let home: Option<Home> = match request.kind {
             "tick" | "untick" | "remind" => Some(REMINDERS),
             "did" => chore(x).then_some(REMINDERS),
             "phone" | "address" | "card" | "contact" => Some(CONTACTS),
             "time" => self.booked(part).then_some(CALENDAR),
-            "recall" => sheet(&plain(x)).then_some(NOTES),
+            "recall" => (named && sheet(&plain_x)).then_some(NOTES),
             "size" => Some(SETTINGS),
             "event" => Some(CALENDAR),
             "cancel" => self.booked(part).then_some(CALENDAR),
             "mail" | "draft" => Some(MAIL),
             "pay" => Some(WALLET),
             "settings" => (!x.is_empty()).then_some(SETTINGS),
-            "on" | "off" | "set" => {
+            "on" | "off" => {
                 (self.fronts(SETTINGS) || any(&low, SETTINGS.0)).then_some(SETTINGS)
             }
+            "set" => (!self.fronts(SETTINGS) && any(&low, SETTINGS.0)).then_some(SETTINGS),
             "archive" => heads(&low)
                 .first()
                 .and_then(|head| home(head))
@@ -277,7 +313,6 @@ impl Cx<'_> {
             Some(MESSAGES) if !self.housed() => None,
             home => home,
         };
-        let named = own(x).iter().any(|w| !kinds().any(|k| k == w.as_str()));
         let sought = || named.then(|| Out::Missing(name(x, request.lang)));
         match home {
             Some(home) if self.fronts(home) => sought(),

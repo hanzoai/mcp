@@ -244,6 +244,7 @@ impl Core {
             brain,
             apps,
         } = parts;
+        brain.set_apps(&apps);
         let parts = Parts {
             native: Box::new(super::view::View::new(native)),
             watch,

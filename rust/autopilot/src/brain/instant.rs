@@ -287,8 +287,8 @@ fn a_french_request_that_goes_on_is_not_only_pointing() {
             "Montre-moi le panier and click Buy",
             "point Panier / press Buy",
         ),
-        ("Montre-moi le calendrier", "-"),
-        ("Montre-moi mes notes", "-"),
+        ("Montre-moi le calendrier", "open calendar"),
+        ("Montre-moi mes notes", "open notes"),
     ]);
     desk.fresh();
     let got = desk.say("Montre-moi mon panier puis valide");

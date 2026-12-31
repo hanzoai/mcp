@@ -60,7 +60,7 @@ fn an_action_after_a_request_to_be_shown_still_reaches_the_model() {
 fn two_controls_of_one_name_are_asked_about_without_a_model() {
     let stub = first_choice();
     let r = start(
-        with(&[(10, Role::Button, "Send"), (11, Role::Button, "Save")]),
+        with(&[(10, Role::Button, "Send"), (11, Role::Button, "Send")]),
         Mode::Autopilot,
         &stub.url,
     );

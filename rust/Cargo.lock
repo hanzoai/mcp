@@ -2072,9 +2072,12 @@ name = "hanzo-voice"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "block2",
  "cpal",
  "hound",
+ "objc2",
  "objc2-av-foundation",
+ "objc2-foundation",
  "rten",
  "rten-tensor",
  "rustfft",

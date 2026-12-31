@@ -17,10 +17,10 @@ use anyhow::Result;
 
 use crate::{
     echo::Echo,
-    hear::Ear,
+    hear::{Ear, EarConfig, EarKind},
     mel::Resampler,
     mic::{level, Capture, Deaf, Refusal, Signal},
-    say::{sentences, Manner, Mouth, Speech},
+    say::{sentences, Manner, Mouth, MouthConfig, MouthKind, Speech},
     sound::{self, Source},
     speaker::{Played, Speaker},
     system::Aloud,
@@ -28,8 +28,8 @@ use crate::{
     vad::Vad,
     wake::Wake,
     words::{
-        answer, correct, language, leading, plain, read, stops, unfinished, Answer, Correction,
-        Question, Word,
+        answer, correct, filler_only, language, leading, plain, read, resolve_repair, stops,
+        thinking_pause, unfinished, Answer, Correction, Question, Word,
     },
     Language, RATE,
 };
@@ -47,9 +47,13 @@ pub const TERMS: usize = 60;
 /// Words that leave a sentence open wait this long after their turn ends for
 /// the rest to begin, and no longer than `HOLD` for it to be done.
 const JOIN: Duration = Duration::from_millis(700);
+/// Extended hesitation window when the speaker stops mid-thought or on a filler.
+const THINKING_JOIN: Duration = Duration::from_millis(1200);
 const HOLD: Duration = Duration::from_secs(8);
 /// Speech is noticed this long after it begins.
 const ONSET: Duration = Duration::from_millis(96);
+/// Progressive partial transcripts emit roughly every 250 ms of active speech.
+const GLANCE_STEP: usize = RATE as usize / 4;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -70,6 +74,39 @@ pub struct Settings {
     pub manner: Manner,
     /// Words the recognizer gets wrong, put right in what is told.
     pub corrections: Vec<Correction>,
+    /// Speech recognition engine (`EarKind::Auto` chooses Parakeet/Whisper by language).
+    pub ear: EarKind,
+    /// Text-to-speech engine (`MouthKind::Auto` chooses Kokoro EN+ZH / Supertonic 3).
+    pub mouth: MouthKind,
+    /// Optional local loopback ASR base URL (used by `EarKind::Qwen3Asr`).
+    pub asr_url: Option<String>,
+    /// Optional local loopback TTS base URL (used by `MouthKind::Qwen3Tts`).
+    pub tts_url: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        let models = home
+            .map(|h| PathBuf::from(h).join(".hanzo/models/speech"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("/data/models/speech"));
+        Settings {
+            models,
+            language: Language::En,
+            microphone: None,
+            wake: false,
+            alone: false,
+            stay: STAYS[1],
+            muted: false,
+            manner: Manner::default(),
+            corrections: Vec::new(),
+            ear: EarKind::Auto,
+            mouth: MouthKind::Auto,
+            asr_url: None,
+            tts_url: None,
+        }
+    }
 }
 
 /// What voice tells the program it is part of.
@@ -191,6 +228,8 @@ struct Half {
     /// When its last turn ended, and its first.
     ended: Instant,
     since: Instant,
+    /// How long after `ended` to wait before emitting this fragment.
+    wait: Duration,
 }
 
 pub struct Core {
@@ -269,6 +308,7 @@ fn opens_with_name(text: &str) -> bool {
 
 /// The two halves of one sentence, the mark the recognizer closed the first
 /// with taken out.
+#[cfg(test)]
 fn joined(language: Language, first: &str, rest: &str) -> String {
     let first = first
         .trim_end()
@@ -367,7 +407,7 @@ impl Core {
         Some(if self.following(held.turn) {
             held.since + HOLD
         } else {
-            held.ended + JOIN + ONSET
+            held.ended + held.wait + ONSET
         })
     }
 
@@ -506,9 +546,10 @@ impl Core {
                 let addressed =
                     self.held || awake || self.speaking || self.busy || self.question.is_some();
                 let began = now.checked_sub(ONSET).unwrap_or(now);
+                let wait = self.half.as_ref().map_or(JOIN, |h| h.wait);
                 let follows = self
                     .last
-                    .filter(|&(_, ended)| began < ended + JOIN)
+                    .filter(|&(_, ended)| began < ended + wait)
                     .map(|(turn, _)| turn);
                 self.glanced = 0;
                 self.current = Some(Current {
@@ -582,7 +623,7 @@ impl Core {
         Ok(())
     }
 
-    /// Asks for the words so far, a second of speech after the last time.
+    /// Asks for the words so far, every ~250 ms of speech after the last time.
     fn look(&mut self, effects: &mut Vec<Effect>) {
         if !self.fast || self.glancing {
             return;
@@ -596,7 +637,7 @@ impl Core {
             return;
         };
         let sound = self.turns.sound();
-        if sound.len() < self.glanced + RATE as usize {
+        if sound.len() < self.glanced + GLANCE_STEP {
             return;
         }
         self.glanced = sound.len();
@@ -624,20 +665,21 @@ impl Core {
         } else {
             text
         };
-        if plain(&text).is_empty() {
+        let shown = self.shown(current.follows, text);
+        if plain(&shown).is_empty() {
             return Vec::new();
         }
-        vec![Effect::Tell(Event::Partial(
-            self.shown(current.follows, text),
-        ))]
+        vec![Effect::Tell(Event::Partial(shown))]
     }
 
     /// `text` as it is shown: after the words it finishes, put right.
     fn shown(&self, follows: Option<u64>, text: String) -> String {
-        let text = match self.half.as_ref().filter(|h| Some(h.turn) == follows) {
-            Some(held) => joined(self.language, &held.text, &text),
-            None => text,
-        };
+        let held = self
+            .half
+            .as_ref()
+            .filter(|h| Some(h.turn) == follows)
+            .map(|h| h.text.as_str());
+        let text = resolve_repair(self.language, held, &text);
         correct(&text, &self.corrections)
     }
 
@@ -841,22 +883,50 @@ impl Core {
             (Some(word), _) => Some(word),
             (None, Some(Word::No)) => Some(Word::No),
             (None, None) if !overheard && !own => {
+                // Pure hesitation ("um", "uh...") never emits on its own; if a
+                // partial request was waiting, extend its thinking window.
+                if filler_only(&text) {
+                    if let Some(mut other) = held {
+                        other.turn = pending.turn;
+                        other.ended = pending.stopped.unwrap_or(now);
+                        other.wait = THINKING_JOIN;
+                        self.half = Some(other);
+                    } else if let Some(other) = self.half.take() {
+                        self.said(other.text, now, effects);
+                    } else if woke {
+                        self.awake = Some(now + AWAKE);
+                    }
+                    return;
+                }
+                let hesitation = !unfinished(self.language, &text)
+                    && thinking_pause(self.language, &text);
                 let began = held.as_ref().map(|h| h.since);
-                let text = match held {
-                    Some(held) => joined(self.language, &held.text, &text),
-                    None => text,
-                };
+                let text = resolve_repair(
+                    self.language,
+                    held.as_ref().map(|h| h.text.as_str()),
+                    &text,
+                );
+                if plain(&text).is_empty() {
+                    if let Some(other) = self.half.take() {
+                        self.said(other.text, now, effects);
+                    } else if woke {
+                        self.awake = Some(now + AWAKE);
+                    }
+                    return;
+                }
                 // Words that waited for another turn go first.
                 if let Some(other) = self.half.take() {
                     self.said(other.text, now, effects);
                 }
-                if !pending.keyed && unfinished(self.language, &text) {
+                let hold = !pending.keyed && (unfinished(self.language, &text) || hesitation);
+                if hold {
                     let ended = pending.stopped.unwrap_or(now);
                     self.half = Some(Half {
                         turn: pending.turn,
                         text,
                         ended,
                         since: began.unwrap_or(ended),
+                        wait: if hesitation { THINKING_JOIN } else { JOIN },
                     });
                     return;
                 }
@@ -982,11 +1052,21 @@ impl Voice {
     /// heard so far, `Event::Said` the request: give it to `Pilot::ask`, as
     /// typed words are.
     pub fn start(settings: Settings) -> Result<(Voice, Receiver<Event>)> {
-        if !settings.language.available() {
+        if settings.ear == EarKind::Auto && !settings.language.available() {
             anyhow::bail!("voice is not available in {} yet", settings.language.name());
         }
-        let ear = Ear::new(&settings.models, settings.language)?;
-        let mouth = Mouth::new(&settings.models, settings.language)?;
+        let ear = Ear::open(EarConfig {
+            kind: settings.ear,
+            models: settings.models.clone(),
+            language: settings.language,
+            asr_url: settings.asr_url.clone(),
+        })?;
+        let mouth = Mouth::open(MouthConfig {
+            kind: settings.mouth,
+            models: settings.models.clone(),
+            language: settings.language,
+            tts_url: settings.tts_url.clone(),
+        })?;
         let vad = Vad::new(&settings.models.join("vad/silero_vad.onnx"))?;
         let wake = settings
             .wake
@@ -1755,5 +1835,15 @@ mod tests {
             },
         );
         assert_eq!(out, ["sound", "Two is here. Three is here.", "done"]);
+    }
+
+    #[test]
+    fn settings_default_uses_auto_engines() {
+        let settings = Settings::default();
+        assert_eq!(settings.language, Language::En);
+        assert_eq!(settings.ear, EarKind::Auto);
+        assert_eq!(settings.mouth, MouthKind::Auto);
+        assert!(settings.asr_url.is_none());
+        assert!(settings.tts_url.is_none());
     }
 }

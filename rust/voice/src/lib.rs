@@ -16,6 +16,9 @@ pub mod vad;
 pub mod wake;
 pub mod words;
 
+pub use hear::{EarConfig, EarKind};
+pub use say::{MouthConfig, MouthKind};
+
 /// Every model here hears 16 kHz mono.
 pub const RATE: u32 = 16_000;
 

@@ -86,6 +86,25 @@ impl Apps {
         apps
     }
 
+    pub(crate) fn from_installed(installed: &[crate::apps::App]) -> Apps {
+        let mut list: Vec<App> = installed
+            .iter()
+            .map(|a| App {
+                name: a.name.clone(),
+                open: a.id.clone(),
+                keys: names(&a.name),
+                id: a.id.clone(),
+            })
+            .collect();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        Apps {
+            roots: Vec::new(),
+            list,
+            watch: watch::Watch::default(),
+            browser: || None,
+        }
+    }
+
     fn read(&mut self) {
         let mut list = Vec::new();
         // Watched before it is read, so nothing falls between.
@@ -129,7 +148,7 @@ impl Apps {
     }
 
     fn said(&mut self, want: &Name) -> Vec<App> {
-        if self.watch.changed() {
+        if !self.roots.is_empty() && self.watch.changed() {
             self.read();
         }
         // "the aside tab" is a tab, whatever application is called Aside.

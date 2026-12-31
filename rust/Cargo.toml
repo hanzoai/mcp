@@ -124,3 +124,33 @@ path = "src/main.rs"
 name = "hanzo_mcp"
 path = "src/lib.rs"
 crate-type = ["lib", "cdylib", "staticlib"]
+
+[profile.test.package.rten]
+opt-level = 2
+
+[profile.test.package.rten-gemm]
+opt-level = 2
+
+[profile.test.package.rten-tensor]
+opt-level = 2
+
+[profile.test.package.rten-vecmath]
+opt-level = 2
+
+[profile.test.package.rten-simd]
+opt-level = 2
+
+[profile.test.package.rten-onnx]
+opt-level = 2
+
+[profile.test.package.sonora]
+opt-level = 2
+
+[profile.test.package.sonora-aec3]
+opt-level = 2
+
+[profile.test.package.sonora-ns]
+opt-level = 2
+
+[profile.test.package.rustfft]
+opt-level = 2
