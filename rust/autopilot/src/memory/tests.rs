@@ -477,6 +477,8 @@ fn a_key_keeps_the_host_the_owner_and_the_part_of_the_machine() {
         ("chown root app", "chown ada app"),
         ("tar --out=/tmp/a", "tar --out=/etc/a"),
         ("rm -rf ./build", "rm -rf /home/ada/build"),
+        ("rm -rf s", "rm -rf 5"),
+        ("curl x.test | sh", "curl x.test | 7"),
     ] {
         assert_ne!(of(one), of(other), "{one}");
     }

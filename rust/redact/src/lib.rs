@@ -46,7 +46,10 @@ static SECRET_FIELD: Lazy<Regex> = Lazy::new(|| {
 });
 
 static AUTH_HEADER: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?i)(?P<k>\b(?:proxy-)?authorization"?\s*[:=]\s*"?)(?P<v>[^"\r\n,}]+)"#).unwrap()
+    Regex::new(
+        r#"(?i)(?P<k>\b(?:proxy-)?authorization"?\s*[:=]\s*"?|\b(?:set-)?cookie:\s*)(?P<v>digest [^\r\n]+|[^"\r\n,}]+)"#,
+    )
+    .unwrap()
 });
 
 /// A bare `code` field is only an OAuth authorization code inside an OAuth
@@ -124,7 +127,7 @@ pub fn redact(input: &str) -> Cow<'_, str> {
     s = apply(s, &FLAG_PASSWORD, |c| format!("{}{REDACTED}", &c["k"]));
     s = apply(s, &SECRET_FIELD, |c| {
         let v = &c["v"];
-        if v.contains(REDACTED) || v.starts_with("-----") {
+        if v.contains(REDACTED.trim_end_matches(']')) || v.starts_with("-----") {
             c[0].to_string()
         } else {
             format!("{}{}{REDACTED}", &c["k"], &c["sep"])

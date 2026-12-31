@@ -338,3 +338,18 @@ fn a_scrubbed_log_folder_is_left_readable_by_its_owner_alone() {
     assert_eq!(mode & 0o777, 0o600);
     assert_eq!(fs::read_to_string(&path).unwrap(), "nothing secret\n");
 }
+
+#[test]
+fn a_header_of_several_parts_is_redacted_whole() {
+    let v = "a1b2c3d4".repeat(4);
+    for line in [
+        format!("Cookie: theme=dark; session={v}"),
+        format!("set-cookie: id={v}; Path=/; HttpOnly"),
+        format!("Authorization: Digest username=\"ada\", realm=\"x\", response=\"{v}\""),
+    ] {
+        let text = format!("{line}\nnext line stays");
+        let out = redact(&text);
+        assert!(!out.contains(v.as_str()), "{out}");
+        assert!(out.ends_with("next line stays"), "{out}");
+    }
+}
