@@ -54,6 +54,9 @@ test:
       cargo test --manifest-path rust/Cargo.toml -p hanzo-autopilot --test seat --test practice
       cargo test --manifest-path rust/Cargo.toml -p hanzo-redact
       cargo test --manifest-path rust/Cargo.toml -p hanzo-fleet
+      cargo test --manifest-path rust/Cargo.toml -p hanzo-shell
+      # Its other tests need the speech models.
+      cargo test --manifest-path rust/Cargo.toml -p hanzo-voice --lib
       cargo test --manifest-path rust/Cargo.toml -p hanzo-computer --lib --test pure
       cargo test --manifest-path rust/Cargo.toml -p hanzo-computer --release --test live -- --nocapture
       # The other platforms' halves, which this pool can check and not run.
