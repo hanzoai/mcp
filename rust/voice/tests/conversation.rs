@@ -2,7 +2,10 @@
 
 mod support;
 
-use hanzo_voice::session::{Effect, Event};
+use hanzo_voice::{
+    session::{Effect, Event},
+    words::Correction,
+};
 use support::{jobs, quiet, requests, sentence, told, Room};
 
 /// Each case is a reply being spoken and what the recognizer wrote while it
@@ -239,4 +242,104 @@ fn the_same_sound_gives_the_same_request_again() {
     let first = once();
     let second = once();
     assert!(first.abs_diff(second) <= 512, "{first} then {second}");
+}
+
+#[test]
+fn a_finished_sentence_is_told_with_its_words() {
+    let mut room = Room::new();
+    // Nothing more is heard: the request is told as the words arrive.
+    assert_eq!(requests(&room.say("Open the files.")), ["Open the files."]);
+    assert!(room.core.due().is_none());
+}
+
+#[test]
+fn words_left_open_wait_for_the_rest_and_go_alone_without_it() {
+    let mut room = Room::new();
+    let held = room.say("Show me.");
+    assert!(requests(&held).is_empty(), "{held:?}");
+    assert!(room.core.due().is_some());
+    let later = told(room.hear(&quiet(500)));
+    assert_eq!(requests(&later), ["Show me."]);
+    assert!(room.core.due().is_none());
+}
+
+#[test]
+fn a_pause_inside_a_sentence_makes_one_request() {
+    let mut room = Room::new();
+    assert!(requests(&room.say("Show me.")).is_empty());
+    let mut effects = room.hear(sentence());
+    effects.extend(room.hear(&quiet(800)));
+    let events = room.write(effects, "the files");
+    assert_eq!(requests(&events), ["Show me the files"]);
+}
+
+#[test]
+fn a_stop_drops_words_that_wait() {
+    let mut room = Room::new();
+    assert!(requests(&room.say("Show me.")).is_empty());
+    let mut effects = room.hear(sentence());
+    effects.extend(room.hear(&quiet(800)));
+    let events = room.write(effects, "Stop.");
+    assert!(events.contains(&Event::Stop), "{events:?}");
+    let later = told(room.hear(&quiet(2000)));
+    assert!(requests(&later).is_empty(), "{later:?}");
+}
+
+#[test]
+fn words_wait_eight_seconds_at_most() {
+    let mut room = Room::new();
+    assert!(requests(&room.say("Show me.")).is_empty());
+    // While the rest is being said they wait past the 700 ms.
+    let mut events = told(room.hear(sentence()));
+    assert!(requests(&events).is_empty(), "{events:?}");
+    for _ in 0..7 {
+        events.extend(told(room.hear(sentence())));
+    }
+    assert_eq!(requests(&events), ["Show me."]);
+}
+
+#[test]
+fn letting_the_key_go_waits_for_nothing() {
+    let mut room = Room::new();
+    let now = room.now;
+    room.core.hold(true, now).unwrap();
+    room.hear(sentence());
+    let effects = room.core.hold(false, room.now).unwrap();
+    let events = room.write(effects, "show me");
+    assert_eq!(requests(&events), ["show me"]);
+}
+
+#[test]
+fn words_are_read_while_a_person_speaks_only_on_a_fast_machine() {
+    let glances = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Glance(job) => Some(job.turn),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut slow = Room::new();
+    slow.hear(&quiet(500));
+    assert!(glances(&slow.hear(sentence())).is_empty());
+
+    let mut room = Room::new();
+    room.core.pace(true);
+    room.hear(&quiet(500));
+    let asked = glances(&room.hear(sentence()));
+    // One at a time.
+    assert_eq!(asked.len(), 1);
+    let events = told(room.core.glanced(asked[0], "Please open".into()));
+    assert_eq!(events, [Event::Partial("Please open".into())]);
+}
+
+#[test]
+fn the_request_is_told_with_its_words_put_right() {
+    let mut room = Room::new();
+    room.core.corrections(vec![Correction {
+        heard: "han so".into(),
+        meant: "Hanzo".into(),
+    }]);
+    assert_eq!(requests(&room.say("Ask han so.")), ["Ask Hanzo."]);
 }

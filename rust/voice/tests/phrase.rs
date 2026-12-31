@@ -5,7 +5,7 @@ mod support;
 use std::time::Duration;
 
 use hanzo_voice::{session::Event, words::Answer};
-use support::{jobs, quiet, requests, spoken, Room};
+use support::{jobs, quiet, requests, sentence, spoken, Room};
 
 /// Says `aloud` and has the recognizer write `text`.
 fn say(room: &mut Room, aloud: &str, text: &str) -> Vec<Event> {
@@ -116,4 +116,40 @@ fn without_the_phrase_mode_plain_words_are_a_request() {
     let mut room = Room::new();
     room.hear(&quiet(100));
     assert_eq!(requests(&room.say("Click Search.")), ["Click Search."]);
+}
+
+#[test]
+fn how_long_it_stays_awake_after_a_request_is_chosen() {
+    for (stay, later, taken) in [(0, 0, false), (10, 0, true), (30, 20, true), (10, 11, false)] {
+        let mut room = Room::with(true);
+        room.core.stay(Duration::from_secs(stay));
+        say(
+            &mut room,
+            "Hey Hanzo, click search.",
+            "Hey Hanzo, click Search.",
+        );
+        room.now += Duration::from_secs(later);
+        let next = say(&mut room, "Click add one.", "Click Add One.");
+        assert_eq!(!requests(&next).is_empty(), taken, "{stay} s, {later} s on");
+    }
+}
+
+#[test]
+fn a_sentence_begun_with_the_phrase_is_finished_without_it() {
+    let mut room = Room::with(true);
+    room.core.stay(Duration::ZERO);
+    let held = say(&mut room, "Hey Hanzo, show me.", "Hey Hanzo, show me.");
+    assert!(requests(&held).is_empty(), "{held:?}");
+    let mut effects = room.hear(sentence());
+    effects.extend(room.hear(&quiet(800)));
+    let events = room.write(effects, "the files");
+    assert_eq!(requests(&events), ["show me the files"]);
+}
+
+#[test]
+fn the_name_alone_wakes_when_chosen() {
+    let mut room = Room::alone();
+    let events = say(&mut room, "Hanzo, click search.", "Hanzo, click Search.");
+    assert!(events.contains(&Event::Woke), "not woken: {events:?}");
+    assert_eq!(requests(&events), ["click Search."]);
 }

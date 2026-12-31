@@ -3,7 +3,17 @@
 Hears and speaks on the device. Text goes in to be spoken, text comes out as heard.
 
 - `session::Voice` is the whole thing: `start(Settings)`, `stop`, `hold`, `say`, `hush`, `ask`, `busy`,
-  `names`, `state`; events on a channel. `Early` is heard so far, `Said` is final and goes to `Pilot::ask`.
+  `names`, `terms`, `state`; events on a channel. `Partial` and `Early` are heard so far, `Said` is
+  final and goes to `Pilot::ask`.
+- A request that stops where no sentence does (`words::unfinished`) waits 700 ms after its turn for
+  the rest, 8 s at most, and is joined to it. Letting the key go never waits.
+- `terms` are the words on screen (60 at most), favoured ahead of `names`.
+- `Partial` comes about once a second, only after words were made faster than they were said. It runs
+  on its own thread and pool, so a finished turn never queues behind it.
+- `Settings.corrections` and the built-in arXiv one (`words::correct`) are applied to what is told,
+  never to what is to be typed.
+- A reply is spoken in the language it is written in. Where the speech model fails, the system's
+  voice says the rest (`system`: `say`, System.Speech, `spd-say`). A lost speaker is replaced.
 - `session::Core` is everything but the devices and models threads, so it runs on recorded sound.
 - While the microphone is open, everything the computer plays is the echo reference (`sound::played`);
   where the system refuses that, the reply alone is.
@@ -11,7 +21,11 @@ Hears and speaks on the device. Text goes in to be spoken, text comes out as hea
 - Any words may be spoken over a reply: the canceller takes the reply out of the microphone, and a
   turn whose words are the reply's own is dropped. A yes heard over a reply is not taken. In wake
   mode, without the phrase or the key, a question takes only stop, yes and no. After a request in
-  wake mode another needs no phrase for 8 s. Mandarin and Korean are refused.
+  wake mode another needs no phrase for `Settings.stay` (`STAYS`: 0, 10, 30 s); after the phrase
+  alone, for 8 s. `Settings.alone` lets the name wake without "Hey".
+- Mandarin and Korean are refused (`Language::available`): `hear::Whisper` and the voices are there,
+  but the words are wrong too often and late. Only Korean determinism and the Chinese voice are
+  tested; nothing tests what either recognizer writes.
 - `sound` carries a computer's own sound and microphone to a person and their voice back: `Tap`,
   `Out`, `unpack`. `feed` gives voice another computer's microphone.
 - A yes or no is an answer or nothing. Whether a spoken yes may allow a step is the caller's

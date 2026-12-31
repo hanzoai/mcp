@@ -14,7 +14,9 @@ pub enum Refusal {
     Permission,
     Missing,
     Unplugged,
-    Silent,
+    /// The named microphone delivers only zeros; unnamed when it is another
+    /// computer's.
+    Silent(String),
     Busy,
     Failed(String),
 }
@@ -27,8 +29,12 @@ impl fmt::Display for Refusal {
             }
             Refusal::Missing => "There is no microphone.",
             Refusal::Unplugged => "The microphone was disconnected. Voice will use it when it is back.",
-            Refusal::Silent => {
-                "The microphone is sending silence. Check that it is not muted and that voice may use it."
+            Refusal::Silent(name) => {
+                let name = if name.is_empty() { "The microphone" } else { name };
+                return write!(
+                    f,
+                    "{name} is sending silence. Check that it is not muted and that voice may use it."
+                );
             }
             Refusal::Busy => "Another program is holding the microphone.",
             Refusal::Failed(why) => return write!(f, "The microphone failed: {why}"),
@@ -89,6 +95,8 @@ pub enum Signal {
 pub struct Capture {
     _stream: cpal::Stream,
     pub rate: u32,
+    /// What the system calls the device.
+    pub name: String,
 }
 
 #[cfg(target_os = "macos")]
@@ -145,6 +153,10 @@ impl Capture {
         Ok(Capture {
             _stream: stream,
             rate: config.sample_rate,
+            name: device
+                .description()
+                .map(|d| d.name().to_string())
+                .unwrap_or_default(),
         })
     }
 }
@@ -237,6 +249,14 @@ mod tests {
         assert!(!deaf.hears(&[0.0; 100], 150));
         assert!(!deaf.hears(&[0.1; 10], 150));
         assert!(deaf.hears(&[0.0; 200], 150));
+    }
+
+    #[test]
+    fn a_silent_microphone_is_named() {
+        let said = Refusal::Silent("USB Audio".into()).to_string();
+        assert!(said.starts_with("USB Audio is sending silence."), "{said}");
+        let said = Refusal::Silent(String::new()).to_string();
+        assert!(said.starts_with("The microphone is sending"), "{said}");
     }
 
     #[test]

@@ -97,6 +97,16 @@ impl Speaker {
     pub fn playing(&self) -> bool {
         lock(&self.line).playing
     }
+
+    /// What has not been played yet, as one channel, and its rate: for another
+    /// speaker to go on with.
+    pub(crate) fn rest(&self) -> (Vec<f32>, u32) {
+        (mono(&lock(&self.line).queue), self.rate)
+    }
+}
+
+fn mono(queue: &VecDeque<[f32; 2]>) -> Vec<f32> {
+    queue.iter().map(|[a, b]| (a + b) / 2.0).collect()
 }
 
 fn lock(line: &Mutex<Line>) -> std::sync::MutexGuard<'_, Line> {
@@ -156,4 +166,15 @@ where
         },
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_left_keeps_its_order_and_level() {
+        let queue = VecDeque::from([[0.5, 0.5], [-0.25, -0.25], [1.0, 0.0]]);
+        assert_eq!(mono(&queue), [0.5, -0.25, 0.5]);
+    }
 }

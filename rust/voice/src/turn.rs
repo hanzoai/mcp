@@ -15,8 +15,8 @@ const DROP: f32 = 10.0;
 const SPAN: usize = 8;
 /// Speech blocks in a row before it counts, so a click does not.
 const ONSET: usize = 3;
-/// Blocks kept from before the start, so the first sound is not cut off.
-const LEAD: usize = 10;
+/// Blocks kept from before the start, so the first sound is not cut off: 512 ms.
+const LEAD: usize = 16;
 /// Quiet blocks before the words so far are read: 64 ms. The read then runs
 /// through the silence that ends the request, and its words are ready with it.
 const PAUSE: usize = 2;
@@ -53,6 +53,11 @@ pub struct Turns {
 impl Turns {
     pub fn speaking(&self) -> bool {
         self.speaking
+    }
+
+    /// The sound of the turn so far.
+    pub fn sound(&self) -> &[f32] {
+        &self.sound
     }
 
     /// Drops whatever was being said.

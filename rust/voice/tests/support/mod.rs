@@ -38,7 +38,7 @@ pub fn spoken(text: &str) -> Vec<f32> {
     let speech = mouth
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .say(text, Manner::default())
+        .say(text, Language::En, Manner::default())
         .expect("speech");
     resample(&speech.sound, speech.rate, RATE)
 }
@@ -92,11 +92,22 @@ impl Room {
     pub fn with(wake: bool) -> Self {
         let models = models();
         let vad = Vad::new(&models.join("vad/silero_vad.onnx")).expect("vad");
-        let wake = wake.then(|| Wake::new(&models.join("kws")).expect("the wake model"));
+        let wake = wake.then(|| Wake::new(&models.join("kws"), false).expect("the wake model"));
         Room {
             core: Core::new(vad, wake, Language::En),
             now: Instant::now(),
         }
+    }
+
+    /// Waiting for the name, said alone or with "Hey".
+    pub fn alone() -> Self {
+        let mut room = Self::with(true);
+        let models = models();
+        let vad = Vad::new(&models.join("vad/silero_vad.onnx")).expect("vad");
+        let wake = Wake::new(&models.join("kws"), true).expect("the wake model");
+        room.core = Core::new(vad, Some(wake), Language::En);
+        room.core.alone(true);
+        room
     }
 
     /// Feeds `sound` a block at a time, the clock keeping pace.

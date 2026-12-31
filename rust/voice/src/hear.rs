@@ -4,7 +4,7 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
-use rten::{Model, NodeId, ValueOrView};
+use rten::{Model, NodeId, RunOptions, ValueOrView};
 use rten_tensor::{prelude::*, NdTensor, Tensor};
 
 use crate::{
@@ -36,11 +36,22 @@ impl Ear {
     /// app names and names on the screen.
     pub fn hear(&self, sound: &[f32], names: &[String]) -> Result<String> {
         match self {
-            Ear::Parakeet(p) => p.hear(sound, names),
-            Ear::Whisper(w) => w.hear(sound, names),
+            Ear::Parakeet(p) => p.hear(sound, names, || None),
+            Ear::Whisper(w) => w.hear(sound, names, || None),
+        }
+    }
+
+    /// The words so far of someone still speaking, on one thread of its own.
+    pub(crate) fn glance(&self, sound: &[f32], names: &[String]) -> Result<String> {
+        match self {
+            Ear::Parakeet(p) => p.hear(sound, names, crate::aside),
+            Ear::Whisper(w) => w.hear(sound, names, crate::aside),
         }
     }
 }
+
+/// What each model run is given: which threads it takes.
+type Threads = fn() -> Option<RunOptions>;
 
 fn node(model: &Model, name: &str) -> Result<NodeId> {
     model
@@ -138,7 +149,7 @@ impl Parakeet {
         })
     }
 
-    pub fn hear(&self, sound: &[f32], names: &[String]) -> Result<String> {
+    fn hear(&self, sound: &[f32], names: &[String], threads: Threads) -> Result<String> {
         if sound.len() < 1600 {
             return Ok(String::new());
         }
@@ -154,7 +165,7 @@ impl Parakeet {
                 (node(e, "length")?, length.into()),
             ],
             [node(e, "outputs")?, node(e, "encoded_lengths")?],
-            None,
+            threads(),
         )?;
         let encoded: NdTensor<f32, 3> = encoded.try_into()?;
         let lengths: Tensor<i32> = lengths.try_into()?;
@@ -177,7 +188,7 @@ impl Parakeet {
                     (dc, ValueOrView::from(c.view())),
                 ],
                 outputs,
-                None,
+                threads(),
             )?;
             let out: NdTensor<f32, 3> = out.try_into()?;
             let h: NdTensor<f32, 3> = h.try_into()?;
@@ -205,7 +216,7 @@ impl Parakeet {
                     (jdec, ValueOrView::from(out.view())),
                 ],
                 [jout],
-                None,
+                threads(),
             )?;
             let logits: Tensor<f32> = logits.try_into()?;
             let logits = logits.to_vec();
@@ -320,7 +331,7 @@ impl Whisper {
         out
     }
 
-    pub fn hear(&self, sound: &[f32], names: &[String]) -> Result<String> {
+    fn hear(&self, sound: &[f32], names: &[String], threads: Threads) -> Result<String> {
         if sound.len() < 1600 {
             return Ok(String::new());
         }
@@ -337,7 +348,7 @@ impl Whisper {
                 NdTensor::from_data([1, 128, frames], values).into(),
             )],
             [node(e, "n_layer_cross_k")?, node(e, "n_layer_cross_v")?],
-            None,
+            threads(),
         )?;
         let cross_k: Tensor<f32> = cross_k.try_into()?;
         let cross_v: Tensor<f32> = cross_v.try_into()?;
@@ -399,7 +410,7 @@ impl Whisper {
                     (ids[5], NdTensor::from_data([1], vec![offset as i32]).into()),
                 ],
                 outputs,
-                None,
+                threads(),
             )?;
             offset += next.len();
             self_k = k.try_into()?;

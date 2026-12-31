@@ -1,10 +1,16 @@
 //! Text to speech. Supertonic 3 (OpenRAIL-M) reads English, French, Korean,
 //! Polish and Spanish from the letters; Kokoro 82M (Apache-2.0) reads Chinese
-//! from its pronunciation list.
+//! from its pronunciation list. One reply may be in any of them, whatever
+//! language was chosen.
 
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rten::{Model, NodeId, Value, ValueOrView};
 use rten_tensor::{prelude::*, NdTensor, Tensor};
 use unicode_normalization::UnicodeNormalization;
@@ -36,52 +42,60 @@ pub struct Speech {
     pub rate: u32,
 }
 
-pub enum Mouth {
-    Supertonic(Box<Supertonic>),
-    /// Mandarin, with the English voice for what is in Latin letters.
-    Kokoro(Box<Kokoro>, Box<Supertonic>),
+pub struct Mouth {
+    letters: Supertonic,
+    /// The Mandarin voice, loaded when first needed.
+    mandarin: OnceLock<std::result::Result<Kokoro, String>>,
+    folder: PathBuf,
 }
 
 impl Mouth {
+    /// Loads what `language` needs; the other voices wait until a reply asks.
     pub fn new(models: &Path, language: Language) -> Result<Self> {
-        Ok(match language {
-            Language::Zh => Mouth::Kokoro(
-                Box::new(Kokoro::new(&models.join("kokoro"))?),
-                Box::new(Supertonic::new(&models.join("supertonic3"), Language::En)?),
-            ),
-            _ => Mouth::Supertonic(Box::new(Supertonic::new(
-                &models.join("supertonic3"),
-                language,
-            )?)),
-        })
+        let mouth = Mouth {
+            letters: Supertonic::new(&models.join("supertonic3"))?,
+            mandarin: OnceLock::new(),
+            folder: models.join("kokoro"),
+        };
+        if language == Language::Zh {
+            mouth.mandarin()?;
+        }
+        Ok(mouth)
     }
 
-    /// One sentence or a few, as sound.
-    pub fn say(&self, text: &str, manner: Manner) -> Result<Speech> {
+    fn mandarin(&self) -> Result<&Kokoro> {
+        self.mandarin
+            .get_or_init(|| Kokoro::new(&self.folder).map_err(|e| format!("{e:#}")))
+            .as_ref()
+            .map_err(|e| anyhow!("{e}"))
+    }
+
+    /// One sentence or a few in `language`, as sound.
+    pub fn say(&self, text: &str, language: Language, manner: Manner) -> Result<Speech> {
         if manner.voice >= VOICES {
             bail!("there is no voice {}", manner.voice);
         }
         if !(0.7..=2.0).contains(&manner.speed) {
             bail!("speed is from 0.7 to 2.0");
         }
-        match self {
-            Mouth::Supertonic(m) => m.say(text, manner),
-            Mouth::Kokoro(mandarin, english) => {
-                let mut sound = Vec::new();
-                for (latin, run) in runs(text) {
-                    if latin {
-                        let speech = english.say(&run, manner)?;
-                        sound.extend(resample(&speech.sound, speech.rate, KOKORO_RATE));
-                    } else {
-                        sound.extend(mandarin.say(&run, manner)?.sound);
-                    }
-                }
-                Ok(Speech {
-                    sound,
-                    rate: KOKORO_RATE,
-                })
+        if language != Language::Zh {
+            return self.letters.say(text, language, manner);
+        }
+        // Mandarin, with the English voice for what is in Latin letters.
+        let mandarin = self.mandarin()?;
+        let mut sound = Vec::new();
+        for (latin, run) in runs(text) {
+            if latin {
+                let speech = self.letters.say(&run, Language::En, manner)?;
+                sound.extend(resample(&speech.sound, speech.rate, KOKORO_RATE));
+            } else {
+                sound.extend(mandarin.say(&run, manner)?.sound);
             }
         }
+        Ok(Speech {
+            sound,
+            rate: KOKORO_RATE,
+        })
     }
 }
 
@@ -150,7 +164,6 @@ pub struct Supertonic {
     index: Vec<i32>,
     style: Vec<f32>,
     pace: Vec<f32>,
-    language: &'static str,
 }
 
 fn node(model: &Model, name: &str) -> Result<NodeId> {
@@ -164,7 +177,7 @@ fn words32(bytes: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ {
 }
 
 impl Supertonic {
-    pub fn new(dir: &Path, language: Language) -> Result<Self> {
+    pub fn new(dir: &Path) -> Result<Self> {
         let index = fs::read(dir.join("unicode_indexer.bin")).context("unicode_indexer.bin")?;
         let index = words32(&index).map(i32::from_le_bytes).collect();
         // Two shapes of three 64-bit sizes, then the two blocks of floats.
@@ -184,16 +197,15 @@ impl Supertonic {
             index,
             style: style.to_vec(),
             pace: pace.to_vec(),
-            language: language.code(),
         })
     }
 
-    fn ids(&self, text: &str) -> Vec<i32> {
+    fn ids(&self, text: &str, language: Language) -> Vec<i32> {
         let mut text = text.trim().to_string();
         if !text.ends_with(['.', '!', '?', ',', ';', ':']) {
             text.push('.');
         }
-        format!("<{0}>{text}</{0}>", self.language)
+        format!("<{0}>{text}</{0}>", language.code())
             .nfkd()
             .filter_map(|c| self.index.get(c as usize).copied())
             .filter(|&id| id >= 0)
@@ -217,8 +229,8 @@ impl Supertonic {
             .collect()
     }
 
-    fn say(&self, text: &str, manner: Manner) -> Result<Speech> {
-        let ids = self.ids(text);
+    fn say(&self, text: &str, language: Language, manner: Manner) -> Result<Speech> {
+        let ids = self.ids(text, language);
         let t = ids.len();
         let ids = NdTensor::from_data([1, t], ids);
         let mask = NdTensor::from_data([1, 1, t], vec![1.0f32; t]);

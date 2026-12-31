@@ -1,4 +1,4 @@
-//! "Hey Hanzo", found by a 3 MB keyword model (sherpa-onnx gigaspeech,
+//! "Hey Hanzo", or the name alone when asked, found by a 3 MB keyword model (sherpa-onnx gigaspeech,
 //! Apache-2.0) that runs only while someone is speaking.
 
 use std::path::Path;
@@ -18,6 +18,8 @@ const SPELLINGS: &[&[&str]] = &[
     &["▁HE", "Y", "▁HA", "N", "Z", "O"],
     &["▁HE", "Y", "▁", "H", "AN", "Z", "O"],
 ];
+/// The ways they may spell the name by itself.
+const NAME: &[&[&str]] = &[&["▁HA", "N", "Z", "O"], &["▁", "H", "AN", "Z", "O"]];
 
 /// Feature frames the encoder takes at once, and how far it moves.
 const CHUNK: usize = 45;
@@ -135,7 +137,8 @@ pub struct Wake {
 const EDGE: usize = 6_400;
 
 impl Wake {
-    pub fn new(dir: &Path) -> Result<Self> {
+    /// With `alone`, the name wakes without the "Hey".
+    pub fn new(dir: &Path, alone: bool) -> Result<Self> {
         let file =
             |part: &str| dir.join(format!("{part}-epoch-12-avg-2-chunk-16-left-64.int8.onnx"));
         let list =
@@ -149,6 +152,7 @@ impl Wake {
         };
         let follows = SPELLINGS
             .iter()
+            .chain(NAME.iter().filter(|_| alone))
             .map(|s| Ok(Follow::new(s.iter().map(|t| id(t)).collect::<Result<_>>()?)))
             .collect::<Result<_>>()?;
         let encoder = crate::load(&file("encoder"))?;

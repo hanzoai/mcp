@@ -1,5 +1,7 @@
-//! The few words voice acts on by itself: yes, no and stop, in six languages.
-//! Only a whole utterance counts. "stop the music" is a request, not "stop".
+//! What voice reads in words by itself, in six languages: yes, no and stop,
+//! whether a sentence is finished, what language it is in, and the words the
+//! recognizer is known to get wrong. For yes, no and stop only a whole
+//! utterance counts: "stop the music" is a request, not "stop".
 
 use std::time::{Duration, Instant};
 
@@ -132,6 +134,402 @@ pub(crate) fn stops(language: Language, text: &str) -> bool {
     })
 }
 
+/// Last words that leave a sentence open, and endings of more than one word.
+fn open_ends(language: Language) -> (&'static [&'static str], &'static [&'static str]) {
+    match language {
+        Language::En => (
+            &[
+                "a", "an", "the", "my", "your", "our", "their", "its", "to", "for", "of", "and",
+                "or", "but", "with", "about", "from", "into",
+            ],
+            &[
+                "show me", "give me", "tell me", "find me", "get me", "bring me", "and then",
+            ],
+        ),
+        Language::Fr => (
+            &[
+                "le",
+                "la",
+                "les",
+                "un",
+                "une",
+                "des",
+                "du",
+                "de",
+                "au",
+                "aux",
+                "à",
+                "et",
+                "ou",
+                "mais",
+                "pour",
+                "avec",
+                "sur",
+                "dans",
+                "mon",
+                "ma",
+                "mes",
+                "montre-moi",
+                "donne-moi",
+                "dis-moi",
+                "trouve-moi",
+            ],
+            &["montre moi", "donne moi", "dis moi", "et puis"],
+        ),
+        Language::Es => (
+            &[
+                "el",
+                "la",
+                "los",
+                "las",
+                "un",
+                "una",
+                "unos",
+                "unas",
+                "de",
+                "del",
+                "al",
+                "a",
+                "y",
+                "o",
+                "pero",
+                "para",
+                "con",
+                "por",
+                "mi",
+                "mis",
+                "tu",
+                "tus",
+                "su",
+                "sus",
+                "muéstrame",
+                "enséñame",
+                "dame",
+                "dime",
+                "búscame",
+            ],
+            &["y luego"],
+        ),
+        Language::Pl => (
+            &[
+                "i", "oraz", "lub", "albo", "ale", "do", "dla", "z", "ze", "w", "we", "o", "od",
+                "po", "przez", "przy", "na", "mój", "moja", "moje", "twój", "twoja", "twoje",
+                "nasz", "nasza", "nasze",
+            ],
+            &["pokaż mi", "daj mi", "powiedz mi", "znajdź mi"],
+        ),
+        Language::Zh => (
+            &[],
+            &[
+                "给我看",
+                "给我找",
+                "帮我",
+                "告诉我",
+                "然后",
+                "以及",
+                "和",
+                "跟",
+                "或者",
+                "还有",
+                "但是",
+                "并且",
+                "把",
+            ],
+        ),
+        Language::Ko => (
+            &[
+                "그리고",
+                "그래서",
+                "하지만",
+                "근데",
+                "또",
+                "나한테",
+                "저한테",
+            ],
+            // Particles that leave the verb still to come.
+            &["을", "를", "에서", "한테"],
+        ),
+    }
+}
+
+/// Whether the words stop where no sentence does: "show me", "open the". A
+/// question is finished, whatever it ends in.
+pub(crate) fn unfinished(language: Language, text: &str) -> bool {
+    if text.trim_end().ends_with(['?', '？']) {
+        return false;
+    }
+    let said = plain(text);
+    let (words, endings) = open_ends(language);
+    let last = said.rsplit(' ').next().unwrap_or_default();
+    words.contains(&last)
+        || match language {
+            // Endings are part of the last word, or no spaces divide them.
+            Language::Zh | Language::Ko => {
+                let said = said.replace(' ', "");
+                endings.iter().any(|end| said.ends_with(end))
+            }
+            _ => endings.iter().any(|end| {
+                said.strip_suffix(end)
+                    .is_some_and(|before| before.is_empty() || before.ends_with(' '))
+            }),
+        }
+}
+
+/// The language `text` is written in; `chosen` where it does not say.
+pub fn language(text: &str, chosen: Language) -> Language {
+    let count = |from: char, to: char| text.chars().filter(|c| (from..=to).contains(c)).count();
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    // No voice reads Japanese.
+    if count('\u{3040}', '\u{30ff}') > 0 {
+        return chosen;
+    }
+    // App names in Latin letters do not change what a reply is in.
+    let much = |n: usize| n > 0 && n * 5 >= letters;
+    if much(count('\u{ac00}', '\u{d7a3}')) {
+        return Language::Ko;
+    }
+    if much(count('\u{3400}', '\u{9fff}')) {
+        return Language::Zh;
+    }
+    let said = plain(text);
+    let score = |language: Language| {
+        let (common, accents) = telling(language);
+        said.split(' ')
+            .filter(|w| common.contains(w) || w.contains(|c: char| accents.contains(c)))
+            .count()
+    };
+    [Language::En, Language::Fr, Language::Pl, Language::Es]
+        .into_iter()
+        .map(|l| (score(l), l))
+        .max_by_key(|&(n, _)| n)
+        .filter(|&(n, _)| n > score(chosen))
+        .map_or(chosen, |(_, l)| l)
+}
+
+/// Common words and letters that tell the Latin languages apart.
+fn telling(language: Language) -> (&'static [&'static str], &'static str) {
+    match language {
+        Language::En => (
+            &[
+                "the", "and", "is", "are", "you", "your", "of", "it", "that", "this", "with",
+                "have", "for", "was", "done", "opened", "not", "can", "what", "my", "i'm",
+            ],
+            "",
+        ),
+        Language::Fr => (
+            &[
+                "le", "les", "des", "est", "et", "vous", "une", "pas", "je", "c'est", "dans",
+                "pour", "avec", "sur", "voici", "bonjour", "j'ai", "ouvert", "votre",
+            ],
+            "èêëçœîïùû",
+        ),
+        Language::Pl => (
+            &[
+                "jest",
+                "się",
+                "nie",
+                "że",
+                "z",
+                "w",
+                "oraz",
+                "dla",
+                "czy",
+                "tak",
+                "masz",
+                "otworzyłem",
+                "są",
+                "gotowe",
+            ],
+            "ąćęłńśźż",
+        ),
+        Language::Es => (
+            &[
+                "el", "los", "las", "una", "es", "y", "que", "está", "por", "para", "con", "hola",
+                "abierto", "tienes", "hoy", "del",
+            ],
+            "ñáíú",
+        ),
+        Language::Zh | Language::Ko => (&[], ""),
+    }
+}
+
+/// One word, or a few, the recognizer gets wrong.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Correction {
+    pub heard: String,
+    pub meant: String,
+}
+
+/// `text` with the words heard wrong put right: whole words only, in any case,
+/// the longest first. What the person asked to have typed stays as heard.
+pub fn correct(text: &str, words: &[Correction]) -> String {
+    let (said, typed) = text.split_at(typing(text));
+    let said = papers(said, text);
+    let mut known: Vec<(String, &str)> = words
+        .iter()
+        .map(|w| (plain(&w.heard), w.meant.trim()))
+        .filter(|(heard, _)| !heard.is_empty())
+        .collect();
+    known.sort_by_key(|(heard, _)| std::cmp::Reverse(heard.chars().count()));
+    let said = replace(&said, |at| {
+        known
+            .iter()
+            .find_map(|(heard, meant)| Some((found(&said, at, heard)?, meant.to_string())))
+    });
+    said + typed
+}
+
+/// `text` with every stretch `rule` names from its first byte put in its place.
+fn replace(text: &str, rule: impl Fn(usize) -> Option<(usize, String)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        match rule(at) {
+            Some((end, with)) if end > at => {
+                out.push_str(&with);
+                at = end;
+            }
+            _ => {
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+/// Where `heard`, in plain form, ends if it stands whole at byte `at`.
+fn found(text: &str, at: usize, heard: &str) -> Option<usize> {
+    if !edge(text, at) {
+        return None;
+    }
+    let mut rest = text[at..].chars().peekable();
+    let mut end = at;
+    for h in heard.chars() {
+        if h == ' ' {
+            let from = end;
+            while let Some(c) = rest.next_if(|c| !c.is_alphanumeric()) {
+                end += c.len_utf8();
+            }
+            if end == from {
+                return None;
+            }
+        } else {
+            let c = rest.next().filter(|c| c.to_lowercase().eq(h.to_lowercase()))?;
+            end += c.len_utf8();
+        }
+    }
+    edge(text, end).then_some(end)
+}
+
+/// Whether a word may begin or end at byte `at`. Scripts written without
+/// spaces, and Korean with its endings on the word, show no such place: there
+/// any place will do.
+fn edge(text: &str, at: usize) -> bool {
+    let spaced = |c: char| {
+        c.is_alphanumeric()
+            && !matches!(c, '\u{0e00}'..='\u{109f}' | '\u{1100}'..='\u{11ff}'
+                | '\u{1780}'..='\u{17ff}' | '\u{2e80}'..='\u{d7ff}' | '\u{20000}'..='\u{3ffff}')
+    };
+    // "don't" and "kube.org" are one word.
+    let inner = |c: char| matches!(c, '\'' | '’' | '-' | '.');
+    let mut before = text[..at].chars().rev();
+    let mut after = text[at..].chars();
+    let (Some(a), Some(b)) = (before.next(), after.next()) else {
+        return true;
+    };
+    let one = (spaced(a) && spaced(b))
+        || (spaced(a) && inner(b) && after.next().is_some_and(spaced))
+        || (inner(a) && spaced(b) && before.next().is_some_and(spaced));
+    !one
+}
+
+/// The byte where the words to be typed may begin: the length of `text` when
+/// nothing is to be typed.
+fn typing(text: &str) -> usize {
+    // Korean puts the verb after what is typed.
+    if ["입력", "타이핑", "써 줘", "써줘", "적어"]
+        .iter()
+        .any(|v| text.contains(v))
+    {
+        return 0;
+    }
+    if let Some(at) = ["输入", "輸入", "键入", "打字", "写下"]
+        .iter()
+        .filter_map(|v| text.find(v))
+        .min()
+    {
+        // "把 … 输入" says what to type before the verb.
+        return if text[..at].contains(['把', '将']) {
+            0
+        } else {
+            at
+        };
+    }
+    const VERBS: [&str; 14] = [
+        "type", "write", "enter", "dictate", "tape", "tapez", "écris", "écrivez", "saisis",
+        "escribe", "teclea", "introduce", "wpisz", "napisz",
+    ];
+    const BEFORE: [&str; 11] = [
+        "please", "and", "then", "now", "you", "et", "puis", "y", "luego", "i", "potem",
+    ];
+    let mut last: Option<&str> = None;
+    for word in text.split_whitespace() {
+        // A verb opens a clause; "what type of file" is no typing.
+        let opens = last.is_none_or(|w| {
+            w.ends_with([',', '.', ';', ':', '!', '?']) || BEFORE.contains(&plain(w).as_str())
+        });
+        if opens && VERBS.contains(&plain(word).as_str()) {
+            return word.as_ptr() as usize - text.as_ptr() as usize;
+        }
+        last = Some(word);
+    }
+    text.len()
+}
+
+/// "archive" heard where a paper is meant is arXiv. `whole` is the request
+/// `said` is the start of.
+fn papers(said: &str, whole: &str) -> String {
+    const PAPER: [&str; 10] = [
+        "paper",
+        "papers",
+        "preprint",
+        "preprints",
+        "artículo",
+        "artículos",
+        "publikacja",
+        "publikację",
+        "publikacje",
+        "artykuł",
+    ];
+    let all = plain(whole);
+    let paper = all.split(' ').any(|w| PAPER.contains(&w))
+        || ["论文", "論文", "논문"].iter().any(|w| all.contains(w));
+    if !paper || all.contains("internet archive") || all.contains("wayback") {
+        return said.to_string();
+    }
+    replace(said, |at| {
+        for site in ["archive dot org", "archives org", "archive org"] {
+            if let Some(end) = found(said, at, site) {
+                return Some((end, "arxiv.org".to_string()));
+            }
+        }
+        let end = found(said, at, "archives").or_else(|| found(said, at, "archive"))?;
+        let (before, after) = (said[..at].trim_end(), said[end..].trim_start());
+        let lead = plain(before);
+        let lead = lead.rsplit(' ').next().unwrap_or_default();
+        let next = plain(after);
+        let next = next.split(' ').next().unwrap_or_default();
+        // "archive the paper" and "move it to the archive" are not arXiv.
+        let meant = ["on", "from", "sur", "en", "na", "search"].contains(&lead)
+            || before.ends_with(['在', '从'])
+            || after.starts_with('上')
+            || after.starts_with("에")
+            || (["the", "this", "that", "an", "a"].contains(&lead) && PAPER.contains(&next));
+        meant.then(|| (end, "arXiv".to_string()))
+    })
+}
+
 /// How long a question takes a spoken answer.
 const OPEN: Duration = Duration::from_secs(30);
 
@@ -208,6 +606,104 @@ mod tests {
                     assert_eq!(read(language, said), Some(word), "{language:?} {said}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_sentence_left_open_is_known_in_every_language() {
+        for (language, open, done) in [
+            (Language::En, "Show me.", "Show me the files."),
+            (Language::En, "Open Notes and", "What is this for?"),
+            (Language::En, "Send it to", "Turn it on."),
+            (Language::En, "Open the", "Call her."),
+            (Language::Fr, "Montre-moi.", "Fais-le."),
+            (Language::Fr, "Ouvre le dossier et", "Coupe le son."),
+            (Language::Es, "Abre la", "Sí."),
+            (Language::Pl, "Pokaż mi", "Zrób to."),
+            (Language::Zh, "给我看。", "打开日历。"),
+            (Language::Ko, "메일을", "메일 보여 줘."),
+        ] {
+            assert!(unfinished(language, open), "{language:?} {open}");
+            assert!(!unfinished(language, done), "{language:?} {done}");
+        }
+    }
+
+    #[test]
+    fn a_reply_is_in_the_language_it_is_written_in() {
+        use Language::{En, Es, Fr, Ko, Pl, Zh};
+        for (text, chosen, wanted) in [
+            ("Voici les lettres que vous avez reçues.", En, Fr),
+            ("Tienes tres cartas del banco y una hoy.", En, Es),
+            ("Masz trzy listy, są z banku.", En, Pl),
+            ("You have three letters from the bank.", Fr, En),
+            ("你有三封来自银行的信。", En, Zh),
+            ("은행에서 온 편지가 있어요.", En, Ko),
+            ("打开了 Visual Studio。", En, Zh),
+            ("Zed", Pl, Pl),
+            ("The file is open.", Zh, En),
+            ("Zed", Zh, Zh),
+        ] {
+            assert_eq!(language(text, chosen), wanted, "{text}");
+        }
+    }
+
+    fn known(pairs: &[(&str, &str)]) -> Vec<Correction> {
+        pairs
+            .iter()
+            .map(|(heard, meant)| Correction {
+                heard: heard.to_string(),
+                meant: meant.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn words_heard_wrong_are_put_right_whole() {
+        let words = known(&[
+            ("cube", "kube"),
+            ("cube control", "kubectl"),
+            ("Han so", "Hanzo"),
+            ("微信", "WeChat"),
+        ]);
+        assert_eq!(
+            correct("Run Cube, control, then ask han so.", &words),
+            "Run kubectl, then ask Hanzo."
+        );
+        assert_eq!(correct("the cubes are cube.", &words), "the cubes are kube.");
+        assert_eq!(correct("see cube.org", &words), "see cube.org");
+        assert_eq!(correct("打开微信看看", &words), "打开WeChat看看");
+        assert_eq!(correct("open my files", &[]), "open my files");
+    }
+
+    #[test]
+    fn what_is_to_be_typed_stays_as_heard() {
+        let words = known(&[("cube", "kube"), ("微信", "WeChat")]);
+        assert_eq!(correct("Type cube", &words), "Type cube");
+        assert_eq!(
+            correct("open cube and type cube", &words),
+            "open kube and type cube"
+        );
+        assert_eq!(correct("what type of cube", &words), "what type of kube");
+        assert_eq!(correct("打开微信输入微信", &words), "打开WeChat输入微信");
+        assert_eq!(correct("把微信输入进去", &words), "把微信输入进去");
+    }
+
+    #[test]
+    fn archive_is_arxiv_where_a_paper_is_meant() {
+        for (heard, meant) in [
+            ("find the paper on archive", "find the paper on arXiv"),
+            ("open archive.org for this paper", "open arxiv.org for this paper"),
+            ("open the archive paper", "open the arXiv paper"),
+            ("在archive上找这篇论文", "在arXiv上找这篇论文"),
+            ("archive the paper", "archive the paper"),
+            ("move the paper to the archive", "move the paper to the archive"),
+            ("archive this email", "archive this email"),
+            (
+                "find the paper on the internet archive",
+                "find the paper on the internet archive",
+            ),
+        ] {
+            assert_eq!(correct(heard, &[]), meant, "{heard}");
         }
     }
 

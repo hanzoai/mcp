@@ -41,7 +41,7 @@ fn the_chinese_voice_says_every_word() {
     let mouth = Mouth::new(&models(), Language::Zh).unwrap();
     let length = |text: &str| {
         mouth
-            .say(text, Manner::default())
+            .say(text, Language::Zh, Manner::default())
             .map_or(0, |s| s.sound.len())
     };
     let bare = length("打开。");
@@ -69,10 +69,22 @@ fn chinese_and_english_both_make_sound() {
     ] {
         let speech = Mouth::new(&models(), language)
             .unwrap()
-            .say(text, Manner::default())
+            .say(text, language, Manner::default())
             .unwrap();
         assert!(speech.sound.len() > 2400, "{text}");
         assert!(speech.sound.iter().all(|v| v.is_finite()));
+        assert!(speech.sound.iter().any(|v| v.abs() > 0.01), "{text}");
+    }
+}
+
+#[test]
+fn a_reply_in_another_language_than_the_chosen_one_is_spoken_in_it() {
+    let mouth = Mouth::new(&models(), Language::En).unwrap();
+    for (language, text) in [
+        (Language::Zh, "你好，今天是星期五。"),
+        (Language::Fr, "Bonjour, voici les lettres."),
+    ] {
+        let speech = mouth.say(text, language, Manner::default()).unwrap();
         assert!(speech.sound.iter().any(|v| v.abs() > 0.01), "{text}");
     }
 }
@@ -84,7 +96,7 @@ fn a_voice_that_does_not_exist_is_refused() {
         voice: VOICES,
         ..Manner::default()
     };
-    assert!(mouth.say("Hello.", manner).is_err());
+    assert!(mouth.say("Hello.", Language::En, manner).is_err());
 }
 
 #[test]

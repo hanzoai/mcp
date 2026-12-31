@@ -10,6 +10,7 @@ pub mod say;
 pub mod session;
 pub mod sound;
 pub mod speaker;
+pub mod system;
 pub mod turn;
 pub mod vad;
 pub mod wake;
@@ -42,7 +43,9 @@ impl Language {
     ];
 
     /// Whether voice hears it well enough to be offered. Mandarin and Korean are
-    /// not: too many words wrong, and seconds late.
+    /// not: their recognizer runs (`hear::Whisper`), but measured 10% of
+    /// Mandarin and 54% of Korean words wrong on clean sound, 1.2 to 1.5 s
+    /// late at the median against 0.4 s for English.
     pub fn available(self) -> bool {
         !matches!(self, Language::Zh | Language::Ko)
     }
@@ -73,8 +76,21 @@ impl Language {
 /// One thread for the models that run while voice waits. Spread over every core
 /// they spend more waking threads than computing.
 pub(crate) fn one() -> Option<rten::RunOptions> {
-    static ONE: std::sync::OnceLock<std::sync::Arc<rten::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = ONE.get_or_init(|| std::sync::Arc::new(rten::ThreadPool::with_num_threads(1)));
+    static ONE: Pool = Pool::new();
+    single(&ONE)
+}
+
+/// Another one thread, for reading words still being said: it takes neither the
+/// cores a finished request is read on nor the thread the waiting models use.
+pub(crate) fn aside() -> Option<rten::RunOptions> {
+    static ASIDE: Pool = Pool::new();
+    single(&ASIDE)
+}
+
+type Pool = std::sync::OnceLock<std::sync::Arc<rten::ThreadPool>>;
+
+fn single(pool: &Pool) -> Option<rten::RunOptions> {
+    let pool = pool.get_or_init(|| std::sync::Arc::new(rten::ThreadPool::with_num_threads(1)));
     Some(rten::RunOptions::default().with_thread_pool(Some(pool.clone())))
 }
 

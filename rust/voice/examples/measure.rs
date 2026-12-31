@@ -232,8 +232,14 @@ fn trimmed(sound: &[f32]) -> Vec<f32> {
     sound[first * 160..((last + 1) * 160).min(sound.len())].to_vec()
 }
 
-fn speak(mouth: &Mouth, text: &str, voice: usize, speed: f32) -> Result<Vec<f32>> {
-    let speech = mouth.say(text, Manner { voice, speed })?;
+fn speak(
+    mouth: &Mouth,
+    language: Language,
+    text: &str,
+    voice: usize,
+    speed: f32,
+) -> Result<Vec<f32>> {
+    let speech = mouth.say(text, language, Manner { voice, speed })?;
     Ok(trimmed(&resample(&speech.sound, speech.rate, RATE as u32)))
 }
 
@@ -299,7 +305,7 @@ fn make(models: &Path, dir: &Path) -> Result<()> {
     let english = Mouth::new(models, Language::En)?;
     let mut babble = Vec::new();
     for (i, line) in CHATTER.iter().enumerate().take(9) {
-        babble.extend(speak(&english, line, i % 10, 1.0)?);
+        babble.extend(speak(&english, Language::En, line, i % 10, 1.0)?);
     }
     write(&dir.join("babble.wav"), &babble)?;
     for voice in 0..10 {
@@ -307,7 +313,7 @@ fn make(models: &Path, dir: &Path) -> Result<()> {
             let speed = SPEEDS[(i + voice) % 3];
             write(
                 &dir.join(format!("other-{voice}-{i}.wav")),
-                &speak(&english, line, voice, speed)?,
+                &speak(&english, Language::En, line, voice, speed)?,
             )?;
         }
     }
@@ -316,20 +322,20 @@ fn make(models: &Path, dir: &Path) -> Result<()> {
             let line = format!("Hey Hanzo, {request}");
             write(
                 &dir.join(format!("wake-{voice}-{i}.wav")),
-                &speak(&english, &line, voice, SPEEDS[i % 3])?,
+                &speak(&english, Language::En, &line, voice, SPEEDS[i % 3])?,
             )?;
         }
     }
     for voice in 0..10 {
         write(
             &dir.join(format!("stop-{voice}.wav")),
-            &speak(&english, "Stop.", voice, 1.0)?,
+            &speak(&english, Language::En, "Stop.", voice, 1.0)?,
         )?;
     }
     let reply = "I opened the calendar. You have three meetings next week, and the first one is on Monday morning with the design team.";
     let mut long = Vec::new();
     for sentence in sentences(reply) {
-        long.extend(speak(&english, &sentence, 1, 1.0)?);
+        long.extend(speak(&english, Language::En, &sentence, 1, 1.0)?);
     }
     write(&dir.join("reply.wav"), &long)?;
     drop(english);
@@ -346,7 +352,7 @@ fn make(models: &Path, dir: &Path) -> Result<()> {
                     Language::Zh => usize::from(held) * 4 + i % 4,
                     _ => voice,
                 };
-                let sound = speak(&mouth, line, voice, speed)?;
+                let sound = speak(&mouth, language, line, voice, speed)?;
                 write(
                     &dir.join(format!("{}-{set}-{i}.wav", language.code())),
                     &sound,
@@ -495,6 +501,12 @@ fn play(core: &mut Core, clip: &[f32], end: usize, transcribe: &mut Transcribe) 
                 Effect::Tell(Event::Discard) => heard.discarded += 1,
                 _ => {}
             }
+        }
+    }
+    // Words still waiting for the rest of a sentence go as they are.
+    for effect in core.tick(at(clock + 10 * RATE)) {
+        if let Effect::Tell(Event::Said(text)) = effect {
+            heard.say(text, (clock as f64 - end as f64) / 16.0);
         }
     }
     Ok(heard)
@@ -649,7 +661,7 @@ fn wake(models: &Path, dir: &Path) -> Result<()> {
     let babble = wav(&dir.join("babble.wav"))?;
     let english = Mouth::new(models, Language::En)?;
     let mut listener = Listener {
-        wake: Wake::new(&models.join("kws"))?,
+        wake: Wake::new(&models.join("kws"), false)?,
         vad: Vad::new(&models.join("vad/silero_vad.onnx"))?,
         ear: Ear::new(models, Language::En)?,
         show: false,
@@ -666,7 +678,7 @@ fn wake(models: &Path, dir: &Path) -> Result<()> {
                 asked[set][0].push(listener.clip(&clip)?);
             }
             for (i, speed) in SPEEDS.into_iter().enumerate() {
-                let speech = speak(&english, "Hey Hanzo.", voice, speed)?;
+                let speech = speak(&english, Language::En, "Hey Hanzo.", voice, speed)?;
                 let clip = mixed(&speech, &babble, voice * 57 + i, noise);
                 asked[set][1].push(listener.clip(&clip)?);
             }
@@ -857,7 +869,7 @@ fn barge(models: &Path, dir: &Path) -> Result<()> {
         .map(|reply| {
             let mut sound = Vec::new();
             for sentence in sentences(reply) {
-                sound.extend(speak(&english, &sentence, 1, 1.0)?);
+                sound.extend(speak(&english, Language::En, &sentence, 1, 1.0)?);
             }
             Ok(sound)
         })
@@ -984,6 +996,8 @@ fn over(
                     Effect::Tell(Event::Said(text)) => out.said = text,
                     Effect::Tell(Event::Stop) => out.stop = true,
                     Effect::Tell(_) => {}
+                    // Nothing here paces the core, so none is asked for.
+                    Effect::Glance(_) => {}
                 }
             }
             effects = more;
@@ -1000,7 +1014,7 @@ fn idle(models: &Path, dir: &Path) -> Result<()> {
     for (name, source) in [("quiet room", quiet), ("people talking", babble)] {
         let mut core = Core::new(
             Vad::new(&models.join("vad/silero_vad.onnx"))?,
-            Some(Wake::new(&models.join("kws"))?),
+            Some(Wake::new(&models.join("kws"), false)?),
             Language::En,
         );
         let blocks = 60 * RATE / FRAME;

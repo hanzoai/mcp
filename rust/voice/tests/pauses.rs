@@ -47,7 +47,8 @@ fn the_lead_in_is_the_sound_right_before_the_start() {
         .chunks(FRAME)
         .map(|b| ((b[0] - b[1]) / 1e-7).round() as usize)
         .collect();
-    assert!(first[0] >= 290 - 1 && first[0] < 300, "{first:?}");
+    // Speech starts at block 300; 16 blocks, 512 ms, come before it.
+    assert_eq!(first[0], 300 - 16, "{first:?}");
     assert!(first.windows(2).all(|w| w[1] == w[0] + 1), "{first:?}");
 }
 
