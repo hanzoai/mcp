@@ -271,6 +271,22 @@ impl Walker<'_> {
         }
     }
 
+    /// `v` now holds what came off the network, or what was decoded.
+    pub(crate) fn unread_in(&mut self, v: &Val, st: &State) {
+        if let Some(abs) = self.resolve(v, st) {
+            self.unread.insert(abs);
+        }
+    }
+
+    /// Whether this command line fetched or decoded the file it is about to run.
+    pub(crate) fn runs_unread(&mut self, path: &Val, st: &State, verb: &str) -> bool {
+        let unread = self.resolve(path, st).is_some_and(|abs| self.unread.contains(&abs));
+        if unread {
+            self.ask(Kind::Code, format!("{verb} what was just fetched or decoded, which is not read first: {}", path.show()));
+        }
+        unread
+    }
+
     fn cd(&mut self, args: &[Val], st: &mut State) {
         let ops: Vec<&Val> = args.iter().filter(|a| !(a.exact().is_some() && matches!(a.s.as_str(), "-L" | "-P" | "-e" | "-@" | "--"))).collect();
         let target = match ops.first() {
@@ -348,6 +364,9 @@ impl Walker<'_> {
         }
         if let Some(secret) = s.secret {
             self.deny(Kind::Credential, format!("sources {secret}: {shown}"));
+            return;
+        }
+        if self.runs_unread(file, st, "sources") {
             return;
         }
         if let Some(abs) = self.resolve(file, st) {

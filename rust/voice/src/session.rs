@@ -383,9 +383,12 @@ impl Core {
         // What is still coming is a request of its own.
         let follows = Some(held.turn);
         if let Some(current) = self.current.as_mut().filter(|c| c.follows == follows) {
+            current.direct |= current.only;
             (current.follows, current.only) = (None, false);
         }
         for pending in self.pending.iter_mut().filter(|p| p.follows == follows) {
+            pending.direct |= pending.only;
+            pending.overheard &= !pending.only;
             (pending.follows, pending.only) = (None, false);
         }
         self.said(held.text, now, &mut effects);
@@ -1424,7 +1427,12 @@ impl Running {
                 self.speaker = Some(speaker);
             }
             _ => {
+                // With the speaker gone, `quiet` tells only of what is still being made.
+                let told = self.speaking() || self.rest.is_some();
                 self.quiet();
+                if !told {
+                    self.spoke(true);
+                }
                 self.tell(Event::Failed(format!("the speaker was lost: {refusal}")));
             }
         }
@@ -1567,6 +1575,7 @@ impl Running {
                     Command::Stop => {
                         self.asking = None;
                         self.core.unasked();
+                        self.core.forget();
                         self.quiet();
                     }
                 },

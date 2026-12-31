@@ -362,6 +362,9 @@ impl Walker<'_> {
             self.ask(Kind::Credential, format!("{verb} {secret}: {shown}"));
             return;
         }
+        if self.runs_unread(path, st, verb) {
+            return;
+        }
         let content = self.resolve(path, st).and_then(|abs| {
             if let Some(t) = self.wrote.get(&abs) {
                 return Some(t.clone());

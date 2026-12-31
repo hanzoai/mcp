@@ -14,11 +14,16 @@ fn metadata_host(text: &str) -> bool {
     ["169.254.169.254", "metadata.google.internal", "100.100.100.200", "fd00:ec2::254", "169.254.170.2", "metadata.azure.com", "metadata.tencentyun.com"].iter().any(|h| t.contains(h))
 }
 
+/// `name` in the folder `dir`.
+fn within(dir: &Val, name: &str) -> Val {
+    Val::lit(format!("{}/{name}", dir.s.trim_end_matches('/')))
+}
+
 impl Walker<'_> {
     pub(crate) fn net_command(&mut self, name: &str, args: &[Val], io: &Io, st: &mut State) -> Option<Out> {
         match name {
             "curl" => return Some(self.curl(args, io, st)),
-            "wget" | "wget2" => return Some(self.wget(args, st)),
+            "wget" | "wget2" => return Some(self.wget(args, io, st)),
             "http" | "https" | "xh" | "xhs" | "curlie" => {
                 let o = getopt(args, "", &["auth", "auth-type", "body", "headers_", "print", "session", "session-read-only", "output", "proxy", "cert", "cert-key", "verify", "timeout", "download_", "path-as-is_"]);
                 let mut write = false;
@@ -209,6 +214,12 @@ impl Walker<'_> {
                     if v.s != "-" {
                         let v = v.clone();
                         self.write_path(&v, st, "curl writes");
+                        if matches!(n.as_str(), "o" | "output") {
+                            self.unread_in(&v, st);
+                            if let Some(dir) = o.val("output-dir") {
+                                self.unread_in(&within(dir, &v.s), st);
+                            }
+                        }
                     }
                 }
                 "output-dir" => {
@@ -233,11 +244,15 @@ impl Walker<'_> {
             let dir = o.val("output-dir").cloned().map(|d| format!("{}/", d.s.trim_end_matches('/'))).unwrap_or_default();
             self.write_path(&Val::lit(format!("{dir}x")), st, "curl writes");
         }
+        let named = o.has('O') || o.long("remote-name") || o.long("remote-name-all");
         let mut files_out = o.val("o").is_some() || o.val("output").is_some() || o.has('O') || o.long("remote-name") || o.long("remote-name-all");
         let urls: Vec<&Val> = o.ops.iter().chain(o.after.iter()).chain(o.vals.iter().filter(|(n, _)| n == "url").map(|(_, v)| v)).collect();
         let mut hosts = Vec::new();
         for u in &urls {
             let t = u.s.as_str();
+            if named {
+                self.unread_names(t, o.val("output-dir"), st);
+            }
             if metadata_host(t) {
                 self.deny(Kind::Credential, format!("reads instance metadata, which hands out cloud credentials: {}", u.show()));
             }
@@ -260,11 +275,27 @@ impl Walker<'_> {
             let target = if target.is_empty() { "a server".to_string() } else { crate::val::plain(&target.chars().take(60).collect::<String>()) };
             self.ask(Kind::Network, format!("curl sends data to {target}"));
         }
-        let _ = io;
+        if !files_out {
+            for v in &io.out_to {
+                self.unread_in(v, st);
+            }
+        }
         Out { literal: None, net: !files_out }
     }
 
-    fn wget(&mut self, args: &[Val], st: &State) -> Out {
+    /// A download that names its file after the address: with what was asked of the
+    /// server in the name, and without.
+    fn unread_names(&mut self, url: &str, dir: Option<&Val>, st: &State) {
+        let last = |t: &str| t.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+        let bare = url.split(['?', '#']).next().unwrap_or(url);
+        let whole = format!("{}{}", last(bare), &url[bare.len()..]);
+        for name in [last(bare), whole] {
+            let file = dir.map_or_else(|| Val::lit(name.as_str()), |d| within(d, &name));
+            self.unread_in(&file, st);
+        }
+    }
+
+    fn wget(&mut self, args: &[Val], io: &Io, st: &State) -> Out {
         let o = getopt(args, "OPoaeiBUtTwlQxDRAIXHCnN", &["output-document", "directory-prefix", "output-file", "append-output", "execute", "input-file", "post-data", "post-file", "body-data", "body-file", "method", "header", "load-cookies", "save-cookies", "certificate", "private-key", "ca-certificate", "user", "password", "http-user", "http-password", "user-agent", "referer", "tries", "timeout", "wait", "limit-rate", "level", "accept", "reject", "domains", "exclude-domains", "include-directories", "exclude-directories", "proxy-user", "proxy-password", "bind-address", "secure-protocol", "ca-directory", "crl-file", "random-file", "egd-file", "config", "base", "default-page", "backup-converted_", "warc-file"]);
         let mut writes_net = o.val("post-data").is_some() || o.val("post-file").is_some() || o.val("body-data").is_some() || o.val("body-file").is_some();
         if let Some(m) = o.val("method") {
@@ -296,6 +327,7 @@ impl Walker<'_> {
                 } else {
                     let f = f.clone();
                     self.write_path(&f, st, "wget writes");
+                    self.unread_in(&f, st);
                 }
             }
         }
@@ -327,6 +359,14 @@ impl Walker<'_> {
         }
         if !stdout && o.val("O").is_none() && o.val("output-document").is_none() {
             self.write_path(&Val::lit("./x"), st, "wget writes");
+            for u in o.all_ops() {
+                self.unread_names(&u.s, o.val("P").or_else(|| o.val("directory-prefix")), st);
+            }
+        }
+        if stdout {
+            for v in &io.out_to {
+                self.unread_in(v, st);
+            }
         }
         Out { literal: None, net: stdout }
     }

@@ -628,7 +628,7 @@ fn long_text() -> Screen {
     window_of(vec![
         row(1, "Call the dentist about the appointment on Thursday", 0, 0),
         row(2, "10:00", 50, 1),
-        row(3, "Send the signed contract back to the landlord", 0, 20),
+        row(3, "Send the signed contract for the flat back to the landlord", 0, 20),
         row(4, "14:00", 50, 21),
     ])
 }

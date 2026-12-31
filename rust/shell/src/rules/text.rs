@@ -87,7 +87,7 @@ impl Walker<'_> {
                     }
                 }
             }
-            "openssl" => self.openssl(args, st),
+            "openssl" => self.openssl(args, io, st),
             "xxd_" => {}
             "hostnamectl" | "timedatectl" | "localectl" | "loginctl" | "busctl" | "coredumpctl" | "resolvectl" | "networkctl" | "bootctl" => {
                 let read = args.is_empty() || args.iter().any(|a| matches!(a.exact(), Some("status") | Some("show") | Some("list") | Some("list-sessions") | Some("list-timezones") | Some("list-units") | Some("tree") | Some("introspect") | Some("info") | Some("dump") | Some("query") | Some("statistics") | Some("lldp") | Some("monitor")));
@@ -233,6 +233,12 @@ impl Walker<'_> {
             let _ = f;
         }
         let net = matches!(io.stdin, Stdin::Pipe { net: true, .. });
+        let decodes = matches!(name, "base64" | "base32" | "basenc") && (o.has('d') || o.has('D') || o.long("decode"));
+        if net || decodes {
+            for v in &io.out_to {
+                self.unread_in(v, st);
+            }
+        }
         // `cat <<EOF` and `cat file` hand their text on: a here-document made into a script.
         let literal = if name == "cat" && !io.out_file {
             if !any {
@@ -377,11 +383,17 @@ impl Walker<'_> {
         }
     }
 
-    fn openssl(&mut self, args: &[Val], st: &State) {
+    fn openssl(&mut self, args: &[Val], io: &Io, st: &State) {
         let sub = args.first().and_then(|a| a.exact()).unwrap_or("").to_string();
         if matches!(sub.as_str(), "s_client" | "s_server" | "s_time" | "ocsp" | "ts" | "ciphers_") {
             self.ask(Kind::Network, format!("openssl {sub} opens a network connection"));
             return;
+        }
+        let decodes = matches!(sub.as_str(), "base64" | "enc") && args.iter().any(|a| a.is("-d"));
+        if decodes {
+            for v in &io.out_to {
+                self.unread_in(v, st);
+            }
         }
         let mut i = 1;
         while i < args.len() {
@@ -392,6 +404,9 @@ impl Walker<'_> {
                         if let Some(f) = args.get(i + 1) {
                             let f = f.clone();
                             self.write_path(&f, st, "openssl writes");
+                            if decodes {
+                                self.unread_in(&f, st);
+                            }
                         }
                         i += 1;
                     }

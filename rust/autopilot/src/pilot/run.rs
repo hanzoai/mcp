@@ -915,9 +915,17 @@ impl Core {
     /// Runs a job to its end and tells whether it worked.
     pub(super) fn go(&mut self, job: Job) -> bool {
         let question = job.seen.terminal.as_ref().and_then(|t| t.question.clone());
-        let (id, goal) = (job.step.id, job.goal);
+        let (id, goal, epoch) = (job.step.id, job.goal, job.epoch);
+        let ran = |ok: bool, detail: String, ms: u64| Event::Ran {
+            step: id,
+            ok,
+            detail,
+            ms,
+            goal: Some(goal).filter(|g| *g != 0),
+        };
         let tried = key(&job.step, &question);
         if self.failed.contains(&tried) {
+            self.emit(ran(false, "that did not work before".into(), 0));
             self.say(goal, "That did not work before; not doing it again.");
             self.missed(goal, "that did not work before");
             return false;
@@ -940,17 +948,10 @@ impl Core {
         let end = self.run(job);
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.timed(goal, |took| took.acting += ms);
-        let ran = |ok: bool, detail: String| Event::Ran {
-            step: id,
-            ok,
-            detail,
-            ms,
-            goal: Some(goal).filter(|g| *g != 0),
-        };
         match end {
             End::Done(detail) => {
                 self.done(goal, detail);
-                self.emit(ran(true, detail.into()));
+                self.emit(ran(true, detail.into(), ms));
                 true
             }
             End::Vain(vain) => {
@@ -980,7 +981,7 @@ impl Core {
                         false
                     }
                 };
-                self.emit(ran(ok, why));
+                self.emit(ran(ok, why, ms));
                 ok
             }
             End::Unsure(why) => {
@@ -988,7 +989,7 @@ impl Core {
                     self.failed.insert(tried);
                 }
                 let why = format!("not confirmed, so it is not tried again: {why}");
-                self.emit(ran(false, why.clone()));
+                self.emit(ran(false, why.clone(), ms));
                 self.end(goal, Status::Failed, &why);
                 self.say(goal, why);
                 false
@@ -997,7 +998,7 @@ impl Core {
                 if terminal {
                     self.failed.insert(tried);
                 }
-                self.emit(ran(false, detail.clone()));
+                self.emit(ran(false, detail.clone(), ms));
                 self.missed(goal, &detail);
                 false
             }
@@ -1005,7 +1006,13 @@ impl Core {
                 self.yielded(*job);
                 false
             }
-            End::Stopped => false,
+            End::Stopped => {
+                // Stop itself says so of everything at once.
+                if self.live(epoch) {
+                    self.emit(ran(false, "stopped".into(), ms));
+                }
+                false
+            }
         }
     }
 

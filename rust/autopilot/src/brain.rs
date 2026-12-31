@@ -685,6 +685,10 @@ impl Brain {
             return;
         }
         let (out, _) = self.dry(&part, screen, eyes);
+        // What a rule reads needs no model.
+        if !matches!(out, rules::Out::Unknown { .. } | rules::Out::Missing(_)) {
+            return;
+        }
         let Some(model) = self.models.near() else {
             return;
         };

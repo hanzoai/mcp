@@ -435,7 +435,7 @@ w.size_third = third | thirds
 w.size_quarter = quarter | quarters
 w.size_double = twice | double
 w.size_triple = triple
-w.size_smaller = smaller | narrower | shorter | less
+w.size_smaller = smaller | small | narrower | shorter | less
 w.size_bigger = bigger | larger | wider | taller | more | higher
 w.size_wide = wide | wider | narrow | narrower | width
 w.size_tall = tall | taller | high | higher | shorter | height
@@ -445,7 +445,7 @@ w.size_percent = percent | %
 w.size_by = by | x | ×
 w.size_whole = screen | desktop | display
 w.size_to = to
-w.size_around = be | about | around | roughly | a | an | the | of | as | at | its | it | is | now | than | current | original | size | big | large | small | one | times | pixels | points | px | and | in
+w.size_around = be | about | around | roughly | a | an | the | of | as | at | its | it | is | now | than | current | original | size | big | large | one | times | pixels | points | px | and | in
 
 [zh]
 t.newfolder = 新建文件夹 | 创建文件夹 | 新建资料夹 | 新建一个叫{t}的文件夹 | 新建文件夹叫{t}

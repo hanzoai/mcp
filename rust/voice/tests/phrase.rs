@@ -147,6 +147,21 @@ fn a_sentence_begun_with_the_phrase_is_finished_without_it() {
 }
 
 #[test]
+fn a_rest_that_takes_too_long_is_a_request_of_its_own() {
+    let mut room = Room::with(true);
+    room.core.stay(Duration::ZERO);
+    let held = say(&mut room, "Hey Hanzo, show me.", "Hey Hanzo, show me.");
+    assert!(requests(&held).is_empty(), "{held:?}");
+    let mut effects = Vec::new();
+    for _ in 0..8 {
+        effects.extend(room.hear(sentence()));
+    }
+    effects.extend(room.hear(&quiet(800)));
+    let events = room.write(effects, "open the files");
+    assert_eq!(requests(&events), ["show me.", "open the files"]);
+}
+
+#[test]
 fn the_name_alone_wakes_when_chosen() {
     let mut room = Room::alone();
     let events = say(&mut room, "Hanzo, click search.", "Hanzo, click Search.");

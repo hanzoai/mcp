@@ -125,6 +125,8 @@ pub(crate) struct Walker<'c> {
     pub funcs: HashSet<String>,
     /// Files this command line writes with text it knows, by absolute path.
     pub wrote: HashMap<String, String>,
+    /// Files this command line fetches or decodes, by absolute path: nobody has read them.
+    pub unread: HashSet<String>,
     /// A script was read from disk: the answer depends on the disk, so it is not cached.
     pub impure: bool,
     /// The secret variable a command's words expanded, for the commands that print.
@@ -217,7 +219,7 @@ fn longest_run(src: &str, c: char) -> usize {
 
 impl<'c> Walker<'c> {
     pub fn new(ctx: &'c Context) -> Walker<'c> {
-        Walker { ctx, lay: Lay::new(ctx), found: Vec::new(), funcs: HashSet::new(), wrote: HashMap::new(), impure: false, cmd_secret: None, bytes: 0, commands: COMMANDS, over: false }
+        Walker { ctx, lay: Lay::new(ctx), found: Vec::new(), funcs: HashSet::new(), wrote: HashMap::new(), unread: HashSet::new(), impure: false, cmd_secret: None, bytes: 0, commands: COMMANDS, over: false }
     }
 
     pub fn note(&mut self, risk: Risk, kind: Kind, reason: impl Into<String>) {
