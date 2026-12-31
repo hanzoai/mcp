@@ -64,7 +64,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         # KMS is where a secret lives. The token is read at run time with the
         # same machine identity the rest of the fleet uses, so there is nothing
-        # new to rotate and no npm credential is stored on the forge.
+        # new to rotate and no npm credential is stored on Hanzo Factory.
         # @hanzo/ui and @hanzo/logo read it from the same place — one way.
         env:
           KMS_CLIENT_ID: ${{ secrets.KMS_CLIENT_ID }}

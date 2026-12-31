@@ -107,7 +107,7 @@ impl MCPTool for TrackerBoardsTool {
         }
         let res = match self.api.get("/v1/task/projects", &[]).await {
             Ok(body) => Ok(body),
-            Err(e) if super::task_fallback::is_forge_unavailable(&e.to_string()) => {
+            Err(e) if super::task_fallback::is_factory_unavailable(&e.to_string()) => {
                 if let Some(tok) = self.api.key() {
                     let org = env_hanzo_org();
                     match super::task_fallback::list_projects(
@@ -223,7 +223,7 @@ impl MCPTool for TrackerIssuesTool {
         let path = issues_path(key);
         let res = match self.api.get(&path, &query).await {
             Ok(body) => Ok(body),
-            Err(e) if super::task_fallback::is_forge_unavailable(&e.to_string()) => {
+            Err(e) if super::task_fallback::is_factory_unavailable(&e.to_string()) => {
                 if let Some(tok) = self.api.key() {
                     let org = env_hanzo_org();
                     match super::task_fallback::list_issues(
@@ -610,7 +610,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tracker_boards_targets_v1_task_and_falls_back_on_forge_unavailable() {
+    async fn tracker_boards_targets_v1_task_and_falls_back_on_factory_unavailable() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -624,7 +624,7 @@ mod tests {
                 let line = req.lines().next().unwrap_or("").to_string();
                 seen.push(line.clone());
                 let (status, body) = if line.starts_with("GET /v1/task/projects ") {
-                    ("503 Service Unavailable", r#"{"detail":"forge unavailable","status":503}"#)
+                    ("503 Service Unavailable", r#"{"detail":"Factory unavailable","status":503}"#)
                 } else if line.starts_with("GET /v1/task/issues?") {
                     ("200 OK", r#"{"issues":[{"project":"ENG","number":1,"title":"Work"}],"count":1}"#)
                 } else if line.starts_with("GET /v1/git/repos?") {

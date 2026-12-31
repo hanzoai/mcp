@@ -127,6 +127,16 @@
    "get_allowance"
   ]
  },
+ "analytics": {
+  "ops": [
+   "analyticsFreshness",
+   "analyticsHealth",
+   "analyticsMetrics",
+   "analyticsOverview",
+   "analyticsQuery",
+   "analyticsStream"
+  ]
+ },
  "ask": {
   "ops": [
    "research_web"
@@ -394,6 +404,26 @@
    "get_catalog"
   ]
  },
+ "cd": {
+  "ops": [
+   "get_cd_applications",
+   "get_cd_applications_by_name",
+   "get_cd_applications_by_name_releases",
+   "get_cd_applications_by_name_resource-tree",
+   "get_cd_applications_by_name_revisions_by_revision_metadata",
+   "get_cd_applications_by_name_syncwindows",
+   "get_cd_clusters",
+   "get_cd_health",
+   "get_cd_live",
+   "get_cd_projects",
+   "get_cd_release",
+   "get_cd_session_userinfo",
+   "get_cd_stream_applications",
+   "get_cd_stream_applications_by_name_resource-tree",
+   "post_cd_deploy",
+   "post_cd_logout"
+  ]
+ },
  "ci": {
   "ops": [
    "get_ci_dependencies",
@@ -475,6 +505,11 @@
    "post_code_context",
    "post_code_index",
    "post_code_reindex",
+   "post_lsp_complete",
+   "post_lsp_diagnostics",
+   "post_lsp_hover",
+   "post_lsp_locate",
+   "post_lsp_symbols",
    "submit_review"
   ]
  },
@@ -571,6 +606,7 @@
    "bindMachineAgent",
    "cancelFleetJob",
    "cancelGpuQueueJob",
+   "claimCommunityWork",
    "claimGpuQueueJob",
    "completeGpuQueueJob",
    "createComputeReservation",
@@ -587,6 +623,7 @@
    "delete_devices_accounts_by_id",
    "delete_devices_by_id",
    "delete_devices_by_id_dispatch_by_lease",
+   "delete_link_by_id",
    "detachCluster",
    "getFleetJob",
    "getGpuQueueJob",
@@ -600,6 +637,14 @@
    "get_devices_accounts",
    "get_devices_by_id",
    "get_devices_usage",
+   "get_link",
+   "get_link_by_id",
+   "get_link_devices_by_machine",
+   "get_link_route",
+   "get_link_usage",
+   "get_link_usage_accounts",
+   "get_link_usage_summary",
+   "get_node",
    "get_node_si-at-home_market-rates",
    "get_node_si-at-home_status",
    "listClusters",
@@ -628,6 +673,9 @@
    "post_devices_by_id_dispatch",
    "post_devices_by_id_heartbeat",
    "post_devices_revoke",
+   "post_link",
+   "post_link_devices_by_machine_revoke",
+   "post_link_usage",
    "post_node_by_id_call",
    "post_node_si-at-home_bind",
    "post_node_si-at-home_evo_commit",
@@ -639,9 +687,11 @@
    "runGpu",
    "runGpuById",
    "scaleNodePool",
+   "submitCommunityReceipt",
    "submitFleetJob",
    "unbindMachineAgent",
-   "upsertComputeProvider"
+   "upsertComputeProvider",
+   "verifyCommunityQuorum"
   ]
  },
  "content": {
@@ -732,6 +782,17 @@
    "post_destination_by_platform_test"
   ]
  },
+ "dns": {
+  "ops": [
+   "get_dns_domain_availability",
+   "get_dns_domain_domains",
+   "get_dns_domain_health",
+   "get_dns_domain_search",
+   "post_dns_domain_register",
+   "post_dns_domain_renew",
+   "post_dns_domain_transfer"
+  ]
+ },
  "domain": {
   "ops": [
    "get_domain_availability",
@@ -741,6 +802,40 @@
    "post_domain_register",
    "post_domain_renew",
    "post_domain_transfer"
+  ]
+ },
+ "edge": {
+  "ops": [
+   "delete_ingress_middlewares_by_id",
+   "delete_ingress_routes_by_id",
+   "delete_ingress_services_by_id",
+   "gatewayTraffic",
+   "get_edge_providers",
+   "get_edge_zones",
+   "get_edge_zones_by_zone",
+   "get_edge_zones_by_zone_analytics",
+   "get_edge_zones_by_zone_cache-rules",
+   "get_edge_zones_by_zone_tiered-cache",
+   "get_gateway_config",
+   "get_ingress_middlewares",
+   "get_ingress_middlewares_by_id",
+   "get_ingress_routes",
+   "get_ingress_routes_by_id",
+   "get_ingress_services",
+   "get_ingress_services_by_id",
+   "get_ingress_status",
+   "get_ingress_tls",
+   "patch_edge_zones_by_zone_tiered-cache",
+   "post_edge_zones_by_zone_purge",
+   "post_ingress_middlewares",
+   "post_ingress_routes",
+   "post_ingress_services",
+   "put_edge_zones_by_zone_cache-rules",
+   "put_gateway_config",
+   "put_ingress_middlewares_by_id",
+   "put_ingress_routes_by_id",
+   "put_ingress_services_by_id",
+   "put_ingress_tls"
   ]
  },
  "email": {
@@ -953,11 +1048,13 @@
  "git": {
   "ops": [
    "delete_git_repos_by_name",
+   "delete_git_repos_by_name_issues_by_number_comments_by_id",
+   "delete_git_repos_by_name_pulls_by_number_comments_by_id",
+   "delete_git_repos_by_name_refs",
    "delete_git_repos_by_name_subscriptions_by_id",
    "delete_git_repos_by_name_targets_by_id",
    "get_git",
    "get_git_activity",
-   "get_git_keys",
    "get_git_pools",
    "get_git_repos",
    "get_git_repos_by_name",
@@ -965,8 +1062,14 @@
    "get_git_repos_by_name_commits",
    "get_git_repos_by_name_commits_by_sha_statuses",
    "get_git_repos_by_name_files",
+   "get_git_repos_by_name_issues",
+   "get_git_repos_by_name_issues_by_number",
+   "get_git_repos_by_name_issues_by_number_comments",
    "get_git_repos_by_name_pulls",
    "get_git_repos_by_name_pulls_by_number",
+   "get_git_repos_by_name_pulls_by_number_comments",
+   "get_git_repos_by_name_pulls_by_number_diff",
+   "get_git_repos_by_name_pulls_by_number_reviews",
    "get_git_repos_by_name_readme",
    "get_git_repos_by_name_refs",
    "get_git_repos_by_name_subscriptions",
@@ -979,27 +1082,32 @@
    "get_git_usage",
    "get_git_workflows",
    "patch_git_repos_by_name",
+   "patch_git_repos_by_name_issues_by_number",
+   "patch_git_repos_by_name_pulls_by_number",
    "post_git_link",
    "post_git_pools",
    "post_git_repos",
    "post_git_repos_by_name_commits_by_sha_statuses",
    "post_git_repos_by_name_gc",
    "post_git_repos_by_name_home",
+   "post_git_repos_by_name_issues",
+   "post_git_repos_by_name_issues_by_number_close",
+   "post_git_repos_by_name_issues_by_number_comments",
+   "post_git_repos_by_name_issues_by_number_reopen",
    "post_git_repos_by_name_link",
    "post_git_repos_by_name_pulls",
+   "post_git_repos_by_name_pulls_by_number_close",
+   "post_git_repos_by_name_pulls_by_number_comments",
    "post_git_repos_by_name_pulls_by_number_merge",
+   "post_git_repos_by_name_pulls_by_number_reopen",
+   "post_git_repos_by_name_pulls_by_number_reviews",
    "post_git_repos_by_name_push",
    "post_git_repos_by_name_subscriptions",
    "post_git_repos_by_name_targets",
    "post_git_runs",
    "post_git_runs_by_id_cancel",
    "post_git_runs_by_id_rerun",
-   "post_git_workspace",
-   "post_runner_declare",
-   "post_runner_log",
-   "post_runner_register",
-   "post_runner_state",
-   "post_runner_task"
+   "post_git_workspace"
   ]
  },
  "graph": {
@@ -1495,11 +1603,28 @@
  },
  "notify": {
   "ops": [
+   "delete_tel_calls_by_id",
+   "delete_tel_numbers_by_id",
+   "get_email",
+   "get_email_by_id",
    "get_email_relay_status",
+   "get_email_ses_status",
+   "get_email_stats",
    "get_notify_health",
+   "get_tel_calls",
+   "get_tel_messages",
+   "get_tel_numbers",
+   "get_tel_numbers_available",
+   "get_tel_summary",
+   "post_email",
+   "post_email_verify",
    "post_notify_send",
    "post_notify_send_email",
-   "post_notify_send_sms"
+   "post_notify_send_sms",
+   "post_tel_calls",
+   "post_tel_messages",
+   "post_tel_numbers",
+   "put_email_provider"
   ]
  },
  "o11y": {
@@ -1668,7 +1793,6 @@
    "delete_o11y_explorer_views_by_viewid",
    "delete_o11y_reviews_by_id",
    "delete_o11y_sentinel_projects_by_id",
-   "get_o11y_alerts_heartbeat",
    "get_o11y_autocomplete_aggregate_attributes",
    "get_o11y_autocomplete_attribute_keys",
    "get_o11y_autocomplete_attribute_values",
@@ -1804,7 +1928,6 @@
    "post_o11y_service_top_operations",
    "post_o11y_services",
    "post_o11y_settings_apdex",
-   "post_o11y_settings_ttl",
    "post_o11y_span_percentile",
    "post_o11y_statefulsets_list",
    "post_o11y_substitute_vars",
@@ -1922,6 +2045,17 @@
    "put_platform_apps_by_app_project",
    "put_platform_projects_by_project",
    "put_platform_projects_by_project_apps_by_app_env"
+  ]
+ },
+ "plugins": {
+  "ops": [
+   "callPluginMCPTool",
+   "deletePlugin",
+   "discoverPlugin",
+   "getPlugin",
+   "listPluginMCPTools",
+   "listPlugins",
+   "registerPlugin"
   ]
  },
  "pref": {
@@ -2093,7 +2227,6 @@
  "provisioning": {
   "ops": [
    "delete_provisioning_datastore_by_name",
-   "delete_provisioning_docdb_by_name",
    "delete_provisioning_kv_by_name",
    "delete_provisioning_s3_by_name",
    "delete_provisioning_search_by_name",
@@ -2101,8 +2234,6 @@
    "delete_provisioning_vector_by_name",
    "get_provisioning_datastore",
    "get_provisioning_datastore_by_name",
-   "get_provisioning_docdb",
-   "get_provisioning_docdb_by_name",
    "get_provisioning_kv",
    "get_provisioning_kv_by_name",
    "get_provisioning_s3",
@@ -2114,7 +2245,6 @@
    "get_provisioning_vector",
    "get_provisioning_vector_by_name",
    "post_provisioning_datastore",
-   "post_provisioning_docdb",
    "post_provisioning_kv",
    "post_provisioning_s3",
    "post_provisioning_search",
@@ -2124,8 +2254,23 @@
  },
  "pubsub": {
   "ops": [
+   "delete_mq_stream_by_name",
+   "delete_mq_stream_by_name_message_by_seq",
+   "delete_mq_stream_by_stream_consumer_by_name",
+   "get_mq_health",
+   "get_mq_info",
+   "get_mq_stream",
+   "get_mq_stream_by_name",
+   "get_mq_stream_by_name_message",
+   "get_mq_stream_by_stream_consumer",
+   "get_mq_stream_by_stream_consumer_by_name",
+   "post_mq_stream",
+   "post_mq_stream_by_name_purge",
+   "post_mq_stream_by_stream_consumer",
+   "post_mq_stream_by_stream_consumer_by_name_next",
    "post_pubsub_publish",
-   "post_pubsub_request"
+   "post_pubsub_request",
+   "put_mq_stream_by_name"
   ]
  },
  "reference": {
@@ -2240,6 +2385,18 @@
    "riskState"
   ]
  },
+ "rlvr": {
+  "ops": [
+   "getRLVRCredits",
+   "getRLVREpochProof",
+   "getRLVRHealth",
+   "getRLVRStatus",
+   "leaseRLVRTask",
+   "listRLVREpochs",
+   "sealRLVREpoch",
+   "submitRLVRRollout"
+  ]
+ },
  "s3": {
   "ops": [
    "delete_s3_buckets_by_bucket",
@@ -2298,14 +2455,171 @@
    "get_sbom_health"
   ]
  },
+ "science": {
+  "ops": [
+   "delete_eval_datasets_by_name",
+   "delete_zoo_agents_by_agent_id",
+   "delete_zoo_models_by_id_publish_by_claim_id",
+   "get_benchmark_catalog",
+   "get_benchmark_claims",
+   "get_benchmark_compare",
+   "get_benchmark_history",
+   "get_benchmark_leaderboard",
+   "get_benchmark_presets",
+   "get_eval_datasets",
+   "get_eval_datasets_by_name",
+   "get_eval_datasets_by_name_items",
+   "get_eval_evaluators",
+   "get_eval_metrics",
+   "get_eval_rubrics",
+   "get_eval_runs",
+   "get_eval_runs_by_id",
+   "get_eval_scores",
+   "get_eval_traces",
+   "get_experiment",
+   "get_experiment_by_id",
+   "get_experiment_by_id_assign",
+   "get_experiment_health",
+   "get_leaderboard",
+   "get_leaderboard_activity",
+   "get_leaderboard_allocation",
+   "get_leaderboard_benchmarks",
+   "get_leaderboard_benchmarks_by_id",
+   "get_leaderboard_benchmarks_summary",
+   "get_leaderboard_beta",
+   "get_leaderboard_bounty",
+   "get_leaderboard_galaxy",
+   "get_leaderboard_optin",
+   "get_leaderboard_payouts",
+   "get_leaderboard_pulse",
+   "get_leaderboard_standing",
+   "get_science_benchmarks",
+   "get_science_benchmarks_by_id",
+   "get_science_credits",
+   "get_science_health",
+   "get_science_operations",
+   "get_science_programs",
+   "get_science_programs_by_id",
+   "get_science_protocols",
+   "get_science_protocols_by_id",
+   "get_science_runs_by_run_id",
+   "get_science_studies",
+   "get_science_studies_by_id",
+   "get_science_studies_by_id_reconcile",
+   "get_science_topology",
+   "get_zoo",
+   "get_zoo_benchmarks",
+   "get_zoo_chain",
+   "get_zoo_challenges",
+   "get_zoo_claims",
+   "get_zoo_commons",
+   "get_zoo_commons_by_id",
+   "get_zoo_contributions",
+   "get_zoo_datasets",
+   "get_zoo_evaluations",
+   "get_zoo_evolution_deltas",
+   "get_zoo_evolution_rounds",
+   "get_zoo_evolution_rounds_active",
+   "get_zoo_experiments",
+   "get_zoo_families",
+   "get_zoo_families_by_family",
+   "get_zoo_families_by_family_generations_by_gen",
+   "get_zoo_federated",
+   "get_zoo_fleet",
+   "get_zoo_generations",
+   "get_zoo_generations_by_gen",
+   "get_zoo_health",
+   "get_zoo_hypotheses",
+   "get_zoo_memory-banks",
+   "get_zoo_memory-banks_by_id",
+   "get_zoo_models",
+   "get_zoo_models_by_id",
+   "get_zoo_models_by_id_artifacts",
+   "get_zoo_models_by_id_lineage",
+   "get_zoo_network",
+   "get_zoo_optimizations",
+   "get_zoo_overview",
+   "get_zoo_papers",
+   "get_zoo_receipts",
+   "get_zoo_release-index",
+   "get_zoo_releases",
+   "get_zoo_replications",
+   "get_zoo_rewards",
+   "get_zoo_runs",
+   "get_zoo_specimens_by_id",
+   "get_zoo_specimens_by_id_ancestors",
+   "get_zoo_specimens_by_id_descendants",
+   "get_zoo_updates",
+   "get_zoo_verifications",
+   "post_benchmark_claims",
+   "post_benchmark_presets",
+   "post_benchmark_runs",
+   "post_eval_datasets",
+   "post_eval_datasets_by_name_items",
+   "post_eval_evaluators",
+   "post_eval_rubrics",
+   "post_eval_runs",
+   "post_eval_scores",
+   "post_experiment",
+   "post_experiment_by_id_analyze",
+   "post_experiment_by_id_decide",
+   "post_leaderboard_benchmarks",
+   "post_leaderboard_benchmarks_challenge",
+   "post_science_operations",
+   "post_science_programs",
+   "post_science_studies",
+   "post_zoo_agents_heartbeat",
+   "post_zoo_evolution_deltas",
+   "post_zoo_evolution_rounds",
+   "post_zoo_families_by_family_generations_by_gen_audits",
+   "post_zoo_families_by_family_generations_by_gen_claim",
+   "post_zoo_families_by_family_generations_by_gen_confirm",
+   "post_zoo_families_by_family_generations_by_gen_release",
+   "post_zoo_families_by_family_generations_by_gen_renew",
+   "post_zoo_families_by_family_generations_by_gen_updates",
+   "post_zoo_models_by_id_gates",
+   "post_zoo_models_by_id_publish",
+   "post_zoo_models_by_id_status",
+   "post_zoo_updates",
+   "put_leaderboard_allocation",
+   "put_leaderboard_optin",
+   "put_leaderboard_optin_org",
+   "put_zoo_families_by_family_generations_by_gen"
+  ]
+ },
  "search": {
   "ops": [
-   "search"
+   "delete_taxonomy_categories_by_id",
+   "delete_taxonomy_taxa_by_id",
+   "get_catalog",
+   "get_taxonomy",
+   "put_taxonomy_categories_by_id",
+   "put_taxonomy_taxa_by_id",
+   "research_web",
+   "search",
+   "seoAudit",
+   "seoBacklink",
+   "seoCompetitor",
+   "seoIdea",
+   "seoKeyword",
+   "seoRank",
+   "seoRate"
   ]
  },
  "security": {
   "ops": [
    "delete_cyber_intercept_rules_by_id",
+   "delete_trust_by_kind_by_id",
+   "get_compliance_accreditation",
+   "get_compliance_accreditation_by_id",
+   "get_compliance_audit",
+   "get_compliance_health",
+   "get_compliance_records",
+   "get_compliance_status",
+   "get_compliance_subjects",
+   "get_compliance_subjects_by_id",
+   "get_compliance_verifications",
+   "get_compliance_verifications_by_id",
    "get_cyber_approvals",
    "get_cyber_attack",
    "get_cyber_coa",
@@ -2319,6 +2633,8 @@
    "get_cyber_tasks",
    "get_cyber_tasks_by_id_graph",
    "get_cyber_traffic",
+   "get_sbom_by_wildcard1",
+   "get_sbom_health",
    "get_security_findings",
    "get_security_findings_by_id",
    "get_security_health",
@@ -2326,7 +2642,28 @@
    "get_security_rules",
    "get_security_scans",
    "get_security_scans_by_id",
+   "get_trust",
+   "get_trust_controls",
+   "get_trust_controls_by_id",
+   "get_trust_coverage",
+   "get_trust_coverage_by_framework",
+   "get_trust_documents",
+   "get_trust_evidence",
+   "get_trust_faq",
+   "get_trust_frameworks",
+   "get_trust_policies",
+   "get_trust_profile",
+   "get_trust_published_by_org",
+   "get_trust_risk",
+   "get_trust_subprocessors",
+   "get_trust_updates",
    "patch_cyber_findings_by_id",
+   "post_compliance_accreditation",
+   "post_compliance_accreditation_by_id_decision",
+   "post_compliance_subjects",
+   "post_compliance_verifications",
+   "post_compliance_verifications_by_id_decision",
+   "post_compliance_verifications_by_id_refresh",
    "post_cyber_approvals",
    "post_cyber_approvals_by_id_decide",
    "post_cyber_engagements",
@@ -2342,7 +2679,8 @@
    "post_security_pgp_encrypt",
    "post_security_pgp_sign",
    "post_security_pgp_verify",
-   "post_security_scans"
+   "post_security_scans",
+   "put_trust_by_kind_by_id"
   ]
  },
  "seo": {
@@ -2762,6 +3100,25 @@
    "list_search_engines",
    "search_web",
    "set_search_engines"
+  ]
+ },
+ "workflow": {
+  "ops": [
+   "cancelFlowRun",
+   "delete_flows_by_flow",
+   "getFlowEvents",
+   "getFlowRun",
+   "getFlowRunEvents",
+   "get_flows",
+   "get_flows_by_flow",
+   "get_flows_runs",
+   "get_flows_status",
+   "patch_flows_by_flow",
+   "post_flows",
+   "post_flows_by_flow_disable",
+   "post_flows_by_flow_enable",
+   "post_flows_by_flow_run",
+   "post_flows_runs"
   ]
  },
  "world": {

@@ -546,7 +546,7 @@ impl HanzoTool {
         Ok(match fleet(client, &self.base, service, action, p, &cred.token, org).await? {
             Ok(result) => envelope_ok("hanzo", action, result),
             Err(msg) => {
-                if service == "task" && super::task_fallback::is_forge_unavailable(&msg) {
+                if service == "task" && super::task_fallback::is_factory_unavailable(&msg) {
                     if let Some(recovered) =
                         super::task_fallback::fallback_fleet_task(client, &self.base, action, p, &cred.token, org).await
                     {
@@ -1169,7 +1169,7 @@ esac
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn get_task_projects_falls_back_when_forge_is_unavailable() {
+    async fn get_task_projects_falls_back_when_factory_is_unavailable() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1208,7 +1208,7 @@ esac
                 let (status, body) = if line.starts_with("POST /v1/mcp ") {
                     (
                         "200 OK",
-                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"forge unavailable"}],"isError":true}}"#,
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Factory unavailable"}],"isError":true}}"#,
                     )
                 } else if line.starts_with("GET /v1/task/issues?") {
                     (
@@ -1294,7 +1294,7 @@ esac
                 let (status, body) = if line.starts_with("POST /v1/mcp ") {
                     (
                         "200 OK",
-                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"forge unavailable"}],"isError":true}}"#,
+                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Factory unavailable"}],"isError":true}}"#,
                     )
                 } else {
                     ("503 Service Unavailable", r#"{"detail":"down"}"#)
@@ -1319,7 +1319,7 @@ esac
             .unwrap();
         assert_eq!(r["ok"], false, "{r}");
         assert_eq!(r["error"]["code"], "REFUSED");
-        assert_eq!(r["error"]["message"], "forge unavailable");
+        assert_eq!(r["error"]["message"], "Factory unavailable");
         srv.await.unwrap();
     }
 }

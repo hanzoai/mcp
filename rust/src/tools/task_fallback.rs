@@ -1,12 +1,12 @@
 //! Fallback REST helpers for Cloud `task` / `tracker` reads when the
-//! Hanzo Git / Factory bridge is unavailable (`503 forge unavailable`,
+//! Hanzo Git / Factory bridge is unavailable (`503 Factory unavailable`,
 //! missing org namespace, or unseated principal).
 //!
 //! `GET /v1/task/issues` reads the org's local task index directly and
 //! `GET /v1/git/repos` reads the org's Hanzo Git / Factory repositories
 //! under the caller's own IAM bearer without requiring the machine token.
 //! When `/v1/mcp` (`task`) or `/v1/task/projects*` fails with a
-//! forge-unavailable refusal, these helpers synthesize the same `boardView` /
+//! Factory-unavailable refusal, these helpers synthesize the same `boardView` /
 //! `issueView` wire shapes from those live endpoints instead of failing closed.
 
 use serde_json::{json, Map, Value};
@@ -22,18 +22,15 @@ const FALLBACK_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// Explicitly does NOT match auth failures (`signed out`), bad arguments,
 /// or explicit per-account ACL refusals.
-pub(crate) fn is_forge_unavailable(msg: &str) -> bool {
+pub(crate) fn is_factory_unavailable(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     [
-        "forge unavailable",
         "factory unavailable",
-        "forge read failed",
         "factory read failed",
-        "the forge did not answer",
+        "hanzo factory did not answer",
         "the factory did not answer",
-        "no forge identity",
         "no factory identity",
-        "no namespace on the forge",
+        "no namespace on hanzo factory",
         "no namespace on the factory",
         "code workspace could not be read",
     ]
@@ -554,28 +551,22 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_forge_unavailable_refusals_and_ignores_other_errors() {
-        assert!(is_forge_unavailable("forge unavailable"));
-        assert!(is_forge_unavailable("Factory unavailable"));
-        assert!(is_forge_unavailable("503: forge unavailable"));
-        assert!(is_forge_unavailable("forge read failed"));
-        assert!(is_forge_unavailable("Factory read failed"));
-        assert!(is_forge_unavailable("the forge did not answer within 30s"));
-        assert!(is_forge_unavailable("the Factory did not answer within 30s"));
-        assert!(is_forge_unavailable(
-            "no forge identity for this principal yet; open Codebase, Projects or Issues in Hanzo Dev to set it up"
-        ));
-        assert!(is_forge_unavailable(
+    fn recognizes_factory_unavailable_refusals_and_ignores_other_errors() {
+        assert!(is_factory_unavailable("Factory unavailable"));
+        assert!(is_factory_unavailable("503: Factory unavailable"));
+        assert!(is_factory_unavailable("Factory read failed"));
+        assert!(is_factory_unavailable("Hanzo Factory did not answer within 30s"));
+        assert!(is_factory_unavailable("the Factory did not answer within 30s"));
+        assert!(is_factory_unavailable(
             "no Factory identity for this principal yet; open Codebase, Projects or Issues in Hanzo Dev to set it up"
         ));
-        assert!(is_forge_unavailable("this org has no namespace on the forge yet"));
-        assert!(is_forge_unavailable("this org has no namespace on the Factory yet"));
+        assert!(is_factory_unavailable("this org has no namespace on Hanzo Factory yet"));
+        assert!(is_factory_unavailable("this org has no namespace on the Factory yet"));
 
-        assert!(!is_forge_unavailable("signed out — sign in: run `hanzo auth login`"));
-        assert!(!is_forge_unavailable("the forge refused this account"));
-        assert!(!is_forge_unavailable("the Factory refused this account"));
-        assert!(!is_forge_unavailable("unknown status"));
-        assert!(!is_forge_unavailable("no such project"));
+        assert!(!is_factory_unavailable("signed out — sign in: run `hanzo auth login`"));
+        assert!(!is_factory_unavailable("the Factory refused this account"));
+        assert!(!is_factory_unavailable("unknown status"));
+        assert!(!is_factory_unavailable("no such project"));
     }
 
     #[test]
