@@ -149,4 +149,17 @@ mod tests {
             assert!(Id::parse(bad).is_none(), "{bad}");
         }
     }
+
+    #[test]
+    fn a_row_whose_id_the_cloud_did_not_issue_is_never_listed_or_dialled() {
+        let list = json!({"devices": [
+            {"id": "usr_1", "name": "isis", "state": "online"},
+            {"name": "isis", "state": "online"},
+            {"id": "dev_a", "name": "isis", "state": "offline"},
+        ]});
+        assert_eq!(rows(&list).len(), 1);
+        assert_eq!(pick(&list, "isis").unwrap(), id("dev_a"));
+        assert!(pick(&list, "usr_1").is_err());
+        assert!(serde_json::from_str::<Id>("\"dev_../x\"").is_err());
+    }
 }

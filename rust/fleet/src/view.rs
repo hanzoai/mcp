@@ -55,3 +55,26 @@ impl View {
         Some((serde_json::from_slice(json).ok()?, pictures))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_whole_marked_payload_is_a_view() {
+        let gone = View::Gone("locked".into());
+        let bytes = gone.write(b"jpg");
+        assert_eq!(View::read(&bytes), Some((gone, &b"jpg"[..])));
+        let n = bytes.len();
+        for bad in [
+            &[][..],
+            &[1, 0, 0, 0, 0],
+            br#"{"event":"lines"}"#,
+            &bytes[..4],
+            &bytes[..n - 4],
+            &[MARK, 2, 0, 0, 0, b'{', b'}'],
+        ] {
+            assert_eq!(View::read(bad), None, "{bad:?}");
+        }
+    }
+}

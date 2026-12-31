@@ -285,4 +285,58 @@ mod tests {
         }
         assert_eq!(last.terminals.len(), 1);
     }
+
+    #[test]
+    fn a_goal_is_updated_where_it_stands_and_a_new_one_comes_first() {
+        let mut computer = named("ra");
+        let mut asked: VecDeque<&str> = ASKED.into();
+        let mut heard = |typ, body: Value| {
+            let body = serde_json::to_vec(&body).unwrap();
+            take(
+                &mut computer,
+                &mut asked,
+                &Frame::new(typ, "", "agent", body),
+            )
+        };
+        heard(frame::RESPONSE, json!({"ok": true, "data": {}}));
+        heard(
+            frame::RESPONSE,
+            json!({"ok": true, "data": [{"id": "p-1"}]}),
+        );
+        heard(frame::RESPONSE, json!({"ok": true, "data": [{"id": 1}]}));
+        let goal = |id, state| json!({"event": "goal", "goal": {"id": id, "state": state}});
+        assert!(heard(frame::EVENT, goal(2, "working")));
+        assert!(heard(frame::EVENT, goal(1, "done")));
+        assert!(!heard(frame::EVENT, goal(1, "done")));
+        // An answer nobody asked for changes no list.
+        assert!(!heard(frame::RESPONSE, json!({"ok": true, "data": []})));
+        assert_eq!(
+            computer.goals,
+            [
+                json!({"id": 2, "state": "working"}),
+                json!({"id": 1, "state": "done"})
+            ]
+        );
+        assert_eq!(computer.terminals, [json!({"id": "p-1"})]);
+    }
+
+    #[tokio::test]
+    async fn a_computer_that_comes_back_is_followed_again() {
+        let (to, mut heard) = unbounded_channel();
+        let (first, more) = seat(&["claude"]);
+        let (second, _stays) = seat(&["codex"]);
+        let mut seats = vec![second, first];
+        let open = move || {
+            let stream = seats.pop();
+            async move { stream.ok_or_else(|| anyhow::anyhow!("gone")) }
+        };
+        tokio::spawn(follow(named("ra"), open, to, SILENT));
+        let shows = |c: &Computer, program: &str| {
+            c.reachable && c.terminals.first().is_some_and(|t| t["program"] == program)
+        };
+        while !shows(&heard.recv().await.unwrap(), "claude") {}
+        drop(more);
+        while heard.recv().await.unwrap().reachable {}
+        while !shows(&heard.recv().await.unwrap(), "codex") {}
+    }
 }
