@@ -3,7 +3,7 @@
 //! learned here is not learned from them. Many names are also words the rules
 //! know: a person called Mark, a message about deleting backups.
 
-use super::Task;
+use super::task::Task;
 use std::collections::BTreeMap;
 
 const PEOPLE: &[&str] = &[

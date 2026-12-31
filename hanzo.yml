@@ -51,7 +51,8 @@ test:
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
       cargo test --manifest-path rust/Cargo.toml -p hanzo-autopilot --lib
-      cargo test --manifest-path rust/Cargo.toml -p hanzo-autopilot --test seat
+      cargo test --manifest-path rust/Cargo.toml -p hanzo-autopilot --test seat --test practice
+      cargo test --manifest-path rust/Cargo.toml -p hanzo-redact
       cargo test --manifest-path rust/Cargo.toml -p hanzo-fleet
       cargo test --manifest-path rust/Cargo.toml -p hanzo-computer --lib --test pure
       cargo test --manifest-path rust/Cargo.toml -p hanzo-computer --release --test live -- --nocapture
