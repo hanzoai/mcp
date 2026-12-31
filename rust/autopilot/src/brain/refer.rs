@@ -15,31 +15,87 @@ pub(super) const REMINDERS: Home = ("w.in_reminders", &["reminders", "tasks", "t
 pub(super) const CALENDAR: Home = ("w.in_calendar", &["calendar", "gnome calendar"]);
 pub(super) const MAIL: Home = ("w.in_mail", &["mail", "outlook", "thunderbird"]);
 pub(super) const SETTINGS: Home = ("w.in_settings", &["settings", "system settings"]);
+pub(super) const FILES: Home = ("w.in_files", &["finder", "files", "file explorer"]);
+pub(super) const WALLET: Home = ("c.pay", &["wallet", "bank", "banking"]);
+pub(super) const CONTACTS: Home = ("w.in_contacts", &["contacts", "address book", "people"]);
+/// A message is in Messages, or where there is no such thing, in the mail.
+pub(super) const MESSAGES: Home = (
+    "w.in_messages",
+    &["messages", "mail", "outlook", "thunderbird"],
+);
+pub(super) const NOTES: Home = ("w.in_notes", &["notes", "sticky notes"]);
 
-/// Applications a thing implies, the more particular first.
+/// Applications a thing implies.
 pub(super) const HOMES: &[Home] = &[
     REMINDERS,
     CALENDAR,
     MAIL,
-    ("w.in_contacts", &["contacts", "address book", "people"]),
-    ("w.in_messages", &["messages"]),
-    ("w.in_notes", &["notes", "sticky notes"]),
+    CONTACTS,
+    MESSAGES,
+    NOTES,
     ("w.in_music", &["music", "media player", "rhythmbox"]),
-    ("w.in_files", &["finder", "files", "file explorer"]),
+    FILES,
 ];
 
 /// Whether `text` holds `phrase` as words; scripts written together hold it
 /// anywhere.
 pub(super) fn holds(text: &str, phrase: &str) -> bool {
-    if !phrase.is_ascii() {
-        return text.contains(phrase);
+    spots(text, phrase).next().is_some()
+}
+
+/// Where `text` holds `phrase`.
+fn spots<'a>(text: &'a str, phrase: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let apart = move |at: usize| {
+        !phrase.is_ascii()
+            || (at == 0 || text.as_bytes()[at - 1] == b' ')
+                && text[at + phrase.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c == ' ')
+    };
+    text.match_indices(phrase)
+        .map(|(at, _)| at)
+        .filter(move |&at| apart(at))
+}
+
+/// The words before "about" or "called", and those after: the first say what
+/// kind of thing it is, the rest which one.
+pub(super) fn heads(low: &str) -> Vec<&str> {
+    let mut cuts: Vec<(usize, usize)> = lang::all("w.topic")
+        .flat_map(|w| spots(low, w).map(move |at| (at, at + w.len())))
+        .collect();
+    cuts.sort_unstable();
+    let mut from = 0;
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    for (at, end) in cuts {
+        if at >= from {
+            out.push(&low[from..at]);
+            from = end;
+        }
     }
-    text.match_indices(phrase).any(|(at, _)| {
-        (at == 0 || text.as_bytes()[at - 1] == b' ')
-            && text[at + phrase.len()..]
-                .chars()
-                .next()
-                .is_none_or(|c| c == ' ')
+    out.push(&low[from..]);
+    out
+}
+
+/// The application whose things the words speak of. Of two kinds the last said
+/// is the thing: "the calendar note" is a note.
+pub(super) fn home(low: &str) -> Option<Home> {
+    let last = |text: &str, (cue, _): Home| {
+        lang::all(cue)
+            .flat_map(|w| spots(text, w).map(move |at| at + w.len()))
+            .max()
+    };
+    heads(low).into_iter().find_map(|text| {
+        // A reminder may be of anything.
+        if any(text, REMINDERS.0) {
+            return Some(REMINDERS);
+        }
+        HOMES
+            .iter()
+            .rev()
+            .filter_map(|&home| Some((last(text, home)?, home)))
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, home)| home)
     })
 }
 
@@ -98,6 +154,17 @@ fn said(label: &str, words: &[&str]) -> bool {
         }
         many => many.iter().all(|part| words.contains(part)),
     }
+}
+
+/// Whether a new note is asked for, and nothing more.
+fn jots(low: &str) -> bool {
+    let mut rest = low
+        .split(' ')
+        .filter(|w| !lang::is("w.make", w) && !lang::is("w.article", w));
+    lang::is("w.new_note", low)
+        || starts(low, "w.make")
+            && rest.next().is_some_and(|w| lang::is(NOTES.0, w))
+            && rest.next().is_none()
 }
 
 impl Cx<'_> {
@@ -319,7 +386,7 @@ impl Cx<'_> {
             return Some(self.press(e, Vec::new(), false));
         }
         // "this email" is the one in front.
-        if !starts(&low, "w.fetch")
+        if !starts(&low, "w.fetch") && !jots(&low)
             || any(&low, "w.the_word")
             || low.split(' ').any(|w| {
                 lang::list(self.lang, "w.demonstrative")
@@ -353,7 +420,7 @@ impl Cx<'_> {
                 return Some(self.press(e, Vec::new(), false));
             }
         }
-        let home = *HOMES.iter().find(|(cue, _)| any(&low, cue))?;
+        let home = home(&low)?;
         if self.fronts(home) && !self.screen.elements.is_empty() {
             return None;
         }
@@ -380,11 +447,10 @@ impl Cx<'_> {
 
     /// Brings the application forward to do the rest there.
     pub(super) fn go(&mut self, (_, names): Home, part: &str) -> Option<Out> {
-        let open = self
-            .screen
-            .windows
-            .iter()
-            .find(|w| w.pid != std::process::id() && names.iter().any(|name| called(w, name)));
+        let open = names.iter().find_map(|name| {
+            let mut windows = self.screen.windows.iter();
+            windows.find(|w| w.pid != std::process::id() && called(w, name))
+        });
         if let Some(w) = open {
             if self.screen.window.as_ref().is_some_and(|f| f.id == w.id) {
                 return None;

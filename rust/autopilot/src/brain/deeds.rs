@@ -287,3 +287,198 @@ fn text_to_be_typed_is_not_cut_at_a_deed() {
         ),
     ]);
 }
+
+/// Items with these names, numbered from one.
+fn rows(names: &[&str]) -> Vec<Element> {
+    (1..)
+        .zip(names)
+        .map(|(id, name)| control(id, Role::Item, name))
+        .collect()
+}
+
+#[test]
+fn the_kind_said_last_says_where_a_thing_is_kept() {
+    for (said, cue) in [
+        ("the calendar themes note", "w.in_notes"),
+        ("the note about the meeting", "w.in_notes"),
+        ("the email about the meeting", "w.in_mail"),
+        ("look for the email about files", "w.in_mail"),
+        ("remind me about the meeting", "w.in_reminders"),
+        ("my notes for the meeting", "w.in_notes"),
+        ("the meeting called old notes", "w.in_calendar"),
+        ("Drew Post from my contacts", "w.in_contacts"),
+        ("le courriel sur la réunion", "w.in_mail"),
+        ("la nota sobre la reunión", "w.in_notes"),
+        ("关于会议的笔记", "w.in_notes"),
+    ] {
+        let found = refer::home(&lang::plain(said)).map(|(cue, _)| cue);
+        assert_eq!(found, Some(cue), "{said}");
+    }
+    assert!(refer::home("the thing over there").is_none());
+}
+
+#[test]
+fn what_is_not_here_is_gone_to() {
+    let mut desk = Desk::new("Safari", Vec::new());
+    desk.install(&["Contacts", "Reminders"]);
+    desk.check(&[
+        ("open the calendar themes note", "open notes"),
+        ("archive the one about calendar changes", "open mail"),
+        ("pull up the message from Will", "open mail"),
+        ("open Omar's card", "open contacts"),
+        ("what's Grace's number", "open contacts"),
+        ("call the bank is done", "open reminders"),
+        ("delete the yoga tomorrow", "open calendar"),
+        ("what time's the dentist tomorrow?", "open calendar"),
+        ("what did I put on the shopping note", "open notes"),
+    ]);
+    // Messages of an application no rule knows are its own.
+    Desk::new("Slack", Vec::new()).check(&[("delete Hannah's message", "-")]);
+}
+
+#[test]
+fn a_message_is_not_looked_for_among_people() {
+    let people = rows(&["Nora Quinn", "Omar Siddiqui"]);
+    Desk::new("Contacts", people).check(&[
+        ("pull up the message from Nora", "open mail"),
+        ("open Nora's card", "click Nora Quinn"),
+    ]);
+}
+
+#[test]
+fn what_was_given_up_is_what_it_means() {
+    let mut day = vec![
+        control(1, Role::Tab, "Today"),
+        control(2, Role::Tab, "Tomorrow"),
+    ];
+    let said = "I can't make the yoga tomorrow, delete it";
+    let mut desk = Desk::new("Calendar", day.clone());
+    assert_eq!(
+        desk.say(said),
+        "press Tomorrow; then delete the yoga tomorrow"
+    );
+    day.push(control(3, Role::Item, "Yoga 18:00"));
+    desk.screen.elements = day;
+    assert_eq!(desk.say("delete the yoga tomorrow"), "click Yoga 18:00");
+}
+
+#[test]
+fn a_chore_that_reads_like_an_order_is_done() {
+    let list = vec![
+        control(1, Role::Check, "Call the bank"),
+        control(2, Role::Check, "Write to Omar"),
+    ];
+    Desk::new("Reminders", list).check(&[
+        ("call the bank is done", "press Call the bank"),
+        ("write to Omar is done", "press Write to Omar"),
+        ("I'm done with call the bank", "press Call the bank"),
+        ("the build is done", "-"),
+    ]);
+}
+
+#[test]
+fn a_question_is_answered_from_what_it_opens() {
+    let people = rows(&["Grace Kim", "Hannah Stein"]);
+    let card = vec![
+        control(1, Role::Text, "Grace Kim"),
+        field(2, "Phone", "555 0178"),
+        field(3, "Email", "grace@example.com"),
+    ];
+    let ask = "what's Grace's number again?";
+    let [first, second] = carried("Contacts", people.clone(), card.clone(), ask);
+    assert_eq!(first, "click Grace Kim");
+    assert_eq!(second, "say Grace: 555 0178");
+    let [_, second] = carried("Contacts", people, card, "what is Grace's email address");
+    assert_eq!(second, "say Grace: grace@example.com");
+
+    let mut open = rows(&["shopping", "ideas"]);
+    open.push(field(3, "Note text", "milk\neggs"));
+    let ask = "what did I put on the shopping note";
+    let [first, second] = carried("Notes", rows(&["shopping", "ideas"]), open, ask);
+    assert_eq!(first, "click shopping");
+    assert_eq!(second, "say milk, eggs");
+
+    let days = |row: Option<&str>| {
+        let mut all = vec![
+            control(1, Role::Tab, "Today"),
+            control(2, Role::Tab, "Tomorrow"),
+        ];
+        all.extend(row.map(|name| control(3, Role::Item, name)));
+        all
+    };
+    let ask = "what time's the dentist tomorrow?";
+    let [first, second] = carried("Calendar", days(None), days(Some("Dentist 14:30")), ask);
+    assert_eq!(first, "press Tomorrow");
+    assert_eq!(second, "say Dentist 14:30");
+}
+
+#[test]
+fn a_person_is_added_with_a_number() {
+    let request = "add a contact for Sam Hill with number 555 0199";
+    let form = vec![
+        field(1, "Name", ""),
+        field(2, "Phone", ""),
+        control(3, Role::Button, "Save"),
+    ];
+    let mut desk = Desk::new("Contacts", vec![control(1, Role::Button, "New contact")]);
+    assert_eq!(desk.say(request), "press New contact");
+    desk.screen.elements = form;
+    assert_eq!(
+        desk.say(request),
+        "reach Name, type Sam Hill, reach Phone, type 555 0199"
+    );
+    assert_eq!(desk.say(request), "press Save");
+}
+
+#[test]
+fn a_setting_is_told_by_its_last_word() {
+    let radio = |id, name| Element {
+        on: Some(false),
+        ..control(id, Role::Radio, name)
+    };
+    let share = Element {
+        on: Some(true),
+        ..control(4, Role::Check, "Share analytics")
+    };
+    let page = vec![
+        radio(1, "Small"),
+        radio(2, "Medium"),
+        radio(3, "Large"),
+        share,
+    ];
+    let mut desk = Desk::new("Settings", page);
+    desk.check(&[
+        ("text size large please", "press Large"),
+        ("set the text size to small", "press Small"),
+        ("share analytics off please", "press Share analytics"),
+    ]);
+    // It is of nothing's settings that the page is opened.
+    desk.fresh();
+    let got = desk.say("open Settings");
+    assert!(!got.contains("missing"), "{got}");
+}
+
+#[test]
+fn what_follows_an_opened_note_goes_in_it() {
+    let mut open = rows(&["gift list", "packing"]);
+    open.push(field(3, "Note text", "scarf"));
+    assert_eq!(
+        Desk::new("Notes", open).say("open the gift list note and add olives"),
+        here("click gift list / reach Note text, @end, type \nolives")
+    );
+}
+
+#[test]
+fn a_note_is_dictated_whole() {
+    assert_eq!(
+        split("new note: running ten minutes late"),
+        ["new note", "type running ten minutes late"]
+    );
+    assert_eq!(
+        split("make a note that says delete the old one and send me the new one"),
+        [
+            "make a note",
+            "type delete the old one and send me the new one"
+        ]
+    );
+}

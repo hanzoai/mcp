@@ -478,6 +478,8 @@ pub(super) struct Request {
     pub kind: &'static str,
     pub lang: usize,
     pub slots: Vec<(char, String)>,
+    /// How much of the request the pattern itself says.
+    pub weight: usize,
 }
 
 impl Request {
@@ -621,14 +623,22 @@ pub(super) fn trimmed(text: &str) -> String {
 type Match = (&'static Pattern, Vec<(char, usize, usize)>);
 
 fn exact(text: &str) -> Option<Request> {
-    surest(&book().patterns, text)
+    surest(book().patterns.iter(), text)
 }
 
 /// What is asked done to a person's own thing: a kind of request apart, read
 /// only where no control here is what was named.
 pub(super) fn deed(text: &str) -> Option<Request> {
     let put = composed(text);
-    surest(&book().deeds, &trimmed(stopped(&put)))
+    let text = trimmed(stopped(&put));
+    let best = surest(book().deeds.iter(), &text)?;
+    // "Share analytics off" shares nothing: its last word says what is done.
+    let turns = |kind: &str| matches!(kind, "on" | "off");
+    let x = best.slot('x');
+    if turns(best.kind) || x.is_empty() || !text.ends_with(x) {
+        return Some(best);
+    }
+    surest(book().deeds.iter().filter(|p| turns(p.key)), &text).or(Some(best))
 }
 
 /// Whether what follows an "and" is a deed of its own: "pin the note and
@@ -668,7 +678,7 @@ fn shared(before: &str, after: &str) -> Option<String> {
     names.then(|| phrase(said.lang, said.kind, &other))
 }
 
-fn surest(patterns: &'static [Pattern], text: &str) -> Option<Request> {
+fn surest(patterns: impl Iterator<Item = &'static Pattern>, text: &str) -> Option<Request> {
     let original: Vec<char> = text.chars().collect();
     let low: Vec<char> = original.iter().map(|&c| fold(c)).collect();
     let home = guess(text);
@@ -690,6 +700,7 @@ fn surest(patterns: &'static [Pattern], text: &str) -> Option<Request> {
     best.map(|(pattern, spans)| Request {
         kind: pattern.key,
         lang: pattern.lang,
+        weight: pattern.weight,
         slots: spans
             .into_iter()
             .map(|(slot, a, b)| {
@@ -1314,14 +1325,32 @@ pub fn split(request: &str) -> Vec<String> {
         .collect()
 }
 
-/// "Make a note that says X" makes the note, then types X. A description of
-/// what to write ("something polite") is left whole.
+/// "Make a note that says X" makes the note, then types X, and so does "take a
+/// note: X". A description of what to write ("something polite") is left whole.
 fn told(part: String) -> Vec<String> {
     let chars: Vec<char> = part.chars().collect();
     let low: String = chars.iter().map(|&c| fold(c)).collect();
     let verb = led(&low).split(' ').next().unwrap_or_default();
     for (tongue, lang) in book().langs.iter().enumerate() {
         let words = |key: &str| lang.lists.get(key).map(Vec::as_slice).unwrap_or_default();
+        let named = |head: &str| {
+            words("w.in_notes")
+                .iter()
+                .any(|w| head.ends_with(w.as_str()))
+        };
+        if let Some((head, _)) = low.split_once(": ").filter(|(head, _)| named(head)) {
+            let at = head.chars().count();
+            let after: String = chars[at + 2..].iter().collect();
+            if words("w.jot")
+                .iter()
+                .chain(words("w.make"))
+                .any(|w| w == verb)
+            {
+                if let Some(make) = words("w.new_note").first() {
+                    return vec![make.clone(), phrase(tongue, "write", after.trim())];
+                }
+            }
+        }
         if !words("w.make").iter().any(|w| w == verb) {
             continue;
         }

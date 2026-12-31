@@ -809,10 +809,14 @@ impl Core {
                 None
             };
             let want = self.expect(job, &act, &context)?;
-            let front = if matches!(act, Act::Open { .. }) {
-                Some(self.front_window()?)
-            } else {
-                None
+            // A page opens in the browser already in front; anything else
+            // brings a window of its own there.
+            let page = |target: &str| {
+                target.contains("://") && context.window.as_ref().is_some_and(brain::browses)
+            };
+            let front = match &act {
+                Act::Open { target } if !page(target) => Some(self.front_window()?),
+                _ => None,
             };
             match self.send(job, &act, &context)? {
                 Sent::Yes => {

@@ -4,7 +4,10 @@
 
 use super::find::{self, name, near};
 use super::lang::{self, plain, Request};
-use super::refer::{any, holds, starts, Home, CALENDAR, HOMES, MAIL, REMINDERS, SETTINGS};
+use super::refer::{
+    any, heads, holds, home, starts, Home, CALENDAR, CONTACTS, FILES, HOMES, MAIL, MESSAGES, NOTES,
+    REMINDERS, SETTINGS, WALLET,
+};
 use super::rules::{field, keys, shown, Aim, Cx, Out};
 use crate::{Act, Element, Role};
 
@@ -50,6 +53,18 @@ fn own(said: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the words hold a file's name: "budget.xlsx", not "weather.gov".
+fn filed(said: &str) -> bool {
+    const KINDS: &[&str] = &[
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "txt", "md", "csv", "json",
+        "png", "jpg", "jpeg", "gif", "svg", "heic", "mp3", "wav", "mp4", "mov", "zip", "tar", "gz",
+    ];
+    let kind = |w: &str| Some(plain(w.rsplit_once('.').filter(|(n, _)| !n.is_empty())?.1));
+    said.split_whitespace()
+        .filter_map(kind)
+        .any(|k| KINDS.contains(&k.as_str()))
+}
+
 /// Whether a word of a label is the one said, or that word with an ending.
 fn alike(label: &str, said: &str) -> bool {
     let (l, s) = (label.chars().count(), said.chars().count());
@@ -60,8 +75,9 @@ fn alike(label: &str, said: &str) -> bool {
 }
 
 /// How many of the words the label holds. The rest may only say what kind of
-/// thing it is, and something held has to be its own.
-fn held(label: &str, own: &[String]) -> Option<usize> {
+/// thing it is, and something held has to be its own. `strange` are kinds the
+/// label can not be of.
+fn held(label: &str, own: &[String], strange: &[&str]) -> Option<usize> {
     let has: Vec<&str> = label
         .split(' ')
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -73,7 +89,8 @@ fn held(label: &str, own: &[String]) -> Option<usize> {
     let (here, rest): (Vec<&str>, Vec<&str>) =
         own.iter().map(String::as_str).partition(|w| holds(w));
     let its = here.iter().any(|w| !kind(w)) || rest.is_empty() && !here.is_empty();
-    (its && rest.into_iter().all(kind)).then_some(here.len())
+    let said = |w: &str| kind(w) && !strange.contains(&w);
+    (its && rest.into_iter().all(said)).then_some(here.len())
 }
 
 /// "old.zip and photo.jpg": the first, and the rest.
@@ -126,6 +143,54 @@ fn clock(said: &str) -> bool {
         && matches!(word.to_ascii_lowercase().as_str(), "" | "am" | "pm" | "h")
 }
 
+/// "I can't make the yoga tomorrow, delete it": what it is said of is deleted.
+pub(super) fn meant(part: &str) -> Option<String> {
+    let (about, ask) = part.split_once([',', '，'])?;
+    let request = lang::deed(ask)?;
+    let it = request.slot('x');
+    if !lang::is("w.back", &plain(it)) {
+        return None;
+    }
+    let low = lang::folded(about);
+    let lead = lang::all("w.excuse").find(|w| {
+        low.strip_prefix(*w)
+            .is_some_and(|r| r.starts_with(' ') || wide(w))
+    })?;
+    let thing: String = about.chars().skip(lead.chars().count()).collect();
+    Some(ask.trim().replacen(it, thing.trim(), 1))
+}
+
+/// Whether "it is done" may be said of a thing on a list: not of "the build",
+/// nor in "tell me when it is done".
+fn chore(said: &str) -> bool {
+    let low = plain(said);
+    !["w.definite", "w.demonstrative", "w.back", "w.asks"]
+        .iter()
+        .any(|list| starts(&low, list))
+        && !any(&low, "w.when")
+}
+
+/// "Open Bluetooth settings" are those of Bluetooth; "open settings", of
+/// nothing.
+fn subject(said: &str) -> &str {
+    if lang::is("w.upon", &plain(said)) {
+        return "";
+    }
+    said.split_once(' ')
+        .filter(|(verb, _)| lang::is("w.upon", &plain(verb)))
+        .map_or(said, |(_, rest)| rest)
+}
+
+/// Whether what is spoken of is written down: a note or a list.
+fn sheet(low: &str) -> bool {
+    any(low, "w.in_notes") || any(low, "w.sheet")
+}
+
+/// Whether the words name a day a thing is on.
+fn dated(low: &str) -> bool {
+    any(low, "w.dated") || lang::all("w.day").any(|w| low.ends_with(w) && holds(low, w))
+}
+
 impl Cx<'_> {
     /// What the request asks done to a thing that is here.
     pub(super) fn deed(&mut self, part: &str) -> Option<Out> {
@@ -138,12 +203,25 @@ impl Cx<'_> {
         let out = match r.kind {
             "tick" => self.tick(x, true, part),
             "untick" => self.tick(x, false, part),
+            "did" => chore(x).then(|| self.tick(x, true, part)).flatten(),
+            "phone" => self.detail(x, "w.field_phone", part),
+            "address" => self.detail(x, "w.field_email", part),
+            "size" if self.fronts(SETTINGS) => self.choice(&plain(x)),
+            "size" => None,
+            "card" => self.reveal(x, part, aim),
             "show" => self.reveal(x, part, aim),
             "on" => self.flip(x, true),
             "off" => self.flip(x, false),
             "append" => self.append(&r, part, aim),
-            "settings" => self.setting(x),
-            "remind" | "event" | "mail" | "draft" => self.fill(&r, part, aim),
+            "settings" => self.setting(subject(x)),
+            "remind" | "event" | "mail" | "draft" | "contact" => self.fill(&r, part, aim),
+            "time" => self.time(x, part, aim),
+            "recall" => self.recall(x, part, aim),
+            "cancel" if !self.booked(part) => None,
+            "cancel" => self.treat("delete", x, part, aim),
+            "delete" if !r.slot('m').is_empty() => {
+                self.treat("delete", &format!("{x} {}", r.slot('m')), part, aim)
+            }
             // Done to everything here, so nothing is chosen first.
             "read" => self.doer("read").map(|e| self.press(&e, Vec::new(), false)),
             verb => self.treat(verb, x, part, aim),
@@ -154,20 +232,50 @@ impl Cx<'_> {
         out
     }
 
+    /// Whether something in a calendar is spoken of.
+    fn booked(&self, part: &str) -> bool {
+        let low = plain(part);
+        self.fronts(CALENDAR) || any(&low, CALENDAR.0) || dated(&low)
+    }
+
     /// Where what is asked would be done, when it is not here: another
     /// application, or further down this one.
     pub(super) fn away(&mut self, part: &str) -> Option<Out> {
         let request = lang::deed(part)
-            .or_else(|| lang::read(part).filter(|r| matches!(r.kind, "on" | "off")))?;
+            .or_else(|| lang::read(part).filter(|r| matches!(r.kind, "on" | "off" | "set")))?;
         let low = plain(part);
-        let x = request.slot('x');
+        let x = match request.kind {
+            "set" => request.slot('f'),
+            "settings" => subject(request.slot('x')),
+            _ => request.slot('x'),
+        };
         let home: Option<Home> = match request.kind {
             "tick" | "untick" | "remind" => Some(REMINDERS),
+            "did" => chore(x).then_some(REMINDERS),
+            "phone" | "address" | "card" | "contact" => Some(CONTACTS),
+            "time" => self.booked(part).then_some(CALENDAR),
+            "recall" => sheet(&plain(x)).then_some(NOTES),
+            "size" => Some(SETTINGS),
             "event" => Some(CALENDAR),
+            "cancel" => self.booked(part).then_some(CALENDAR),
             "mail" | "draft" => Some(MAIL),
-            "settings" => Some(SETTINGS),
-            "on" | "off" => any(&low, SETTINGS.0).then_some(SETTINGS),
-            _ => HOMES.iter().copied().find(|(cue, _)| any(&low, cue)),
+            "pay" => Some(WALLET),
+            "settings" => (!x.is_empty()).then_some(SETTINGS),
+            "on" | "off" | "set" => {
+                (self.fronts(SETTINGS) || any(&low, SETTINGS.0)).then_some(SETTINGS)
+            }
+            "archive" => heads(&low)
+                .first()
+                .and_then(|head| home(head))
+                .or(Some(MAIL)),
+            _ => home(&low)
+                .or_else(|| filed(x).then_some(FILES))
+                .or_else(|| dated(&low).then_some(CALENDAR)),
+        };
+        // An application no rule knows may have messages of its own.
+        let home = match home {
+            Some(MESSAGES) if !self.housed() => None,
+            home => home,
         };
         let named = own(x).iter().any(|w| !kinds().any(|k| k == w.as_str()));
         let sought = || named.then(|| Out::Missing(name(x, request.lang)));
@@ -179,6 +287,89 @@ impl Cx<'_> {
                 sought()
             }
             None => None,
+        }
+    }
+
+    /// Whether what is in front is an application whose things are known.
+    fn housed(&self) -> bool {
+        let app = self.screen.window.as_ref().map(|w| plain(&w.app));
+        HOMES.iter().any(|home| self.fronts(*home))
+            || app.is_some_and(|app| !lang::meanings(&app).is_empty())
+    }
+
+    /// Says the line of the calendar the thing is on, which gives its time.
+    fn time(&mut self, said: &str, part: &str, aim: Option<Aim>) -> Option<Out> {
+        if !self.fronts(CALENDAR) {
+            return None;
+        }
+        let under = match aim {
+            Some(Aim::Under(tab)) => Some(tab),
+            _ => None,
+        };
+        match self.things(said, row, under.as_deref()) {
+            Some((found, None)) => {
+                let lines: Vec<&str> = found.iter().map(|e| e.name.trim()).collect();
+                Some(Out::Say(lines.join(", ")))
+            }
+            Some(_) => None,
+            None if under.is_none() => self.under(said, part),
+            None => None,
+        }
+    }
+
+    /// Says what a note holds, once it is open.
+    fn recall(&mut self, said: &str, part: &str, aim: Option<Aim>) -> Option<Out> {
+        if !self.fronts(NOTES) || !sheet(&plain(said)) {
+            return None;
+        }
+        if !matches!(aim, Some(Aim::Thing { .. })) {
+            return self.choose(said, part, None);
+        }
+        match self.sheets().as_slice() {
+            [e] => {
+                let text = e.value.as_deref().unwrap_or_default().trim();
+                Some(Out::Say(text.replace('\n', ", ")))
+            }
+            _ => None,
+        }
+    }
+
+    /// The fields that can be written in, and not to search.
+    fn sheets(&self) -> Vec<&Element> {
+        shown(self.screen)
+            .filter(|e| e.enabled && e.role == Role::Field)
+            .filter(|e| {
+                let label = find::label(&e.name);
+                !lang::all("c.search").any(|w| holds(&label, w))
+            })
+            .collect()
+    }
+
+    /// Says what a person's card gives, once it is open.
+    fn detail(&mut self, said: &str, list: &str, part: &str) -> Option<Out> {
+        if !self.fronts(CONTACTS) {
+            return None;
+        }
+        let own = own(said);
+        let open = shown(self.screen)
+            .any(|e| e.role == Role::Text && held(&find::label(&e.name), &own, &[]).is_some());
+        let value = shown(self.screen)
+            .find(|e| lang::is(list, &find::label(&e.name)))
+            .and_then(|e| e.value.as_deref())
+            .map(str::trim)
+            .filter(|v| open && !v.is_empty());
+        if let Some(value) = value {
+            return Some(Out::Say(format!("{}: {value}", said.trim())));
+        }
+        match self.things(said, row, None)? {
+            (found, None) => match found.as_slice() {
+                [e] => Some(then(
+                    self.press(e, Vec::new(), false),
+                    Some(part.to_string()),
+                )),
+                many => Some(self.which(&many.iter().collect::<Vec<_>>())),
+            },
+            _ => None,
         }
     }
 
@@ -205,12 +396,19 @@ impl Cx<'_> {
         kind: fn(&Element) -> bool,
         under: Option<&str>,
     ) -> Option<(Vec<Element>, Option<String>)> {
+        // A message is not to be found among contacts, nor a file in a note.
+        let known = HOMES.iter().any(|home| self.fronts(*home));
+        let strange = |w: &&str| {
+            let mut homes = HOMES.iter().filter(|(cue, _)| lang::is(cue, w)).peekable();
+            known && homes.peek().is_some() && !homes.any(|home| self.fronts(*home))
+        };
         let find = |said: &str| {
             let mut own = own(said);
             own.retain(|w| Some(w.as_str()) != under);
+            let strange: Vec<&str> = own.iter().map(String::as_str).filter(strange).collect();
             let mut found: Vec<(usize, &Element)> = shown(self.screen)
                 .filter(|e| e.enabled && kind(e))
-                .filter_map(|e| Some((held(&find::label(&e.name), &own)?, e)))
+                .filter_map(|e| Some((held(&find::label(&e.name), &own, &strange)?, e)))
                 .collect();
             let best = found.iter().map(|(n, _)| *n).max()?;
             found.retain(|(n, _)| *n == best);
@@ -358,9 +556,10 @@ impl Cx<'_> {
     /// Writes at the end of a note or a list.
     fn append(&mut self, r: &Request, part: &str, aim: Option<Aim>) -> Option<Out> {
         let (text, x) = (r.slot('t'), r.slot('x'));
-        let sheet = |said: &str| any(said, "w.in_notes") || any(said, "w.sheet");
         let low = plain(x);
-        let open = lang::is("w.back", &low) && sheet(&plain(self.past.before()));
+        // "Open the gift list and add olives": to the list just opened.
+        let open = (lang::is("w.back", &low) || low.is_empty() && home(&plain(text)).is_none())
+            && sheet(&plain(self.past.before()));
         if !open && !matches!(aim, Some(Aim::Thing { .. })) {
             let under = match aim {
                 Some(Aim::Under(tab)) => Some(tab),
@@ -368,13 +567,7 @@ impl Cx<'_> {
             };
             return sheet(&low).then(|| self.choose(x, part, under)).flatten();
         }
-        let fields: Vec<&Element> = shown(self.screen)
-            .filter(|e| e.enabled && e.role == Role::Field)
-            .filter(|e| {
-                let label = find::label(&e.name);
-                !lang::all("c.search").any(|w| holds(&label, w))
-            })
-            .collect();
+        let fields = self.sheets();
         let [e] = fields.as_slice() else {
             return None;
         };
@@ -479,6 +672,11 @@ impl Cx<'_> {
                 "w.new_event",
                 &["c.save", "c.add", "c.ok"],
                 vec![("w.field_title", x), ("w.field_time", value)],
+            ),
+            "contact" => (
+                "w.new_contact",
+                &["c.save", "c.add", "c.ok"],
+                vec![("w.field_name", x), ("w.field_phone", value)],
             ),
             // A name alone may be anyone's: only an address is typed.
             "mail" | "draft" if to.contains('@') => {

@@ -6,6 +6,7 @@
 use super::find::{self, Name};
 use super::lang::{self, say};
 use super::plan::{self, Ahead, Past};
+use super::refer;
 use super::rules::{self, Out};
 use super::{Brain, Eyes, Plan, Screen, Thought};
 use crate::{Act, Caller, Role, Source, State, Terminal, Window};
@@ -165,6 +166,41 @@ struct Memo {
     /// When the wait for the present part's control ends.
     #[serde(skip)]
     awaited: Option<Instant>,
+    /// What the last act may still be bringing up.
+    #[serde(skip)]
+    coming: Coming,
+}
+
+/// What may still appear after an act, which says how long to look at this
+/// screen before looking elsewhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Coming {
+    /// Nothing: the screen stands as it was.
+    #[default]
+    Nothing,
+    /// An application's window, which fills at once or soon after.
+    Window,
+    /// Whatever a press or a page brings.
+    Anything,
+}
+
+impl Coming {
+    fn from(acts: &[Act]) -> Coming {
+        match acts {
+            [Act::Focus { .. } | Act::Move { .. } | Act::Scroll { .. }] => Coming::Nothing,
+            [Act::Open { target }] if !target.contains("://") => Coming::Window,
+            _ => Coming::Anything,
+        }
+    }
+
+    /// How much of the patience goes by before looking elsewhere.
+    fn wait(self, patience: Duration) -> Duration {
+        match self {
+            Coming::Nothing => Duration::ZERO,
+            Coming::Window => patience / 4,
+            Coming::Anything => patience,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -496,6 +532,9 @@ impl Goal {
         }
         self.steps += 1;
         self.memo.before.clone_from(&self.memo.now);
+        if !looking || then.is_some() {
+            self.memo.coming = Coming::from(&plan.acts);
+        }
         self.memo.last = Some(Last {
             key: key(&plan.acts),
             why,
@@ -719,19 +758,31 @@ impl Goal {
                 Out::Missing(want) => {
                     let now = Instant::now();
                     let until = *self.memo.awaited.get_or_insert(now + self.patience);
-                    if now < until {
-                        return Ok(Next::Await(until - now));
+                    let left = until.saturating_duration_since(now);
+                    let gone = self.patience.saturating_sub(left);
+                    let wait = self.memo.coming.wait(self.patience);
+                    if gone < wait {
+                        return Ok(Next::Await(wait - gone));
                     }
                     // Asking where a thing is changes nothing: with no act to
                     // follow it, a thing that is not there is only said so.
-                    let asks =
-                        lang::read(&part).is_some_and(|r| matches!(r.kind, "where" | "show"));
+                    // One said to be somewhere is looked for there.
+                    let placed = self.steps > 0 || refer::home(&lang::plain(&part)).is_some();
+                    let asks = lang::read(&part)
+                        .is_some_and(|r| r.kind == "where" || r.kind == "show" && !placed);
                     if asks && self.texts(false).len() == 1 {
+                        if !left.is_zero() {
+                            return Ok(Next::Await(left));
+                        }
                         let missing = say(tongue, "m.missing", &[("x", &want.said)]);
                         return Ok(Next::Stuck(missing));
                     }
                     if let Some(next) = self.seek(&want, screen, eyes, print) {
                         return Ok(next);
+                    }
+                    // Nowhere else to look, and it may still appear.
+                    if !left.is_zero() {
+                        return Ok(Next::Await(left));
                     }
                     if asked {
                         return Ok(Next::Look);
@@ -897,6 +948,22 @@ fn place(e: &crate::Element) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_may_still_be_loading_is_waited_for() {
+        let patience = Duration::from_millis(400);
+        let wait = |act: Act| Coming::from(&[act]).wait(patience);
+        let open = |target: &str| {
+            wait(Act::Open {
+                target: target.into(),
+            })
+        };
+        assert_eq!(wait(Act::Focus { window: 1 }), Duration::ZERO);
+        assert_eq!(open("Notes"), patience / 4);
+        assert_eq!(open("https://example.com"), patience);
+        assert_eq!(wait(Act::Press { element: 1 }), patience);
+        assert_eq!(Coming::default().wait(patience), Duration::ZERO);
+    }
 
     #[test]
     fn only_a_step_that_ran_settles_a_miss() {

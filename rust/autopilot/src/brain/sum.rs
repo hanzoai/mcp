@@ -169,6 +169,32 @@ fn bare_scale(text: &str) -> bool {
     scale && !words.next().is_some_and(|w| w == "a" || value(w).is_some())
 }
 
+/// What a sum comes to, for where there is no keypad to press it on.
+pub(super) fn worth(text: &str) -> Option<String> {
+    let keys = keyed(text, None)?.concat();
+    let mut total = 0.0;
+    // What is added last: a product still being multiplied out.
+    let (mut term, mut sign) = (0.0, '+');
+    for (at, _) in keys.match_indices(['+', '-', '*', '/', '=']) {
+        let number: f64 = keys[..at]
+            .rsplit(['+', '-', '*', '/'])
+            .next()?
+            .parse()
+            .ok()?;
+        match sign {
+            '*' => term *= number,
+            '/' => term /= number,
+            _ => {
+                total += term;
+                term = if sign == '-' { -number } else { number };
+            }
+        }
+        sign = keys[at..].chars().next()?;
+    }
+    let sum = ((total + term) * 1e9).round() / 1e9;
+    sum.is_finite().then(|| sum.to_string())
+}
+
 fn keyed(text: &str, joiner: Option<&str>) -> Option<Vec<String>> {
     let text = spelled(text.trim_end_matches(['?', '.', '=', '？', '。']));
     let spaced = spaced(&text, joiner);

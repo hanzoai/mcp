@@ -116,6 +116,11 @@ pub(crate) fn finds(act: &Act, elements: &[Element]) -> bool {
     }
 }
 
+/// Whether the window is a browser's.
+pub(crate) fn browses(window: &Window) -> bool {
+    rules::browses(&window.app)
+}
+
 /// Whether the control is a find box with the keyboard: a field named for
 /// searching, or a nameless one the keyboard has just come to. `had` is what
 /// had the keyboard before.

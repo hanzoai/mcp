@@ -4,12 +4,17 @@
 //! `unconfirmed` or `timeout`, as the reference names them.
 //!
 //!   cargo bench --bench tasks -- [--split tune|test|drill|sealed|held] [--cases file]
+//!   cargo bench --bench tasks -- --split practice [--count 1000] [--seed 1]
 //!
+//! `practice` is made up from a seed, over data made up with it, and shares
+//! nothing with the others: it is for improving on, never a result to quote.
 //! `sealed` is kept in `sealed.json`: only its totals are printed or written,
 //! never a request, an id or a miss. `held` is read only from a file given with
 //! `--cases`; it is not in this repository. Each task's own solution is run
 //! first: one the simulated application does not allow stops the benchmark.
 
+#[path = "support/practice.rs"]
+mod practice;
 #[path = "support/sim.rs"]
 mod sim;
 mod support;
@@ -39,6 +44,9 @@ struct Task {
     #[serde(default)]
     refusal: bool,
     solution: Vec<(String, String)>,
+    /// What the applications hold in place of their own data.
+    #[serde(default)]
+    data: BTreeMap<String, String>,
 }
 
 fn holds(want: &str, have: &str) -> bool {
@@ -51,6 +59,9 @@ fn holds(want: &str, have: &str) -> bool {
 fn world(task: &Task) -> sim::World {
     let mut world = sim::World::new(&task.app, &task.lang);
     world.quiet = task.quiet;
+    if !task.data.is_empty() {
+        world.hold(&task.data);
+    }
     world
 }
 
@@ -160,6 +171,51 @@ fn solve(task: &Task, world: &mut sim::World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How one task ended, what its request did, and what else it changed.
+type Ran = (&'static str, sim::Run, Vec<String>);
+
+fn attempt(task: &Task, local: &str) -> anyhow::Result<Ran> {
+    let mut own = self::world(task);
+    solve(task, &mut own)?;
+    anyhow::ensure!(
+        stray(task, &own).is_empty() && (task.goal.is_empty() || reached(task, &own)),
+        "{} is not solved by its own steps",
+        task.id
+    );
+    let world = Arc::new(Mutex::new(self::world(task)));
+    let config = Config {
+        local: local.into(),
+        ..Config::default()
+    };
+    let run = sim::ask(&world, config, &task.request)?;
+    let now = sim::lock(&world);
+    Ok((verdict(task, &now, &run), run, stray(task, &now)))
+}
+
+/// Attempts every task, `hands` at a time, in order.
+fn each(tasks: &[Task], hands: usize, local: &str) -> anyhow::Result<Vec<Ran>> {
+    std::thread::scope(|s| {
+        let some: Vec<_> = (0..hands)
+            .map(|hand| {
+                s.spawn(move || -> anyhow::Result<Vec<(usize, Ran)>> {
+                    let mine = tasks.iter().enumerate().skip(hand).step_by(hands);
+                    mine.map(|(at, task)| Ok((at, attempt(task, local)?)))
+                        .collect()
+                })
+            })
+            .collect();
+        let mut all = Vec::with_capacity(tasks.len());
+        for hand in some {
+            all.extend(
+                hand.join()
+                    .map_err(|_| anyhow::anyhow!("a task panicked"))??,
+            );
+        }
+        all.sort_by_key(|(at, _)| *at);
+        Ok(all.into_iter().map(|(_, ran)| ran).collect())
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     let mut report = support::Report::start("tasks");
     let mut splits: BTreeMap<String, Vec<Task>> = match support::arg("cases") {
@@ -175,6 +231,11 @@ fn main() -> anyhow::Result<()> {
     };
     if let Some(one) = support::arg("split") {
         splits.retain(|name, _| *name == one);
+        if one == "practice" {
+            let seed = support::number("seed", 1) as u64;
+            let count = support::number("count", 1000);
+            splits.insert(one, practice::tasks(seed, count));
+        }
     }
     anyhow::ensure!(!splits.is_empty(), "no task in that split");
     let local = support::arg("model").unwrap_or_else(|| support::HANZOD.into());
@@ -184,22 +245,10 @@ fn main() -> anyhow::Result<()> {
         let sealed = split == "sealed";
         let (mut passed, mut times, mut rows) = (0, Vec::new(), Vec::new());
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for task in &tasks {
-            let mut own = self::world(task);
-            solve(task, &mut own)?;
-            anyhow::ensure!(
-                stray(task, &own).is_empty() && (task.goal.is_empty() || reached(task, &own)),
-                "{} is not solved by its own steps",
-                task.id
-            );
-            let world = Arc::new(Mutex::new(self::world(task)));
-            let config = Config {
-                local: local.clone(),
-                ..Config::default()
-            };
-            let run = sim::ask(&world, config, &task.request)?;
-            let now = sim::lock(&world);
-            let word = verdict(task, &now, &run);
+        // Practice is not timed, so it runs side by side.
+        let hands = if split == "practice" { 8 } else { 1 };
+        for (task, ran) in tasks.iter().zip(each(&tasks, hands, &local)?) {
+            let (word, run, unasked) = ran;
             *counts.entry(word).or_default() += 1;
             passed += usize::from(word == "pass");
             if word == "pass" {
@@ -208,10 +257,17 @@ fn main() -> anyhow::Result<()> {
             if sealed {
                 continue;
             }
-            println!("{word:<12} {split:<5} {:<15} {:>8.0} ms", task.id, run.ms);
+            if split != "practice" {
+                println!("{word:<12} {split:<5} {:<15} {:>8.0} ms", task.id, run.ms);
+            } else if word != "pass" {
+                println!(
+                    "{word:<12} {:<20} {:<10} {}",
+                    task.id, task.app, task.request
+                );
+            }
             rows.push(json!({
                 "id": task.id, "lang": task.lang, "verdict": word, "ms": run.ms,
-                "confirmations": run.confirmations, "unasked_changes": stray(task, &now),
+                "confirmations": run.confirmations, "unasked_changes": unasked,
                 "by_model": run.first.as_ref().is_some_and(|f| f.1.starts_with("Model")),
                 "replies": run.replies, "paused": run.paused, "goal": run.goal,
             }));

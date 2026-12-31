@@ -5,7 +5,7 @@
 use super::apps::Apps;
 use super::find::{self, name, Name};
 use super::lang::{self, say, Request};
-use super::sum::{pad, sequence, sum};
+use super::sum::{pad, sequence, sum, worth};
 use super::terminal::{into, name_of, one, reply, status, terminals, typed};
 use super::{Eyes, Menus, Plan, Screen, Thought};
 use crate::guard;
@@ -66,6 +66,11 @@ const FOLDERS: &[&str] = &[
 fn named(app: &str, names: &[&str]) -> bool {
     app.split(|c: char| !c.is_alphanumeric())
         .any(|word| names.iter().any(|n| word.starts_with(n)))
+}
+
+/// Whether the application shows pages.
+pub(super) fn browses(app: &str) -> bool {
+    named(&lang::plain(app), BROWSERS)
 }
 
 /// Whether a label says it holds a password or a code.
@@ -883,7 +888,7 @@ impl Cx<'_> {
         let screen = self.screen;
         let found = find::matches(&want, shown(screen));
         let Some(first) = found.first().copied() else {
-            return Out::Missing(want);
+            return self.choice(&low).unwrap_or(Out::Missing(want));
         };
         if found.iter().any(|e| self.eyes.on(e).is_some()) {
             if lang::is("w.on", &low) {
@@ -1400,6 +1405,17 @@ impl Cx<'_> {
         } else {
             words.join(" ")
         }
+    }
+
+    /// One of the choices that stand alone: Small, Medium, Large.
+    pub(super) fn choice(&mut self, low: &str) -> Option<Out> {
+        let e = shown(self.screen)
+            .find(|e| e.enabled && e.role == Role::Radio && find::label(&e.name) == low)?;
+        Some(if self.eyes.on(e) == Some(true) {
+            Out::Say(self.say("m.already_on", &[("x", e.name.trim())]))
+        } else {
+            self.press(e, Vec::new(), true)
+        })
     }
 
     fn whereabouts(&mut self, said: &str) -> Out {
@@ -2025,6 +2041,7 @@ impl Cx<'_> {
                 .unwrap_or(Out::Unknown { question: false }),
             "sum" => self
                 .keypad(x, None)
+                .or_else(|| worth(x).map(Out::Say))
                 .unwrap_or(Out::Unknown { question: true }),
             "undo_key" => self.shortcut("undo"),
             what @ ("back" | "forward" | "reload") => self.page(what),
@@ -2151,6 +2168,21 @@ impl Cx<'_> {
     /// does to a thing, points back at or implies.
     pub fn read(&mut self, part: &str) -> Out {
         self.past.hear(part);
+        let meant = super::deed::meant(part);
+        let part = meant.as_deref().unwrap_or(part);
+        // "Set a reminder to buy milk" says more of a reminder than of setting.
+        let said = lang::read(part).map_or(usize::MAX, |r| r.weight);
+        if let Some(deed) = lang::deed(part).filter(|d| d.weight > said) {
+            // "Write the build is done" is to be written, where no such thing
+            // is on a list here.
+            let here = deed.kind == "did";
+            let out = self
+                .deed(part)
+                .or_else(|| (!here).then(|| self.away(part)).flatten());
+            if let Some(out) = out {
+                return out;
+            }
+        }
         let out = self.stated(part);
         match out {
             Out::Unknown { .. } | Out::Missing(_) | Out::Ask(_) | Out::Twins(..)

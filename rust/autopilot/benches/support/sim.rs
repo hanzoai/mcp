@@ -341,6 +341,15 @@ impl World {
         }
     }
 
+    /// Puts `data` in place of everything of its kinds.
+    pub fn hold(&mut self, data: &BTreeMap<String, String>) {
+        let kind = |key: &str| key.split('.').next().unwrap_or_default().to_string();
+        let kinds: Vec<String> = data.keys().map(|k| kind(k)).collect();
+        self.state
+            .retain(|k, _| kind(k) == "set" || !kinds.contains(&kind(k)));
+        self.state.extend(data.clone());
+    }
+
     pub fn get(&self, key: &str) -> &str {
         self.state.get(key).map_or("", String::as_str)
     }
