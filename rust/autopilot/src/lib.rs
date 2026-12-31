@@ -10,10 +10,25 @@ pub mod brain;
 pub mod guard;
 pub mod memory;
 pub mod pilot;
+pub mod preempt;
+pub mod safety_gate;
+pub mod screen_stream;
 pub mod seat;
 pub mod terminals;
 
 pub use hanzo_computer::{Act, Element, Native, Rect, Role, Tree, Window};
+pub use preempt::{
+    AgentActionLease, InputDisposition, PreemptConfig, PreemptReason, PreemptState, PreemptYield,
+    PreemptionGuard,
+};
+pub use safety_gate::{
+    GateOutcome, KaiNoulDecision, KaiNoulVerdict, PendingAction, SafetyGate, SafetyGateConfig,
+};
+pub use screen_stream::{
+    compute_dhash, compute_frame_diff, compute_l1_delta, FrameBurst, FrameDiffMetrics, PixelFormat,
+    ScreenFrame, ScreenStreamConfig, ScreenStreamError, ScreenStreamRingBuffer, StreamDecision,
+    StreamStats, MAX_BURST_FRAMES,
+};
 
 /// How far it may go. Manual is the default and proposes only. Cowork runs a
 /// step the person allowed and yields when they touch the keyboard. Autopilot
