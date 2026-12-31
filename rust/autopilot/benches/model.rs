@@ -72,6 +72,7 @@ fn screen(w: i32, h: i32) -> Screen {
         })
         .collect();
     Screen {
+        size: (w, h),
         window: Some(window.clone()),
         windows: vec![window],
         elements,

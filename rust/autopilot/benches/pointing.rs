@@ -360,6 +360,7 @@ fn ask(brain: &Brain, picture: Shot, request: &str) -> Answer {
         focused: true,
     };
     let screen = Screen {
+        size: (window.rect.w, window.rect.h),
         window: Some(window.clone()),
         windows: vec![window],
         elements: Vec::new(),

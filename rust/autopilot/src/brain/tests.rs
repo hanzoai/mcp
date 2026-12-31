@@ -555,3 +555,302 @@ fn the_way_to_a_terminal_told_of_is_understood_in_every_language() {
         }
     }
 }
+
+/// hanzod whose one-token choice is the line `pick` finds in the question, or
+/// none, and which answers every other chat with `answer`.
+fn chooser(pick: &'static str, answer: serde_json::Value) -> Stub {
+    Stub::on("127.0.0.1", move |r| {
+        if r.line.contains("/engine/status") {
+            return ok(
+                json!({"active_models": [{"id": "zen7", "accepts": ["text", "image"]}]}),
+            );
+        }
+        if r.line.contains("/models") {
+            return ok(json!({"data": [{"id": "zen7", "loaded": true}]}));
+        }
+        if !r.body["grammar"].is_object() {
+            return super::stub::chat(answer.clone());
+        }
+        let user = r.body["messages"][1]["content"].as_str().unwrap_or("");
+        let label = user
+            .lines()
+            .find(|line| line.ends_with(&format!(" {}", json!(pick))))
+            .and_then(|line| line.split(' ').next())
+            .unwrap_or("0");
+        ok(json!({"choices": [{
+            "message": {"content": label},
+            "logprobs": {"content": [{"logprob": -0.01}]},
+        }]}))
+    })
+}
+
+/// A window of these controls.
+fn window_of(elements: Vec<Element>) -> Screen {
+    Screen {
+        elements,
+        terminals: Vec::new(),
+        ..screen()
+    }
+}
+
+/// Eyes with words in the pixels and a blank picture.
+struct Read(Vec<Word>);
+
+impl Eyes for Read {
+    fn shot(&mut self) -> Result<Shot> {
+        Ok(Shot {
+            w: 100,
+            h: 100,
+            rgba: vec![255; 40_000],
+        })
+    }
+    fn words(&mut self) -> Result<Vec<Word>> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Waits for what was asked ahead.
+fn settled(brain: &Brain) {
+    if let Some(thread) = brain.ahead.lock().expect("ahead").take() {
+        thread.join().expect("ahead");
+    }
+}
+
+fn pictured(request: &super::stub::Request) -> bool {
+    request.body["messages"][1]["content"][0]["type"] == "image_url"
+}
+
+fn long_text() -> Screen {
+    let row = |id: u64, name: &str, x: i32, y: i32| Element {
+        rect: Rect { x, y, w: 40, h: 10 },
+        ..element(id, Role::Text, name)
+    };
+    window_of(vec![
+        row(1, "Call the dentist about the appointment on Thursday", 0, 0),
+        row(2, "10:00", 50, 1),
+        row(3, "Send the signed contract back to the landlord", 0, 20),
+        row(4, "14:00", 50, 21),
+    ])
+}
+
+#[test]
+fn what_is_asked_ahead_is_not_asked_again() {
+    let stub = chooser("Clear", json!({"answer": "two reminders"}));
+    let brain = brain(&stub.url, NONE, false);
+    let shown = long_text();
+    let question = "what reminders do I have?";
+    brain.early(question, &shown, &mut Read(Vec::new()));
+    settled(&brain);
+    assert_eq!(stub.chats().len(), 1, "asked ahead");
+    let thought = brain.think(question, &shown, &mut Read(Vec::new()));
+    assert_eq!(thought.expect("answer"), Thought::Say("two reminders".into()));
+    assert_eq!(stub.chats().len(), 1, "the answer was there");
+    // A control that is named and not showing is chosen ahead too.
+    let shown = window_of(vec![element(13, Role::Button, "Clear")]);
+    brain.early("press wipe", &shown, &mut Read(Vec::new()));
+    settled(&brain);
+    assert_eq!(stub.chats().len(), 2);
+    let thought = brain.think("press wipe", &shown, &mut Read(Vec::new()));
+    assert_eq!(acts(thought.expect("plan")), vec![Act::Press { element: 13 }]);
+    assert_eq!(stub.chats().len(), 2, "the choice was there");
+    // Other words are another question.
+    let _ = brain.think("press erase", &shown, &mut Read(Vec::new()));
+    assert_eq!(stub.chats().len(), 3);
+}
+
+#[test]
+fn what_a_rule_reads_asks_no_model_ahead() {
+    let stub = chooser("Clear", json!({}));
+    let brain = brain(&stub.url, NONE, false);
+    brain.early("press 7", &screen(), &mut Read(Vec::new()));
+    settled(&brain);
+    assert!(stub.lines().is_empty(), "{:?}", stub.lines());
+}
+
+#[test]
+fn a_long_list_is_offered_in_batches_and_no_more_than_four() {
+    let many: Vec<Element> = (1..=260)
+        .map(|i| element(i, Role::Button, &format!("item {i}")))
+        .collect();
+    let shown = window_of(many);
+    let stub = chooser("item 120", json!({"id": "none", "found": false, "x": 0, "y": 0}));
+    let thought = brain(&stub.url, NONE, false)
+        .think("please frobnicate", &shown, &mut Read(Vec::new()))
+        .expect("plan");
+    assert_eq!(acts(thought), vec![Act::Press { element: 120 }]);
+    assert_eq!(stub.chats().len(), 3, "the third batch holds it");
+
+    let stub = chooser("item 240", json!({"found": false, "x": 0, "y": 0}));
+    let thought = brain(&stub.url, NONE, false)
+        .think("please frobnicate", &shown, &mut Read(Vec::new()))
+        .expect("plan");
+    assert!(matches!(thought, Thought::Say(_)), "{thought:?}");
+    let lists = stub.chats().iter().filter(|c| !pictured(c)).count();
+    assert_eq!(lists, 4, "the first and three more");
+}
+
+#[test]
+fn lines_read_in_the_window_are_offered_before_a_picture() {
+    let shown = window_of(vec![element(1, Role::Button, "Back")]);
+    let line = Word {
+        text: "Empty the basket".into(),
+        rect: Rect {
+            x: 20,
+            y: 40,
+            w: 60,
+            h: 10,
+        },
+    };
+    let stub = chooser("Empty the basket", json!({"found": false, "x": 0, "y": 0}));
+    let thought = brain(&stub.url, NONE, false)
+        .think("please frobnicate", &shown, &mut Read(vec![line.clone()]))
+        .expect("plan");
+    assert_eq!(
+        acts(thought),
+        vec![Act::Click {
+            x: 50,
+            y: 45,
+            button: Button::Left,
+            count: 1
+        }]
+    );
+    assert!(!stub.chats().iter().any(pictured), "no picture was needed");
+
+    // Where no line answers either, the picture is looked at.
+    let stub = chooser("nothing", json!({"found": true, "x": 5, "y": 6}));
+    let thought = brain(&stub.url, NONE, false)
+        .think("please frobnicate", &shown, &mut Read(vec![line]))
+        .expect("plan");
+    assert_eq!(
+        acts(thought),
+        vec![Act::Click {
+            x: 5,
+            y: 6,
+            button: Button::Left,
+            count: 1
+        }]
+    );
+    let chats = stub.chats();
+    assert_eq!(chats.iter().position(pictured), Some(chats.len() - 1));
+    assert_eq!(chats.len(), 3, "controls, lines, picture");
+}
+
+#[test]
+fn a_question_is_answered_from_the_text_when_there_is_enough() {
+    let stub = chooser("", json!({"answer": "yes"}));
+    let brain = brain(&stub.url, NONE, false);
+    let ask = |screen: &Screen, question: &str| {
+        brain
+            .think(question, screen, &mut Read(Vec::new()))
+            .expect("answer");
+        let last = stub.chats().pop().expect("chat");
+        (pictured(&last), last.body["messages"][1]["content"].clone())
+    };
+    let (picture, text) = ask(&long_text(), "what is at 10?");
+    assert!(!picture);
+    let text = text.as_str().expect("text");
+    assert!(
+        text.contains("\"Call the dentist about the appointment on Thursday, 10:00\" text"),
+        "{text}"
+    );
+    assert!(ask(&long_text(), "what colour is the icon?").0, "looks");
+    assert!(ask(&window_of(Vec::new()), "what is this?").0, "no text");
+}
+
+#[test]
+fn a_picture_is_sent_no_wider_than_1440() {
+    let wide = Shot {
+        w: 2880,
+        h: 1800,
+        rgba: vec![200; 2880 * 1800 * 4],
+    };
+    let small = narrowed(wide);
+    assert_eq!((small.w, small.h), (1440, 900));
+    assert_eq!(small.rgba.len(), 1440 * 900 * 4);
+    assert!(small.rgba.iter().all(|c| *c == 200));
+    let kept = narrowed(Shot {
+        w: 100,
+        h: 50,
+        rgba: vec![1; 20_000],
+    });
+    assert_eq!((kept.w, kept.h), (100, 50));
+}
+
+#[test]
+fn twins_a_model_picks_among_are_settled_as_a_rules_are() {
+    let pair = |name: &str| {
+        window_of(vec![
+            element(1, Role::Button, name),
+            element(2, Role::Button, name),
+        ])
+    };
+    let stub = chooser("Expand", json!({}));
+    let thought = brain(&stub.url, NONE, false)
+        .guess("please frobnicate", &pair("Expand"), &mut Read(Vec::new()), 0)
+        .expect("plan");
+    let Pick::Twins(plans) = thought else {
+        panic!("{thought:?}")
+    };
+    let pressed: Vec<_> = plans.into_iter().flat_map(|p| p.acts).collect();
+    assert_eq!(
+        pressed,
+        vec![Act::Press { element: 1 }, Act::Press { element: 2 }]
+    );
+    let stub = chooser("Delete", json!({}));
+    let thought = brain(&stub.url, NONE, false)
+        .guess("please frobnicate", &pair("Delete"), &mut Read(Vec::new()), 0)
+        .expect("plan");
+    assert!(matches!(thought, Pick::Which(_)), "{thought:?}");
+}
+
+#[test]
+fn what_was_said_before_is_forgotten_after_a_minute_without_use() {
+    let brain = brain(NONE, NONE, false);
+    let again = || {
+        brain
+            .decide("do it again", &screen(), &mut Read(Vec::new()))
+            .0
+    };
+    let scroll = || brain.decide("scroll down", &screen(), &mut Read(Vec::new()));
+    scroll();
+    assert!(matches!(again(), rules::Out::Act { .. }));
+    scroll();
+    let past = Instant::now().checked_sub(Duration::from_secs(61));
+    *brain.used.lock().expect("used") = past.expect("a minute ago");
+    assert!(matches!(again(), rules::Out::Unknown { .. }));
+}
+
+#[test]
+fn an_answer_is_computed_once_and_a_failure_is_not_kept() {
+    let stub = chooser("", json!({"answer": "yes"}));
+    let held = brain(&stub.url, NONE, false);
+    for _ in 0..3 {
+        held.think("what is at 10?", &long_text(), &mut Read(Vec::new()))
+            .expect("answer");
+    }
+    assert_eq!(stub.chats().len(), 1);
+    // An answer in no readable form is asked for again.
+    let stub = Stub::on("127.0.0.1", |r| {
+        if r.line.contains("/models") {
+            ok(json!({"data": [{"id": "zen7", "loaded": true}]}))
+        } else {
+            ok(json!({"choices": [{"message": {"content": "{"}}]}))
+        }
+    });
+    let held = brain(&stub.url, NONE, false);
+    for _ in 0..2 {
+        assert!(held
+            .think("what is at 10?", &long_text(), &mut Read(Vec::new()))
+            .is_err());
+    }
+    assert_eq!(stub.chats().len(), 2);
+}
+
+#[test]
+fn words_for_a_password_field_are_known_for_what_they_are() {
+    let brain = brain(NONE, NONE, false);
+    let blank = Screen::default();
+    assert!(brain.secret("type hunter2 into the password field", &blank));
+    assert!(!brain.secret("type hunter2 into the name field", &blank));
+    assert!(!brain.secret("press the password button", &blank));
+}

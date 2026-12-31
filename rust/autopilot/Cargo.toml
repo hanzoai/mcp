@@ -34,7 +34,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 # The pointing bench makes its own pictures.

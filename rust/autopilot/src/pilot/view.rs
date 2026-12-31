@@ -1,10 +1,12 @@
 //! The desktop without Hanzo's own windows: a request typed in the quick prompt
-//! is about the window behind it. What was read is kept by the platform alone,
-//! which knows how long each application's word holds.
+//! is about the window behind it. Controls read are kept by the platform alone,
+//! which knows how long each application's word holds; words read in pixels
+//! are kept here for as long as the pixels are the same.
 
 use crate::{Act, Element, Native, Rect, Tree, Window};
 use anyhow::Result;
-use hanzo_computer::{Screen, Shot, Word};
+use hanzo_computer::{Screen, Shot, Status, Word};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::Duration;
 
 /// What `over` answers for one of Hanzo's own windows.
@@ -20,6 +22,8 @@ pub(super) struct View {
     inner: Box<dyn Native>,
     /// Hanzo's own windows, by id.
     own: Vec<u64>,
+    /// The words last read, and the picture they were read in.
+    words: Option<(u64, Vec<Word>)>,
 }
 
 impl View {
@@ -27,6 +31,7 @@ impl View {
         View {
             inner,
             own: Vec::new(),
+            words: None,
         }
     }
 
@@ -71,12 +76,34 @@ impl Native for View {
         self.inner.menu(id)
     }
 
+    fn status(&mut self, window: u64) -> Result<Status> {
+        self.inner.status(window)
+    }
+
+    fn help(&mut self, element: u64) -> Result<String> {
+        self.inner.help(element)
+    }
+
     fn shot(&mut self, rect: Option<Rect>) -> Result<Shot> {
         self.inner.shot(rect)
     }
 
     fn read(&mut self, rect: Option<Rect>) -> Result<Vec<Word>> {
-        self.inner.read(rect)
+        // With no picture to tell by, they are read.
+        let print = self.inner.shot(rect).ok().map(|shot| {
+            let mut hasher = DefaultHasher::new();
+            let area = rect.map(|r| (r.x, r.y, r.w, r.h));
+            (area, shot.w, shot.h, &shot.rgba).hash(&mut hasher);
+            hasher.finish()
+        });
+        if let Some((had, words)) = &self.words {
+            if Some(*had) == print {
+                return Ok(words.clone());
+            }
+        }
+        let words = self.inner.read(rect)?;
+        self.words = print.map(|print| (print, words.clone()));
+        Ok(words)
     }
 
     fn screen(&mut self) -> Result<(i32, i32)> {

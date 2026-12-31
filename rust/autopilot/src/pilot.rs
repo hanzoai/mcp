@@ -27,7 +27,7 @@ use crate::terminals::Watch;
 use crate::{Act, Caller, Event, Hint, Line, Mode, Native, Reported, Step, Terminal};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -144,6 +144,52 @@ impl Default for Pace {
     }
 }
 
+/// Milliseconds a request took: in all, from its words to its end, and of that
+/// reading the screen, choosing what to do and doing it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Took {
+    pub total: u64,
+    pub looking: u64,
+    pub deciding: u64,
+    pub acting: u64,
+}
+
+/// Requests a median is taken of.
+const TIMED: usize = 10;
+
+/// How long requests take: the last one, and the median of the last ten, part
+/// by part. One that waited for the person or for something to happen is not
+/// counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timing {
+    pub last: Took,
+    pub median: Took,
+}
+
+impl Timing {
+    /// Of requests in the order they ended.
+    fn of(took: &VecDeque<Took>) -> Option<Timing> {
+        let median = |part: fn(&Took) -> u64| {
+            let mut all: Vec<u64> = took.iter().map(part).collect();
+            all.sort_unstable();
+            let half = all.len() / 2;
+            match all.len() % 2 {
+                0 => (all[half - 1] + all[half]) / 2,
+                _ => all[half],
+            }
+        };
+        Some(Timing {
+            last: *took.back()?,
+            median: Took {
+                total: median(|t| t.total),
+                looking: median(|t| t.looking),
+                deciding: median(|t| t.deciding),
+                acting: median(|t| t.acting),
+            },
+        })
+    }
+}
+
 /// A step held for the person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
@@ -172,6 +218,9 @@ pub struct Snapshot {
     /// What Hanzo has said unasked, while it may be answered.
     #[serde(default)]
     pub hint: Option<Hint>,
+    /// How long requests take.
+    #[serde(default)]
+    pub timing: Option<Timing>,
 }
 
 #[derive(Default)]
@@ -212,6 +261,11 @@ impl Shared {
 }
 
 enum Command {
+    /// The words of a request so far.
+    Early {
+        text: String,
+        at: Instant,
+    },
     Ask {
         goal: u64,
         by: Caller,
@@ -337,6 +391,16 @@ impl Pilot {
     pub fn set_cloud(&self, on: bool) {
         lock(&self.shared.state).cloud = on;
         self.send(Command::Cloud(on));
+    }
+
+    /// The words of the person's request so far, as they are heard or typed:
+    /// pass them at each pause, as they would be given to `ask`. What they will
+    /// need is made ready, and nothing is done until `ask` has the final words.
+    pub fn early(&self, words: impl Into<String>) {
+        self.send(Command::Early {
+            text: words.into(),
+            at: Instant::now(),
+        });
     }
 
     pub fn ask(&self, text: impl Into<String>) -> u64 {
@@ -543,6 +607,7 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
         match got {
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return core.quit(),
             Ok(Command::Silence { step, epoch }) => core.silence(step, epoch),
+            Ok(Command::Early { text, at }) => core.early(&text, at),
             Ok(Command::Read(read)) => read(&core.parts.store),
             Ok(Command::Ask {
                 goal,
@@ -597,5 +662,26 @@ fn serve(mut core: run::Core, inbox: &Receiver<Command>) {
         core.alarm();
         core.resume_limits();
         core.advance();
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+
+    #[test]
+    fn the_last_and_the_middle_of_each_part() {
+        assert_eq!(Timing::of(&VecDeque::new()), None);
+        let took = |total, looking| Took {
+            total,
+            looking,
+            ..Took::default()
+        };
+        let all: VecDeque<Took> = [took(9, 1), took(1, 5), took(5, 3)].into();
+        let timing = Timing::of(&all).expect("some");
+        assert_eq!(timing.last, took(5, 3));
+        assert_eq!(timing.median, took(5, 3));
+        let two: VecDeque<Took> = [took(10, 2), took(20, 4)].into();
+        assert_eq!(Timing::of(&two).expect("some").median, took(15, 3));
     }
 }

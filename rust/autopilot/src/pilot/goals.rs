@@ -2,10 +2,9 @@
 //! works the screen at a time; goals that only touch different terminals take
 //! turns side by side.
 
-use super::lock;
 use super::run::{Core, Job, Sight};
-use super::Parts;
-use crate::brain::{self, Goal, Next, Said, Status, Wait, STEPS};
+use super::{lock, Parts, Timing, Took, TIMED};
+use crate::brain::{self, Goal, Next, Said, Screen, Status, Wait, STEPS};
 use crate::{Caller, Event, Risk};
 use crate::{Terminal, Window};
 use anyhow::Result;
@@ -15,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a named control may take to appear.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// How far back the pointer is remembered.
+const TRAIL: Duration = Duration::from_secs(3);
 
 /// An unfinished goal in hand.
 pub(super) struct Run {
@@ -32,6 +33,13 @@ pub(super) struct Run {
     parked: bool,
     /// Looks in a row that found nothing to do.
     looks: usize,
+    /// Where the pointer was when the words were spoken.
+    point: Option<(i32, i32)>,
+    /// When the words came, and what has been spent on them since.
+    began: Instant,
+    took: Took,
+    /// It waited on the person or on something to happen: its time is theirs.
+    waited: bool,
 }
 
 impl Run {
@@ -46,6 +54,10 @@ impl Run {
             blocked: false,
             parked: false,
             looks: 0,
+            point: None,
+            began: since,
+            took: Took::default(),
+            waited: false,
         }
     }
 
@@ -55,6 +67,10 @@ impl Run {
             && self.goal.wait.is_none()
             && matches!(self.goal.state, Status::Waiting | Status::Working)
     }
+}
+
+fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn now() -> u64 {
@@ -95,11 +111,13 @@ impl Core {
                 goal.ask = Some("A secret in it was not saved; say that part again.".into());
             }
             let id = goal.id;
-            let run = Run::new(
+            let mut run = Run::new(
                 goal,
                 Instant::now(),
                 self.shared.epoch.load(Ordering::SeqCst),
             );
+            // What it took before the restart is not known.
+            run.waited = true;
             self.goals.insert(id, run);
             self.save(id);
         }
@@ -138,8 +156,77 @@ impl Core {
         }
     }
 
+    /// Counts time spent on a goal.
+    pub(super) fn timed(&mut self, id: u64, spent: impl FnOnce(&mut Took)) {
+        if let Some(run) = self.goals.get_mut(&id) {
+            spent(&mut run.took);
+        }
+    }
+
+    /// Records how long a goal that came to its end took.
+    fn clock(&mut self, id: u64) {
+        let Some(run) = self.goals.get(&id).filter(|r| !r.waited) else {
+            return;
+        };
+        if self.took.len() == TIMED {
+            self.took.pop_front();
+        }
+        self.took.push_back(Took {
+            total: millis(run.began),
+            ..run.took
+        });
+        lock(&self.shared.state).timing = Timing::of(&self.took);
+    }
+
+    /// Notes where the pointer is as words of a request arrive.
+    fn mark_pointer(&mut self, at: Instant) {
+        while self
+            .trail
+            .front()
+            .is_some_and(|(then, _)| at.saturating_duration_since(*then) > TRAIL)
+        {
+            self.trail.pop_front();
+        }
+        if let Ok(point) = self.parts.native.pointer() {
+            self.trail.push_back((at, point));
+        }
+    }
+
+    /// The words of a request so far: what they will need is made ready.
+    /// Nothing is done.
+    pub(super) fn early(&mut self, text: &str, at: Instant) {
+        self.mark_pointer(at);
+        let words = match brain::heard(text) {
+            Said::Request | Said::Question => text.to_string(),
+            Said::Instead(rest) => rest,
+            _ => return,
+        };
+        // While a goal works the screen, what is on it now will not be.
+        if self.busy() {
+            return;
+        }
+        // A screen that cannot be read is reported when the request is made.
+        let Ok(screen) = self.look() else {
+            return;
+        };
+        let epoch = self.epoch();
+        let Parts { brain, native, .. } = &mut self.parts;
+        let mut sight = Sight {
+            native: native.as_mut(),
+            rect: screen.window.as_ref().map(|w| w.rect),
+            shared: self.shared.clone(),
+            epoch,
+            turn: None,
+            point: self.trail.front().map(|(_, point)| *point),
+        };
+        brain.early(&words, &screen, &mut sight);
+    }
+
     /// A goal is over.
     pub(super) fn end(&mut self, id: u64, state: Status, last: &str) {
+        if matches!(state, Status::Done | Status::Failed) {
+            self.clock(id);
+        }
         self.change(id, |run| {
             run.goal.state = state;
             if state != Status::Done {
@@ -168,6 +255,7 @@ impl Core {
     /// Holds a goal for the person, with what it wants to know.
     pub(super) fn ask_person(&mut self, id: u64, question: String) {
         self.change(id, |run| {
+            run.waited = true;
             run.goal.state = Status::Held;
             run.goal.last.clone_from(&question);
             run.goal.ask = Some(question);
@@ -180,6 +268,7 @@ impl Core {
     /// Its step is with the person.
     pub(super) fn holding(&mut self, id: u64, step: u64, reason: &str) {
         self.change(id, |run| {
+            run.waited = true;
             run.goal.state = Status::Held;
             run.goal.step = Some(step);
             run.goal.ask = None;
@@ -237,6 +326,7 @@ impl Core {
     pub(super) fn park(&mut self, id: u64) {
         self.change(id, |run| {
             run.parked = true;
+            run.waited = true;
             run.goal.state = Status::Waiting;
             run.goal.last = "you are using the computer".into();
         });
@@ -428,12 +518,30 @@ impl Core {
                 self.unpark();
             }
         }
+        // What "this" means is under the pointer as it was when it was said.
+        let point = (by == Caller::Person)
+            .then(|| {
+                self.mark_pointer(at);
+                let first = self.trail.front().map(|(_, point)| *point);
+                self.trail.clear();
+                first
+            })
+            .flatten();
         let mut goal = Goal::new(&text);
+        let blank = Screen::default();
+        if goal
+            .parts
+            .iter()
+            .any(|p| self.parts.brain.secret(&p.text, &blank))
+        {
+            goal.hide();
+        }
         goal.id = id;
         goal.by = by;
         goal.created = now();
         let mut run = Run::new(goal, at, epoch);
         run.turn = turn;
+        run.point = point;
         self.goals.insert(id, run);
         self.save(id);
     }
@@ -453,7 +561,11 @@ impl Core {
         self.drop_held(|job| job.goal == id);
         lock(&self.shared.state).paused = None;
         self.failed.clear();
+        let secret = self.parts.brain.secret(text, &Screen::default());
         self.change(id, |run| {
+            if secret {
+                run.goal.hide();
+            }
             run.goal.answer(text);
             // Words from elsewhere are not the person's own from here on.
             if by != Caller::Person {
@@ -574,8 +686,12 @@ impl Core {
         if !self.live(epoch) || lock(&self.shared.halted).contains(&id) {
             return self.end(id, Status::Stopped, "stopped");
         }
+        let began = Instant::now();
         self.calm();
-        let screen = match self.look() {
+        let looked = self.look();
+        let spent = millis(began);
+        self.timed(id, |took| took.looking += spent);
+        let screen = match looked {
             Ok(screen) => screen,
             Err(e) => {
                 let why = format!("The screen could not be read: {e}");
@@ -590,6 +706,8 @@ impl Core {
         let quick = (goal.by == Caller::Person && !goal.long())
             .then(|| self.goals.get(&id).map(|r| r.turn))
             .flatten();
+        let point = self.goals.get(&id).and_then(|r| r.point);
+        let began = Instant::now();
         let next: Result<Next> = {
             let Parts { brain, native, .. } = &mut self.parts;
             let rect = screen.window.as_ref().map(|w| w.rect);
@@ -600,9 +718,12 @@ impl Core {
                 epoch,
                 // Only a quick request of the person is replaced by their next.
                 turn: quick,
+                point,
             };
             goal.next(brain, &screen, &mut sight)
         };
+        let spent = millis(began);
+        self.timed(id, |took| took.deciding += spent);
         if !self.live(epoch) || lock(&self.shared.halted).contains(&id) {
             return self.end(id, Status::Stopped, "stopped");
         }
@@ -689,6 +810,7 @@ impl Core {
                 self.change(id, |run| {
                     run.goal = goal;
                     run.screen = false;
+                    run.waited = true;
                 });
                 self.free(id);
                 // It may have happened already.

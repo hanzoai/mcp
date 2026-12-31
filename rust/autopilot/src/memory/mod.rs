@@ -542,7 +542,8 @@ impl Store {
 
     /// Saves a goal as it stands, secrets removed.
     pub fn keep(&mut self, goal: &Goal) -> Result<()> {
-        let mut body = serde_json::to_value(goal)?;
+        let hidden = goal.kept();
+        let mut body = serde_json::to_value(hidden.as_ref().unwrap_or(goal))?;
         scrub(&mut body);
         self.db
             .prepare_cached(

@@ -2,7 +2,7 @@
 //! and says what comes next: the acts this screen allows, something to wait
 //! for, a question, or that the goal is reached.
 
-use super::{lang, Brain, Screen, Wait, SHOWN};
+use super::{lang, Brain, Model, Models, Screen, Wait, SHOWN};
 use crate::{Element, Role, State};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -35,6 +35,8 @@ const LINES: usize = 12;
 const GLANCE: usize = 2;
 /// Acts one answer may hold.
 const MOST: usize = 12;
+/// Rows of the screen a question is answered from.
+const ROWS: usize = 200;
 
 /// What was done toward a goal, for a model.
 #[derive(Default)]
@@ -78,11 +80,11 @@ fn named(screen: &Screen) -> impl Iterator<Item = &Element> {
 
 /// The controls a model is shown, in their order on the screen. Of too many,
 /// those the goal speaks of are kept before the rest.
-fn shown<'a>(goal: &str, screen: &'a Screen) -> Vec<&'a Element> {
+fn shown<'a>(goal: &str, screen: &'a Screen, most: usize) -> Vec<&'a Element> {
     let mut all: Vec<(usize, &Element)> = named(screen).enumerate().collect();
-    if all.len() > SHOWN {
+    if all.len() > most {
         all.sort_by_cached_key(|(at, e)| (!spoken(goal, &e.name), *at));
-        all.truncate(SHOWN);
+        all.truncate(most);
         all.sort_by_key(|(at, _)| *at);
     }
     all.into_iter().map(|(_, e)| e).collect()
@@ -110,8 +112,29 @@ pub(super) fn controls(screen: &Screen) -> u64 {
     hasher.finish()
 }
 
+/// Whether `next` is text standing to the right of `last` on its line.
+fn beside(last: &Element, next: &Element) -> bool {
+    let text = |e: &Element| {
+        matches!(e.role, Role::Text | Role::Item) && e.value.is_none() && e.on.is_none()
+    };
+    let (a, b) = (last.rect, next.rect);
+    text(last) && text(next) && (a.center().1 - b.center().1).abs() < a.h.min(b.h) / 2
+        // A cell and the text inside it are not two columns.
+        && b.x >= a.x + a.w - 2
+}
+
 /// The screen in words, for a goal.
 pub(super) fn seen(goal: &str, screen: &Screen) -> String {
+    told(goal, screen, SHOWN, false)
+}
+
+/// The screen in words for a question: the texts of one row are one line, so
+/// which time belongs to which reminder is not lost.
+pub(super) fn answering(part: &str, screen: &Screen) -> String {
+    told(part, screen, ROWS, true)
+}
+
+fn told(goal: &str, screen: &Screen, most: usize, rows: bool) -> String {
     let mut out = String::new();
     let titles = |front: bool| {
         let windows = screen.windows.iter().filter(move |w| w.focused == front);
@@ -120,8 +143,11 @@ pub(super) fn seen(goal: &str, screen: &Screen) -> String {
     };
     out.push_str(&format!("In front: {}\n", titles(true)));
     out.push_str(&format!("Other windows: {}\n", titles(false)));
-    let controls = shown(goal, screen);
-    for e in &controls {
+    let controls = shown(goal, screen, most);
+    let lines = controls.chunk_by(|a, b| rows && beside(a, b));
+    for row in lines {
+        let e = row[0];
+        let said: Vec<String> = row.iter().map(|e| name(e)).collect();
         let value = match (&e.value, e.on) {
             (Some(value), _) => format!(" = {}", json!(short(value, 200))),
             (None, Some(on)) => format!(" = {}", if on { "on" } else { "off" }),
@@ -129,7 +155,7 @@ pub(super) fn seen(goal: &str, screen: &Screen) -> String {
             (None, None) => String::new(),
         };
         let role = format!("{:?}", e.role).to_lowercase();
-        out.push_str(&format!("{} {role}{value}\n", json!(name(e))));
+        out.push_str(&format!("{} {role}{value}\n", json!(said.join(", "))));
     }
     let more = named(screen).count() - controls.len();
     if more > 0 {
@@ -276,7 +302,7 @@ fn nameless(screen: &Screen) -> bool {
 fn answer(goal: &str, screen: &Screen) -> Value {
     let text = || json!({"type": "string"});
     let one = |of: &[&str]| json!({"type": "string", "enum": of});
-    let controls = shown(goal, screen);
+    let controls = shown(goal, screen, SHOWN);
     let names = |wanted: fn(&Element) -> bool| -> Vec<String> {
         let kept = controls.iter().filter(|e| wanted(e));
         let mut names: Vec<String> = kept.map(|e| name(e)).collect();
@@ -322,46 +348,55 @@ fn answer(goal: &str, screen: &Screen) -> Value {
 impl Brain {
     pub(super) fn review(&self, goal: &str, past: &Past, screen: &Screen) -> Result<Review> {
         let model = self.models.pick(false)?;
-        let mut user = format!(
-            "Now:\n{}\nGoal: {goal}\nActs done:\n{}",
-            seen(goal, screen),
-            list(&past.done)
-        );
-        if !past.gone.is_empty() {
-            let gone = past.gone.join(", ");
-            user.push_str(&format!("No longer shown after the last one: {gone}\n"));
-        }
-        if !past.vain.is_empty() {
-            user.push_str(&format!(
-                "Tried, and nothing changed:\n{}",
-                list(&past.vain)
-            ));
-        }
-        let said = self
-            .models
-            .ask(&model, REVIEW, json!(user), answer(goal, screen), 800, None)?
-            .value;
-        let ahead = match said["next"].as_str() {
-            Some("done") => Ahead::Done,
-            Some("ask") => Ahead::Ask,
-            Some("wait") => {
-                let step = &said["until"];
-                Ahead::Wait(until(step), wait(goal, step, screen))
-            }
-            Some("act") => {
-                let steps = said["steps"].as_array().map_or(&[][..], Vec::as_slice);
-                // To take back what was just done is to have nothing left to do.
-                if !past.done.is_empty() && steps.first().is_some_and(|s| undoes(goal, s)) {
-                    Ahead::Done
-                } else {
-                    Ahead::Act(steps.iter().filter_map(|s| request(goal, s)).collect())
-                }
-            }
-            _ => return Err(anyhow!("{} did not say what comes next", model.name)),
-        };
-        let at = said["at"].as_str().unwrap_or_default().trim().to_string();
-        Ok(Review { at, ahead })
+        review(&self.models, &model, goal, past, screen)
     }
+}
+
+pub(super) fn review(
+    models: &Models,
+    model: &Model,
+    goal: &str,
+    past: &Past,
+    screen: &Screen,
+) -> Result<Review> {
+    let mut user = format!(
+        "Now:\n{}\nGoal: {goal}\nActs done:\n{}",
+        seen(goal, screen),
+        list(&past.done)
+    );
+    if !past.gone.is_empty() {
+        let gone = past.gone.join(", ");
+        user.push_str(&format!("No longer shown after the last one: {gone}\n"));
+    }
+    if !past.vain.is_empty() {
+        user.push_str(&format!(
+            "Tried, and nothing changed:\n{}",
+            list(&past.vain)
+        ));
+    }
+    let said = models
+        .ask(model, REVIEW, json!(user), answer(goal, screen), 800, None)?
+        .value;
+    let ahead = match said["next"].as_str() {
+        Some("done") => Ahead::Done,
+        Some("ask") => Ahead::Ask,
+        Some("wait") => {
+            let step = &said["until"];
+            Ahead::Wait(until(step), wait(goal, step, screen))
+        }
+        Some("act") => {
+            let steps = said["steps"].as_array().map_or(&[][..], Vec::as_slice);
+            // To take back what was just done is to have nothing left to do.
+            if !past.done.is_empty() && steps.first().is_some_and(|s| undoes(goal, s)) {
+                Ahead::Done
+            } else {
+                Ahead::Act(steps.iter().filter_map(|s| request(goal, s)).collect())
+            }
+        }
+        _ => return Err(anyhow!("{} did not say what comes next", model.name)),
+    };
+    let at = said["at"].as_str().unwrap_or_default().trim().to_string();
+    Ok(Review { at, ahead })
 }
 
 #[test]

@@ -124,6 +124,7 @@ fn serve(pilot: &Pilot, caller: Caller, action: &str, args: &Value) -> Result<Va
                 "pending": now.pending.iter().map(held).collect::<Vec<_>>(),
                 "grants": now.grants,
                 "paused": now.paused,
+                "timing": now.timing,
             }))
         }
         "history" => {

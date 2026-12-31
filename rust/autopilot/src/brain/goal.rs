@@ -8,7 +8,7 @@ use super::lang::{self, say};
 use super::plan::{self, Ahead, Past};
 use super::refer;
 use super::rules::{self, Out};
-use super::{Brain, Eyes, Plan, Screen, Thought};
+use super::{Brain, Eyes, Pick, Plan, Screen, Thought};
 use crate::{Act, Caller, Role, Source, State, Terminal, Window};
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -158,6 +158,9 @@ struct Memo {
     before: Vec<String>,
     /// The rules said no.
     refused: bool,
+    /// Words in it are meant for a password field, so it is not written down.
+    #[serde(skip)]
+    private: bool,
     /// What the person added when asked.
     answers: Vec<String>,
     /// For a terminal wait: its text when the wait began, and whether it worked.
@@ -304,6 +307,26 @@ impl Goal {
             map.remove("memo");
         }
         value
+    }
+
+    /// Keeps its words out of the record.
+    pub(crate) fn hide(&mut self) {
+        self.memo.private = true;
+    }
+
+    /// The record as it is written down: what was meant for a password field
+    /// is left out.
+    pub(crate) fn kept(&self) -> Option<Goal> {
+        self.memo.private.then(|| {
+            let mut goal = self.clone();
+            let hidden = hanzo_redact::REDACTED.to_string();
+            goal.text.clone_from(&hidden);
+            for part in &mut goal.parts {
+                part.text.clone_from(&hidden);
+            }
+            goal.memo.answers.clear();
+            goal
+        })
     }
 
     /// Everything the person said: what the guard reads their meaning from.
@@ -739,6 +762,7 @@ impl Goal {
                     }
                 }
                 Out::No(text) => {
+                    self.memo.private |= text == say(tongue, "m.secret", &[]);
                     self.memo.refused = true;
                     return Ok(Next::Stuck(text));
                 }
@@ -790,11 +814,20 @@ impl Goal {
                     // Looked everywhere a rule knows; the model sees the controls once.
                     let missing = say(tongue, "m.missing", &[("x", &want.said)]);
                     let why = match brain.guess(&part, screen, eyes, tongue) {
-                        Ok(Thought::Act(plan)) if !self.tried(&plan.acts, print) => {
+                        Ok(Pick::One(Thought::Act(plan))) if !self.tried(&plan.acts, print) => {
                             return Ok(self.take(plan, print, true, None, false));
                         }
+                        Ok(Pick::Twins(plans)) => {
+                            match plans.into_iter().find(|p| !self.tried(&p.acts, print)) {
+                                Some(plan) => {
+                                    return Ok(self.take(plan, print, true, None, false))
+                                }
+                                None => missing,
+                            }
+                        }
+                        Ok(Pick::Which(text)) => return Ok(Next::Ask(text)),
                         // No model: the honest end, with what came nearest.
-                        Ok(Thought::Ask(text)) => format!("{missing} {text}"),
+                        Ok(Pick::One(Thought::Ask(text))) => format!("{missing} {text}"),
                         Ok(_) => missing,
                         Err(e) => format!("{missing} {e}"),
                     };
@@ -828,11 +861,19 @@ impl Goal {
                         }
                     }
                     asked = true;
-                    match brain.step(&part, &self.done_in_part(), screen)? {
-                        Some(Some(plan)) => {
-                            if self.tried(&plan.acts, print) {
+                    let step = brain.step(&part, &self.done_in_part(), screen, eyes)?;
+                    match step {
+                        Some(Some(thought)) => {
+                            let plans = match thought {
+                                Pick::One(Thought::Act(plan)) => vec![plan],
+                                Pick::Twins(plans) => plans,
+                                Pick::Which(text) => return Ok(Next::Ask(text)),
+                                _ => Vec::new(),
+                            };
+                            let Some(plan) = plans.into_iter().find(|p| !self.tried(&p.acts, print))
+                            else {
                                 return Ok(Next::Stuck(say(tongue, "m.same", &[])));
-                            }
+                            };
                             if !self.memo.chosen.insert(key(&plan.acts)) {
                                 self.finish();
                                 asked = false;

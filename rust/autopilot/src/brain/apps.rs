@@ -13,12 +13,16 @@ pub(super) struct App {
     pub open: String,
     /// Every name it goes by, folded.
     keys: Vec<String>,
+    /// What the system knows it as: its entry's file, else its name.
+    id: String,
 }
 
 pub(super) struct Apps {
     roots: Vec<PathBuf>,
     list: Vec<App>,
     watch: watch::Watch,
+    /// The `id` of the browser the person has chosen.
+    browser: fn() -> Option<String>,
 }
 
 impl Apps {
@@ -34,6 +38,19 @@ impl Apps {
 
 /// Menus nest applications one or two folders down.
 const DEPTH: u8 = 3;
+
+/// The names one browser is asked for by; any other word for one means the
+/// person's own.
+const BRANDS: &[&str] = &[
+    "safari",
+    "firefox",
+    "chrome",
+    "chromium",
+    "google chrome",
+    "edge",
+    "msedge",
+    "microsoft edge",
+];
 
 /// The browser and the mail application each system comes with, then others.
 const BROWSERS: &[&str] = if cfg!(target_os = "macos") {
@@ -52,7 +69,10 @@ const MAIL: &[&str] = if cfg!(windows) {
 impl Apps {
     /// The applications of this system.
     pub fn system() -> Apps {
-        Apps::new(roots())
+        Apps {
+            browser: default::browser,
+            ..Apps::new(roots())
+        }
     }
 
     pub fn new(roots: Vec<PathBuf>) -> Apps {
@@ -60,6 +80,7 @@ impl Apps {
             roots,
             list: Vec::new(),
             watch: watch::Watch::default(),
+            browser: || None,
         };
         apps.read();
         apps
@@ -175,15 +196,28 @@ impl Apps {
             app.keys.iter().any(heard).then_some(6)
         };
         let best = self.list.iter().filter_map(tier).min();
-        let found: Vec<App> = self
+        let mut found: Vec<App> = self
             .list
             .iter()
             .filter(|a| best.is_some() && tier(a) == best)
             .cloned()
             .collect();
-        // "the browser" is one of those installed: the system's own first.
+        // One application entered twice is one.
+        found.dedup_by(|a, b| plain(&a.name) == plain(&b.name));
+        // "the browser" is the one the person has chosen.
+        let generic = meant.contains(&"browser") && !BRANDS.contains(&want.bare.as_str());
+        if generic {
+            let chosen = (self.browser)().map(|id| plain(&id));
+            let own = self.list.iter().find(|a| Some(plain(&a.id)) == chosen);
+            if let Some(app) = own {
+                return vec![app.clone()];
+            }
+        }
+        // Where the choice cannot be told, or a named one is not installed, one
+        // of those the system comes with. Several of one name are asked about.
         for (kind, order) in [("browser", BROWSERS), ("mail", MAIL)] {
-            if meant.contains(&kind) && (found.len() > 1 || found.is_empty()) {
+            let several = found.len() > 1 && (kind == "mail" || generic);
+            if meant.contains(&kind) && (several || found.is_empty()) {
                 let pick = order
                     .iter()
                     .find_map(|name| self.list.iter().find(|a| a.keys.iter().any(|k| k == name)));
@@ -223,6 +257,7 @@ fn walk(dir: &Path, depth: u8, watch: &mut watch::Watch, out: &mut Vec<(String, 
                 let app = App {
                     open: stem.clone(),
                     keys,
+                    id: stem.clone(),
                     name: stem,
                 };
                 out.push((file, Some(app)));
@@ -318,6 +353,7 @@ fn desktop(file: &str, text: &str) -> Option<App> {
         open: program(exec.as_deref()?).unwrap_or_else(|| file.to_string()),
         name,
         keys,
+        id: file.to_string(),
     })
 }
 
@@ -367,6 +403,129 @@ fn roots() -> Vec<PathBuf> {
             ])
             .map(|d| d.join("applications"))
             .collect()
+    }
+}
+
+/// The browser the person has chosen, as the system keeps it.
+mod default {
+    /// The desktop entry that opens a web address: the person's list first,
+    /// then the system's.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub fn browser() -> Option<String> {
+        let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+        let home = var("HOME");
+        let own = var("XDG_CONFIG_HOME").or_else(|| Some(format!("{}/.config", home.as_ref()?)));
+        let shared = var("XDG_CONFIG_DIRS").unwrap_or_else(|| "/etc/xdg".into());
+        let lists = own
+            .into_iter()
+            .chain(shared.split(':').map(str::to_string))
+            .map(std::path::PathBuf::from)
+            .chain(super::roots());
+        lists
+            .filter_map(|dir| std::fs::read_to_string(dir.join("mimeapps.list")).ok())
+            .find_map(|list| chosen(&list))
+    }
+
+    /// The entry a `mimeapps.list` gives web addresses to.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub(super) fn chosen(list: &str) -> Option<String> {
+        let mut lines = list
+            .lines()
+            .skip_while(|l| l.trim() != "[Default Applications]");
+        lines.next()?;
+        let entries = lines
+            .take_while(|l| !l.starts_with('['))
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, _)| {
+                matches!(
+                    k.trim(),
+                    "x-scheme-handler/https" | "x-scheme-handler/http"
+                )
+            });
+        let first = entries.filter_map(|(_, v)| v.split(';').next()).next()?;
+        Some(first.trim().to_string()).filter(|v| !v.is_empty())
+    }
+
+    /// The name of the application Launch Services gives a web address to.
+    #[cfg(target_os = "macos")]
+    pub fn browser() -> Option<String> {
+        use std::ffi::c_void;
+        type Ref = *const c_void;
+        const UTF8: u32 = 0x0800_0100;
+        const VIEWER: u32 = 2;
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFURLCreateWithBytes(
+                allocator: Ref,
+                bytes: *const u8,
+                length: isize,
+                encoding: u32,
+                base: Ref,
+            ) -> Ref;
+            fn CFURLGetFileSystemRepresentation(
+                url: Ref,
+                resolve: u8,
+                buffer: *mut u8,
+                room: isize,
+            ) -> u8;
+            fn CFRelease(object: Ref);
+        }
+        #[link(name = "CoreServices", kind = "framework")]
+        extern "C" {
+            fn LSCopyDefaultApplicationURLForURL(url: Ref, roles: u32, error: *mut Ref) -> Ref;
+        }
+        const PAGE: &[u8] = b"https://hanzo.ai";
+        let mut path = [0u8; 1024];
+        // SAFETY: the bytes and the buffer are live for their lengths, and what
+        // is made here is released here.
+        let found = unsafe {
+            let page = CFURLCreateWithBytes(
+                std::ptr::null(),
+                PAGE.as_ptr(),
+                PAGE.len() as isize,
+                UTF8,
+                std::ptr::null(),
+            );
+            if page.is_null() {
+                return None;
+            }
+            let app = LSCopyDefaultApplicationURLForURL(page, VIEWER, std::ptr::null_mut());
+            CFRelease(page);
+            if app.is_null() {
+                return None;
+            }
+            let ok = CFURLGetFileSystemRepresentation(app, 1, path.as_mut_ptr(), 1024);
+            CFRelease(app);
+            ok != 0
+        };
+        let end = path.iter().position(|b| *b == 0)?;
+        let path = std::path::Path::new(std::str::from_utf8(path.get(..end)?).ok()?);
+        found.then(|| path.file_stem()?.to_str().map(str::to_string))?
+    }
+
+    /// The name of the program Windows opens a web address with.
+    #[cfg(windows)]
+    pub fn browser() -> Option<String> {
+        use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCSTR_FRIENDLYAPPNAME};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (scheme, verb) = (wide("https"), wide("open"));
+        let mut name = [0u16; 260];
+        let mut len = name.len() as u32;
+        // SAFETY: the strings end in NUL and `len` is the room in `name`.
+        let result = unsafe {
+            AssocQueryStringW(
+                0,
+                ASSOCSTR_FRIENDLYAPPNAME,
+                scheme.as_ptr(),
+                verb.as_ptr(),
+                name.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        let end = name.iter().position(|c| *c == 0)?;
+        (result == 0)
+            .then(|| String::from_utf16_lossy(&name[..end]))
+            .filter(|n| !n.is_empty())
     }
 }
 
@@ -620,5 +779,65 @@ mod tests {
         std::fs::remove_file(nested.join("b.desktop")).expect("remove");
         assert!(opened(&mut apps, "paint").is_empty());
         assert!(!apps.watch.changed(), "quiet until something happens");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod browsers {
+    use super::super::find::name;
+    use super::*;
+
+    fn installed(entries: &[(&str, &str)]) -> (Apps, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("dir");
+        for (file, app) in entries {
+            std::fs::write(
+                dir.path().join(file),
+                format!("[Desktop Entry]\nType=Application\nName={app}\nExec={file}-run\n"),
+            )
+            .expect("write");
+        }
+        (Apps::new(vec![dir.path().to_path_buf()]), dir)
+    }
+
+    fn found(apps: &mut Apps, said: &str) -> Vec<String> {
+        apps.find(&name(said, 0))
+            .into_iter()
+            .map(|a| a.name)
+            .collect()
+    }
+
+    #[test]
+    fn a_browser_is_the_one_the_person_chose() {
+        let (mut apps, _dir) = installed(&[
+            ("brave.desktop", "Brave Web Browser"),
+            ("firefox.desktop", "Firefox"),
+        ]);
+        apps.browser = || Some("brave.desktop".into());
+        for said in ["browser", "the web browser"] {
+            assert_eq!(found(&mut apps, said), ["Brave Web Browser"], "{said}");
+        }
+        assert_eq!(found(&mut apps, "firefox"), ["Firefox"]);
+        // With none chosen, one of those the system comes with.
+        apps.browser = || None;
+        assert_eq!(found(&mut apps, "browser"), ["Firefox"]);
+    }
+
+    #[test]
+    fn a_name_that_fits_several_equally_finds_them_all() {
+        let (mut apps, _dir) = installed(&[
+            ("a.desktop", "Chrome Beta"),
+            ("b.desktop", "Chrome Canary"),
+            ("c.desktop", "Code One"),
+            ("d.desktop", "Code Two"),
+        ]);
+        assert_eq!(found(&mut apps, "chrome"), ["Chrome Beta", "Chrome Canary"]);
+        assert_eq!(found(&mut apps, "code"), ["Code One", "Code Two"]);
+    }
+
+    #[test]
+    fn the_list_of_defaults_gives_web_addresses_to_one_entry() {
+        let list = "[Added Associations]\nx-scheme-handler/https=no.desktop;\n\n[Default Applications]\ntext/html=a.desktop\nx-scheme-handler/https=brave.desktop;firefox.desktop;\n";
+        assert_eq!(default::chosen(list).as_deref(), Some("brave.desktop"));
+        assert_eq!(default::chosen("[Default Applications]\n"), None);
     }
 }

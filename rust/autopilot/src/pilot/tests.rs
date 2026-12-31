@@ -92,6 +92,12 @@ struct Desk {
     slow: Duration,
     /// Once an act is sent, the first terminal asks this instead.
     then: Option<String>,
+    pointer: (i32, i32),
+    /// What is written in the pixels, how bright they are, and how often they
+    /// were read.
+    words: Vec<hanzo_computer::Word>,
+    pixel: u8,
+    reads: usize,
 }
 
 fn element(id: u64, role: Role, name: &str) -> Element {
@@ -137,6 +143,10 @@ fn desk() -> Desk {
         mangle: false,
         slow: Duration::ZERO,
         then: None,
+        pointer: (0, 0),
+        words: Vec::new(),
+        pixel: 0,
+        reads: 0,
     }
 }
 
@@ -282,7 +292,9 @@ impl Native for Fake {
     }
 
     fn read(&mut self, _: Option<crate::Rect>) -> Result<Vec<hanzo_computer::Word>> {
-        Ok(Vec::new())
+        let mut desk = self.desk();
+        desk.reads += 1;
+        Ok(desk.words.clone())
     }
 
     fn screens(&mut self) -> Result<Vec<hanzo_computer::Screen>> {
@@ -358,7 +370,7 @@ impl Native for Fake {
         Ok(Shot {
             w: 4,
             h: 4,
-            rgba: vec![0; 64],
+            rgba: vec![self.desk().pixel; 64],
         })
     }
 
@@ -367,7 +379,7 @@ impl Native for Fake {
     }
 
     fn pointer(&mut self) -> Result<(i32, i32)> {
-        Ok((0, 0))
+        Ok(self.desk().pointer)
     }
 
     fn idle(&mut self) -> Result<Duration> {
@@ -1752,4 +1764,130 @@ fn work_taken_up_again_is_no_longer_over() {
     r.pilot.set_mode(Mode::Cowork);
     looks();
     assert_eq!(r.pilot.snapshot().hint, None);
+}
+
+#[test]
+fn this_is_what_was_under_the_pointer_as_it_was_said() {
+    let mut d = desk();
+    // Over the 7.
+    d.pointer = (84, 14);
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.early("click");
+    // Answered once the words so far have been taken in.
+    r.pilot.goals(1).expect("goals");
+    r.desk.desk().pointer = (94, 14);
+    r.pilot.ask("click this");
+    assert!(r.ran().1);
+    assert!(
+        matches!(
+            r.desk.sent().as_slice(),
+            [Act::Press { element: 8 }] | [Act::Click { x: 84, y: 14, .. }]
+        ),
+        "{:?}",
+        r.desk.sent()
+    );
+}
+
+#[test]
+fn words_in_the_pixels_are_clicked_and_read_once_while_they_stay() {
+    let mut d = desk();
+    d.words = vec![hanzo_computer::Word {
+        text: "Frobnicate".into(),
+        rect: Rect {
+            x: 100,
+            y: 200,
+            w: 80,
+            h: 20,
+        },
+    }];
+    let r = rig(d);
+    r.pilot.ask("press Frobnicate");
+    let (step, _) = r.proposed();
+    assert_eq!(
+        step.acts,
+        vec![Act::Click {
+            x: 140,
+            y: 210,
+            button: hanzo_computer::Button::Left,
+            count: 1
+        }]
+    );
+    let reads = r.desk.desk().reads;
+    r.pilot.ask("press Frobnicate");
+    r.proposed();
+    assert_eq!(r.desk.desk().reads, reads, "the same pixels");
+    r.desk.desk().pixel = 9;
+    r.pilot.ask("press Frobnicate");
+    r.proposed();
+    assert!(r.desk.desk().reads > reads, "other pixels are read");
+}
+
+#[test]
+fn words_for_a_password_field_are_not_kept() {
+    let mut d = desk();
+    let mut field = element(30, Role::Field, "");
+    field.secret = true;
+    field.focused = true;
+    d.elements.push(field);
+    let r = rig(d);
+    for request in ["type hunter2 into the password field", "type hunter2"] {
+        let id = r.pilot.ask(request);
+        r.until("goal", |e| match e {
+            Event::Goal { goal } if goal["id"] == id && goal["state"] != "waiting" => Some(()),
+            _ => None,
+        });
+        let kept = r.pilot.goals(1).expect("goals").remove(0);
+        let kept = serde_json::to_string(&kept).expect("json");
+        assert!(!kept.contains("hunter2"), "{kept}");
+    }
+    assert!(r.desk.sent().is_empty());
+}
+
+#[test]
+fn how_long_requests_took_is_told() {
+    let mut d = desk();
+    d.slow = Duration::from_millis(30);
+    let r = rig(d);
+    r.pilot.set_mode(Mode::Autopilot);
+    assert_eq!(r.pilot.snapshot().timing, None);
+    for request in ["press 7", "press 8"] {
+        let id = r.pilot.ask(request);
+        r.goal(id, "done");
+    }
+    let timing = r.pilot.snapshot().timing.expect("timed");
+    for took in [timing.last, timing.median] {
+        assert!(took.acting >= 30, "{timing:?}");
+        assert!(
+            took.total >= took.looking + took.deciding + took.acting,
+            "{timing:?}"
+        );
+    }
+}
+
+#[test]
+fn words_not_yet_final_do_nothing_and_leave_the_answer_ready() {
+    let stub = Stub::hanzod("zen7", json!({"at": "", "next": "act", "steps": [{"press": "7"}]}));
+    let r = rig_with(desk(), &stub.url, &[]);
+    r.pilot.set_mode(Mode::Autopilot);
+    r.pilot.early("please frobnicate");
+    let end = Instant::now() + HUNG;
+    while stub.chats().is_empty() {
+        assert!(Instant::now() < end, "nothing was asked ahead");
+        std::thread::yield_now();
+    }
+    assert!(r.desk.sent().is_empty());
+    r.pilot.ask("please frobnicate");
+    assert!(r.ran().1);
+    assert_eq!(r.desk.sent()[..1], presses(&[8])[..]);
+    let first: Vec<_> = stub
+        .chats()
+        .iter()
+        .filter(|c| {
+            let user = c.body["messages"][1]["content"].as_str().unwrap_or("");
+            user.contains("Acts done:\n\n") || user.ends_with("Acts done:\n")
+        })
+        .cloned()
+        .collect();
+    assert_eq!(first.len(), 1, "the first decision was asked once");
 }

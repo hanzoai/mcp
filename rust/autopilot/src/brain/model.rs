@@ -6,8 +6,10 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use reqwest::blocking::Client;
 use reqwest::{redirect::Policy, Url};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,12 @@ pub const CLOUD_NOTICE: &str =
     "Text from your screen is sent to the Hanzo cloud, and may reach an outside model provider.";
 /// The model preferred over every other.
 const PREFERRED: &str = "zen7";
+/// Answers kept.
+const KEPT: usize = 32;
+
+/// What was answered to one question and who answered; empty while it is being
+/// asked, and after it failed.
+type Slot = Arc<Mutex<Option<(Value, String)>>>;
 
 /// The bearer token for this computer (`true`) or the cloud (`false`), asked of
 /// the app each time. It is never stored or printed here.
@@ -72,6 +80,11 @@ pub struct Models {
     client: Client,
     /// Whether each model in memory takes pictures, as its engine said.
     sight: Mutex<HashMap<String, bool>>,
+    /// The person turned the cloud on.
+    cloud: AtomicBool,
+    /// By all that was asked. The same asked again is not computed again, and
+    /// one under way is waited for.
+    had: Mutex<VecDeque<(u64, Slot)>>,
 }
 
 /// Why no model on this computer can be asked.
@@ -114,10 +127,36 @@ impl Models {
             .build()
             .context("the model client could not be built")?;
         Ok(Models {
+            cloud: AtomicBool::new(config.cloud),
             config,
             client,
             sight: Mutex::default(),
+            had: Mutex::default(),
         })
+    }
+
+    pub fn set_cloud(&self, on: bool) {
+        self.cloud.store(on, Ordering::SeqCst);
+    }
+
+    pub fn cloud(&self) -> bool {
+        self.cloud.load(Ordering::SeqCst)
+    }
+
+    /// The place the answer to this question is kept.
+    fn slot(&self, base: &str, body: &Value) -> Slot {
+        let mut hasher = DefaultHasher::new();
+        (base, body.to_string()).hash(&mut hasher);
+        let key = hasher.finish();
+        let mut had = super::held(&self.had);
+        let slot = match had.iter().position(|(k, _)| *k == key) {
+            Some(at) => had.remove(at).map(|(_, slot)| slot),
+            None => None,
+        }
+        .unwrap_or_default();
+        had.truncate(KEPT - 1);
+        had.push_front((key, slot.clone()));
+        slot
     }
 
     /// The one way out. An address that is not this computer's needs the cloud on.
@@ -129,7 +168,7 @@ impl Models {
         hear: Option<Hear>,
     ) -> Result<(Value, Option<String>)> {
         let local = here(base);
-        if !local && !self.config.cloud {
+        if !local && !self.cloud() {
             bail!("the cloud is off");
         }
         let url = format!("{}{path}", base.trim_end_matches('/'));
@@ -263,7 +302,7 @@ impl Models {
     pub fn pick(&self, vision: bool) -> Result<Model> {
         let mut said = Vec::new();
         let mut bases = vec![self.config.local.as_str()];
-        if self.config.cloud {
+        if self.cloud() {
             bases.push(self.config.remote.as_str());
         }
         for base in bases {
@@ -381,6 +420,17 @@ impl Models {
         if model.local {
             body["enable_thinking"] = json!(false);
         }
+        // How the answer comes does not change it.
+        let slot = self.slot(&model.base, &body);
+        let mut slot = super::held(&slot);
+        if let Some((answer, name)) = slot.clone() {
+            return Ok(Answer {
+                answer,
+                name,
+                ms: 0,
+            });
+        }
+        let bound = body.get("response_format").is_some();
         if hear.is_some() {
             body["stream"] = json!(true);
         }
@@ -389,17 +439,15 @@ impl Models {
             .send(&model.base, "/chat/completions", Some(&body), hear)
             .map_err(|e| anyhow!("{} failed: {e:#}", model.name))?;
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if answer["choices"][0]["message"]["content"]
-            .as_str()
-            .is_none()
-        {
+        let Some(content) = answer["choices"][0]["message"]["content"].as_str() else {
             bail!("{} said nothing", model.name);
+        };
+        let name = ran.unwrap_or_else(|| model.name.clone());
+        // An answer that cannot be read is asked for again.
+        if !bound || serde_json::from_str::<Value>(content.trim()).is_ok() {
+            *slot = Some((answer.clone(), name.clone()));
         }
-        Ok(Answer {
-            answer,
-            name: ran.unwrap_or_else(|| model.name.clone()),
-            ms,
-        })
+        Ok(Answer { answer, name, ms })
     }
 }
 

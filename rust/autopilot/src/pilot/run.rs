@@ -5,7 +5,7 @@ use super::view::front;
 use super::{lock, Command, Pace, Parts, Pending, Shared};
 use crate::apps;
 use crate::ask::{Answer, Ask, Question, Reply};
-use crate::brain::{Eyes, Menus, Plan, Screen, Status};
+use crate::brain::{Eyes, Menus, Plan, Screen, Status, Word};
 use crate::guard::{self, Context, Grant, Kind, Prompt};
 use crate::{Act, Caller, Element, Event, Mode, Native, Rect, Risk, Role, Step, Terminal, Verdict};
 use anyhow::Result;
@@ -81,6 +81,8 @@ pub(super) struct Sight<'a> {
     /// The stop and the request this look belongs to.
     pub(super) epoch: u64,
     pub(super) turn: Option<u64>,
+    /// Where the pointer was when the words were spoken.
+    pub(super) point: Option<(i32, i32)>,
 }
 
 impl Eyes for Sight<'_> {
@@ -89,7 +91,11 @@ impl Eyes for Sight<'_> {
     }
 
     fn pointer(&mut self) -> Option<(i32, i32)> {
-        self.native.pointer().ok()
+        self.point.or_else(|| self.native.pointer().ok())
+    }
+
+    fn words(&mut self) -> Result<Vec<Word>> {
+        self.native.read(self.rect)
     }
 
     fn hear(&mut self, so_far: &str) -> bool {
@@ -150,6 +156,10 @@ pub(super) struct Core {
     pub(super) stirred: Option<Instant>,
     /// What has been said unasked.
     pub(super) hints: super::hint::Hints,
+    /// Where the pointer was as the words of the request under way came.
+    pub(super) trail: VecDeque<(Instant, (i32, i32))>,
+    /// How long the last requests took.
+    pub(super) took: VecDeque<super::Took>,
 }
 
 /// The question without the cursor, so moving it does not look like a new one.
@@ -267,6 +277,8 @@ impl Core {
             was: Mode::default(),
             stirred: None,
             hints: super::hint::Hints::new(pace.gap),
+            trail: VecDeque::new(),
+            took: VecDeque::new(),
         };
         match core.parts.store.get("mode") {
             Ok(Some(mode)) => {
@@ -927,6 +939,7 @@ impl Core {
         let start = Instant::now();
         let end = self.run(job);
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.timed(goal, |took| took.acting += ms);
         let ran = |ok: bool, detail: String| Event::Ran {
             step: id,
             ok,

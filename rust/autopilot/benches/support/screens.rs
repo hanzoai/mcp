@@ -46,6 +46,7 @@ pub fn screen(elements: Vec<Element>) -> Screen {
         focused: true,
     };
     Screen {
+        size: (window.rect.w, window.rect.h),
         menus: Default::default(),
         window: Some(window.clone()),
         windows: vec![window],
