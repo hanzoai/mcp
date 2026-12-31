@@ -76,6 +76,7 @@ fn screen() -> Screen {
             .map(|(i, n)| element(i as u64 + 1, Role::Button, n))
             .collect(),
         terminals: vec![terminal(50, "codex", Some(ASKS)), terminal(51, "zsh", None)],
+        size: (1920, 1080),
         menus: Menus::default(),
     }
 }

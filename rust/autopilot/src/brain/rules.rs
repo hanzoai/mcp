@@ -5,6 +5,7 @@
 use super::apps::Apps;
 use super::find::{self, name, Name};
 use super::lang::{self, say, Request};
+use super::size::{sized, Ask, Side};
 use super::sum::{pad, sequence, sum, worth};
 use super::terminal::{into, name_of, one, reply, status, terminals, typed};
 use super::{Eyes, Menus, Plan, Screen, Thought};
@@ -97,10 +98,14 @@ fn addresses(label: &str) -> bool {
 /// and a search box is not the address bar.
 fn preferred<'a>(want: &Name, fields: &[&'a Element]) -> Vec<&'a Element> {
     let address = |e: &&Element| addresses(&find::label(&e.name));
-    if addresses(&want.bare) {
+    // "The address bar", not "the shipping address".
+    if lang::is("w.address", &want.bare) {
         return fields.iter().copied().filter(address).collect();
     }
     let mut found = find::matches(want, fields.iter().copied());
+    if found.is_empty() {
+        found = find::shorter(want, fields);
+    }
     if found.len() > 1 && lang::meanings(&want.bare).contains(&"search") {
         found.retain(|e| !address(e));
     }
@@ -529,6 +534,29 @@ pub(super) fn field(e: &Element) -> bool {
     matches!(e.role, Role::Field | Role::Text)
 }
 
+/// The words to type, without a polite end said after them: "hello, please".
+/// Outside English it may also follow a space: "tape bonjour stp".
+fn words_of(said: &str, tongue: usize) -> &str {
+    let text = unquote(said);
+    if text != said.trim() {
+        return text;
+    }
+    let polite = text.char_indices().find(|&(at, c)| {
+        let end = lang::plain(text[at..].trim_start_matches([',', '，', ' ']));
+        let apart = matches!(c, ',' | '，')
+            || c == ' ' && tongue != 0 && !end.chars().any(lang::wide);
+        at > 0 && apart && lang::is("w.please", &end)
+    });
+    polite.map_or(text, |(at, _)| text[..at].trim_end())
+}
+
+/// The key a verb for typing also presses: "tape entrée".
+fn struck(said: &str, tongue: usize) -> Option<Vec<String>> {
+    let low = lang::plain(said);
+    let named = lang::list(tongue, "w.typed_key").contains(&low);
+    named.then(|| chord(&low)).flatten()
+}
+
 impl Cx<'_> {
     pub(super) fn say(&self, key: &str, fill: &[(&str, &str)]) -> String {
         say(self.lang, key, fill)
@@ -831,7 +859,7 @@ impl Cx<'_> {
     }
 
     fn write(&mut self, into_field: &str, text: &str, replace: bool) -> Out {
-        let text = unquote(text);
+        let text = words_of(text, self.lang);
         let want = name(into_field, self.lang);
         if self.secret(&want) {
             return Out::No(self.say("m.secret", &[]));
@@ -854,8 +882,11 @@ impl Cx<'_> {
                 found = plain;
             }
         }
-        if found.is_empty() && want.role == Some("field") && fields.len() == 1 {
-            found = fields.clone();
+        // The only field, where nothing says what it is for.
+        if let ([], Some("field"), [e]) = (found.as_slice(), want.role, fields.as_slice()) {
+            if e.name.trim().is_empty() {
+                found = fields.clone();
+            }
         }
         match found.as_slice() {
             [e] if secretive(&e.name) => Out::No(self.say("m.secret", &[])),
@@ -1052,6 +1083,15 @@ impl Cx<'_> {
         });
         if want.role != Some("app") && (pointed || lang::is("w.back", &low)) {
             return Out::Unknown { question: false };
+        }
+        // A site's own name is the site, unless an application has it.
+        if let Some(home) = lang::home(&want.bare).filter(|_| !self.installed(&want.bare)) {
+            return self.act(
+                vec![Act::Open {
+                    target: home.into(),
+                }],
+                format!("Open {home}."),
+            );
         }
         let installed = {
             let mut apps = self
@@ -1295,6 +1335,27 @@ impl Cx<'_> {
         let want = name(at, self.lang);
         self.hidden(&want)
             .unwrap_or_else(|| Out::No(self.say("m.nochord", &[])))
+    }
+
+    /// The window in front, given the size asked for.
+    fn size(&mut self, r: &Request, way: i32, side: Side) -> Out {
+        let screen = self.screen;
+        let front = screen.window.as_ref().map(|w| w.id);
+        let Some(window) = screen.windows.iter().find(|w| Some(w.id) == front) else {
+            return Out::Unknown { question: false };
+        };
+        let ask = Ask { way, side };
+        let rect = sized(r.slot('v'), r.lang, ask, window.rect, screen.size);
+        match rect.filter(|to| *to != window.rect) {
+            Some(rect) => self.act(
+                vec![Act::Place {
+                    window: window.id,
+                    rect,
+                }],
+                format!("Make {} {} by {}.", window.app, rect.w, rect.h),
+            ),
+            None => Out::Unknown { question: false },
+        }
     }
 
     fn shortcut(&mut self, what: &str) -> Out {
@@ -1817,7 +1878,11 @@ impl Cx<'_> {
         match r.kind {
             "press" => self.named_press(x),
             "write" | "enter" => {
-                let what = unquote(r.slot('t'));
+                if let Some(chord) = struck(r.slot('t'), r.lang) {
+                    let why = format!("Press {}.", chord.join("+"));
+                    return self.act(vec![Act::Keys { chord }], why);
+                }
+                let what = words_of(r.slot('t'), r.lang);
                 let low = lang::plain(what);
                 if lang::list(r.lang, "w.draft")
                     .iter()
@@ -1857,7 +1922,18 @@ impl Cx<'_> {
                 }
                 self.act(acts, format!("Type \"{what}\"."))
             }
-            "write_in" => match self.write(r.slot('f'), r.slot('t'), false) {
+            "seek" if lang::home(&name(r.slot('f'), r.lang).bare).is_some() => {
+                let site = name(r.slot('f'), r.lang).bare;
+                let query = unquote(r.slot('t'));
+                match lang::search_on(&site, query) {
+                    Some(target) => self.act(
+                        vec![Act::Open { target }],
+                        format!("Search {site} for \"{query}\"."),
+                    ),
+                    None => Out::Unknown { question: false },
+                }
+            }
+            "write_in" | "seek" => match self.write(r.slot('f'), r.slot('t'), false) {
                 // "type I live in Paris": no such field, so it is all text.
                 Out::Missing(want)
                     if want.role.is_none()
@@ -1892,6 +1968,11 @@ impl Cx<'_> {
             "compose" => self.named_press("compose"),
             "place" => self.place_window(x),
             "center" => self.place_window("center"),
+            "size" => self.size(r, 0, Side::Both),
+            "shrink" => self.size(r, -1, Side::Both),
+            "grow" => self.size(r, 1, Side::Both),
+            "narrow" => self.size(r, -1, Side::Wide),
+            "widen" => self.size(r, 1, Side::Wide),
             "clear" => {
                 let key = ["all clear", "clear", "c", "ac"].iter().find_map(|k| {
                     shown(self.screen).find(|e| e.enabled && find::label(&e.name) == *k)

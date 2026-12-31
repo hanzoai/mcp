@@ -179,3 +179,37 @@ fn nothing_new_is_made_that_was_not_asked_for() {
     );
     assert_eq!(title, "press Add dark mode");
 }
+
+#[test]
+fn a_field_that_only_shares_a_word_is_not_typed_into() {
+    let names = ["Title", "Billing City", "Last Name", "Office Phone", "Product Code"];
+    typing(
+        &mut fields(&names),
+        &[
+            ("type Cedar in the shipping city field", &[]),
+            ("type Ada in the first name field", &[]),
+            ("type 1 in the mobile phone field", &[]),
+            ("type 2 in the postal code field", &[]),
+        ],
+    );
+    typing(
+        &mut fields(&["Search or enter website name"]),
+        &[("type Cedar Lane in the shipping address field", &[])],
+    );
+}
+
+#[test]
+fn a_field_with_a_shorter_label_is_the_one_meant() {
+    typing(
+        &mut fields(&["Email", "Phone", "ZIP", "Billing City"]),
+        &[
+            (
+                "type a@b.c in the email address field",
+                &["reach Email,", "type a@b.c"],
+            ),
+            ("type 5 in the phone number field", &["reach Phone,", "type 5"]),
+            ("type 9 in the zip code field", &["reach ZIP,", "type 9"]),
+            ("type 9 in the shipping city field", &[]),
+        ],
+    );
+}

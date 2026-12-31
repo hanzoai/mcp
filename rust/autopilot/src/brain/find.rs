@@ -2,6 +2,7 @@
 //! what it means in any language, then by its words, then by how close it
 //! sounds. The first of these that finds anything decides.
 
+use super::gists::gist;
 use super::lang::{self, edits, plain};
 use crate::guard::words;
 use crate::{Element, Role};
@@ -275,6 +276,27 @@ pub(super) fn matches<'a>(
     }
 }
 
+/// The fields whose own label is among the words said: "Email" for "the email
+/// address". The longest such label is the one meant.
+pub(super) fn shorter<'a>(want: &Name, pool: &[&'a Element]) -> Vec<&'a Element> {
+    let said: Vec<&str> = parts(&want.bare).collect();
+    let mut best = 0;
+    let mut found = Vec::new();
+    for &e in pool {
+        let label = label(&e.name);
+        let length = parts(&label).count();
+        if length < best.max(1) || !parts(&label).all(|w| said.contains(&w)) {
+            continue;
+        }
+        if length > best {
+            best = length;
+            found.clear();
+        }
+        found.push(e);
+    }
+    found
+}
+
 /// Whether `inner` is drawn wholly inside the larger `outer` of the same name.
 pub(super) fn wraps(outer: &Element, inner: &Element) -> bool {
     let (o, i) = (outer.rect, inner.rect);
@@ -329,8 +351,13 @@ fn said<'a>(want: &Name, pool: &[&'a Element]) -> Vec<&'a Element> {
 }
 
 /// The controls a model should see, the likeliest first, and whether any of
-/// them shares a word or a meaning with the request.
-pub(super) fn rank<'a>(part: &str, elements: &'a [Element]) -> (Vec<&'a Element>, bool) {
+/// them shares a word or a meaning with the request. Where no name does, what
+/// the control is for in `app` decides.
+pub(super) fn rank<'a>(
+    part: &str,
+    elements: &'a [Element],
+    app: &str,
+) -> (Vec<&'a Element>, bool) {
     let wanted = words(&plain(part));
     let meant: Vec<&str> = wanted
         .iter()
@@ -362,6 +389,14 @@ pub(super) fn rank<'a>(part: &str, elements: &'a [Element]) -> (Vec<&'a Element>
             (score, e)
         })
         .collect();
+    if scored.iter().all(|(score, _)| *score == 0) {
+        for (score, e) in &mut scored {
+            if let Some(gist) = gist(app, &e.name) {
+                let told = words(&plain(gist));
+                *score = wanted.iter().filter(|w| told.contains(w)).count();
+            }
+        }
+    }
     // Among equals, a control unlike the others says more than one of a
     // hundred alike, so it stays within what a model is shown.
     let shape =

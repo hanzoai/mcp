@@ -104,6 +104,8 @@ struct Book {
     /// A folded name to the things it can mean.
     meanings: HashMap<String, Vec<&'static str>>,
     chords: HashMap<&'static str, Vec<&'static str>>,
+    /// What each site known is called, the longest name first.
+    sites: Vec<(String, &'static str)>,
     /// A folded word to the languages that use it, a bit for each.
     tongues: HashMap<String, u32>,
 }
@@ -145,7 +147,7 @@ fn pattern(text: &str, key: &'static str, lang: usize) -> Pattern {
 }
 
 /// Hangul and Han.
-fn wide(c: char) -> bool {
+pub(super) fn wide(c: char) -> bool {
     matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' | '\u{3400}'..='\u{4dbf}')
 }
 
@@ -161,6 +163,7 @@ fn load(text: &'static str) -> Book {
         deeds: Vec::new(),
         meanings: HashMap::new(),
         chords: HashMap::new(),
+        sites: Vec::new(),
         tongues: HashMap::new(),
     };
     let mut chords = false;
@@ -217,6 +220,16 @@ fn load(text: &'static str) -> Book {
             lang.lists.insert(key, list);
         }
     }
+    for (name, things) in &book.meanings {
+        let site = things
+            .iter()
+            .find(|t| book.chords.contains_key(format!("home.{t}").as_str()));
+        if let Some(site) = site {
+            book.sites.push((name.clone(), site));
+        }
+    }
+    book.sites
+        .sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then(a.cmp(b)));
     // Stable, so the language written first wins a tie.
     book.patterns.sort_by_key(|p| std::cmp::Reverse(p.weight));
     book.deeds.sort_by_key(|p| std::cmp::Reverse(p.weight));
@@ -313,9 +326,39 @@ pub(super) fn chord(shortcut: &str, terminal: bool) -> Option<Vec<String>> {
     Some(keys)
 }
 
+/// Where the site of this name begins: "github", "the google website".
+pub(super) fn home(name: &str) -> Option<&'static str> {
+    let site = known(name)?;
+    let row = book().chords.get(format!("home.{site}").as_str())?;
+    row.first().copied()
+}
+
+/// The site of this name, with or without a word for a site beside it.
+fn known(name: &str) -> Option<&'static str> {
+    let named = |name: &str| {
+        let sites = &book().sites;
+        sites.iter().find(|(n, _)| n == name).map(|(_, site)| *site)
+    };
+    named(name).or_else(|| {
+        all("w.site").find_map(|word| {
+            let rest = name.strip_suffix(word).or_else(|| name.strip_prefix(word))?;
+            named(rest.trim())
+        })
+    })
+}
+
+/// The address of the results page for `query` on the site called `name`.
+pub(super) fn search_on(name: &str, query: &str) -> Option<String> {
+    Some(results(known(name)?, query))
+}
+
 /// The address of the results page for `query`.
 pub(super) fn search(query: &str) -> String {
     let (site, query) = site(query);
+    results(site, query)
+}
+
+fn results(site: &str, query: &str) -> String {
     let page = book()
         .chords
         .get(site)
@@ -373,15 +416,8 @@ fn spaced(request: &str) -> String {
 }
 
 /// The site a search names, "cats on youtube", and what is left to look for.
-fn site(query: &str) -> (&str, &str) {
-    for name in [
-        "youtube",
-        "google",
-        "github",
-        "wikipedia",
-        "amazon",
-        "arxiv",
-    ] {
+fn site(query: &str) -> (&'static str, &str) {
+    for (name, site) in &book().sites {
         // Most searches name no site: that is seen before any word is built.
         let holds = query
             .as_bytes()
@@ -395,14 +431,14 @@ fn site(query: &str) -> (&str, &str) {
             let head = format!("{on} {name} ");
             let at = query.len().saturating_sub(tail.len());
             if query.is_char_boundary(at) && query[at..].eq_ignore_ascii_case(&tail) {
-                return (name, &query[..at]);
+                return (site, &query[..at]);
             }
             if query.is_char_boundary(head.len())
                 && query
                     .get(..head.len())
                     .is_some_and(|q| q.eq_ignore_ascii_case(&head))
             {
-                return (name, &query[head.len()..]);
+                return (site, &query[head.len()..]);
             }
         }
     }
@@ -557,7 +593,7 @@ pub(super) fn number(word: &str) -> Option<i32> {
 pub(super) fn literal(kind: &str) -> bool {
     matches!(
         kind,
-        "write" | "write_in" | "enter" | "run" | "tell" | "answer" | "set"
+        "write" | "write_in" | "seek" | "enter" | "run" | "tell" | "answer" | "set"
     )
 }
 
@@ -1146,7 +1182,7 @@ pub(super) fn inside<'a>(
 ) -> Option<(String, String, usize)> {
     let text = stopped(text);
     // "type hello in notes" names a field, not where to go.
-    if read(text).is_some_and(|r| matches!(r.kind, "write_in" | "run" | "set")) {
+    if read(text).is_some_and(|r| matches!(r.kind, "write_in" | "seek" | "run" | "set")) {
         return None;
     }
     let chars: Vec<char> = text.chars().collect();

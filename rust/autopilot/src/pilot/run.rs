@@ -451,8 +451,9 @@ impl Core {
         };
         // A picture covers only what is on the display, so that is what a point
         // in it is measured against.
+        let size = native.screen()?;
         if let Some(window) = &mut window {
-            let (w, h) = native.screen()?;
+            let (w, h) = size;
             let r = window.rect;
             let (x, y) = (r.x.clamp(0, w), r.y.clamp(0, h));
             window.rect = Rect {
@@ -465,6 +466,7 @@ impl Core {
         Ok(Screen {
             window,
             windows,
+            size,
             elements,
             terminals,
             // The menu bar of macOS lists every command.

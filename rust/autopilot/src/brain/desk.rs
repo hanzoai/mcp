@@ -59,6 +59,7 @@ pub(super) fn screen(app: &str, elements: Vec<Element>) -> Screen {
         windows: vec![window(1, app, app)],
         elements,
         terminals: Vec::new(),
+        size: (1920, 1080),
         menus: Menus::default(),
     }
 }

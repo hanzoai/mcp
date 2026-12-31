@@ -70,6 +70,7 @@ fn screen_of(elements: Vec<Element>) -> Screen {
             tail: "$ ".into(),
             own: false,
         }],
+        size: (1920, 1080),
         menus: Menus::default(),
     }
 }
@@ -466,12 +467,15 @@ fn every_language_has_every_word() {
         "w.excuse",
         "w.any",
     ];
+    // A site is called the same everywhere, but where its name is also written
+    // in another script.
+    let site = |k: &str| k.strip_prefix("c.").is_some_and(|k| lang::home(k).is_some());
     let english = lang::keys(0);
     for (i, code) in codes.iter().enumerate() {
         let have = lang::keys(i);
         let missing: Vec<_> = english
             .iter()
-            .filter(|k| !have.contains(k) && !optional.contains(k))
+            .filter(|k| !have.contains(k) && !optional.contains(k) && !site(k))
             .collect();
         assert!(missing.is_empty(), "{code}: {missing:?}");
     }
@@ -1236,6 +1240,7 @@ fn around(front: &str, running: bool) -> Screen {
             vec![element(200, Role::Field, "Text", 0, 0)]
         },
         terminals: Vec::new(),
+        size: (1920, 1080),
         menus: Menus::default(),
     }
 }
@@ -1366,6 +1371,7 @@ fn text_is_found_with_the_applications_own_command() {
         here("@find, type lighthouse")
     );
     let whole = Screen {
+        size: (1920, 1080),
         menus: Menus::Complete,
         ..screen.clone()
     };

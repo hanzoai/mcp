@@ -215,7 +215,7 @@ fn an_unspaced_request_ranks_the_label_it_holds_first() {
         control(1, Role::Button, "消息"),
         control(2, Role::Button, "品 工作台"),
     ];
-    let (ranked, related) = find::rank("点击工作台", &elements);
+    let (ranked, related) = find::rank("点击工作台", &elements, "");
     assert!(related);
     assert_eq!(ranked.first().map(|e| e.id), Some(2));
 }

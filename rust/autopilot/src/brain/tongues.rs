@@ -173,3 +173,67 @@ fn closing_what_is_no_application_quits_nothing() {
         );
     }
 }
+
+#[test]
+fn everyday_requests_in_chinese() {
+    let cat = "%e7%8c%ab";
+    let google = format!("open https://www.google.com/search?q={cat}");
+    let youtube = format!("open https://www.youtube.com/results?search_query={cat}");
+    Desk::new("Safari", Vec::new()).check(&[
+        ("往下滚一点", "scroll -5"),
+        ("往上滚动", "scroll 5"),
+        ("往下滚很多", "scroll -15"),
+        ("关闭页签", "@closetab"),
+        ("关闭当前页面", "@closetab"),
+        ("关闭页面", "@closetab"),
+        ("關閉頁面", "@closetab"),
+        ("在当前页面查找发票", "@find, type 发票"),
+        ("在谷歌搜索猫", google.as_str()),
+        ("用谷歌搜索猫", google.as_str()),
+        ("在youtube搜索猫", youtube.as_str()),
+        ("打开 Google 官网", "open https://www.google.com"),
+        ("请， 不要点击保存。", "-"),
+    ]);
+}
+
+#[test]
+fn everyday_requests_in_french() {
+    Desk::new("Safari", Vec::new()).check(&[
+        ("Descends un peu.", "scroll -5"),
+        ("Peux-tu faire défiler vers le bas ?", "scroll -5"),
+        ("Remonte un peu, s’il te plaît.", "scroll 5"),
+        ("Passe à l’onglet suivant", "@nexttab"),
+        ("Va dans l'onglet d'après", "@nexttab"),
+        ("Créez un nouvel onglet", "@newtab"),
+        ("Reviens à la page précédente", "@back"),
+        ("Va à la page suivante", "@forward"),
+        ("Rafraîchis cet onglet, s'il te plaît.", "@reload"),
+        ("Agrandis la page", "@zoomin"),
+        ("Réduis la page", "@zoomout"),
+        ("Ouvre la recherche dans la page", "@find"),
+        ("Agrandis la page de couverture", "-"),
+        ("Ne recharge pas la page", "-"),
+    ]);
+}
+
+#[test]
+fn a_key_typed_by_its_name_is_pressed_in_french() {
+    Desk::new("Safari", Vec::new()).check(&[
+        ("Tape entrée", "keys enter"),
+        ("Tape échap", "keys escape"),
+        ("Tape « entrée »", "type entrée"),
+        ("Tape entrée libre", "type entrée libre"),
+    ]);
+}
+
+#[test]
+fn a_polite_end_is_not_typed() {
+    Desk::new("Safari", Vec::new()).check(&[
+        ("Tape Bonjour, s'il te plaît.", "type Bonjour"),
+        ("Tape Bonjour stp", "type Bonjour"),
+        ("Tape Non merci", "type Non merci"),
+        ("Escribe hola por favor", "type hola"),
+        ("type hello, please", "type hello"),
+        ("type yes please", "type yes please"),
+    ]);
+}

@@ -23,6 +23,7 @@ mod everyday;
 #[cfg(test)]
 mod fields;
 mod find;
+mod gists;
 mod goal;
 #[cfg(test)]
 mod instant;
@@ -46,6 +47,7 @@ mod route;
 #[cfg(test)]
 mod rows;
 mod rules;
+mod size;
 mod sound;
 #[cfg(test)]
 mod spoken;
@@ -84,6 +86,8 @@ pub struct Screen {
     /// The focused window.
     pub window: Option<Window>,
     pub windows: Vec<Window>,
+    /// The desktop's width and height.
+    pub size: (i32, i32),
     /// The focused window's controls.
     pub elements: Vec<Element>,
     pub terminals: Vec<Terminal>,
@@ -93,6 +97,11 @@ pub struct Screen {
 /// The screen in words.
 pub(crate) fn seen(screen: &Screen) -> String {
     plan::seen("", screen)
+}
+
+/// The application in front.
+fn front(screen: &Screen) -> &str {
+    screen.window.as_ref().map_or("", |w| w.app.as_str())
 }
 
 /// Whether a control's name is the command that looks for text.
@@ -357,7 +366,7 @@ impl Brain {
         if lang::answer_only(part) {
             return Ok(Thought::Say(self.describe(part, screen, eyes)?));
         }
-        let (mut candidates, related) = find::rank(part, &screen.elements);
+        let (mut candidates, related) = find::rank(part, &screen.elements, front(screen));
         candidates.truncate(SHOWN);
         let low = lang::plain(part);
         let visible = lang::all("w.seen").any(|w| {
@@ -423,7 +432,7 @@ impl Brain {
         if lang::answer_only(goal) {
             return Ok(None);
         }
-        let (mut candidates, _) = find::rank(goal, &screen.elements);
+        let (mut candidates, _) = find::rank(goal, &screen.elements, front(screen));
         candidates.truncate(SHOWN);
         if candidates.is_empty() {
             return Ok(None);

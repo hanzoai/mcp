@@ -2,6 +2,7 @@
 //! polite words, tabs, lists of keys, and what is said not to be done.
 
 use super::desk::{here, idle, Desk};
+use super::*;
 
 fn front(app: &str) -> Desk {
     Desk::new(app, Vec::new())
@@ -241,5 +242,62 @@ fn a_no_is_not_read_as_a_command() {
     front("Safari").check(&[
         ("don't close this tab", "-"),
         ("No, don't close this tab please", "-"),
+    ]);
+}
+
+#[test]
+fn a_window_takes_the_size_asked_for() {
+    let mut desk = front("Safari");
+    let mut wrong = Vec::new();
+    for (request, w, h) in [
+        ("can you resize this window to be about half as wide?", 500, 800),
+        ("make this window smaller", 800, 640),
+        ("make the window a bit wider", 1100, 800),
+        ("resize the window to 800 by 600", 800, 600),
+        ("resize the window to 800x600", 800, 600),
+        ("make the window 50% smaller", 500, 400),
+        ("shrink this window", 800, 640),
+        ("make my window twice as tall, please", 1000, 1080),
+        ("make the window half the size of the screen", 960, 540),
+    ] {
+        desk.fresh();
+        let rect = Rect { x: 0, y: 0, w, h };
+        let wanted = format!("{:?}", Act::Place { window: 1, rect });
+        let got = desk.say(request);
+        if got != wanted {
+            wrong.push(format!("{request:?}: wanted {wanted}, got {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    desk.check(&[
+        ("don't make the window smaller", "-"),
+        ("how do I make this window smaller?", "-"),
+        ("make the window color darker", "-"),
+        ("set the window title to 2", "-"),
+        ("narrow the search", "-"),
+    ]);
+}
+
+#[test]
+fn a_site_is_opened_and_searched_by_its_name() {
+    front("Safari").check(&[
+        ("open google", "open https://www.google.com"),
+        ("open my github", "open https://github.com"),
+        (
+            "search wikipedia for otters",
+            "open https://en.wikipedia.org/w/index.php?search=otters",
+        ),
+    ]);
+}
+
+#[test]
+fn a_thing_to_do_is_not_an_application_to_open() {
+    let mut desk = front("Safari");
+    desk.install(&["Time Machine", "App Store", "TextEdit"]);
+    desk.check(&[
+        ("learn piano", "-"),
+        ("schedule a meeting", "-"),
+        ("start the timer", "-"),
+        ("open the appearance", "-"),
     ]);
 }
