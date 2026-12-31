@@ -150,7 +150,7 @@ export interface ToolConfig {
   codeMode?: boolean;
   /** Options controlling Code Mode permissions, security guard, and custom authorization */
   codeModeOptions?: CodeModeOptions;
-  /** Offer only the safe beta tools (core + tool resolution, next action, command guard, loop breaker) */
+  /** Offer only the core local tools */
   betaSafe?: boolean;
   /** Enable legacy individual tools instead */
   enableLegacy?: boolean;

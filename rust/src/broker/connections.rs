@@ -28,7 +28,7 @@ pub struct Cloud {
 
 impl Cloud {
     pub fn from_env() -> Self {
-        Self::at(&std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into()))
+        Self::at(HanzoApi::from_env().base_url())
     }
 
     /// The cloud at `base` (`https://api.hanzo.ai`), with this process's Hanzo credential.
@@ -51,7 +51,7 @@ impl Cloud {
             Value::Object(m) => m,
             _ => Map::new(),
         };
-        match crate::tools::hanzo_tool::fleet(&self.client, &self.base, "provider", op, &input, &cred.token, None).await {
+        match crate::tools::hanzo_tool::fleet(&self.client, &self.base, "provider", op, &input, &cred.token, crate::hanzo_api::env_org().as_deref()).await {
             Ok(Ok(result)) => Ok(payload(result)),
             Ok(Err(msg)) => Err(msg),
             Err(e) => Err(format!("cloud unreachable: {e}")),

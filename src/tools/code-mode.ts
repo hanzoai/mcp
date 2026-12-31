@@ -16,13 +16,7 @@ import {
   type SimulationContext,
   type RiskSimulationResult,
 } from '../security/risky-tool-simulator.js';
-import {
-  envHanzoKey,
-  hanzoClaims,
-  liveHanzoIdentities,
-  NO_KEY,
-  resolveHanzoToken,
-} from './hanzo-auth.js';
+import { whoami } from './unified/hanzo.js';
 
 export const CODE_MODE_TOOL_NAMES = [
   'catalog_search',
@@ -147,38 +141,6 @@ function jsonText(payload: unknown, isError = false): ToolResult {
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
     ...(isError ? { isError: true } : {}),
-  };
-}
-
-function keyPrefix(k: string): string {
-  if (k.startsWith('sk-')) return 'sk-…';
-  if (k.startsWith('pk-')) return 'pk-…';
-  return '…';
-}
-
-function resolveDefaultIdentity(): Record<string, unknown> {
-  const envKey = envHanzoKey();
-  if (envKey) {
-    return { authenticated: true, source: 'env', key: keyPrefix(envKey) };
-  }
-  const token = resolveHanzoToken();
-  if (!token) {
-    return { authenticated: false, source: null, message: NO_KEY };
-  }
-  const claims = hanzoClaims(token) ?? {};
-  const claim = (k: string): string | null =>
-    typeof claims[k] === 'string' && claims[k] ? claims[k] : null;
-  const active = liveHanzoIdentities()?.find((i) => i.active)?.key;
-  return {
-    authenticated: true,
-    source: 'login',
-    identity:
-      active ??
-      (claim('owner') && claim('name') ? `${claim('owner')}/${claim('name')}` : null),
-    email: claim('email'),
-    name: claim('displayName') ?? claim('name'),
-    org: claim('owner'),
-    orgs: Array.isArray(claims.orgs) ? claims.orgs : [],
   };
 }
 
@@ -431,7 +393,7 @@ export function createCodeModeTools(
       },
       required: ['tool'],
     },
-    handler: async (rawArgs: Record<string, unknown> = {}): Promise<ToolResult> => {
+    handler: async (rawArgs: Record<string, unknown> = {}, ctx): Promise<ToolResult> => {
       const rawName =
         typeof rawArgs.tool === 'string'
           ? rawArgs.tool
@@ -513,7 +475,7 @@ export function createCodeModeTools(
 
       // 4. Delegate to the underlying tool handler (all tool-local validation/auth runs verbatim).
       try {
-        return await target.handler(toolArgs);
+        return await target.handler(toolArgs, ctx);
       } catch (error: any) {
         return jsonText(
           { ok: false, error: `Error executing ${target.name}: ${error?.message ?? String(error)}` },
@@ -532,7 +494,7 @@ export function createCodeModeTools(
       required: [],
     },
     handler: async (): Promise<ToolResult> => {
-      const identity = options.identityProvider ? options.identityProvider() : resolveDefaultIdentity();
+      const identity = options.identityProvider ? options.identityProvider() : whoami();
       return jsonText({
         ok: true,
         profile: 'code-mode',

@@ -33,7 +33,7 @@ import {
   orchestrationTools, uiRegistryTools, githubUITools, desktopTools, cryptuonCommunityTools,
   resolveTool,
 } from './tools/index.js';
-import { Tool, listed } from './types/index.js';
+import { Tool, listed, ctxOf } from './types/index.js';
 import { getSystemPrompt } from './prompts/system.js';
 
 // Version from package.json
@@ -655,7 +655,7 @@ function registerHandlers(
     tools: configuredTools.map(listed),
   })));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => track((async () => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => track((async () => {
     const name = request.params.name;
     const tool = resolveTool(toolMap, name, toolConfig);
     if (!tool) {
@@ -666,7 +666,7 @@ function registerHandlers(
     }
     try {
       console.error(`Executing tool: ${tool.name}`);
-      return await tool.handler(request.params.arguments || {});
+      return await tool.handler(request.params.arguments || {}, ctxOf(request, extra));
     } catch (error: any) {
       console.error(`Tool error: ${error.message}`);
       return {

@@ -1,8 +1,7 @@
 // Package hanzomcp provides Go bindings to the Hanzo MCP tool runtime via cgo.
 //
 // It wraps the Rust libhanzo_mcp library, giving Go agents in-process access
-// to all 13 HIP-0300 tools (fs, exec, code, git, fetch, workspace, computer,
-// think, memory, hanzo, plan, tasks, mode) with zero-copy JSON marshalling.
+// to its HIP-0300 tools with zero-copy JSON marshalling.
 //
 // Usage:
 //
@@ -58,7 +57,7 @@ type ToolDef struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-// Init creates a new MCP tool runtime with all 13 HIP-0300 tools.
+// Init creates a new MCP tool runtime.
 //
 // Pass nil for default configuration, or a map with configuration options.
 // The returned Handle must be closed with Close() when done.

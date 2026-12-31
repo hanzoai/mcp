@@ -199,8 +199,8 @@ impl HanzoApi {
         crate::zap::ZapClient::shared(&self.base_url)
     }
 
-    /// Call local `hanzod` (or a configured Pure-PQ ZAP endpoint) for node/chain/mine/validate
-    /// operations:
+    /// Call local `hanzod` (or a configured Pure-PQ ZAP endpoint) for this machine's
+    /// operations, as `token`:
     /// 1. Explicit `HANZO_ZAP_ENDPOINT` / `HANZO_ZAP_URL` via Pure Native Binary PQ ZAP (0x82/0x83/0x84).
     /// 2. Local `hanzod.zap.sock` over Unix domain Pure Native Binary ZAP (zero HTTP overhead).
     /// 3. Clean fallback to local `hanzod` loopback HTTP (`HANZOD_HTTP_ADDR` / `127.0.0.1:3690`).
@@ -209,15 +209,15 @@ impl HanzoApi {
         method: &str,
         path: &str,
         body: Option<&Value>,
+        token: Option<&str>,
         org: Option<&str>,
     ) -> Result<Value> {
-        let token = self.key();
         if let Some(ep) = crate::zap::configured_zap_endpoint() {
             let (status, val) = crate::zap::send_endpoint_zap(
                 &ep,
                 method,
                 path,
-                token.as_deref(),
+                token,
                 org,
                 body,
             )
@@ -231,7 +231,7 @@ impl HanzoApi {
         #[cfg(unix)]
         if let Some(sock) = crate::zap::hanzod_zap_socket() {
             if let Ok((status, val)) =
-                crate::zap::send_local_zap(&sock, method, path, token.as_deref(), org, body)
+                crate::zap::send_local_zap(&sock, method, path, token, org, body)
                     .await
             {
                 if !(200..300).contains(&status) {
@@ -249,7 +249,7 @@ impl HanzoApi {
         let req_method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|e| anyhow!("invalid HTTP method {method}: {e}"))?;
         let mut req = self.client().request(req_method, &url);
-        if let Some(tok) = token.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(tok) = token.filter(|s| !s.is_empty()) {
             req = req.bearer_auth(tok);
         }
         if let Some(o) = org.filter(|s| !s.is_empty()) {
@@ -647,16 +647,10 @@ impl HanzoApi {
                 None => req,
             }
         };
-        Ok(
-            match std::env::var("HANZO_ORG")
-                .ok()
-                .map(|o| o.trim().to_string())
-                .filter(|o| !o.is_empty())
-            {
-                Some(org) => req.header("X-Org-Id", org),
-                None => req,
-            },
-        )
+        Ok(match env_org() {
+            Some(org) => req.header("X-Org-Id", org),
+            None => req,
+        })
     }
 }
 
@@ -923,6 +917,11 @@ pub fn env_base_url<F: Fn(&str) -> Option<String>>(var: F) -> String {
         .find_map(|k| var(k).map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty()))
         .map(|s| s.strip_suffix("/v1").map(str::to_string).unwrap_or(s))
         .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+}
+
+/// The org `HANZO_ORG` names.
+pub fn env_org() -> Option<String> {
+    std::env::var("HANZO_ORG").ok().map(|o| o.trim().to_string()).filter(|o| !o.is_empty())
 }
 
 /// Resolve the explicit bearer key from environment variables in priority order:

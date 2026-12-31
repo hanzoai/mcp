@@ -1,7 +1,7 @@
 # The local tool and connection broker
 
 hanzoai/mcp#72 (epic hanzo-inc/app#562). Rust runtime only (`rust/src/broker/`); reached as
-`hanzo resource=broker action=<...>`, so the 19-tool surface is unchanged.
+`hanzo action=call svc=broker verb=<verb>`.
 
 It does four things:
 
@@ -72,7 +72,7 @@ may do.
 
 ## For the agent
 
-| action | what it does |
+| verb | what it does |
 |---|---|
 | `status`, `trust`, `audit` | the mode, the trusted publishers, the audit chain |
 | `discover` | every installed listing, re-verified now: verified or why not, what is disabled here and why, its tools and what each needs |
@@ -163,7 +163,7 @@ Windows: no sandbox yet, so local tools refuse to run.
 |---|---|---|---|
 | `local` (the default until a person chooses) | sandboxed; `network:` tools disabled (`egress-closed`) | off (`DISABLED_IN_MODE`) | device keychain |
 | `hybrid` | sandboxed; `network:` tools disabled (`egress-unsupported`) | through Hanzo Cloud, per grant | device keychain |
-| `sovereign` | as hybrid | off: Hanzo Cloud's broker is a Hanzo-hosted dependency | the operator's KMS: refused unless `HANZO_KMS_URL` names a host outside `hanzo.ai`. The lookup goes through the same `kms_get_secret` as `vault`, which tries the `hanzo kms` CLI first; where that CLI points is its own configuration and is not checked here |
+| `sovereign` | as hybrid | off: Hanzo Cloud's broker is a Hanzo-hosted dependency | the operator's KMS over HTTPS at `HANZO_KMS_URL`; refused unless it names a host outside `hanzo.ai` |
 | `cloud` | as hybrid | through Hanzo Cloud, per grant | KMS |
 
 ## Connections
@@ -177,9 +177,9 @@ Windows: no sandbox yet, so local tools refuse to run.
 - `disconnect` marks the connection revoked, removes every agent's `connector:<provider>`
   grant, then `DELETE /v1/connection/{id}`.
 
-The router enforces broker mode, per-agent `connector:<provider>` grants, and local revocations
-on catalog `provider` and `connectors` actions, and refuses `provider get_connection_by_id_token`
-in any spelling (`WITHHELD`): that endpoint answers a raw access token, which no agent is given.
+`call` on `provider` or `connection` is held to broker mode, per-agent `connector:<provider>`
+grants and local revocations. A call naming two providers is refused, as is any connection's raw
+token (`WITHHELD`).
 
 ## Proposed amendment to HIP-1335 (with hanzoai/hips#45)
 
@@ -224,9 +224,6 @@ offline install needs three more things. Proposed, not yet accepted:
   writable; a program needs to read them. The microVM is what removes the rest.
 - **Scrubbing** replaces granted secret values (4 characters or more) and credential shapes in
   string values. It does not rewrite object keys or encoded forms (base64 of a secret).
-- **Two connection paths exist.** The existing `connectors` tool reads KMS-sealed tokens and
-  calls vendor APIs directly. This broker never handles a token. Which one stays is a decision,
-  not made here.
 - **Platforms.** Proved on Linux. macOS is built, not run. Windows refuses local tools.
 - **TypeScript.** The `@hanzo/mcp` TypeScript runtime does not carry the broker.
 

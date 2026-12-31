@@ -5,9 +5,10 @@
 //! keeps credential and authority operations off the agent surface; a stream is read at its own
 //! address once that same door says it serves the operation.
 //!
-//! Answered on this machine: `iam` `whoami` and `use`, the `broker`, and the hanzod verbs of
-//! `node`, `chain`, `mine` and `validate`. A call may name the identity it acts as (`as`) and the
-//! org it acts in (`org`, sent as `X-Org-Id`). A failure is `{code, why}`.
+//! Answered on this machine: `iam` `whoami` and `use`, the `broker`, and hanzod's `node`,
+//! `ledger`, `mine`, `share` and `contribution`. A call may name the identity it acts as (`as`)
+//! and the org it acts in (`org`, else `HANZO_ORG`, sent as `X-Org-Id`). A failure is
+//! `{code, why}`.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -32,12 +33,11 @@ fn local_verbs(svc: &str) -> Vec<(&'static str, &'static str)> {
     match svc {
         "iam" => vec![("whoami", "Who is acting"), ("use", "Act as another identity in this process: args {identity}")],
         "broker" => crate::broker::ACTIONS.iter().map(|v| (*v, "Local signed tools and consented connections")).collect(),
-        "node" => ["status", "health", "share_policy", "set_share_policy", "contribute", "set_contribute", "worker"]
-            .iter()
-            .map(|v| (*v, "This machine's hanzod"))
-            .collect(),
-        "chain" | "validate" => ["status", "start", "stop", "stake"].iter().map(|v| (*v, "This machine's hanzod")).collect(),
-        "mine" => ["status", "start", "stop"].iter().map(|v| (*v, "This machine's hanzod")).collect(),
+        "node" => ["status", "health", "worker"].iter().map(|v| (*v, "This machine's hanzod")).collect(),
+        "ledger" => ["status", "start", "stop", "stake"].iter().map(|v| (*v, "This machine's chain")).collect(),
+        "mine" => ["status", "start", "stop"].iter().map(|v| (*v, "This machine's mining")).collect(),
+        "share" => ["get", "set"].iter().map(|v| (*v, "What this machine shares")).collect(),
+        "contribution" => ["get", "set"].iter().map(|v| (*v, "What this machine contributes")).collect(),
         _ => Vec::new(),
     }
 }
@@ -47,9 +47,10 @@ const LOCAL: &[(&str, &str)] = &[
     ("iam", "Identity"),
     ("broker", "Local signed tools and consented connections"),
     ("node", "This machine's hanzod"),
-    ("chain", "This machine's chain"),
+    ("ledger", "This machine's chain"),
     ("mine", "This machine's mining"),
-    ("validate", "This machine's validator"),
+    ("share", "What this machine shares"),
+    ("contribution", "What this machine contributes"),
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -205,7 +206,7 @@ type Cache = HashMap<(String, String, String), (String, Value)>;
 
 pub struct HanzoTool {
     api: HanzoApi,
-    /// `HANZO_API_URL`, else api.hanzo.ai.
+    /// [`hanzo_api::env_base_url`].
     base: String,
     cache: Mutex<Cache>,
     /// Explicit broker state paths (else `Broker::from_env()`).
@@ -221,9 +222,10 @@ impl Default for HanzoTool {
 
 impl HanzoTool {
     pub fn new() -> Self {
+        let api = HanzoApi::from_env();
         Self {
-            api: HanzoApi::from_env(),
-            base: std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into()),
+            base: api.base_url().to_string(),
+            api,
             cache: Mutex::default(),
             broker_paths: None,
             broker_agent: None,
@@ -271,6 +273,8 @@ impl HanzoTool {
         if org.is_some_and(|o| !org_ok(o)) {
             return Err(fail("INVALID_ARGS", "org: a slug (letters, digits, . _ -)"));
         }
+        let env = hanzo_api::env_org();
+        let org = org.or(env.as_deref());
         let svc = args.svc.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let verb = args.verb.as_deref().map(str::trim).filter(|s| !s.is_empty());
         if svc.into_iter().chain(verb).any(|n| !name_ok(n)) {
@@ -386,16 +390,23 @@ impl HanzoTool {
             Some(Value::Object(o)) => o.clone(),
             Some(_) => return Err(fail("INVALID_ARGS", "args: an object")),
         };
-        let who = args.who.as_deref();
+        let who = args.who.as_deref().map(str::trim).filter(|w| !w.is_empty());
 
         if local_verbs(svc).iter().any(|(v, _)| *v == verb) {
             return match svc {
                 "iam" => self.identity(verb, who, &input),
+                "broker" if who.is_some() => Err(fail("INVALID_ARGS", "as: the broker acts for this process's agent")),
                 "broker" => {
                     input.remove("action");
                     open(self.broker().execute(verb, &Value::Object(input)).await)
                 }
-                _ => open(self.dispatch_local_node(svc, verb, &input, org).await),
+                _ => {
+                    let token = match who {
+                        Some(_) => Some(self.api.credential(who).map_err(|why| fail("NOT_AUTHENTICATED", why))?.token),
+                        None => self.api.key(),
+                    };
+                    open(self.dispatch_local_node(svc, verb, &input, token.as_deref(), org).await)
+                }
             };
         }
 
@@ -410,7 +421,7 @@ impl HanzoTool {
                 .into_iter()
                 .find(|o| o["verb"] == verb)
                 .ok_or_else(|| fail("NOT_FOUND", format!("{svc} has no verb {verb}")))?,
-            Err(e) if e.code == "NO_INDEX" => json!({ "operationId": format!("{svc}.{verb}") }),
+            Err(e) if e.code == "NO_INDEX" => json!({ "operationId": spelled }),
             Err(e) => return Err(e),
         };
         let op = row["operationId"].as_str().ok_or_else(|| fail("UPSTREAM", "an operation with no id"))?;
@@ -574,41 +585,34 @@ impl HanzoTool {
         out
     }
 
-    // -- local hanzod ZAP dispatch (`node`/`chain`/`mine`/`validate`) --------
+    // -- local hanzod ZAP dispatch --------
 
     async fn dispatch_local_node(
         &self,
         service: &str,
         action: &str,
         p: &Map<String, Value>,
+        token: Option<&str>,
         org: Option<&str>,
     ) -> Value {
-        let act = action.trim().to_ascii_lowercase().replace('-', "_");
         let mut payload = p.clone();
         payload.remove("action");
 
-        let route: Option<(&'static str, &'static str, bool)> = match (service, act.as_str()) {
+        let route: Option<(&'static str, &'static str, bool)> = match (service, action) {
             ("node", "status") => Some(("GET", "/v1/node", false)),
             ("node", "health") => Some(("GET", "/healthz", false)),
-            ("node", "share_policy") => Some(("GET", "/v1/node/share-policy", false)),
-            ("node", "set_share_policy") => Some(("PUT", "/v1/node/share-policy", true)),
-            ("node", "contribute") => Some(("GET", "/v1/node/contribute", false)),
-            ("node", "set_contribute") => Some(("PUT", "/v1/node/contribute", true)),
             ("node", "worker") => Some(("GET", "/v1/hanzod/worker", false)),
-            ("chain", "status") => Some(("GET", "/v1/chain", false)),
-            ("chain", "start") => Some(("PUT", "/v1/chain", true)),
-            ("chain", "stop") => Some(("DELETE", "/v1/chain", false)),
-            ("chain", "stake") => Some(("POST", "/v1/chain/stake", true)),
+            ("share", "get") => Some(("GET", "/v1/node/share-policy", false)),
+            ("share", "set") => Some(("PUT", "/v1/node/share-policy", true)),
+            ("contribution", "get") => Some(("GET", "/v1/node/contribute", false)),
+            ("contribution", "set") => Some(("PUT", "/v1/node/contribute", true)),
+            ("ledger", "status") => Some(("GET", "/v1/chain", false)),
+            ("ledger", "start") => Some(("PUT", "/v1/chain", true)),
+            ("ledger", "stop") => Some(("DELETE", "/v1/chain", false)),
+            ("ledger", "stake") => Some(("POST", "/v1/chain/stake", true)),
             ("mine", "status") => Some(("GET", "/v1/node/mine", false)),
             ("mine", "start") => Some(("PUT", "/v1/node/mine", true)),
             ("mine", "stop") => Some(("DELETE", "/v1/node/mine", false)),
-            ("validate", "status") => Some(("GET", "/v1/chain", false)),
-            ("validate", "start") => {
-                payload.entry("validator".to_string()).or_insert_with(|| json!(true));
-                Some(("PUT", "/v1/chain", true))
-            }
-            ("validate", "stop") => Some(("DELETE", "/v1/chain", false)),
-            ("validate", "stake") => Some(("POST", "/v1/chain/stake", true)),
             _ => None,
         };
 
@@ -630,7 +634,7 @@ impl HanzoTool {
             None
         };
 
-        match self.api.local_node_call(method, path, body_val.as_ref(), org).await {
+        match self.api.local_node_call(method, path, body_val.as_ref(), token, org).await {
             Ok(data) => envelope_ok("hanzo", action, data),
             Err(e) => envelope_err("hanzo", action, "UPSTREAM", e.to_string()),
         }

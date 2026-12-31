@@ -179,7 +179,7 @@ export type {
 } from './search/trigram-index.js';
 
 // Import Tool type and tool configuration for use in function signatures
-import { Tool, listed } from './types/index.js';
+import { Ctx, Tool, ctxOf, listed } from './types/index.js';
 import { ToolConfig } from './tools/index.js';
 
 // Main server factory
@@ -225,7 +225,7 @@ export async function createMCPServer(config?: {
     tools: configuredTools.map(listed),
   });
 
-  const callToolHandler = async (params: { name: string; arguments?: Record<string, unknown> }) => {
+  const callToolHandler = async (params: { name: string; arguments?: Record<string, unknown> }, ctx?: Ctx) => {
     const tool = resolveTool(combinedToolMap, params.name, toolConfig);
     if (!tool) {
       return {
@@ -234,7 +234,7 @@ export async function createMCPServer(config?: {
       };
     }
     try {
-      return await tool.handler(params.arguments || {});
+      return await tool.handler(params.arguments || {}, ctx);
     } catch (error: any) {
       return {
         content: [{ type: 'text', text: `Error executing ${tool.name}: ${error.message}` }],
@@ -267,7 +267,7 @@ export async function createMCPServer(config?: {
 
   // Register with MCP server
   server.setRequestHandler(ListToolsRequestSchema, listToolsHandler);
-  server.setRequestHandler(CallToolRequestSchema, async (request) => callToolHandler(request.params));
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => callToolHandler(request.params, ctxOf(request, extra)));
   server.setRequestHandler(ListResourcesRequestSchema, listResourcesHandler);
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => readResourceHandler(request.params));
   

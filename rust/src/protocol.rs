@@ -46,7 +46,7 @@ Hanzo MCP: local development tools plus Hanzo Cloud. Each tool takes an `action`
 - Read and search with fs and code, not shell: `fs search_text` and `code search_symbol` are ranked, in process and page with `cursor`.
 - Use `shell` for stateless commands and `repl` for persistent stateful workspaces (`py`, `ts`, `js`, `rs`, `go`, `cpp`, `sh`).
 - A command still running after its timeout (45 s by default) keeps running in the background; read it with `shell action=logs proc_id=...`, and use wait or kill with the same proc_id.
-- Cloud tools use the person's hanzo login. To act as another identity, `hanzo service=auth action=use` changes this session only; `action=switch` changes it for every tool on the machine.";
+- Cloud tools use the person's hanzo login. To act as another identity, `hanzo action=call svc=iam verb=use args={identity}` changes this session only.";
 
 /// The answer to `initialize` in `version`. Only what is served is advertised: `resources/list`
 /// and `prompts/list` answer, but hold nothing, so neither is a capability.

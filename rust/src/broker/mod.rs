@@ -2,7 +2,7 @@
 //! servers, consented per agent, run in a sandbox, with connections to outside accounts held by
 //! Hanzo Cloud's broker, every decision on a hash-chained audit trail.
 //!
-//! Reached as `hanzo svc=broker action=<...>`; no tool is added to the 19.
+//! Reached as `hanzo action=call svc=broker verb=<verb>`.
 //!
 //! The contracts it implements rather than restates: a package's manifest is HIP-1335's listing
 //! manifest (see [`manifest`] for the local-package amendment), a permission is HIP-1335's one
@@ -1070,10 +1070,11 @@ impl Broker {
         if !mode.connections() {
             return Err(("DISABLED_IN_MODE", no_connections(mode)));
         }
-        let norm = action.trim().to_ascii_lowercase().replace('-', "_");
+        let id = action.trim().to_ascii_lowercase();
+        let norm = id.replace('-', "_");
         // `<svc>.<verb>` ids that manage a connection's lifecycle or enumerate across providers.
-        let lifecycle = norm.split_once('.').is_some_and(|(_, v)| {
-            matches!(v, "list" | "connect" | "disconnect" | "reconnect" | "refresh" | "device" | "poll" | "rm" | "remove" | "delete")
+        let lifecycle = norm.rsplit_once('.').is_some_and(|(_, v)| {
+            matches!(v, "list" | "create" | "set" | "connect" | "disconnect" | "reconnect" | "refresh" | "device" | "poll" | "rm" | "remove" | "delete")
         });
         // Connection lifecycle and unscoped listing operations must run through
         // `hanzo svc=broker` so device flow handles stay hidden, revocations are enforced
@@ -1101,7 +1102,7 @@ impl Broker {
                 ),
             ));
         }
-        let provider = match self.extract_provider(&norm, p) {
+        let provider = match self.extract_provider(&id, p) {
             Ok(Some(prov)) if connections::provider_ok(&prov) => prov,
             Ok(_) => {
                 let _ = self.note("use", &format!("provider/{norm}"), &[], "denied", "PERMISSION_DENIED: unattributed provider op");
@@ -1148,70 +1149,48 @@ impl Broker {
         Ok(())
     }
 
+    /// The one provider an op names: its `provider` param, its `id` (a held connection's, else
+    /// the `<provider>:` prefix) and the op id's own segment. Refused when they differ.
     fn extract_provider(
         &self,
-        norm_action: &str,
+        op: &str,
         p: &serde_json::Map<String, Value>,
     ) -> Result<Option<String>, (&'static str, String)> {
-        let param_prov = p
-            .get("provider")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(str::to_ascii_lowercase);
-        let stripped = norm_action
-            .strip_prefix("get_")
-            .or_else(|| norm_action.strip_prefix("post_"))
-            .or_else(|| norm_action.strip_prefix("put_"))
-            .or_else(|| norm_action.strip_prefix("patch_"))
-            .or_else(|| norm_action.strip_prefix("delete_"))
-            .unwrap_or(norm_action);
-        // An action that explicitly names a provider (e.g. `post_provider_slack_messages`) is
-        // always bound to that provider. A caller cannot spoof a different `provider` parameter
-        // (e.g. `{"provider": "github"}`) to borrow another provider's grant.
-        if let Some(rest) = stripped.strip_prefix("provider_") {
-            if !rest.starts_with("by_") {
-                if let Some(seg) = rest.split('_').next().filter(|s| !s.is_empty()) {
-                    if let Some(supplied) = &param_prov {
-                        if supplied != seg {
-                            return Err((
-                                "PERMISSION_DENIED",
-                                format!(
-                                    "provider parameter {supplied:?} does not match action target {seg:?}; refusing cross-provider spoof"
-                                ),
-                            ));
-                        }
-                    }
-                    return Ok(Some(seg.to_string()));
-                }
-            } else if let Some(prov) = param_prov.clone() {
-                return Ok(Some(prov));
-            }
-        }
-        // `provider.<name>.<verb>` is bound to <name>, whatever the params say.
-        let mut dotted = norm_action.split('.');
-        if let (Some("provider"), Some(seg), Some(_)) = (dotted.next(), dotted.next(), dotted.next()) {
-            if param_prov.as_deref().is_some_and(|supplied| supplied != seg) {
-                return Err((
-                    "PERMISSION_DENIED",
-                    format!("provider parameter does not match action target {seg:?}; refusing cross-provider spoof"),
-                ));
-            }
-            return Ok(Some(seg.to_string()));
+        let mut named = Vec::new();
+        match p.get("provider") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => named.extend(Some(s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())),
+            Some(_) => return Err(("PERMISSION_DENIED", "the provider parameter is not a name".into())),
         }
         if let Some(id) = p.get("id").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()) {
-            if let Ok(all) = load::<Connections>(&self.paths.connections()) {
-                if let Some(c) = all.connections.into_iter().find(|c| c.id.as_deref() == Some(id)) {
-                    return Ok(Some(c.provider));
-                }
+            let held = load::<Connections>(&self.paths.connections())
+                .ok()
+                .and_then(|all| all.connections.into_iter().find(|c| c.id.as_deref() == Some(id)))
+                .map(|c| c.provider);
+            named.extend(held.or_else(|| {
+                id.split_once(':').filter(|(prefix, _)| !prefix.is_empty()).map(|(prefix, _)| prefix.to_ascii_lowercase())
+            }));
+        }
+        if let Some((svc, rest)) = op.split_once('.') {
+            // `provider.<name>.<verb>`
+            if matches!(svc, "provider" | "connection") {
+                named.extend(rest.split_once('.').map(|(name, _)| name.to_string()));
             }
-            if let Some((prefix, _)) = id.split_once(':') {
-                if !prefix.is_empty() {
-                    return Ok(Some(prefix.to_ascii_lowercase()));
-                }
+        } else {
+            // `<method>_provider_<name>_...`
+            let whole = op.replace('-', "_");
+            let bare = ["get_", "post_", "put_", "patch_", "delete_"].iter().find_map(|m| whole.strip_prefix(m)).unwrap_or(&whole);
+            if let Some(rest) = bare.strip_prefix("provider_").filter(|r| !r.starts_with("by_")) {
+                named.extend(rest.split('_').next().filter(|s| !s.is_empty()).map(str::to_string));
             }
         }
-        Ok(None)
+        if named.iter().any(|n| *n != named[0]) {
+            return Err((
+                "PERMISSION_DENIED",
+                format!("{op} names different providers: {}", named.join(", ")),
+            ));
+        }
+        Ok(named.into_iter().next())
     }
 
     // -- the person's surface (the `hanzo-mcp broker` command, never MCP) -----

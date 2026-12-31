@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { Tool, ToolResult } from '../../types/index.js';
+import { Ctx, Tool, ToolResult } from '../../types/index.js';
 import {
   envHanzoKey,
   hanzoClaims,
@@ -176,8 +176,11 @@ export function address(href: string, input: Record<string, unknown>): string {
   });
 }
 
-/** A server-sent stream, read until it ends or a bound is reached. */
-async function stream(row: any, input: Record<string, unknown>, who: Who) {
+/**
+ * A server-sent stream, each event reported as progress, until it ends, the caller
+ * cancels, or a bound is reached.
+ */
+async function stream(row: any, input: Record<string, unknown>, who: Who, ctx: Ctx) {
   // The same door that withholds an operation from a unary call withholds it here.
   await mcp('describe', { op: row.operationId, input: {} }, who, true);
   const method = String(row.method ?? '').toUpperCase();
@@ -186,24 +189,46 @@ async function stream(row: any, input: Record<string, unknown>, who: Who) {
   if (query && Object.keys(input).length) {
     url += `?${new URLSearchParams(Object.entries(input).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]))}`;
   }
-  const res = await fetch(url, {
-    method,
-    headers: { ...headers(who), Accept: 'text/event-stream', ...(query ? {} : { 'Content-Type': 'application/json' }) },
-    body: query ? undefined : JSON.stringify(input),
-    redirect: 'manual',
-    signal: AbortSignal.timeout(STREAM_MS),
-  });
-  if (!res.ok || !res.body) throw statusFail(res.status, await res.text());
-  const reader = res.body.getReader();
-  const chunks: Buffer[] = [];
+  const stop = new AbortController();
+  const abort = () => stop.abort();
+  const timer = setTimeout(abort, STREAM_MS);
+  ctx.signal?.addEventListener('abort', abort, { once: true });
+  if (ctx.signal?.aborted) abort();
+  const events: unknown[] = [];
+  let seen = 0;
   let size = 0;
   let truncated = false;
+  let rest = '';
+  const take = (line: string) => {
+    if (!line.startsWith('data:')) return;
+    const data = line.slice(5).trim();
+    ctx.progress?.(++seen, data);
+    if (data === '[DONE]') return;
+    try {
+      events.push(JSON.parse(data));
+    } catch {
+      events.push(data);
+    }
+  };
+  const decoder = new TextDecoder();
   try {
+    const res = await fetch(url, {
+      method,
+      headers: { ...headers(who), Accept: 'text/event-stream', ...(query ? {} : { 'Content-Type': 'application/json' }) },
+      body: query ? undefined : JSON.stringify(input),
+      redirect: 'manual',
+      signal: stop.signal,
+    });
+    if (!res.ok || !res.body) throw statusFail(res.status, await res.text());
+    const reader = res.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      chunks.push(Buffer.from(value));
-      size += value.length;
+      const chunk = value.subarray(0, STREAM_BYTES - size);
+      size += chunk.length;
+      const lines = (rest + decoder.decode(chunk, { stream: true })).split('\n');
+      rest = lines.pop() ?? '';
+      lines.forEach(take);
       if (size >= STREAM_BYTES) {
         truncated = true;
         await reader.cancel();
@@ -211,23 +236,14 @@ async function stream(row: any, input: Record<string, unknown>, who: Who) {
       }
     }
   } catch (e) {
-    if ((e as Error).name !== 'TimeoutError') throw e;
+    if (ctx.signal?.aborted) throw new Fail('CANCELLED', 'cancelled by the caller');
+    if (!stop.signal.aborted) throw e;
     truncated = true;
+  } finally {
+    clearTimeout(timer);
+    ctx.signal?.removeEventListener('abort', abort);
   }
-  const events = Buffer.concat(chunks)
-    .subarray(0, STREAM_BYTES)
-    .toString('utf8')
-    .split('\n')
-    .filter((l) => l.startsWith('data:'))
-    .map((l) => l.slice(5).trim())
-    .filter((d) => d !== '[DONE]')
-    .map((d) => {
-      try {
-        return JSON.parse(d);
-      } catch {
-        return d;
-      }
-    });
+  take(rest + decoder.decode());
   return { events, truncated };
 }
 
@@ -240,7 +256,7 @@ function gate(svc: string, op: string) {
   }
 }
 
-async function call(svc: string, verb: string, input: Record<string, unknown>, who: Who) {
+async function call(svc: string, verb: string, input: Record<string, unknown>, who: Who, ctx: Ctx) {
   // The id as the cloud spells it: the verb itself where it is still a whole id.
   const spelled = verb.includes('_') ? verb : `${svc}.${verb}`;
   gate(svc, spelled);
@@ -252,11 +268,11 @@ async function call(svc: string, verb: string, input: Record<string, unknown>, w
     if (!row) throw new Fail('NOT_FOUND', `${svc} has no verb ${verb}`);
   } catch (e) {
     if (!(e instanceof Fail) || e.code !== 'NO_INDEX') throw e;
-    row = { operationId: `${svc}.${verb}` };
+    row = { operationId: spelled };
   }
   const op = String(row.operationId);
   gate(svc, op);
-  if (row.kind === 'stream') return stream(row, input, who);
+  if (row.kind === 'stream') return stream(row, input, who, ctx);
   if (op === STARTS_A_RUN) input.requestId ||= randomUUID();
   const repeat = String(row.method).toUpperCase() === 'GET' || typeof input.requestId === 'string';
   const out: any = await mcp(svc, { op, input }, who, repeat);
@@ -272,7 +288,7 @@ function keyPrefix(k: string): string {
 }
 
 /** Who is acting, and how that was decided. Never a token: a key is its prefix. */
-function whoami(as?: string) {
+export function whoami(as?: string) {
   const using = usingHanzoIdentity();
   const named = as ?? using;
   const envKey = envHanzoKey();
@@ -301,7 +317,7 @@ function identity(verb: string, input: Record<string, unknown>, as?: string) {
   return id ? { ...whoami(), scope: 'this MCP process only' } : { using: null, scope: 'this MCP process only' };
 }
 
-async function answer(raw: unknown): Promise<unknown> {
+async function answer(raw: unknown, ctx: Ctx): Promise<unknown> {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Fail('INVALID_ARGS', 'arguments: an object');
   const stray = Object.keys(raw).filter((k) => !FIELDS.includes(k));
   if (stray.length) throw new Fail('INVALID_ARGS', `unknown: ${stray.join(', ')}; the verb's input goes in args`);
@@ -331,7 +347,7 @@ async function answer(raw: unknown): Promise<unknown> {
   const who: Who = { token, org: org || process.env.HANZO_ORG?.trim() || '' };
   if (action === 'list') return list(who);
   if (action === 'describe') return describe(svc, verb, who);
-  return call(svc, verb, input, who);
+  return call(svc, verb, input, who, ctx);
 }
 
 export const hanzoTool: Tool = {
@@ -350,9 +366,9 @@ export const hanzoTool: Tool = {
     },
     required: ['action'],
   },
-  handler: async (raw: any = {}): Promise<ToolResult> => {
+  handler: async (raw: any = {}, ctx: Ctx = {}): Promise<ToolResult> => {
     try {
-      return { content: [{ type: 'text', text: JSON.stringify(await answer(raw)) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(await answer(raw, ctx)) }] };
     } catch (e) {
       const failure = { code: e instanceof Fail ? e.code : 'UPSTREAM', why: (e as Error).message };
       return { content: [{ type: 'text', text: JSON.stringify(failure) }], isError: true };

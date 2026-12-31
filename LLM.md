@@ -53,11 +53,12 @@ that waits, and sends `continue` when the limit lifts if the terminal still show
 `GET /v1/<svc>`, with `verb` one op's `in` and `out`; `call svc verb args` runs it. A unary or job op goes through
 cloud's `/v1/mcp`, which applies the agent-surface refusal; a stream is checked with `describe` there, then read
 from its REST href. A job answers `{id}`. Errors are `{code, why}`. A service that reads its own root publishes no
-index, so its op is addressed as `<svc>.<verb>`.
+index, so its op is addressed as `<svc>.<verb>`, or by the verb where that is a whole id.
 
 `iam` `whoami` and `use` are answered locally (`use` is this process only). `as` names an identity and `org` is sent
 as `X-Org-Id`. `provider` and `connection` calls go through the broker's checks before any request. Rust also
-answers `broker` and the local `node`, `chain`, `mine` and `validate` verbs.
+answers `broker` (which takes no `as`) and hanzod's `node`, `ledger`, `mine`, `share` and `contribution`; a local
+name is never a cloud svc.
 
 ### Credentials
 

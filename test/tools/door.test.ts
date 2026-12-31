@@ -23,6 +23,8 @@ beforeAll(async () => {
       if (req.url === '/v1') return send(200, { capabilities: [{ name: 'kms', description: 'Secrets' }] });
       if (req.url === '/v1/kms') return send(200, KMS);
       if (req.url === '/v1/kms?verb=list') return send(200, { verb: 'list', in: { type: 'object' }, out: {} });
+      if (req.url === '/v1/logs') return send(200, { name: 'logs', operations: [{ operationId: 'logs.tail', verb: 'tail', kind: 'stream', method: 'GET', href: '/v1/logs/tail' }] });
+      if (req.url === '/v1/logs/tail') return res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end('data: {"n":1}\n\ndata: [DONE]\n\n');
       if (req.url === '/v1/vault') return send(410, { message: 'gone' });
       if (req.url === '/v1/mcp') {
         posted.push(JSON.parse(body).params);
@@ -60,6 +62,13 @@ describe('the door', () => {
   it('reads a null as or org as absent', async () => {
     expect((await door({ action: 'list', as: null, org: null })).error).toBe(false);
     expect((await door({ action: 'list', as: 7 })).body.code).toBe('INVALID_ARGS');
+  });
+
+  it('reports each stream event as progress', async () => {
+    const seen: string[] = [];
+    const res = await hanzoTool.handler({ action: 'call', svc: 'logs', verb: 'tail' }, { progress: (_, m) => seen.push(m) });
+    expect(JSON.parse(res.content[0].text!)).toEqual({ events: [{ n: 1 }], truncated: false });
+    expect(seen).toEqual(['{"n":1}', '[DONE]']);
   });
 
   it('answers a retired prefix as gone', async () => {

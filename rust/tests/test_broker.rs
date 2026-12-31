@@ -356,6 +356,19 @@ async fn a_dotted_provider_id_cannot_borrow_another_grant() {
     }
 }
 
+#[tokio::test]
+async fn a_call_naming_two_providers_is_refused() {
+    let w = world(Mode::Hybrid, "http://127.0.0.1:9");
+    grant(&w, None, &["connector:github"], None).await;
+    let ask = |op: &str, args: Value| w.agent.authorize_provider_op(op, args.as_object().unwrap());
+    assert_eq!(ask("provider.run", json!({ "id": "github:x", "provider": "slack" })).unwrap_err().0, "PERMISSION_DENIED");
+    assert!(ask("provider.run", json!({ "provider": "github" })).is_ok());
+    for op in ["provider.slack.disconnect", "provider.slack.connect", "connection.create", "connection.set"] {
+        let (code, why) = ask(op, json!({ "provider": "github" })).unwrap_err();
+        assert!(code == "PERMISSION_DENIED" && why.contains("lifecycle"), "{op}: {why}");
+    }
+}
+
 fn door(svc: &str, verb: &str, args: Value) -> hanzo_mcp::tools::HanzoToolArgs {
     serde_json::from_value(json!({ "action": "call", "svc": svc, "verb": verb, "args": args })).unwrap()
 }

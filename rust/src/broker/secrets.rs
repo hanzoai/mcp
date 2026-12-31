@@ -7,7 +7,8 @@
 //! - `local` and `hybrid`: the device's own sealed store, the OS keychain, as service `hanzo` and
 //!   account `<org>/<app>/<NAME>@<env>`: macOS `security find-generic-password`, Linux libsecret
 //!   `secret-tool lookup`. Windows has no reader here yet and says so.
-//! - `sovereign` and `cloud`: KMS, through the `hanzo kms` CLI and HTTP fallback else HTTP (`HANZO_KMS_URL` names an operator's own KMS).
+//! - `sovereign`: the operator's own KMS over HTTP, named by `HANZO_KMS_URL`.
+//! - `cloud`: KMS, through `hanzo kms get`, else its HTTP API.
 //!
 //! The value goes into that one child's environment under the declared name. It is never
 //! returned, logged or written to a receipt, and the broker scrubs it from what the tool prints.

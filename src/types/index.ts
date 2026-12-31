@@ -11,7 +11,30 @@ export interface Tool {
     required?: string[];
     additionalProperties?: boolean;
   };
-  handler: (args: any) => Promise<ToolResult>;
+  handler: (args: any, ctx?: Ctx) => Promise<ToolResult>;
+}
+
+/** What one request carries besides its arguments. */
+export interface Ctx {
+  /** Fires when the client cancels. */
+  signal?: AbortSignal;
+  /** Sends `notifications/progress`; absent when the client sent no token. */
+  progress?: (n: number, message: string) => void;
+}
+
+/** The `Ctx` of an SDK `tools/call` request. */
+export function ctxOf(request: any, extra: any): Ctx {
+  const token = request.params._meta?.progressToken;
+  return {
+    signal: extra?.signal,
+    progress:
+      token === undefined
+        ? undefined
+        : (progress, message) =>
+            void extra
+              .sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress, message } })
+              .catch(() => undefined),
+  };
 }
 
 /**
