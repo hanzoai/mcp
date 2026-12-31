@@ -111,10 +111,9 @@ fn word(word: &str, verb: &str, cwd: &str, home: &str) -> String {
     if matches!(verb, "chmod" | "chown" | "umask") || bare.starts_with('-') {
         return word.to_string();
     }
-    if bare
-        .trim_end_matches(['s', 'm', 'h', 'k', '%'])
-        .chars()
-        .all(|c| c.is_ascii_digit() || c == '.')
+    let amount = bare.trim_end_matches(['s', 'm', 'h', 'k', '%']);
+    if amount.contains(|c: char| c.is_ascii_digit())
+        && amount.chars().all(|c| c.is_ascii_digit() || c == '.')
     {
         return put("<n>");
     }

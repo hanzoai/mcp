@@ -297,3 +297,115 @@ pub(crate) fn pair(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(program: &str, job: &str) -> Tab {
+        Tab {
+            emulator: 100,
+            shell: 1,
+            start: 1,
+            tty: "/dev/pts/1".into(),
+            dir: Some("/home/ada/api".into()),
+            cwd: Some("/home/ada/api".into()),
+            program: program.into(),
+            agent: matches!(program, "claude" | "codex"),
+            at_prompt: job.is_empty(),
+            job: if job.is_empty() {
+                Vec::new()
+            } else {
+                vec![job.split(' ').map(str::to_string).collect()]
+            },
+            size: None,
+            own: false,
+        }
+    }
+
+    fn shown<'a>(title: &'a str, screen: &'a Screen) -> Shown<'a> {
+        Shown {
+            element: 1,
+            emulator: 100,
+            title: Some(title),
+            screen,
+            width: 0,
+            height: 0,
+        }
+    }
+
+    #[test]
+    fn only_a_title_a_shell_sets_names_a_directory() {
+        assert_eq!(shell_title("ada@box:~/app"), Some(("box", "~/app", None)));
+        assert_eq!(
+            shell_title("ada@box.lan: /srv [go test]"),
+            Some(("box.lan", "/srv", Some("go test")))
+        );
+        for title in [
+            "Fix: the parser",
+            "ada@box:notes",
+            "the ada@box:~/app",
+            "ada@:~",
+            "~/app",
+        ] {
+            assert_eq!(shell_title(title), None, "{title}");
+        }
+    }
+
+    #[test]
+    fn a_title_s_command_fits_a_job_only_by_its_program_and_arguments() {
+        for (command, job, fit) in [
+            ("agy --yolo", "agy --yolo", Fit::Full),
+            ("codex", "node /usr/lib/codex.js", Fit::Full),
+            ("agy --yolo", "/usr/bin/agy --yolo -c", Fit::Some),
+            ("agy --yolo -c", "agy --yolo", Fit::Never),
+            ("agy -c", "agy --yolo", Fit::Never),
+            ("rm x", "sh -c rm x", Fit::Never),
+            ("", "agy", Fit::Never),
+        ] {
+            let job = vec![job.split(' ').map(str::to_string).collect()];
+            assert_eq!(runs(command, &job), fit, "{command} / {job:?}");
+        }
+    }
+
+    #[test]
+    fn evidence_against_a_tab_rules_it_out() {
+        let blank = Screen::default();
+        let prompt = screen::read("ada@box:~/web$ ");
+        let claude = tab("claude", "claude");
+        let codex = tab("codex", "codex");
+        let shell = tab("zsh", "");
+        let build = tab("make", "make");
+        for (title, screen, tab) in [
+            ("ada@box:~/web", &blank, &shell),
+            ("ada@box:~/api [make]", &blank, &shell),
+            ("ada@box:~/api [make all]", &blank, &build),
+            ("ada@far:~/api", &blank, &shell),
+            ("⠋ working", &blank, &build),
+            ("⠋ fix | web", &blank, &codex),
+            ("", &prompt, &shell),
+            ("", &prompt, &claude),
+        ] {
+            let found = fit(&shown(title, screen), tab, "box", "/home/ada");
+            assert_eq!(found, Fit::Never, "{title:?} over {}", tab.program);
+        }
+        let mut elsewhere = shown("", &blank);
+        elsewhere.emulator = 200;
+        assert_eq!(fit(&elsewhere, &shell, "box", "/home/ada"), Fit::Never);
+        let ssh = tab("ssh", "ssh ada@far");
+        let there = shown("ada@far:~/api", &blank);
+        assert_eq!(fit(&there, &ssh, "box", "/home/ada"), Fit::Some);
+    }
+
+    #[test]
+    fn a_settled_tab_is_given_to_one_element_and_dropped_when_ruled_out() {
+        let blank = Screen::default();
+        let tabs = [tab("zsh", "")];
+        let two = [shown("", &blank), shown("", &blank)];
+        let kept = pair(&two, &tabs, &[Some(0), Some(0)], "box", "/home/ada");
+        assert_eq!(kept, [Some(0), None]);
+        let moved = [shown("ada@box:~/web", &blank)];
+        let kept = pair(&moved, &tabs, &[Some(0)], "box", "/home/ada");
+        assert_eq!(kept, [None]);
+    }
+}

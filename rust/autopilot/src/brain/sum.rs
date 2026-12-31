@@ -264,3 +264,71 @@ pub(super) fn pad<'a>(key: &str, elements: &'a [Element]) -> Option<&'a Element>
     let first = hits.next()?;
     hits.next().is_none().then_some(first)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::desk::control;
+
+    fn spelt(keys: Option<Vec<String>>) -> Option<String> {
+        keys.map(|k| k.join(" "))
+    }
+
+    #[test]
+    fn a_sum_is_keyed_as_it_was_said() {
+        for (said, joiner, keys) in [
+            ("12 times 4?", None, "1 2 * 4 ="),
+            ("a hundred and five plus two", None, "1 0 5 + 2 ="),
+            ("twenty-one times two", None, "2 1 * 2 ="),
+            ("one thousand two hundred plus 1", None, "1 2 0 0 + 1 ="),
+            ("2 and 3", Some("+"), "2 + 3 ="),
+            ("one hundred and five", Some("+"), "1 0 0 + 5 ="),
+            (
+                "123456789 + 123456789",
+                None,
+                "1 2 3 4 5 6 7 8 9 + 1 2 3 4 5 6 7 8 9 =",
+            ),
+        ] {
+            assert_eq!(spelt(sum(said, joiner)).as_deref(), Some(keys), "{said}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_whole_sum_presses_nothing() {
+        for (said, joiner) in [
+            ("7", None),
+            ("7 plus", None),
+            ("plus 7 2", None),
+            ("7 plus plus 2", None),
+            ("7 2", None),
+            ("2 and 3", None),
+            ("hundred and four", Some("+")),
+            ("1234567890 + 123456789", None),
+        ] {
+            assert_eq!(sum(said, joiner), None, "{said}");
+        }
+        assert_eq!(spelt(sequence("7, 8, 9")).as_deref(), Some("7 8 9"));
+        assert_eq!(sequence("7"), None);
+        assert_eq!(sequence("7 frogs"), None);
+    }
+
+    #[test]
+    fn a_key_is_the_one_control_of_that_name() {
+        let keypad = [
+            control(1, Role::Button, "7"),
+            control(2, Role::Text, "7"),
+            control(3, Role::Button, "×"),
+            control(4, Role::Button, "Equals"),
+            control(5, Role::Button, "eight"),
+            control(6, Role::Button, "9"),
+            control(7, Role::Button, "9"),
+        ];
+        let id = |key| pad(key, &keypad).map(|e| e.id);
+        assert_eq!(id("7"), Some(1));
+        assert_eq!(id("*"), Some(3));
+        assert_eq!(id("="), Some(4));
+        assert_eq!(id("8"), Some(5));
+        assert_eq!(id("9"), None, "two of them");
+        assert_eq!(id("+"), None);
+    }
+}

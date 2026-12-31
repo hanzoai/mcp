@@ -276,3 +276,80 @@ fn a_report_also_drops_home_folder_names_and_quoted_text() {
     assert!(out.contains("TypeError at /Users/[REDACTED]/Library/app.js"), "{out}");
 }
 
+
+#[test]
+fn a_password_given_on_a_command_line_is_redacted_and_the_command_kept() {
+    let pw = ["s3cret", "pw9"].concat();
+    for (before, after) in [
+        ("curl -u alice:", " https://example.com"),
+        ("curl --user=alice:", " https://example.com"),
+        ("sshpass -p ", " ssh ada@box"),
+        ("mysqldump -h db -u root -p", " app"),
+    ] {
+        let out = redact(&format!("{before}{pw}{after}")).into_owned();
+        assert_eq!(out, format!("{before}{REDACTED}{after}"));
+    }
+    for l in ["mkdir -p build/out", "cargo test -p parser"] {
+        assert_eq!(redact(l), l);
+    }
+}
+
+#[test]
+fn a_code_is_a_secret_only_inside_an_oauth_exchange() {
+    assert_eq!(
+        redact("GET /cb?code=abc123def&redirect_uri=x"),
+        format!("GET /cb?code={REDACTED}&redirect_uri=x")
+    );
+    for l in ["process exited, code: 1", "GET /cb?code=abc123def"] {
+        assert_eq!(redact(l), l);
+    }
+}
+
+#[test]
+fn twelve_recovery_words_are_redacted_across_lines_and_eleven_are_not() {
+    let eleven = "abandon ability able about above absent absorb abstract absurd abuse access";
+    assert_eq!(redact(eleven), eleven);
+    let twelve = format!("{}\naccident", eleven.replace(' ', "\n"));
+    assert_eq!(redact(&twelve), REDACTED);
+}
+
+#[test]
+fn a_key_block_never_closed_stops_hiding_lines_after_a_while() {
+    let head = format!("-----BEGIN {}-----\n", "PRIVATE KEY");
+    let body = format!("{}\n", b64_line('Q'));
+    let text = format!("{head}{body}Zm9vYg==\ndone\n{}x1\n", "x1\n".repeat(253));
+    let out = hanzo_redact::redact_log_text(&text);
+    assert!(!out.contains(&body) && !out.contains("Zm9vYg"), "{out}");
+    assert!(out.contains("\ndone\n"), "a plain word survives");
+    assert!(out.ends_with(&format!("{REDACTED}\nx1\n")), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scrubbed_log_folder_is_left_readable_by_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(scrub_log_dir(&dir.path().join("none")).unwrap(), 0);
+    let path = dir.path().join("a.log");
+    fs::write(&path, "nothing secret\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(scrub_log_dir(dir.path()).unwrap(), 0);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "nothing secret\n");
+}
+
+#[test]
+fn a_header_of_several_parts_is_redacted_whole() {
+    let v = "a1b2c3d4".repeat(4);
+    for line in [
+        format!("Cookie: theme=dark; session={v}"),
+        format!("set-cookie: id={v}; Path=/; HttpOnly"),
+        format!("Authorization: Digest username=\"ada\", realm=\"x\", response=\"{v}\""),
+    ] {
+        let text = format!("{line}\nnext line stays");
+        let out = redact(&text);
+        assert!(!out.contains(v.as_str()), "{out}");
+        assert!(out.ends_with("next line stays"), "{out}");
+    }
+}

@@ -8,6 +8,8 @@ mod goals;
 mod hint;
 mod manage;
 #[cfg(test)]
+mod managing;
+#[cfg(test)]
 mod parity;
 mod rest;
 mod run;

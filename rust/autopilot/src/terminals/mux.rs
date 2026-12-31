@@ -256,3 +256,126 @@ pub(super) fn start(folder: &str, program: &str) -> Result<u32> {
     let out = run("tmux", &args)?;
     out.trim().parse().context("tmux gave no pane")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn process(pid: u32, ppid: u32, tty: Option<&str>, name: &str) -> Process {
+        Process {
+            pid,
+            ppid,
+            tty: tty.map(str::to_string),
+            name: name.into(),
+            ..Process::default()
+        }
+    }
+
+    #[derive(Default)]
+    struct Told {
+        args: HashMap<u32, Vec<String>>,
+        windows: HashMap<u32, String>,
+    }
+
+    impl Table for Told {
+        fn under(&mut self, _: &[u32]) -> Vec<Process> {
+            Vec::new()
+        }
+        fn args(&mut self, pid: u32) -> Vec<String> {
+            self.args.get(&pid).cloned().unwrap_or_default()
+        }
+        fn cwd(&mut self, _: u32) -> Option<String> {
+            None
+        }
+        fn size(&mut self, _: &str) -> Option<(u16, u16)> {
+            None
+        }
+        fn host(&self) -> String {
+            String::new()
+        }
+        fn home(&self) -> String {
+            String::new()
+        }
+        fn me(&self) -> u32 {
+            0
+        }
+        fn env(&mut self, pid: u32, name: &str) -> Option<String> {
+            (name == "WINDOW")
+                .then(|| self.windows.get(&pid).cloned())
+                .flatten()
+        }
+    }
+
+    #[test]
+    fn text_stuffed_into_screen_is_not_expanded_by_it() {
+        for (text, bytes) in [
+            ("ls -la", "ls -la"),
+            (r"a\015b", r"a\\015b"),
+            ("^C", r"\^C"),
+            ("echo $HOME", r"echo \$HOME"),
+        ] {
+            assert_eq!(stuffed(text), bytes);
+        }
+    }
+
+    #[test]
+    fn a_pane_is_sent_only_text_and_four_keys() {
+        let muxes = [
+            Mux::Tmux {
+                socket: "/nowhere".into(),
+                pane: "%1".into(),
+            },
+            Mux::Screen {
+                session: 1,
+                window: None,
+            },
+        ];
+        for mux in muxes {
+            let pane = Pane {
+                mux,
+                pid: 1,
+                tty: String::new(),
+                label: String::new(),
+            };
+            let refused = |act: Act| press(&pane, &act).unwrap_err().to_string();
+            let chord = vec!["ctrl".into(), "c".into()];
+            assert_eq!(refused(Act::Keys { chord }), "a pane is not sent `ctrl+c`");
+            assert_eq!(
+                refused(Act::Reach { element: 1 }),
+                "a pane takes only text and keys"
+            );
+        }
+    }
+
+    #[test]
+    fn each_window_of_a_screen_server_is_one_pane() {
+        let all = [
+            process(10, 1, None, "screen"),
+            process(11, 10, None, "login"),
+            process(12, 11, Some("/dev/pts/4"), "bash"),
+            process(13, 12, Some("/dev/pts/4"), "vim"),
+            process(20, 1, None, "SCREEN"),
+            process(21, 20, Some("/dev/pts/5"), "zsh"),
+            process(30, 2, Some("/dev/pts/1"), "screen"),
+            process(31, 30, Some("/dev/pts/9"), "zsh"),
+        ];
+        let words = |s: &str| s.split(' ').map(str::to_string).collect();
+        let mut told = Told::default();
+        told.args.insert(10, words("SCREEN -dmS work"));
+        told.args.insert(20, words("SCREEN"));
+        told.args.insert(30, words("screen -r work"));
+        told.windows.insert(12, "2".into());
+        let found: Vec<(u32, String, String)> = panes(&mut told, &all)
+            .into_iter()
+            .map(|p| (p.pid, p.tty, p.label))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (12, "/dev/pts/4".into(), "screen work:2".into()),
+                (21, "/dev/pts/5".into(), "screen 20".into()),
+            ]
+        );
+    }
+}

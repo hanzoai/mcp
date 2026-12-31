@@ -458,4 +458,74 @@ mod tests {
         assert_eq!(organisation(&format!("h.{claims}.s\n")).unwrap(), "acme");
         assert!(organisation("opaque").is_err());
     }
+
+    /// Takes one dial, answers it with `status` and drops the circuit after one
+    /// request; gives back what the dial said.
+    async fn once(status: &'static str) -> (SocketAddr, tokio::task::JoinHandle<String>) {
+        let on = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = on.local_addr().unwrap();
+        let asked = tokio::spawn(async move {
+            let (mut s, _) = on.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s.read_u8().await.unwrap());
+            }
+            s.write_all(format!("{status}\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let _ = Frame::read(&mut s).await;
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        (at, asked)
+    }
+
+    fn dialling(caller: Caller, at: SocketAddr) -> Link {
+        Link {
+            id: Id::parse("dev_a").unwrap(),
+            at: Some(at),
+            ..Link::new(caller)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_person_is_told_to_the_far_computer_as_a_person() {
+        let (at, asked) = once("HTTP/1.1 101 Switching Protocols").await;
+        let mut link = dialling(Caller::Person, at);
+        link.ensure("isis").await.unwrap();
+        drop(link);
+        let head = asked.await.unwrap();
+        assert!(head.contains("\r\nCaller: person\r\n"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn a_far_side_that_refuses_the_dial_leaves_no_circuit() {
+        let (at, _asked) = once("HTTP/1.1 403 Forbidden").await;
+        let mut link = dialling(Caller::Agent, at);
+        let why = link.ensure("isis").await.unwrap_err().to_string();
+        assert_eq!(why, "cannot reach `isis`: HTTP/1.1 403 Forbidden");
+        assert!(link.stream.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_fails_is_sent_once_and_its_circuit_dropped() {
+        let (at, _asked) = once("HTTP/1.1 101 Switching Protocols").await;
+        let mut link = dialling(Caller::Agent, at);
+        link.ensure("isis").await.unwrap();
+        assert!(link.ask("type", &json!({})).await.is_err());
+        assert!(link.stream.is_none());
+        let again = link.ask("type", &json!({})).await.unwrap_err();
+        assert_eq!(again.to_string(), "no circuit");
+    }
+
+    #[test]
+    fn a_token_that_names_no_organisation_dials_nothing() {
+        let token = |claims: &str| {
+            let claims = base64::engine::general_purpose::URL_SAFE.encode(claims);
+            format!("h.{claims}.s")
+        };
+        assert_eq!(organisation(&token(r#"{"owner":"ab"}"#)).unwrap(), "ab");
+        for claims in [r#"{"owner":""}"#, r#"{"sub":"z"}"#, r#"{"owner":7}"#] {
+            assert!(organisation(&token(claims)).is_err(), "{claims}");
+        }
+    }
 }

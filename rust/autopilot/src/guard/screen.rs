@@ -228,3 +228,54 @@ pub fn chord(keys: &[String], in_terminal: bool, sends: bool) -> Risk {
         _ => Risk::Undo,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(app: &str) -> Window {
+        Window {
+            id: 1,
+            pid: 1,
+            app: app.into(),
+            title: String::new(),
+            rect: Default::default(),
+            focused: true,
+        }
+    }
+
+    #[test]
+    fn a_short_name_is_not_found_inside_another() {
+        for app in ["arc", "zen", "rio", "warp", "line"] {
+            let w = window(app);
+            assert!(web(&w) || terminal(&w) || sends(&w), "{app}");
+        }
+        for app in [
+            "Archive Manager",
+            "zenity",
+            "Mario",
+            "Warpinator",
+            "Timeline",
+        ] {
+            let w = window(app);
+            assert!(!web(&w) && !terminal(&w) && !sends(&w), "{app}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_carries_something_with_it_is_asked_about() {
+        let apps = ["notes".to_string()];
+        for (target, risk) in [
+            ("https://hanzo.ai/docs#a?b", Ok(Risk::Undo)),
+            ("https://bank.com@evil.example/", Ok(Risk::Final)),
+            ("HTTPS://x.y/?q=1", Ok(Risk::Final)),
+            ("https://x.y/a b", Ok(Risk::Final)),
+            ("https://\u{0445}.com/", Ok(Risk::Final)),
+            ("notes", Ok(Risk::Undo)),
+        ] {
+            assert_eq!(open(target, &apps), risk, "{target}");
+        }
+        assert!(open("Notes", &apps).is_err());
+        assert!(open("notes --new", &apps).is_err());
+    }
+}

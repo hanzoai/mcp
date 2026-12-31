@@ -273,3 +273,51 @@ fn commands(body: &[&str], kind: &Kind) -> Option<Vec<String>> {
     };
     (!block.is_empty() && !cut(&body.join("\n"))).then_some(block)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_menu_is_read_only_when_it_is_numbered_whole_under_one_cursor() {
+        let labels = |q: &str| match read(q).kind {
+            Kind::Menu(c) => c.into_iter().map(|c| c.label).collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            labels("Go?\n│ ❯ 1. Yes │\n│ 2. No, and say\n   why\n Esc to cancel"),
+            ["Yes", "No, and say why"]
+        );
+        for q in [
+            "Go?\n❯ 1. Yes\n❯ 2. No",
+            "Go?\n  1. Yes\n  2. No",
+            "Go?\n❯ 1. Yes\n  3. No",
+            "Go?\n❯ 1. Yes",
+            "Go?\n❯ 1. Yes\na\nb\nc\n  2. No",
+            "Go?\n❯ 1. Yes\n  2. No\nEsc to cancel\nrm -rf x",
+        ] {
+            assert!(labels(q).is_empty(), "{q:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_option_that_spends_nothing_waits_out_a_limit() {
+        for label in [
+            "Not now",
+            "Stop and wait for limit to reset",
+            "Wait until quota resets at 3pm",
+        ] {
+            assert!(waits(label), "{label}");
+        }
+        for label in [
+            "Add AI credits",
+            "Switch model",
+            "Waitlist for more",
+            "Do not wait, upgrade",
+        ] {
+            assert!(!waits(label), "{label}");
+        }
+        assert!(declines(" No, and tell Claude why ") && declines("Deny"));
+        assert!(!declines("Not now") && !declines("Yes, no questions"));
+    }
+}

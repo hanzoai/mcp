@@ -166,4 +166,19 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn an_id_is_taken_before_a_name_and_only_the_entry_itself_is_read() {
+        let app = |name: &str, id: &str| App {
+            name: name.into(),
+            id: id.into(),
+        };
+        let apps = [app("term", "a.desktop"), app("Other", "term")];
+        assert_eq!(find(&apps, " term "), Some(&apps[1]));
+        assert_eq!(find(&apps, "TERM"), Some(&apps[0]));
+        let text = "[Other]\nName=No\n[Desktop Entry]\nName[de]=Rechner\nName=Calc\nName=Two\n[Desktop Action x]\nExec=other\n";
+        assert_eq!(entry(text).as_deref(), Some("Calc"));
+        assert_eq!(runs(text), None);
+        assert_eq!(entry("Name=Loose\n"), None);
+    }
 }

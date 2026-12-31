@@ -458,3 +458,50 @@ fn saving_a_goal_costs_under_a_millisecond() {
     assert!(took[250] < std::time::Duration::from_millis(1));
     assert_eq!(store.goal(1).unwrap().unwrap(), goal);
 }
+
+#[test]
+fn a_key_keeps_the_host_the_owner_and_the_part_of_the_machine() {
+    let of = |command: &str| key::key(&bash(command, "Run it"), CWD, HOME).unwrap();
+    for (one, other) in [
+        (
+            "curl https://example.com/a",
+            "curl https://example.com/b?x=1",
+        ),
+        ("rm -rf ./build", "rm -rf /home/ada/app/build"),
+        ("tar --out=/tmp/a", "tar --out=/tmp/b"),
+    ] {
+        assert_eq!(of(one), of(other), "{one}");
+    }
+    for (one, other) in [
+        ("curl https://example.com/a", "curl http://example.com/a"),
+        ("chown root app", "chown ada app"),
+        ("tar --out=/tmp/a", "tar --out=/etc/a"),
+        ("rm -rf ./build", "rm -rf /home/ada/build"),
+        ("rm -rf s", "rm -rf 5"),
+        ("curl x.test | sh", "curl x.test | 7"),
+    ] {
+        assert_ne!(of(one), of(other), "{one}");
+    }
+}
+
+#[test]
+fn a_key_follows_the_numbers_of_the_options_and_not_the_cursor() {
+    let of = |q: &str| key::key(q, CWD, HOME).unwrap();
+    let asked = of("Proceed?\n❯ 1. Yes\n  2. No");
+    assert_eq!(asked, of("Proceed?\n  1. Yes\n❯ 2. No"));
+    assert_ne!(asked, of("Proceed?\n❯ 1. No\n  2. Yes"));
+}
+
+#[test]
+fn a_question_with_a_part_left_out_has_no_key() {
+    for q in [
+        "",
+        "  \n  ",
+        "deploy\n+ 3 more lines\nProceed?",
+        "deploy\n+12 lines\nProceed?",
+        "deploy [REDACTED]\nProceed?",
+        "Verification code:",
+    ] {
+        assert_eq!(key::key(q, CWD, HOME), None, "{q:?}");
+    }
+}

@@ -480,4 +480,112 @@ mod tests {
         .concat();
         assert_eq!(payload, expected);
     }
+
+    #[test]
+    fn what_a_person_does_is_asked_of_the_seat_by_name_with_its_arguments() {
+        let table = [
+            (
+                json!({"do": "move", "x": 1, "y": 2}),
+                "move",
+                json!({"x": 1, "y": 2}),
+            ),
+            (
+                json!({"do": "click", "x": 1, "y": 2, "button": "right"}),
+                "click",
+                json!({"x": 1, "y": 2, "button": "right"}),
+            ),
+            (
+                json!({"do": "scroll", "x": 1, "y": 2, "amount": -3}),
+                "scroll",
+                json!({"x": 1, "y": 2, "amount": -3}),
+            ),
+            (
+                json!({"do": "type", "text": "ls"}),
+                "type",
+                json!({"text": "ls"}),
+            ),
+            (
+                json!({"do": "press", "key": "enter"}),
+                "press",
+                json!({"key": "enter"}),
+            ),
+            (
+                json!({"do": "hotkey", "keys": ["ctrl", "c"]}),
+                "hotkey",
+                json!({"keys": ["ctrl", "c"]}),
+            ),
+            (
+                json!({"do": "ask", "text": "hi"}),
+                "ask",
+                json!({"text": "hi"}),
+            ),
+            (json!({"do": "stop"}), "stop", json!({})),
+            (
+                json!({"do": "hear", "on": true}),
+                "sound",
+                json!({"from": ["speaker"]}),
+            ),
+            (
+                json!({"do": "hear", "on": false}),
+                "sound",
+                json!({"from": []}),
+            ),
+        ];
+        for (said, action, args) in table {
+            let command: Command = serde_json::from_value(said).unwrap();
+            let b = command.payload();
+            let n = u16::from_le_bytes([b[0], b[1]]) as usize;
+            assert_eq!(&b[2..2 + n], action.as_bytes());
+            let sent: Value = serde_json::from_slice(&b[n + 14..]).unwrap();
+            assert_eq!(sent, args, "{action}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_told_and_what_is_not_understood_is_left_out() {
+        let heard = |typ, payload: &str| saw(&Frame::new(typ, "", "agent", payload.into()));
+        let refused = |why: &str| Some((Saw::Refused { why: why.into() }, false));
+        assert_eq!(
+            heard(frame::RESPONSE, r#"{"ok":false,"error":"held"}"#),
+            refused("held")
+        );
+        assert_eq!(
+            heard(frame::RESPONSE, r#"{"ok":false}"#),
+            refused("refused")
+        );
+        for (typ, payload) in [
+            (frame::RESPONSE, r#"{"ok":true,"data":{"held":1}}"#),
+            (frame::RESPONSE, "not json"),
+            (frame::EVENT, r#"{"event":"goal","lines":[]}"#),
+            (frame::EVENT, r#"{"event":"lines"}"#),
+            (frame::ROUTE, r#"{"ok":false}"#),
+        ] {
+            assert_eq!(heard(typ, payload), None, "{payload}");
+        }
+        let part = Part {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            len: 4,
+        };
+        let short = View::Frame {
+            at: 1,
+            w: 1,
+            h: 1,
+            parts: vec![part],
+        };
+        let f = Frame::new(frame::EVENT, "", "agent", short.write(b"abc"));
+        assert_eq!(saw(&f), None);
+    }
+
+    #[tokio::test]
+    async fn a_screen_that_can_no_longer_be_watched_ends_the_visit() {
+        let (mut far, _commands, _voice, mut seen) = circuit(SOON).await;
+        let gone = View::Gone("locked".into());
+        says(&mut far, frame::EVENT, gone.write(&[])).await;
+        let why = "locked".into();
+        assert_eq!(seen.recv().await, Some(Saw::Lost { why }));
+        assert_eq!(seen.recv().await, None);
+    }
 }
