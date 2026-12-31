@@ -627,6 +627,29 @@ impl ToolRegistry {
         if !self.allowed(name) {
             return Ok(ToolResult::err(&format!("Unknown tool: {}", name)));
         }
+        let word = params.get("action").and_then(Value::as_str).unwrap_or("").to_string();
+        match self.run(name, params, ctx).await {
+            Err(e) if e.to_string() == format!("Unknown action: {word}") => {
+                let actions = self.actions(name);
+                let actions: Vec<&str> = actions.iter().map(String::as_str).collect();
+                Err(anyhow::anyhow!(tools::no_verb(name, &word, &actions, &[])))
+            }
+            done => done,
+        }
+    }
+
+    /// The actions a tool's schema names.
+    fn actions(&self, name: &str) -> Vec<String> {
+        let definition = self.canonical_definition(name).unwrap_or_default();
+        definition["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(str::to_string))
+            .collect()
+    }
+
+    async fn run(&self, name: &str, params: Value, ctx: &Ctx) -> Result<ToolResult> {
         let act = params.get("action").and_then(Value::as_str).unwrap_or("");
 
         match name {
@@ -752,7 +775,7 @@ impl ToolRegistry {
             "mode" => {
                 let args: tools::ModeToolArgs = serde_json::from_value(params)?;
                 let result = self.mode.read().await.execute(args).await?;
-                Ok(ToolResult::ok(serde_json::from_str(&result)?))
+                Ok(ToolResult::ok(Value::String(result)))
             }
             "code" => {
                 match act {
@@ -794,16 +817,29 @@ impl ToolRegistry {
                             .or_else(|| p.get("sub_action"))
                             .or_else(|| p.get("op"))
                             .and_then(Value::as_str)
-                            .unwrap_or("references")
+                            .unwrap_or_default()
                             .to_string();
                         p.insert("action".into(), json!(sub));
+                        if !p.contains_key("file") {
+                            if let Some(f) = p.get("uri").cloned() {
+                                p.insert("file".into(), f);
+                            }
+                        }
                         if let Some(t) = self.tools.get("refactor") {
                             return t.execute(Value::Object(p)).await;
                         }
                     }
                     "jq" => {
+                        let mut p = params.as_object().cloned().unwrap_or_else(Map::new);
+                        if !p.contains_key("file") && !p.contains_key("input") {
+                            if let Some(f) = p.get("uri").or_else(|| p.get("path")).cloned() {
+                                p.insert("file".into(), f);
+                            } else if let Some(t) = p.get("text").cloned() {
+                                p.insert("input".into(), t);
+                            }
+                        }
                         if let Some(t) = self.tools.get("jq") {
-                            return t.execute(params).await;
+                            return t.execute(Value::Object(p)).await;
                         }
                     }
                     "rag_search" => {
@@ -883,7 +919,7 @@ impl ToolRegistry {
                             .get("config_action")
                             .or_else(|| p.get("sub_action"))
                             .and_then(Value::as_str)
-                            .unwrap_or("show")
+                            .unwrap_or("list")
                             .to_string();
                         p.insert("action".into(), json!(sub));
                         if let Some(t) = self.tools.get("config") {
@@ -893,7 +929,7 @@ impl ToolRegistry {
                     "system" | "version" | "stats" => {
                         let mut p = params.as_object().cloned().unwrap_or_else(Map::new);
                         let sub = if act == "system" {
-                            p.get("sub_action").and_then(Value::as_str).unwrap_or("info").to_string()
+                            p.get("sub_action").and_then(Value::as_str).unwrap_or("stats").to_string()
                         } else {
                             act.to_string()
                         };
@@ -912,7 +948,7 @@ impl ToolRegistry {
                         p.insert("action".into(), json!(sub));
                         let args: tools::ModeToolArgs = serde_json::from_value(Value::Object(p))?;
                         let result = self.mode.read().await.execute(args).await?;
-                        return Ok(ToolResult::ok(serde_json::from_str(&result)?));
+                        return Ok(ToolResult::ok(tools::envelope_ok("workspace", "mode", Value::String(result))));
                     }
                     _ => {}
                 }

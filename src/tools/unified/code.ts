@@ -31,11 +31,11 @@ const IMPORT_RE = /^(?:import|from|require|use)\b.*/gm;
 
 export const codeTool: Tool = {
   name: 'code',
-  description: 'Unified code intelligence: AST symbols (parse, serialize, symbols, outline, definition, search_symbol, references, summarize, metrics, exports, types, hierarchy, rename, grep_replace, transform), LSP (diagnostics, lsp), refactoring (refactor), JSON queries (jq), and Cloud RAG (search/rag_search, context/rag_context, ask/rag_ask, index/rag_index)',
+  description: 'Code intelligence on this computer: symbols, definitions, references, renames, diagnostics, JSON queries. `context`, `ask` and `index` work on the code indexed in Hanzo Cloud, as does `search` with a `repo`.',
   inputSchema: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['parse', 'serialize', 'symbols', 'outline', 'definition', 'diagnostics', 'search_symbol', 'references', 'summarize', 'metrics', 'exports', 'types', 'hierarchy', 'rename', 'grep_replace', 'transform', 'lsp', 'refactor', 'jq', 'search', 'rag_search', 'context', 'rag_context', 'ask', 'rag_ask', 'index', 'rag_index'], description: 'Code action' },
+      action: { type: 'string', enum: ['parse', 'serialize', 'symbols', 'outline', 'definition', 'diagnostics', 'search_symbol', 'references', 'summarize', 'metrics', 'exports', 'types', 'hierarchy', 'rename', 'grep_replace', 'transform', 'lsp', 'refactor', 'jq', 'search', 'context', 'ask', 'index'], description: 'Code action' },
       repo: { type: 'string', description: 'Cloud repository slug (LSP / Cloud RAG)' },
       filter: { type: 'string', description: 'jq filter expression (action=jq)' },
       query: { type: 'string', description: 'Symbol name or search query' },

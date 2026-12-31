@@ -74,5 +74,5 @@ test:
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
       node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/tools/science.test.ts
-      cargo test --manifest-path rust/Cargo.toml --lib -- science_tool:: cloud_web::
+      cargo test --manifest-path rust/Cargo.toml --lib -- science_tool:: cloud_web:: hanzo_tool:: code_tool:: workspace_tool::
       cargo test --manifest-path rust/Cargo.toml --test test_science_tool --test test_tool_surface

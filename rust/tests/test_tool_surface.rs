@@ -71,3 +71,52 @@ fn the_native_tools_fit_in_four_thousand_tokens() {
         .sum();
     assert!(bytes < 16_000, "{bytes} bytes with kai");
 }
+
+/// Little is shown first: a tool's `help` explains every action its schema names.
+#[tokio::test]
+async fn help_explains_every_action_in_the_schema() {
+    let registry = ToolRegistry::with_defaults();
+    for tool in ["code", "workspace"] {
+        let help = registry.execute(tool, serde_json::json!({ "action": "help" })).await.unwrap().content;
+        let tool = registry.get_definitions().into_iter().find(|d| d["name"] == tool).unwrap();
+        for action in tool["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap() {
+            let action = action.as_str().unwrap();
+            assert!(help["data"]["actions"][action].is_string(), "help is silent on {action}: {help}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_word_that_is_no_action_is_answered_with_the_actions() {
+    let registry = ToolRegistry::with_defaults();
+    let why = registry.execute("code", serde_json::json!({ "action": "grep" })).await.unwrap_err().to_string();
+    assert!(why.starts_with("code: no verb `grep`. Verbs: ") && why.contains("search_symbol"), "{why}");
+}
+
+#[tokio::test]
+async fn capabilities_lists_the_tools_there_are() {
+    let registry = ToolRegistry::with_defaults();
+    let said = registry.execute("workspace", serde_json::json!({ "action": "capabilities" })).await.unwrap().content;
+    assert_eq!(said["data"]["tools"], serde_json::json!(hanzo_mcp::CANONICAL_TOOLS));
+}
+
+/// An action that hands over to another tool works with nothing more than its name.
+#[tokio::test]
+async fn workspace_actions_work_as_the_schema_shows_them() {
+    let registry = ToolRegistry::with_defaults();
+    for action in ["config", "system", "mode", "version", "schema"] {
+        let said = registry.execute("workspace", serde_json::json!({ "action": action })).await.unwrap().content;
+        assert_eq!(said["ok"], true, "{action}: {said}");
+    }
+}
+
+#[tokio::test]
+async fn code_jq_reads_the_text_its_schema_names() {
+    let registry = ToolRegistry::with_defaults();
+    let said = registry
+        .execute("code", serde_json::json!({ "action": "jq", "filter": ".a", "text": r#"{"a":7}"# }))
+        .await
+        .unwrap();
+    assert!(said.success, "{:?}", said.error);
+    assert!(said.content.to_string().contains('7'), "{}", said.content);
+}
