@@ -338,27 +338,23 @@ async fn a_connection_is_consented_used_recovered_when_expired_and_dead_once_rev
 // -- the edges an agent might go around ------------------------------------------
 
 #[tokio::test]
-async fn the_router_never_hands_an_agent_a_connections_raw_token() {
+async fn the_door_never_hands_an_agent_a_connections_raw_token() {
     setup();
     let tool = hanzo_mcp::tools::HanzoTool::new();
-    let args = hanzo_mcp::tools::HanzoToolArgs {
-        resource: Some("provider".into()),
-        action: Some("get_connection_by_id_token".into()),
-        id: Some("github:default".into()),
-        ..Default::default()
-    };
-    let got = tool.execute(args).await.unwrap();
-    assert_eq!(code(&got), "WITHHELD", "{got}");
+    let got = tool.execute(door("provider", "get_connection_by_id_token", json!({ "id": "github:default" }))).await.unwrap();
+    assert_eq!(got.content["code"], "WITHHELD", "{}", got.content);
+}
+
+fn door(svc: &str, verb: &str, args: Value) -> hanzo_mcp::tools::HanzoToolArgs {
+    serde_json::from_value(json!({ "action": "call", "svc": svc, "verb": verb, "args": args })).unwrap()
 }
 
 #[tokio::test]
-async fn the_router_serves_the_broker() {
+async fn the_door_serves_the_broker() {
     setup();
-    let tool = hanzo_mcp::tools::HanzoTool::new();
-    let args = hanzo_mcp::tools::HanzoToolArgs { resource: Some("broker".into()), action: Some("status".into()), ..Default::default() };
-    let got = tool.execute(args).await.unwrap();
-    assert_eq!(got.get("ok"), Some(&json!(true)), "{got}");
-    assert_eq!(got.pointer("/data/mode"), Some(&json!("local")), "no mode chosen means local: {got}");
+    let got = hanzo_mcp::tools::HanzoTool::new().execute(door("broker", "status", json!({}))).await.unwrap();
+    assert!(got.success, "{}", got.content);
+    assert_eq!(got.content["mode"], json!("local"), "no mode chosen means local: {}", got.content);
 }
 
 #[tokio::test]

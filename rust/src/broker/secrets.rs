@@ -7,17 +7,16 @@
 //! - `local` and `hybrid`: the device's own sealed store, the OS keychain, as service `hanzo` and
 //!   account `<org>/<app>/<NAME>@<env>`: macOS `security find-generic-password`, Linux libsecret
 //!   `secret-tool lookup`. Windows has no reader here yet and says so.
-//! - `sovereign` and `cloud`: KMS, through the `hanzo kms` CLI and HTTP fallback the `vault` and
-//!   `connectors` tools use (`HANZO_KMS_URL` names an operator's own KMS).
+//! - `sovereign` and `cloud`: KMS, through the `hanzo kms` CLI and HTTP fallback else HTTP (`HANZO_KMS_URL` names an operator's own KMS).
 //!
 //! The value goes into that one child's environment under the declared name. It is never
 //! returned, logged or written to a receipt, and the broker scrubs it from what the tool prints.
 
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use super::state::Mode;
 use crate::hanzo_api::HanzoApi;
-use crate::tools::vault_tool::kms_get_secret;
 
 /// `<org>/<app>/<NAME>@<env>`.
 pub fn path(app: &str, name: &str) -> String {
@@ -99,6 +98,72 @@ pub async fn resolve(app: &str, name: &str, mode: Mode, api: &HanzoApi) -> Resul
             .map(str::to_string));
     }
     Ok(kms_get_secret(api, key, env).await)
+}
+
+/// Resolve the sovereign `hanzo` CLI binary (never `/usr/bin/hanzo` or `/bin/hanzo`).
+fn resolve_hanzo_bin() -> PathBuf {
+    if let Ok(env_bin) = std::env::var("HANZO_BIN") {
+        let p = PathBuf::from(env_bin.trim());
+        if !env_bin.trim().is_empty() && p != PathBuf::from("/usr/bin/hanzo") && p != PathBuf::from("/bin/hanzo") {
+            return p;
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        let local = home.join(".local").join("bin").join("hanzo");
+        if local.is_file() {
+            return local;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("hanzo");
+            if beside.is_file() && beside != PathBuf::from("/usr/bin/hanzo") {
+                return beside;
+            }
+        }
+    }
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".local")
+        .join("bin")
+        .join("hanzo")
+}
+
+/// `hanzo kms get`, else the KMS API at `HANZO_KMS_URL` / `KMS_URL` / kms.hanzo.ai.
+async fn kms_get_secret(api: &HanzoApi, full_key: &str, env: &str) -> Option<String> {
+    let cli = Command::new(resolve_hanzo_bin())
+        .args(["kms", "get", full_key, "--env", env, "--raw"])
+        .stdin(Stdio::null())
+        .output();
+    if let Ok(out) = cli {
+        let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !val.is_empty() {
+            return Some(val);
+        }
+    }
+    let kms_base = std::env::var("HANZO_KMS_URL")
+        .or_else(|_| std::env::var("KMS_URL"))
+        .unwrap_or_else(|_| "https://kms.hanzo.ai".into());
+    let bearer = api.key()?;
+    let client = crate::hanzo_api::shared_no_redirect_client();
+    let url = format!("{}/v1/kms/secrets/{}", kms_base.trim_end_matches('/'), full_key.trim_start_matches('/'));
+    let resp = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(10))
+        .query(&[("env", env)])
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    body.get("value")
+        .or_else(|| body.get("secretValue"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn keychain(account: &str) -> Result<Option<String>, String> {

@@ -259,6 +259,12 @@ pub async fn cloud(state: Arc<Mutex<Cloud>>) -> String {
                         }
                     }
                 };
+                if buf.starts_with(b"GET /v1/provider ") {
+                    let index = json!({ "name": "provider", "operations": [{ "operationId": "post_provider_by_provider_run", "verb": "post_provider_by_provider_run", "kind": "unary" }] }).to_string();
+                    let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{index}", index.len());
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                }
                 let req: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
                 let op = req.pointer("/params/arguments/op").and_then(Value::as_str).unwrap_or("").to_string();
                 let input = req.pointer("/params/arguments/input").cloned().unwrap_or(json!({}));

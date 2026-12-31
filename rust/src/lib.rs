@@ -1,11 +1,10 @@
 #![recursion_limit = "256"]
 //! Hanzo MCP Server - Rust implementation (HIP-0300)
 //!
-//! Canonical 23-tool orthogonal HIP-0300 surface ("one and one way to do everything"),
+//! Canonical 16-tool orthogonal HIP-0300 surface ("one and one way to do everything"),
 //! mirrored 1-to-1 across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`), and Python (`hanzo-mcp`).
 
 pub mod broker;
-pub mod catalog;
 pub mod brain;
 pub mod config;
 pub mod context;
@@ -22,15 +21,15 @@ pub mod zap;
 /// The in-process search engine behind `fs search_text` and `code search_symbol`, which Dev
 /// links directly: a call, not an MCP hop.
 pub use hanzo_trigram as trigram;
-/// Kai Actions: typed, verified operations run without a model call (the `kai` tool's executor).
+/// Kai Actions: typed, verified operations run without a model call (the `hanzo-mcp kai` command's executor).
 pub use hanzo_actions as actions;
 pub use config::Config;
 pub use context::Ctx;
 pub use server::MCPServer;
 pub use tools::{
     ExecTool, FsTool, PlanTool, ThinkTool, MemoryTool,
-    ComputerTool, BrowserTool, ModeTool, ReplTool, RsiTool, ZooTool,
-    CodeTool, GitTool, FetchTool, WorkspaceTool, TasksTool, HanzoTool,
+    ComputerTool, BrowserTool, ModeTool, ReplTool, RsiTool,
+    CodeTool, GitTool, FetchTool, WorkspaceTool, HanzoTool,
     list_tools, parity_status,
 };
 
@@ -98,7 +97,7 @@ pub struct ToolWrapper<T> {
     pub schema: Value,
 }
 
-/// The 23 orthogonal canonical HIP-0300 tools advertised by `tools/list`, in fixed order.
+/// The 16 orthogonal canonical HIP-0300 tools advertised by `tools/list`, in fixed order.
 /// One and only one tool per domain across Rust, TypeScript, and Python.
 pub const CANONICAL_TOOLS: &[&str] = &[
     "fs",
@@ -111,18 +110,11 @@ pub const CANONICAL_TOOLS: &[&str] = &[
     "browser",
     "computer",
     "ui",
-    "kai",
     "think",
     "plan",
     "memory",
-    "tasks",
-    "tracker",
-    "coding",
-    "research",
-    "science",
     "rsi",
     "skills",
-    "zoo",
     "hanzo",
 ];
 
@@ -139,10 +131,6 @@ pub const LEGACY_ALIASES: &[&str] = &[
     "web_search",
     "web_read",
     "vision",
-    "tracker_boards",
-    "tracker_issues",
-    "tracker_create",
-    "tracker_update",
     "config",
     "llm",
     "agent",
@@ -153,22 +141,6 @@ pub const LEGACY_ALIASES: &[&str] = &[
     "cdp",
     "jq",
     "gimp",
-    "vault",
-    "connectors",
-    "crm",
-    "kai_decide",
-    "kai_choice",
-    "kai_score",
-    "kai_noul",
-    "kai_compact",
-    "kai_tool_select",
-    "kai_next_action",
-    "kai_command_guard",
-    "kai_injection_screen",
-    "kai_extract",
-    "kai_log_triage",
-    "kai_recover",
-    "kai_agent_step",
 ];
 
 /// The tools that read or hand work to Hanzo's models and indexes and change nothing on this
@@ -177,19 +149,6 @@ pub const READ_ONLY: &[&str] = &["think"];
 
 const LEGACY_READ_ONLY: &[&str] = &[
     "browser_read",
-    "kai_decide",
-    "kai_choice",
-    "kai_score",
-    "kai_noul",
-    "kai_compact",
-    "kai_tool_select",
-    "kai_next_action",
-    "kai_command_guard",
-    "kai_injection_screen",
-    "kai_extract",
-    "kai_log_triage",
-    "kai_recover",
-    "kai_agent_step",
     "llm",
     "web_search",
     "web_read",
@@ -221,7 +180,6 @@ pub struct ToolRegistry {
     browser: Arc<RwLock<BrowserTool>>,
     browser_read: Arc<RwLock<tools::BrowserReadTool>>,
     mode: Arc<RwLock<ModeTool>>,
-    tasks: Arc<RwLock<TasksTool>>,
     hanzo: Arc<RwLock<HanzoTool>>,
 }
 
@@ -265,8 +223,8 @@ fn built_in_hints(name: &str) -> Option<Value> {
         "fs" | "code" | "rsi" => (false, true, false),
         "git" | "fetch" | "computer" | "browser" | "hanzo" => (false, true, true),
         "memory" => (false, true, false),
-        // Only the server's own session state: a plan, a todo list, a mode.
-        "plan" | "tasks" | "mode" => (false, false, false),
+        // Only the server's own session state: a plan, a mode.
+        "plan" | "mode" => (false, false, false),
         "workspace" => (true, false, false),
         _ => return None,
     };
@@ -296,7 +254,6 @@ fn built_in_title(name: &str) -> Option<&'static str> {
         "browser" => "Browser",
         "browser_read" => "Browser (read-only)",
         "mode" => "Mode",
-        "tasks" => "Todo list",
         "hanzo" => "Hanzo Cloud",
         "npx" => "Run npx package",
         "uvx" => "Run uvx package",
@@ -324,7 +281,6 @@ impl ToolRegistry {
             browser: Arc::new(RwLock::new(BrowserTool::new())),
             browser_read: Arc::new(RwLock::new(tools::BrowserReadTool::new())),
             mode: Arc::new(RwLock::new(ModeTool::new())),
-            tasks: Arc::new(RwLock::new(TasksTool::new())),
             hanzo: Arc::new(RwLock::new(HanzoTool::new())),
         };
         reg.register_all_impls();
@@ -335,14 +291,8 @@ impl ToolRegistry {
         // Canonical dyn-trait tools
         self.register(Box::new(tools::ReplTool::new()));
         self.register(Box::new(tools::UiTool::new()));
-        self.register(Box::new(tools::ActionsTool::new()));
-        self.register(Box::new(tools::TrackerTool::new()));
-        self.register(Box::new(tools::CodingTool::new()));
-        self.register(Box::new(tools::ResearchTool::new()));
-        self.register(Box::new(tools::ScienceTool::new()));
         self.register(Box::new(tools::RsiTool::new()));
         self.register(Box::new(tools::SkillsTool::new()));
-        self.register(Box::new(tools::ZooTool::new()));
 
         // Absorbed sub-tools & silent legacy `tools/call` aliases
         self.register(Box::new(tools::CodeSearchTool::new()));
@@ -352,13 +302,8 @@ impl ToolRegistry {
         self.register(Box::new(tools::WebSearchTool::new()));
         self.register(Box::new(tools::WebReadTool::new()));
         self.register(Box::new(tools::VisionTool::new()));
-        self.register(Box::new(tools::TrackerBoardsTool::new()));
-        self.register(Box::new(tools::TrackerIssuesTool::new()));
-        self.register(Box::new(tools::TrackerCreateTool::new()));
-        self.register(Box::new(tools::TrackerUpdateTool::new()));
         self.register(Box::new(tools::ConfigTool::new()));
         self.register(Box::new(tools::LlmTool::new()));
-        self.register(Box::new(tools::KaiDecideTool::new()));
         self.register(Box::new(tools::AgentTool::new()));
         self.register(Box::new(tools::LspTool::new()));
         self.register(Box::new(tools::RefactorTool::new()));
@@ -366,9 +311,6 @@ impl ToolRegistry {
         self.register(Box::new(tools::CdpTool::new()));
         self.register(Box::new(tools::JqTool::new()));
         self.register(Box::new(tools::GimpTool::new()));
-        self.register(Box::new(tools::VaultTool::new()));
-        self.register(Box::new(tools::ConnectorsTool::new()));
-        self.register(Box::new(tools::CrmTool::new()));
     }
 
     pub fn register(&mut self, tool: Box<dyn MCPTool>) {
@@ -381,7 +323,7 @@ impl ToolRegistry {
         self.tools.get(name)
     }
 
-    /// Listed tool names (sorted). Default is the 23 canonical HIP-0300 tools, plus any custom
+    /// Listed tool names (sorted). Default is the 16 canonical HIP-0300 tools, plus any custom
     /// tool registered outside `CANONICAL_TOOLS` and `LEGACY_ALIASES`.
     pub fn list(&self) -> Vec<String> {
         if let Some(allow) = &self.allow {
@@ -525,7 +467,6 @@ impl ToolRegistry {
                 "description": memory_def.description,
                 "inputSchema": memory_def.input_schema
             })));
-            m.insert("tasks", Self::decorate_definition(tools::TasksToolDefinition::schema()));
             m.insert("hanzo", Self::decorate_definition(tools::HanzoToolDefinition::schema()));
             m.insert("npx", Self::decorate_definition(tools::runner::definition("npx")));
             m.insert("uvx", Self::decorate_definition(tools::runner::definition("uvx")));
@@ -611,7 +552,7 @@ impl ToolRegistry {
     }
 
     /// Get tool definitions for MCP `tools/list`.
-    /// By default (`--tools` unset), advertises ONLY the 23 canonical HIP-0300 tools in fixed order!
+    /// By default (`--tools` unset), advertises ONLY the 16 canonical HIP-0300 tools in fixed order!
     pub fn get_definitions(&self) -> Vec<Value> {
         self.definitions_cached().to_vec()
     }
@@ -920,23 +861,13 @@ impl ToolRegistry {
                 let result = self.workspace.read().await.execute(args).await?;
                 Ok(ToolResult::ok(result))
             }
-            "tasks" => {
-                let args: tools::TasksToolArgs = serde_json::from_value(params)?;
-                let result = self.tasks.read().await.execute(args).await?;
-                Ok(ToolResult::ok(result))
-            }
             "hanzo" => {
                 let args: tools::HanzoToolArgs = serde_json::from_value(params)?;
-                let result = self.hanzo.read().await.execute(args).await?;
-                Ok(ToolResult::ok(result))
+                self.hanzo.read().await.execute_with(args, ctx).await
             }
             _ => {
                 if let Some(tool) = self.tools.get(name) {
                     return tool.execute_with(params, ctx).await;
-                }
-                if let Some(short) = name.strip_prefix("kai_") {
-                    let api = hanzo_api::HanzoApi::from_env();
-                    return tools::kai_suite_tool::dispatch(&api, name, short, &params).await;
                 }
                 Ok(ToolResult::err(&format!("Unknown tool: {}", name)))
             }

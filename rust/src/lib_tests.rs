@@ -6,8 +6,8 @@ fn canonical_tools_are_advertised_with_zero_legacy_leakage() {
     let defs = registry.get_definitions();
     let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
     assert_eq!(names.as_slice(), CANONICAL_TOOLS);
-    assert_eq!(defs.len(), 23);
-    assert!(names.contains(&"zoo"));
+    assert_eq!(defs.len(), 16);
+    assert!(names.contains(&"hanzo"));
 
     // Zero fragmented tools in tools/list
     for legacy in LEGACY_ALIASES {
@@ -42,13 +42,10 @@ fn read_only_tools_say_so_and_the_rest_do_not() {
         let d = defs.iter().find(|d| d["name"] == *t).unwrap_or_else(|| panic!("{t} is not listed"));
         assert_eq!(d["annotations"]["readOnlyHint"], true, "{t}");
     }
-    for t in ["shell", "repl", "fs", "git", "kai", "skills", "tracker", "coding", "zoo", "hanzo", "memory"] {
+    for t in ["shell", "repl", "fs", "git", "skills", "hanzo", "memory"] {
         let d = defs.iter().find(|d| d["name"] == t).unwrap_or_else(|| panic!("{t} is not listed"));
         assert_ne!(d["annotations"]["readOnlyHint"], true, "{t} must not claim to be read-only");
     }
-    // A tool with no hints carries no annotations key at all.
-    let kai = defs.iter().find(|d| d["name"] == "kai").unwrap();
-    assert!(kai.get("annotations").is_none(), "kai: {:?}", kai.get("annotations"));
     let mut legacy = ToolRegistry::with_defaults();
     legacy.restrict(["code_index"]).unwrap();
     let ci = legacy.get_definitions().into_iter().find(|d| d["name"] == "code_index").unwrap();
@@ -69,7 +66,7 @@ fn annotations_are_an_object_or_absent_never_null() {
 fn every_built_in_tool_is_titled_and_hinted() {
     let defs = ToolRegistry::with_defaults().get_definitions();
     let builtins = ["shell", "repl", "fs", "code", "git", "fetch", "workspace", "plan", "think", "memory",
-        "computer", "browser", "tasks", "hanzo"];
+        "computer", "browser", "hanzo"];
     for t in builtins {
         let d = defs.iter().find(|d| d["name"] == t).unwrap_or_else(|| panic!("{t} is not listed"));
         let a = &d["annotations"];
@@ -95,23 +92,6 @@ fn every_built_in_tool_is_titled_and_hinted() {
 }
 
 #[tokio::test]
-async fn legacy_aliases_execute_silently_on_tools_call() {
-    let registry = ToolRegistry::with_defaults();
-    let guard = registry
-        .execute("kai_command_guard", json!({ "command": "cargo test" }))
-        .await
-        .unwrap();
-    assert_eq!(guard.content["ok"], true);
-    assert_eq!(guard.content["data"]["verdict"], "allow");
-
-    let unified_guard = registry
-        .execute("kai", json!({ "action": "command_guard", "command": "cargo test" }))
-        .await
-        .unwrap();
-    assert_eq!(unified_guard.content["data"]["verdict"], "allow");
-}
-
-#[tokio::test]
 async fn test_proc_execute() {
     let registry = ToolRegistry::new();
     assert!(registry.execute("shell", json!({ "action": "help" })).await.is_ok());
@@ -128,7 +108,7 @@ async fn test_fs_execute() {
 #[test]
 fn test_version() {
     let v = version();
-    assert_eq!(v["tools"], 23);
+    assert_eq!(v["tools"], 16);
 }
 
 #[test]

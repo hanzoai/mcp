@@ -1,146 +1,69 @@
-//! Unified Hanzo platform tool (HIP-0300).
+//! `hanzo`: the door to Hanzo Cloud (HIP-0300).
 //!
-//! One tool for the Platform axis. `service` + `action` two-level routing
-//! dispatches to the live platform services over plain HTTP (reqwest):
+//! `list`, `describe` and `call` over what the cloud publishes at `GET /v1` and `GET /v1/<svc>`,
+//! read on demand and revalidated by ETag. A unary or job call goes through `/v1/mcp`, which
+//! keeps credential and authority operations off the agent surface; a stream is read at its own
+//! address once that same door says it serves the operation.
 //!
-//! - iam, auth        -> hanzo.ai            (/v1/iam/*)
-//! - kms              -> kms.hanzo.ai        (/v1/secrets/*)
-//! - paas, ingress,   -> platform.hanzo.ai   (/v1/*)
-//!   mpc
-//! - billing          -> api.hanzo.ai        (/v1/billing/*)
-
-//! - team             -> api.hanzo.ai        (/team/*)
-//! - api              -> api.hanzo.ai        (generic method/path/body bridge)
-//!
-//! Mirrors the Python `hanzo` surface (hanzo-tools-api) and the ten service
-//! HTTP clients (hanzo-tools-{iam,kms,paas,billing,commerce,ingress,mpc,team}).
-//! Credential is `HanzoApi`'s: `HANZO_API_KEY`, else the `hanzo` login's token.
-//! A 401 is `signed out — sign in`, never the status or the server's body. A call may name the identity it
-//! acts as (`as`) and the org it acts in (`org`, sent as `X-Org-Id`); the `auth`
-//! actions say who is acting and choose among the logins the CLI holds.
+//! Answered on this machine: `iam` `whoami` and `use`, the `broker`, and the hanzod verbs of
+//! `node`, `chain`, `mine` and `validate`. A call may name the identity it acts as (`as`) and the
+//! org it acts in (`org`, sent as `X-Org-Id`). A failure is `{code, why}`.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
 
-use super::{envelope_err, envelope_ok};
+use super::envelope_err;
+use super::envelope_ok;
 use crate::hanzo_api::{self, Credential, HanzoApi, Source};
+use crate::{Ctx, ToolResult};
 
-/// The `auth` verbs, in `hanzo auth`'s names: `whoami`, `list` and `switch` are the CLI's own, and
-/// `use` is this process's. Signing in and out and printing a token stay with the CLI.
-const AUTH_VERBS: &[&str] = &["whoami", "list", "switch", "use"];
+const ACTIONS: &[&str] = &["list", "describe", "call"];
 
-/// Words the CLI or an older release spelled for an auth operation, and what to do instead.
-const AUTH_MEANT: &[(&str, &str)] = &[
-    ("show", "use `whoami`"),
-    ("status", "use `whoami`"),
-    ("me", "use `whoami`"),
-    ("ls", "use `list`"),
-    ("login", "the hanzo CLI signs in: run `hanzo auth login`"),
-    ("logout", "the hanzo CLI signs out: run `hanzo auth logout`"),
-    ("refresh", "the hanzo CLI refreshes: run `hanzo auth token`"),
-    ("token", "a token never reaches an agent; the hanzo CLI prints it: `hanzo auth token`"),
+/// The most a stream call returns, and how long it listens.
+const STREAM_BYTES: usize = 1 << 20;
+const STREAM_TIME: Duration = Duration::from_secs(600);
+
+/// Verbs of a svc that this machine answers: `(verb, does)`.
+fn local_verbs(svc: &str) -> Vec<(&'static str, &'static str)> {
+    match svc {
+        "iam" => vec![("whoami", "Who is acting"), ("use", "Act as another identity in this process: args {identity}")],
+        "broker" => crate::broker::ACTIONS.iter().map(|v| (*v, "Local signed tools and consented connections")).collect(),
+        "node" => ["status", "health", "share_policy", "set_share_policy", "contribute", "set_contribute", "worker"]
+            .iter()
+            .map(|v| (*v, "This machine's hanzod"))
+            .collect(),
+        "chain" | "validate" => ["status", "start", "stop", "stake"].iter().map(|v| (*v, "This machine's hanzod")).collect(),
+        "mine" => ["status", "start", "stop"].iter().map(|v| (*v, "This machine's hanzod")).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Svcs this machine answers, with what each does.
+const LOCAL: &[(&str, &str)] = &[
+    ("iam", "Identity"),
+    ("broker", "Local signed tools and consented connections"),
+    ("node", "This machine's hanzod"),
+    ("chain", "This machine's chain"),
+    ("mine", "This machine's mining"),
+    ("validate", "This machine's validator"),
 ];
 
-/// `auth` is answered locally from credential state; every other name comes from
-/// the generated catalog, so this list cannot describe an API that has moved.
-fn services() -> Vec<&'static str> {
-    let mut v = vec![
-        "auth", "broker", "cd", "chain", "connectors", "crm", "mine", "node", "validate", "vault",
-    ];
-    v.extend(crate::catalog::services());
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
-fn serves(service: &str) -> bool {
-    matches!(
-        service,
-        "auth"
-            | "broker"
-            | "cd"
-            | "chain"
-            | "connection"
-            | "connectors"
-            | "crm"
-            | "deploy"
-            | "mine"
-            | "node"
-            | "validate"
-            | "vault"
-    ) || crate::catalog::serves(service)
-}
-
-/// resolve_service normalises spelling only. It no longer renames: the aliases it
-/// carried pointed at the OLD names (platform -> paas, store -> commerce), so
-/// they mapped a caller off the surface the fleet actually serves.
-fn resolve_service(raw: &str) -> String {
-    raw.trim().to_lowercase().replace('-', "_")
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HanzoToolArgs {
-    /// Target service (aliases: `service`). Empty lists services.
-    #[serde(alias = "service")]
-    pub resource: Option<String>,
-    /// Service-specific action.
     pub action: Option<String>,
-    /// Service-specific parameter bag (alias: `data`). Merged with any
-    /// top-level params, matching the Python `args` JSON object.
-    #[serde(alias = "data")]
+    pub svc: Option<String>,
+    pub verb: Option<String>,
     pub args: Option<Value>,
     /// Act as this login identity (`owner` or `owner/name`) for this call.
     #[serde(rename = "as")]
     pub who: Option<String>,
-    /// Act in this org: sent as `X-Org-Id`. An operation's own `org` parameter
-    /// goes inside `args`.
+    /// Act in this org: sent as `X-Org-Id`.
     pub org: Option<String>,
-    /// The identity `auth use` and `auth switch` take.
-    pub identity: Option<String>,
-    // Common typed conveniences so direct calls need no nested object.
-    pub id: Option<String>,
-    pub query: Option<String>,
-    /// Generic `api` bridge: HTTP method / path / body.
-    pub method: Option<String>,
-    pub path: Option<String>,
-    pub body: Option<Value>,
-    /// Any other top-level params (owner, project, environment, ...).
-    #[serde(flatten)]
-    pub extra: HashMap<String, Value>,
-}
-
-impl HanzoToolArgs {
-    /// Collapse the parameter bag: extra top-level keys, then the `args`
-    /// object, then the explicit typed conveniences (last wins).
-    fn params(&self) -> Map<String, Value> {
-        let mut m = Map::new();
-        for (k, v) in &self.extra {
-            m.insert(k.clone(), v.clone());
-        }
-        if let Some(Value::Object(o)) = &self.args {
-            for (k, v) in o {
-                m.insert(k.clone(), v.clone());
-            }
-        }
-        if let Some(v) = &self.id {
-            m.insert("id".into(), json!(v));
-        }
-        if let Some(v) = &self.query {
-            m.insert("query".into(), json!(v));
-        }
-        if let Some(v) = &self.path {
-            m.insert("path".into(), json!(v));
-        }
-        if let Some(v) = &self.method {
-            m.insert("method".into(), json!(v));
-        }
-        if let Some(v) = &self.body {
-            m.insert("body".into(), v.clone());
-        }
-        m
-    }
 }
 
 pub struct HanzoToolDefinition;
@@ -149,41 +72,144 @@ impl HanzoToolDefinition {
     pub fn schema() -> Value {
         json!({
             "name": "hanzo",
-            "description": "Hanzo platform router: api, auth, billing, commerce, iam, ingress, kms, mpc, paas, team. Call with no service to list; with service and no action to list its actions. auth: whoami, list, switch (the CLI, everywhere), use (this process).",
+            "description": "Hanzo Cloud. list: every svc. describe svc: its verbs; with verb: in and out schema. call svc verb args. Identity: call svc=iam verb=whoami|use.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "resource": {
-                        "type": "string",
-                        "enum": services(),
-                        "description": "Target platform service (alias: service)"
-                    },
-                    "action": { "type": "string", "description": "Service action" },
-                    "args": { "type": "object", "description": "Service-specific parameters (alias: data)" },
-                    "as": { "type": "string", "description": "Act as this login identity for this call: owner or owner/name (see auth list)" },
-                    "org": { "type": "string", "description": "Act in this org for this call (sent as X-Org-Id; the gateway honours it for members)" },
-                    "identity": { "type": "string", "description": "auth use / switch: the identity, owner or owner/name" },
-                    "id": { "type": "string" },
-                    "query": { "type": "string" },
-                    "method": { "type": "string", "description": "HTTP method for the generic api bridge" },
-                    "path": { "type": "string", "description": "Path for the generic api bridge" },
-                    "body": { "type": "object" }
+                    "action": { "type": "string", "enum": ACTIONS },
+                    "svc": { "type": "string" },
+                    "verb": { "type": "string" },
+                    "args": { "type": "object", "description": "The verb's input" },
+                    "as": { "type": "string", "description": "Identity for this call: owner or owner/name" },
+                    "org": { "type": "string", "description": "Org for this call (X-Org-Id)" }
                 },
-                "required": []
+                "required": ["action"]
             }
         })
     }
 }
 
-/// Per-service base URL, honoring the same env overrides as the Python clients.
+/// A refusal: `{code, why}`.
+#[derive(Debug)]
+struct Fail {
+    code: String,
+    why: String,
+}
+
+fn fail(code: &str, why: impl Into<String>) -> Fail {
+    let why = why.into();
+    let code = if why == hanzo_api::SIGNED_OUT_TEXT { "SIGNED_OUT" } else { code };
+    Fail { code: code.into(), why }
+}
+
+type Answer = std::result::Result<Value, Fail>;
+
+/// A local envelope `{ok,data,error}` as an answer.
+fn open(envelope: Value) -> Answer {
+    if envelope["ok"] == true {
+        return Ok(envelope["data"].clone());
+    }
+    Err(fail(
+        envelope["error"]["code"].as_str().unwrap_or("REFUSED"),
+        envelope["error"]["message"].as_str().unwrap_or("refused"),
+    ))
+}
+
+/// A svc or verb as it may appear in an address.
+fn name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('.')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// One path segment, percent-encoded.
+fn segment(value: &str) -> Option<String> {
+    if value.is_empty() || value == "." || value == ".." {
+        return None;
+    }
+    Some(value.bytes().map(|b| {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            (b as char).to_string()
+        } else {
+            format!("%{b:02X}")
+        }
+    }).collect())
+}
+
+/// A published address with its `{name}` segments taken out of `input`. Only `/v1/...` on this
+/// cloud is an address, so the bearer goes nowhere else.
+fn address(href: &str, input: &mut Map<String, Value>) -> std::result::Result<String, Fail> {
+    let bad = || fail("BAD_ADDRESS", format!("not a cloud address: {href}"));
+    if !href.starts_with("/v1/") || href.contains("//") || href.contains(['?', '#', '\\', '%']) {
+        return Err(bad());
+    }
+    let mut out = Vec::new();
+    for part in href.split('/') {
+        match part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
+            Some(name) => {
+                let value = match input.remove(name) {
+                    Some(Value::String(s)) => s,
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => return Err(fail("INVALID_ARGS", format!("Required: {name}"))),
+                };
+                out.push(segment(&value).ok_or_else(|| fail("INVALID_ARGS", format!("not a path value: {name}")))?);
+            }
+            None if part == "." || part == ".." => return Err(bad()),
+            None => out.push(part.to_string()),
+        }
+    }
+    Ok(out.join("/"))
+}
+
+/// A non-success answer from the cloud.
+fn status_fail(status: u16, body: &str) -> Fail {
+    if status == 401 {
+        return fail("SIGNED_OUT", hanzo_api::SIGNED_OUT_TEXT);
+    }
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let why = ["why", "message", "detail", "error"]
+        .iter()
+        .find_map(|k| parsed[*k].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    let code = match (parsed["code"].as_str(), status) {
+        (_, 410) => "GONE",
+        (Some(code), _) => code,
+        (None, 403) => "FORBIDDEN",
+        (None, 404) => "NOT_FOUND",
+        _ => "UPSTREAM",
+    };
+    fail(code, why)
+}
+
+/// The operation's answer out of an MCP result.
+fn out(result: Value) -> Value {
+    match result["content"][0]["text"].as_str() {
+        Some(text) => serde_json::from_str(text).unwrap_or_else(|_| json!(text)),
+        None => result,
+    }
+}
+
+/// A job's answer: its id.
+fn job(out: Value) -> Value {
+    let id = [&out["id"], &out["data"]["id"]].into_iter().find(|v| !v.is_null()).cloned();
+    match id {
+        Some(id) => json!({ "id": id }),
+        None => out,
+    }
+}
+
+/// ETag and body by `(url, token, org)`: what one identity may see is never answered to another.
+type Cache = HashMap<(String, String, String), (String, Value)>;
 
 pub struct HanzoTool {
     api: HanzoApi,
-    /// Where `/v1/mcp` is: `HANZO_API_URL`, else api.hanzo.ai.
+    /// `HANZO_API_URL`, else api.hanzo.ai.
     base: String,
-    /// Optional explicit broker state paths (defaults to `Broker::from_env()`).
+    cache: Mutex<Cache>,
+    /// Explicit broker state paths (else `Broker::from_env()`).
     broker_paths: Option<crate::broker::state::Paths>,
-    /// Optional explicit broker agent id (defaults to `Broker::from_env()`).
     broker_agent: Option<String>,
 }
 
@@ -198,20 +224,18 @@ impl HanzoTool {
         Self {
             api: HanzoApi::from_env(),
             base: std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into()),
+            cache: Mutex::default(),
             broker_paths: None,
             broker_agent: None,
         }
     }
 
-    /// Construct a `HanzoTool` bound to explicit broker state paths, agent id, and cloud base URL.
-    pub fn with_broker(
-        base: String,
-        paths: crate::broker::state::Paths,
-        agent: String,
-    ) -> Self {
+    /// Bound to explicit broker state paths, agent id and cloud base URL.
+    pub fn with_broker(base: String, paths: crate::broker::state::Paths, agent: String) -> Self {
         Self {
             api: HanzoApi::from_env(),
             base,
+            cache: Mutex::default(),
             broker_paths: Some(paths),
             broker_agent: Some(agent),
         }
@@ -228,215 +252,296 @@ impl HanzoTool {
         }
     }
 
-    pub async fn execute(&self, args: HanzoToolArgs) -> Result<Value> {
-        let service = match &args.resource {
-            None => {
-                return Ok(json!({
-                    "ok": true,
-                    "data": {
-                        "services": services(),
-                        "hint": "Call hanzo(resource=\"iam\") to see that service's actions"
-                    },
-                    "error": null,
-                    "meta": { "tool": "hanzo", "action": "list" }
-                }));
+    pub async fn execute(&self, args: HanzoToolArgs) -> Result<ToolResult> {
+        self.execute_with(args, &Ctx::default()).await
+    }
+
+    pub async fn execute_with(&self, args: HanzoToolArgs, ctx: &Ctx) -> Result<ToolResult> {
+        Ok(match self.answer(&args, ctx).await {
+            Ok(content) => ToolResult::ok(content),
+            Err(Fail { code, why }) => {
+                let content = json!({ "code": code, "why": why });
+                ToolResult { success: false, error: Some(content.to_string()), content }
             }
-            Some(r) => resolve_service(r),
-        };
-
-        if service == "services" || service == "list" {
-            return Ok(json!({
-                "ok": true,
-                "data": { "services": services() },
-                "error": null,
-                "meta": { "tool": "hanzo", "action": "list" }
-            }));
-        }
-
-        if !serves(&service) {
-            return Ok(envelope_err(
-                "hanzo",
-                "route",
-                "UNKNOWN_SERVICE",
-                format!("Unknown service: {}. Available: {}", service, services().join(", ")),
-            ));
-        }
-
-        let action = match &args.action {
-            Some(a) if !a.trim().is_empty() => a.clone(),
-            _ => {
-                return Ok(json!({
-                    "ok": true,
-                    "data": {
-                        "service": service,
-                        "actions": actions_for(&service),
-                        "hint": format!("Call hanzo(resource=\"{}\", action=\"<action>\")", service)
-                    },
-                    "error": null,
-                    "meta": { "tool": "hanzo", "action": "help" }
-                }));
-            }
-        };
-
-        let p = args.params();
-
-        // `auth` is answered locally from credential state (no network).
-        if service == "auth" {
-            return Ok(self.auth(&action, &args));
-        }
-
-        // `broker`: local signed tools and consented connections (hanzoai/mcp#72). Answered in
-        // this process; it reaches the cloud only for connections, and never in private mode.
-        if service == "broker" {
-            let mut bp = Value::Object(p.clone());
-            bp.as_object_mut().map(|m| m.remove("action"));
-            return Ok(self.broker().execute(&action, &bp).await);
-        }
-
-        // An operation whose answer is a raw credential never reaches an agent: a connection's
-        // token stays with the cloud broker, and `broker action=use` runs a call with it there.
-        if let Some(why) = withheld(&service, &action) {
-            return Ok(envelope_err("hanzo", &action, "WITHHELD", why));
-        }
-
-        // Catalog `provider` operations touch external accounts / cloud connections: enforce the
-        // broker's deployment mode (`local`/`sovereign` disable connections), per-agent
-        // `connector:<provider>` grant, and local revocation before credentials or network.
-        if service == "provider" {
-            if let Err((code, why)) = self.broker().authorize_provider_op(&action, &p) {
-                return Ok(envelope_err("hanzo", &action, code, why));
-            }
-        }
-
-        // `vault` (and `kms` vault operations) route to Sovereign KMS VaultTool.
-        if service == "vault"
-            || (service == "kms" && ["status", "list", "seal", "sync_lastpass", "totp", "browser_login"].contains(&action.as_str()))
-        {
-            let mut vp = p.clone();
-            vp.insert("action".into(), json!(action));
-            let res = crate::MCPTool::execute(&super::VaultTool::new(), Value::Object(vp)).await?;
-            return Ok(res.content);
-        }
-
-        // `connectors` (and `connection`) route to Cloud OAuth & App ConnectorsTool after
-        // checking the broker's mode, consent grant, and local revocation policy.
-        if service == "connectors" || service == "connection" {
-            if let Err((code, why)) = self.broker().authorize_connector_op(&action, &p) {
-                return Ok(envelope_err("hanzo", &action, code, why));
-            }
-            let mut cp = p.clone();
-            cp.insert("action".into(), json!(action));
-            let res = crate::MCPTool::execute(&super::ConnectorsTool::new(), Value::Object(cp)).await?;
-            return Ok(res.content);
-        }
-
-        // `crm` routes to the native Hanzo Cloud CRM tool (`/v1/crm` + Base fallback).
-        if service == "crm" {
-            let mut cp = p.clone();
-            cp.insert("action".into(), json!(action));
-            if let Some(o) = args.org.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
-                cp.entry("org").or_insert_with(|| json!(o));
-            }
-            let res = crate::MCPTool::execute(&super::CrmTool::new(), Value::Object(cp)).await?;
-            return Ok(res.content);
-        }
-
-        let org = args.org.as_deref().map(str::trim).filter(|o| !o.is_empty());
-        if let Some(o) = org {
-            if !org_ok(o) {
-                return Ok(need(&action, "org: a slug (letters, digits, . _ -)"));
-            }
-        }
-
-        // Local `hanzod.zap.sock` / Pure-PQ ZAP dispatch for `node`/`chain`/`mine`/`validate`.
-        if matches!(service.as_str(), "node" | "chain" | "mine" | "validate") {
-            return Ok(self.dispatch_local_node(&service, &action, &p, org).await);
-        }
-
-        // `cd` / `deploy` routes directly over REST to `/v1/cd/*` (+ `/v1/platform/apps/{app}/diff`)
-        // so production CD works regardless of the ingress POST `/v1/mcp` door and covers operator verbs.
-        if service == "deploy" || service == "cd" {
-            return super::deploy_tool::execute(
-                crate::hanzo_api::shared_http_client_ref(),
-                &self.api,
-                &self.base,
-                &action,
-                &p,
-                args.who.as_deref(),
-                org,
-            )
-            .await;
-        }
-
-        // Every networked service needs the bearer; fail fast and clearly.
-        let cred = match self.api.credential(args.who.as_deref()) {
-            Ok(c) => c,
-            Err(why) => return Ok(envelope_err("hanzo", &action, "NOT_AUTHENTICATED", why)),
-        };
-
-        let routed = self.ask(&service, &action, &p, &cred, org).await;
-
-        Ok(match routed {
-            Ok(v) => v,
-            Err(e) => envelope_err("hanzo", &action, "UPSTREAM", e.to_string()),
         })
     }
 
-    // -- auth (local) --------------------------------------------------------
-
-    fn auth(&self, action: &str, args: &HanzoToolArgs) -> Value {
-        let named = args.identity.as_deref().map(str::trim).filter(|i| !i.is_empty());
-        match action {
-            "whoami" => envelope_ok("hanzo", action, self.whoami(args.who.as_deref())),
-            // The rows `hanzo auth list --json` prints, less the identities signed out.
-            "list" => match self.api.identities() {
-                Ok(rows) => envelope_ok("hanzo", action, json!(rows)),
-                Err(why) => envelope_err("hanzo", action, "NOT_AUTHENTICATED", why),
-            },
-            "use" => {
-                let Some(id) = named else {
-                    hanzo_api::set_using(None);
-                    return envelope_ok(
-                        "hanzo",
-                        action,
-                        json!({ "using": null, "scope": "this MCP process only", "message": "This process acts as the hanzo CLI's active identity again." }),
-                    );
-                };
-                // Held, or the CLI's sentence: never an identity this process cannot speak as.
-                if let Err(why) = self.api.credential(Some(id)) {
-                    return envelope_err("hanzo", action, "NOT_AUTHENTICATED", why);
-                }
-                hanzo_api::set_using(Some(id.to_string()));
-                let mut who = self.whoami(None);
-                who["scope"] = json!("this MCP process only");
-                who["message"] = json!(format!("This MCP process now acts as {id}. The hanzo CLI's active identity is unchanged."));
-                envelope_ok("hanzo", action, who)
-            }
-            "switch" => {
-                let Some(id) = named else {
-                    return need(action, "identity (owner or owner/name)");
-                };
-                match self.api.switch(id) {
-                    Ok(said) => {
-                        let mut who = self.whoami(None);
-                        who["scope"] = json!("global");
-                        who["message"] = json!(format!(
-                            "The hanzo CLI's active identity is now {id}. This is global: every Hanzo tool and session on this machine acts as {id} from now on.{}",
-                            hanzo_api::using().filter(|u| u != id).map(|u| format!(" This MCP process still acts as {u} (auth use with no identity clears that).")).unwrap_or_default()
-                        ));
-                        who["cli"] = json!(said);
-                        envelope_ok("hanzo", action, who)
-                    }
-                    Err(why) => envelope_err("hanzo", action, "NOT_AUTHENTICATED", why),
-                }
-            }
-            _ => envelope_err(
-                "hanzo",
-                action,
-                "UNKNOWN_ACTION",
-                super::no_verb("auth", action, AUTH_VERBS, AUTH_MEANT),
-            ),
+    async fn answer(&self, args: &HanzoToolArgs, ctx: &Ctx) -> Answer {
+        let org = args.org.as_deref().map(str::trim).filter(|o| !o.is_empty());
+        if org.is_some_and(|o| !org_ok(o)) {
+            return Err(fail("INVALID_ARGS", "org: a slug (letters, digits, . _ -)"));
         }
+        let svc = args.svc.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let verb = args.verb.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if svc.into_iter().chain(verb).any(|n| !name_ok(n)) {
+            return Err(fail("INVALID_ARGS", "svc and verb are names (letters, digits, . _ -)"));
+        }
+        let action = args.action.as_deref().unwrap_or_default();
+        match (action, svc, verb) {
+            ("list", _, _) => self.list(args.who.as_deref(), org).await,
+            ("describe", Some(svc), verb) => self.describe(svc, verb, args.who.as_deref(), org).await,
+            ("call", Some(svc), Some(verb)) => self.call(svc, verb, args, org, ctx).await,
+            ("describe", None, _) => Err(fail("INVALID_ARGS", "Required: svc")),
+            ("call", _, _) => Err(fail("INVALID_ARGS", "Required: svc, verb")),
+            _ => Err(fail("UNKNOWN_ACTION", super::no_verb("hanzo", action, ACTIONS, &[]))),
+        }
+    }
+
+    /// GET `path` of the cloud, anonymous when nobody is signed in.
+    async fn read(&self, path: &str, query: &[(&str, &str)], who: Option<&str>, org: Option<&str>) -> Answer {
+        let token = match self.api.credential(who) {
+            Ok(c) => c.token,
+            Err(why) if who.is_some() => return Err(fail("NOT_AUTHENTICATED", why)),
+            Err(_) => String::new(),
+        };
+        let url = format!("{}{path}", self.base.trim_end_matches('/'));
+        let key = (
+            format!("{url}?{}", query.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")),
+            token.clone(),
+            org.unwrap_or_default().to_string(),
+        );
+        let held = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        let mut req = hanzo_api::shared_no_redirect_client().get(&url).query(query);
+        if !token.is_empty() {
+            req = req.bearer_auth(&token);
+        }
+        if let Some(org) = org {
+            req = req.header("X-Org-Id", org);
+        }
+        if let Some((etag, _)) = &held {
+            req = req.header("If-None-Match", etag);
+        }
+        let resp = req.send().await.map_err(|e| fail("UPSTREAM", e.to_string()))?;
+        let status = resp.status().as_u16();
+        if status == 304 {
+            if let Some((_, body)) = held {
+                return Ok(body);
+            }
+        }
+        let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let text = resp.text().await.map_err(|e| fail("UPSTREAM", e.to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(status_fail(status, &text));
+        }
+        let body: Value = serde_json::from_str(&text).map_err(|e| fail("UPSTREAM", e.to_string()))?;
+        if let Some(etag) = etag {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (etag, body.clone()));
+        }
+        Ok(body)
+    }
+
+    async fn list(&self, who: Option<&str>, org: Option<&str>) -> Answer {
+        let root = self.read("/v1", &[], who, org).await?;
+        let mut rows: Vec<Value> = root["capabilities"]
+            .as_array()
+            .ok_or_else(|| fail("UPSTREAM", "GET /v1 lists no capabilities"))?
+            .iter()
+            .map(|c| json!({ "svc": c["name"], "does": c["description"] }))
+            .collect();
+        for (svc, does) in LOCAL {
+            if !rows.iter().any(|r| r["svc"] == *svc) {
+                rows.push(json!({ "svc": svc, "does": does }));
+            }
+        }
+        Ok(Value::Array(rows))
+    }
+
+    /// The operations `GET /v1/<svc>` lists. A svc that reads its own root has no index.
+    async fn operations(&self, svc: &str, who: Option<&str>, org: Option<&str>) -> std::result::Result<Vec<Value>, Fail> {
+        let index = self.read(&format!("/v1/{svc}"), &[], who, org).await?;
+        match (index["name"].as_str(), index["operations"].as_array()) {
+            (Some(name), Some(ops)) if name == svc => Ok(ops.clone()),
+            _ => Err(fail("NO_INDEX", format!("GET /v1/{svc} publishes no verbs"))),
+        }
+    }
+
+    async fn describe(&self, svc: &str, verb: Option<&str>, who: Option<&str>, org: Option<&str>) -> Answer {
+        let local = local_verbs(svc);
+        if let Some(verb) = verb {
+            if let Some((_, does)) = local.iter().find(|(v, _)| *v == verb) {
+                return Ok(json!({ "in": { "type": "object" }, "out": {}, "does": does }));
+            }
+            let detail = self.read(&format!("/v1/{svc}"), &[("verb", verb)], who, org).await?;
+            if detail["verb"].as_str() != Some(verb) {
+                return Err(fail("NOT_FOUND", format!("{svc} describes no verb {verb}")));
+            }
+            return Ok(json!({ "in": detail["in"], "out": detail["out"] }));
+        }
+        let mut rows: Vec<Value> = local.iter().map(|(v, does)| json!({ "verb": v, "kind": "unary", "does": does })).collect();
+        match self.operations(svc, who, org).await {
+            Ok(ops) => rows.extend(
+                ops.iter()
+                    .filter(|o| !local.iter().any(|(v, _)| o["verb"] == *v))
+                    .map(|o| json!({ "verb": o["verb"], "kind": o["kind"], "does": o["does"] })),
+            ),
+            Err(why) if rows.is_empty() => return Err(why),
+            Err(_) => {}
+        }
+        Ok(Value::Array(rows))
+    }
+
+    async fn call(&self, svc: &str, verb: &str, args: &HanzoToolArgs, org: Option<&str>, ctx: &Ctx) -> Answer {
+        let mut input = match &args.args {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(o)) => o.clone(),
+            Some(_) => return Err(fail("INVALID_ARGS", "args: an object")),
+        };
+        let who = args.who.as_deref();
+
+        if local_verbs(svc).iter().any(|(v, _)| *v == verb) {
+            return match svc {
+                "iam" => self.identity(verb, who, &input),
+                "broker" => {
+                    input.remove("action");
+                    open(self.broker().execute(verb, &Value::Object(input)).await)
+                }
+                _ => open(self.dispatch_local_node(svc, verb, &input, org).await),
+            };
+        }
+
+        // The id as the cloud spells it: the verb itself where it is still a whole id.
+        let spelled = if verb.contains('_') { verb.to_string() } else { format!("{svc}.{verb}") };
+        self.gate(svc, &spelled, &input)?;
+        let cred = self.api.credential(who).map_err(|why| fail("NOT_AUTHENTICATED", why))?;
+
+        // The operation is one `svc` lists, never a name the caller spells past it.
+        let row = match self.operations(svc, who, org).await {
+            Ok(ops) => ops
+                .into_iter()
+                .find(|o| o["verb"] == verb)
+                .ok_or_else(|| fail("NOT_FOUND", format!("{svc} has no verb {verb}")))?,
+            Err(e) if e.code == "NO_INDEX" => json!({ "operationId": format!("{svc}.{verb}") }),
+            Err(e) => return Err(e),
+        };
+        let op = row["operationId"].as_str().ok_or_else(|| fail("UPSTREAM", "an operation with no id"))?;
+        if op != spelled {
+            self.gate(svc, op, &input)?;
+        }
+
+        if row["kind"] == "stream" {
+            return self.stream(&row, input, &cred, org, ctx).await;
+        }
+
+        let client = hanzo_api::shared_http_client_ref();
+        let result = fleet(client, &self.base, svc, op, &input, &cred.token, org)
+            .await
+            .map_err(|e| fail("UPSTREAM", e.to_string()))?
+            .map_err(|why| fail("REFUSED", why))?;
+        Ok(match row["kind"].as_str() {
+            Some("job") => job(out(result)),
+            _ => out(result),
+        })
+    }
+
+    /// An operation on a connection is held to the broker's mode, grants and revocations, and a
+    /// connection's raw token stays with the cloud broker.
+    fn gate(&self, svc: &str, op: &str, input: &Map<String, Value>) -> std::result::Result<(), Fail> {
+        let id = op.to_ascii_lowercase();
+        let of = |name: &str| svc == name || id.starts_with(&format!("{name}.")) || id.split(['_', '-']).nth(1) == Some(name);
+        if !of("provider") && !of("connection") {
+            return Ok(());
+        }
+        if id.contains("token") {
+            return Err(fail("WITHHELD", "a connection's token stays with the cloud broker; use call svc=broker verb=use"));
+        }
+        self.broker().authorize_provider_op(op, input).map_err(|(code, why)| fail(code, why))
+    }
+
+    /// Reads a server-sent stream, reporting each event as progress, until it ends, the caller
+    /// cancels, or a bound is reached.
+    async fn stream(&self, row: &Value, mut input: Map<String, Value>, cred: &Credential, org: Option<&str>, ctx: &Ctx) -> Answer {
+        let op = row["operationId"].as_str().unwrap_or_default();
+        // The same door that withholds an operation from a unary call withholds it here.
+        let client = hanzo_api::shared_http_client_ref();
+        fleet(client, &self.base, "describe", op, &Map::new(), &cred.token, org)
+            .await
+            .map_err(|e| fail("UPSTREAM", e.to_string()))?
+            .map_err(|why| fail("REFUSED", why))?;
+
+        let method = reqwest::Method::from_bytes(row["method"].as_str().unwrap_or_default().as_bytes())
+            .map_err(|_| fail("UPSTREAM", "an operation with no method"))?;
+        let path = address(row["href"].as_str().unwrap_or_default(), &mut input)?;
+        let query = method == reqwest::Method::GET || method == reqwest::Method::DELETE;
+        let url = format!("{}{path}", self.base.trim_end_matches('/'));
+        let mut req = hanzo_api::shared_no_redirect_client()
+            .request(method, url)
+            .timeout(STREAM_TIME)
+            .header("Accept", "text/event-stream")
+            .bearer_auth(&cred.token);
+        if let Some(org) = org {
+            req = req.header("X-Org-Id", org);
+        }
+        req = if query {
+            let pairs: Vec<(String, String)> = input
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))
+                .collect();
+            req.query(&pairs)
+        } else {
+            req.json(&input)
+        };
+        let mut resp = req.send().await.map_err(|e| fail("UPSTREAM", e.to_string()))?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(status_fail(status, &text));
+        }
+
+        let (mut raw, mut sent, mut seen, mut truncated) = (Vec::new(), 0usize, 0u32, false);
+        loop {
+            let chunk = tokio::select! {
+                _ = ctx.cancelled() => return Err(fail("CANCELLED", "cancelled by the caller")),
+                chunk = resp.chunk() => chunk,
+            };
+            match chunk {
+                Ok(Some(bytes)) => raw.extend_from_slice(&bytes),
+                Ok(None) => break,
+                Err(e) if e.is_timeout() => {
+                    truncated = true;
+                    break;
+                }
+                Err(e) => return Err(fail("UPSTREAM", e.to_string())),
+            }
+            while let Some(end) = raw[sent..].iter().position(|b| *b == b'\n') {
+                let line = String::from_utf8_lossy(&raw[sent..sent + end]).trim_end().to_string();
+                sent += end + 1;
+                if let Some(data) = line.strip_prefix("data:") {
+                    seen += 1;
+                    ctx.progress(f64::from(seen), None, Some(data.trim_start()));
+                }
+            }
+            if raw.len() >= STREAM_BYTES {
+                raw.truncate(STREAM_BYTES);
+                truncated = true;
+                break;
+            }
+        }
+        let events: Vec<Value> = String::from_utf8_lossy(&raw)
+            .lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .map(str::trim_start)
+            .filter(|d| *d != "[DONE]")
+            .map(|d| serde_json::from_str(d).unwrap_or_else(|_| json!(d)))
+            .collect();
+        Ok(json!({ "events": events, "truncated": truncated }))
+    }
+
+    /// `iam` `whoami` and `use`, answered from the credentials on this machine.
+    fn identity(&self, verb: &str, who: Option<&str>, input: &Map<String, Value>) -> Answer {
+        if verb == "whoami" {
+            return Ok(self.whoami(who));
+        }
+        let named = input.get("identity").and_then(Value::as_str).map(str::trim).filter(|i| !i.is_empty());
+        let Some(id) = named else {
+            hanzo_api::set_using(None);
+            return Ok(json!({ "using": null, "scope": "this MCP process only" }));
+        };
+        // Held, or the CLI's sentence: never an identity this process cannot speak as.
+        self.api.credential(Some(id)).map_err(|why| fail("NOT_AUTHENTICATED", why))?;
+        hanzo_api::set_using(Some(id.to_string()));
+        let mut who = self.whoami(None);
+        who["scope"] = json!("this MCP process only");
+        Ok(who)
     }
 
     /// Who is acting, and how that was decided. Never a token: a key is its prefix.
@@ -514,7 +619,7 @@ impl HanzoTool {
                 "UNKNOWN_ACTION",
                 format!(
                     "{service}: unknown action `{action}`. Verbs: {}",
-                    actions_for(service).join(", ")
+                    local_verbs(service).iter().map(|v| v.0).collect::<Vec<_>>().join(", ")
                 ),
             );
         };
@@ -529,36 +634,6 @@ impl HanzoTool {
             Ok(data) => envelope_ok("hanzo", action, data),
             Err(e) => envelope_err("hanzo", action, "UPSTREAM", e.to_string()),
         }
-    }
-
-    // -- the fleet ------------------------------------------------------------
-
-    /// call hands one operation to the fleet and returns what it answered.
-    ///
-    /// There is one address and one request shape, because the fleet already
-    /// routes: naming a subsystem and an operation is the whole of what a caller
-    /// decides. What this replaced was nine hand-written routers over four hosts,
-    /// which had drifted from the API they described — `paas` had become
-    /// `platform`, `storage` had become `s3`, and `iam` carried 97 operations
-    /// against the handful reachable here.
-    async fn ask(&self, service: &str, action: &str, p: &Map<String, Value>, cred: &Credential, org: Option<&str>) -> Result<Value> {
-        let client = crate::hanzo_api::shared_http_client_ref();
-        Ok(match fleet(client, &self.base, service, action, p, &cred.token, org).await? {
-            Ok(result) => envelope_ok("hanzo", action, result),
-            Err(msg) => {
-                if service == "task" && super::task_fallback::is_factory_unavailable(&msg) {
-                    if let Some(recovered) =
-                        super::task_fallback::fallback_fleet_task(client, &self.base, action, p, &cred.token, org).await
-                    {
-                        return Ok(match recovered {
-                            Ok(result) => envelope_ok("hanzo", action, result),
-                            Err(err) => envelope_err("hanzo", action, "REFUSED", err),
-                        });
-                    }
-                }
-                envelope_err("hanzo", action, "REFUSED", msg)
-            }
-        })
     }
 
 }
@@ -651,675 +726,11 @@ pub(crate) async fn fleet(
     Ok(Ok(result))
 }
 
-/// actions_for names a subsystem's operations, read from the generated catalog
-/// rather than listed here — a subsystem that gains an operation gains it the
-/// day the catalog is regenerated.
-fn actions_for(service: &str) -> Vec<&'static str> {
-    match service {
-        "auth" => AUTH_VERBS.to_vec(),
-        "cd" | "deploy" => super::deploy_tool::DEPLOY_ACTIONS.to_vec(),
-        "node" => vec![
-            "status",
-            "health",
-            "share_policy",
-            "set_share_policy",
-            "contribute",
-            "set_contribute",
-            "worker",
-        ],
-        "chain" => vec!["status", "start", "stop", "stake"],
-        "mine" => vec!["status", "start", "stop"],
-        "validate" => vec!["status", "start", "stop", "stake"],
-        "vault" => vec!["status", "list", "seal", "sync_lastpass", "totp", "browser_login"],
-        "connectors" | "connection" => vec!["list", "request", "view", "act", "configure"],
-        "broker" => crate::broker::ACTIONS.to_vec(),
-        "crm" => super::crm_tool::CRM_ACTIONS.to_vec(),
-        _ => crate::catalog::actions(service),
-    }
-}
-
-/// Operations that answer with a raw credential, and why an agent is not given them.
-fn withheld(service: &str, action: &str) -> Option<&'static str> {
-    let action = action.trim().to_ascii_lowercase().replace('-', "_");
-    match (service, action.as_str()) {
-        ("provider", "get_connection_by_id_token") => Some(
-            "a connection's token stays with the cloud broker; run the call through it with hanzo resource=broker action=use",
-        ),
-        _ => None,
-    }
-}
-
 /// An org slug, as it is sent in a header.
 fn org_ok(org: &str) -> bool {
     org.len() <= 64 && org.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-fn need(action: &str, required: &str) -> Value {
-    envelope_err("hanzo", action, "INVALID_ARGS", format!("Required: {}", required))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn test_hanzo_list_resources() {
-        let tool = HanzoTool::new();
-        let result = tool.execute(HanzoToolArgs::default()).await.unwrap();
-        assert_eq!(result["ok"], true);
-        assert!(result["data"]["services"].is_array());
-    }
-
-    #[tokio::test]
-    async fn test_hanzo_resource_help() {
-        let tool = HanzoTool::new();
-        let result = tool
-            .execute(HanzoToolArgs {
-                resource: Some("iam".to_string()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(result["ok"], true);
-        assert!(result["data"]["actions"].is_array());
-    }
-
-    #[tokio::test]
-    async fn a_subsystem_is_named_as_the_fleet_names_it() {
-        // The fleet's name is `iam`; `identity` was a second name for it. One
-        // name, so an alias is not offered and does not resolve.
-        let tool = HanzoTool::new();
-        let named = tool
-            .execute(HanzoToolArgs { resource: Some("iam".to_string()), ..Default::default() })
-            .await
-            .unwrap();
-        assert_eq!(named["data"]["service"], "iam");
-
-        let aliased = tool
-            .execute(HanzoToolArgs { resource: Some("identity".to_string()), ..Default::default() })
-            .await
-            .unwrap();
-        assert_eq!(aliased["ok"], false);
-        assert_eq!(aliased["error"]["code"], "UNKNOWN_SERVICE");
-    }
-
-    #[tokio::test]
-    async fn test_unknown_service() {
-        let tool = HanzoTool::new();
-        let result = tool
-            .execute(HanzoToolArgs {
-                resource: Some("nope".to_string()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["error"]["code"], "UNKNOWN_SERVICE");
-    }
-
-    #[tokio::test]
-    async fn test_auth_whoami_is_local() {
-        let tool = HanzoTool::new();
-        let result = tool
-            .execute(HanzoToolArgs {
-                resource: Some("auth".to_string()),
-                action: Some("whoami".to_string()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(result["ok"], true);
-        assert!(result["data"]["authenticated"].is_boolean());
-    }
-
-    #[tokio::test]
-    async fn auth_names_its_verbs_and_answers_locally() {
-        assert_eq!(actions_for("auth"), AUTH_VERBS);
-        let desc = HanzoToolDefinition::schema()["description"].as_str().unwrap().to_string();
-        for verb in AUTH_VERBS {
-            assert!(desc.contains(verb), "schema description missing {verb}: {desc}");
-        }
-
-        let who = HanzoTool::new()
-            .execute(HanzoToolArgs {
-                resource: Some("auth".to_string()),
-                action: Some("whoami".to_string()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(who["ok"], true);
-        assert_eq!(who["meta"]["action"], "whoami");
-        assert!(who["data"]["authenticated"].is_boolean());
-    }
-
-
-    // -- who is acting ----------------------------------------------------------
-
-    /// `auth use` is the process's, so the tests that read or set it take turns.
-    use crate::hanzo_api::TURNS;
-
-    fn jwt(claims: &Value) -> String {
-        use base64::Engine;
-        let enc = |v: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap());
-        format!("{}.{}.signature", enc(&json!({"alg": "RS256"})), enc(claims))
-    }
-
-    /// A `hanzo` beside the binary that indexes three identities, two of them live, the active one being hanzo/z.
-    #[cfg(unix)]
-    fn cli(dir: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
-        let token = |name: &str| jwt(&json!({"owner": "hanzo", "name": name, "email": format!("{name}@hanzo.ai"), "displayName": name.to_uppercase(),
-            "orgs": [{"org": "hanzo", "role": "admin"}, {"org": "lux", "role": "member"}]}));
-        let body = format!(
-            r#"#!/bin/sh
-case "$*" in
-  "auth token") echo {z} ;;
-  "auth token --as hanzo/a") echo {a} ;;
-  "auth token --as hanzo/z") echo {z} ;;
-  "auth token --as "*) echo "no stored identity for $4" >&2; exit 1 ;;
-  "auth list --json") echo '[{{"key":"admin/a","owner":"admin","subject":"","active":false,"live":false}},{{"key":"hanzo/a","owner":"hanzo","subject":"a@hanzo.ai","active":false,"live":true}},{{"key":"hanzo/z","owner":"hanzo","subject":"z@hanzo.ai","active":true,"live":true}}]' ;;
-  "auth switch hanzo/"[az]) echo "Switched to $3" ;;
-  *) echo "unknown" >&2; exit 2 ;;
-esac
-"#,
-            z = token("z"),
-            a = token("a")
-        );
-        let path = dir.join("hanzo");
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    fn tool(base: &str, env: Option<&str>, home: &std::path::Path, beside: &std::path::Path) -> HanzoTool {
-        HanzoTool {
-            api: HanzoApi::with("https://api.hanzo.ai".into(), env.map(str::to_string), Some(home), Some(beside)),
-            base: base.to_string(),
-            broker_paths: None,
-            broker_agent: None,
-        }
-    }
-
-    async fn auth(t: &HanzoTool, action: &str, identity: Option<&str>) -> Value {
-        t.execute(HanzoToolArgs {
-            resource: Some("auth".into()),
-            action: Some(action.into()),
-            identity: identity.map(str::to_string),
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-    }
-
-    /// The first request a local server receives, answered with an empty success.
-    async fn serve() -> (String, tokio::task::JoinHandle<String>) {
-        serve_as("200 OK", r#"{"result":{"content":[]}}"#).await
-    }
-
-    /// The first request a local server receives, answered with `status` and `reply`.
-    async fn serve_as(status: &'static str, reply: &'static str) -> (String, tokio::task::JoinHandle<String>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let seen = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = sock.read(&mut buf).await.unwrap();
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw).to_string();
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let len = head
-                        .lines()
-                        .find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
-                        .unwrap_or(0);
-                    if body.len() >= len {
-                        break;
-                    }
-                }
-                if n == 0 {
-                    break;
-                }
-            }
-            sock.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
-            String::from_utf8_lossy(&raw).to_string()
-        });
-        (base, seen)
-    }
-
-    fn call(args: Value) -> HanzoToolArgs {
-        serde_json::from_value(args).unwrap()
-    }
-
-    /// `as` picks the identity whose token rides as the bearer, and `org` rides as
-    /// `X-Org-Id` without entering the operation's input.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_call_may_name_its_identity_and_its_org() {
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        cli(bin.path());
-        let (base, seen) = serve().await;
-        let t = tool(&base, Some("sk-env"), home.path(), bin.path());
-        let r = t.execute(call(json!({"resource": "iam", "action": "get_iam_users", "as": "hanzo/a", "org": "lux"}))).await.unwrap();
-        assert_eq!(r["ok"], true, "{r}");
-        let raw = seen.await.unwrap().to_lowercase();
-        let a = jwt(&json!({"owner": "hanzo", "name": "a", "email": "a@hanzo.ai", "displayName": "A",
-            "orgs": [{"org": "hanzo", "role": "admin"}, {"org": "lux", "role": "member"}]}));
-        assert!(raw.contains(&format!("authorization: bearer {}", a.to_lowercase())), "the named identity's token is the bearer, not the env key");
-        assert!(raw.contains("x-org-id: lux"), "{raw}");
-        assert!(!raw.contains("\"org\""), "org is the header, not input: {raw}");
-        assert!(raw.contains("\"op\":\"get_iam_users\""), "{raw}");
-    }
-
-    /// A 401 is `signed out — sign in`, with the sign-in action: never the status, never the server's body.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_401_is_signed_out_and_nothing_else() {
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        cli(bin.path());
-        let (base, _seen) = serve_as("401 Unauthorized", r#"{"code":"unauthorized","detail":"a validated principal is required","status":401}"#).await;
-        let t = tool(&base, Some("sk-dead"), home.path(), bin.path());
-        let r = t.execute(call(json!({"resource": "iam", "action": "get_iam_users"}))).await.unwrap();
-        assert_eq!((r["ok"].as_bool(), r["error"]["code"].as_str()), (Some(false), Some("SIGNED_OUT")), "{r}");
-        let said = r["error"]["message"].as_str().unwrap();
-        assert!(said.starts_with("signed out — sign in") && said.contains("hanzo auth login"), "{said}");
-        assert!(!said.contains("401") && !said.contains("principal"), "{said}");
-    }
-
-    /// Without `as` or `org`, the env key rides and no org header is sent.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn without_them_the_key_rides_alone() {
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        cli(bin.path());
-        let (base, seen) = serve().await;
-        let t = tool(&base, Some("sk-env"), home.path(), bin.path());
-        let r = t.execute(call(json!({"resource": "iam", "action": "get_iam_users"}))).await.unwrap();
-        assert_eq!(r["ok"], true, "{r}");
-        let raw = seen.await.unwrap().to_lowercase();
-        assert!(raw.contains("authorization: bearer sk-env"), "{raw}");
-        assert!(!raw.contains("x-org-id"), "{raw}");
-    }
-
-    /// An identity the CLI does not hold, or an org that is not a slug, is refused before any request.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_bad_identity_or_org_is_refused_before_the_network() {
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        cli(bin.path());
-        let t = tool("http://127.0.0.1:1", Some("sk-env"), home.path(), bin.path());
-        let r = t.execute(call(json!({"resource": "iam", "action": "x", "as": "nobody"}))).await.unwrap();
-        assert_eq!((r["ok"].as_bool(), r["error"]["code"].as_str()), (Some(false), Some("NOT_AUTHENTICATED")));
-        assert!(r["error"]["message"].as_str().unwrap().contains("no stored identity for nobody"), "{r}");
-        let r = t.execute(call(json!({"resource": "iam", "action": "x", "org": "a b\r\nx: y"}))).await.unwrap();
-        assert_eq!(r["error"]["code"], "INVALID_ARGS");
-    }
-
-    /// whoami names the source, the identity, the person and the orgs, and holds no token.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn whoami_says_who_and_never_the_token() {
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        cli(bin.path());
-
-        let r = auth(&tool("http://127.0.0.1:1", None, home.path(), bin.path()), "whoami", None).await;
-        assert_eq!(r["ok"], true);
-        assert_eq!(r["meta"]["action"], "whoami");
-        let d = &r["data"];
-        assert_eq!((d["source"].as_str(), d["identity"].as_str(), d["email"].as_str(), d["name"].as_str(), d["org"].as_str()), (Some("login"), Some("hanzo/z"), Some("z@hanzo.ai"), Some("Z"), Some("hanzo")));
-        assert_eq!(d["orgs"], json!([{"org": "hanzo", "role": "admin"}, {"org": "lux", "role": "member"}]));
-        assert!(d["using"].is_null());
-        let wrote = r.to_string();
-        assert!(!wrote.contains("eyJ") && !wrote.contains("signature"), "no token in {wrote}");
-
-        // An env key: its prefix and nothing of the rest.
-        let r = auth(&tool("http://127.0.0.1:1", Some("sk-secretvalue"), home.path(), bin.path()), "whoami", None).await;
-        assert_eq!((r["data"]["source"].as_str(), r["data"]["key"].as_str()), (Some("env"), Some("sk-…")));
-        assert!(!r.to_string().contains("secretvalue"));
-
-        // Nothing at all: no login, and a config.json apiKey is not a credential.
-        let bare = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(bare.path().join(".hanzo")).unwrap();
-        std::fs::write(bare.path().join(".hanzo").join("config.json"), r#"{"apiKey":"sk-legacyvalue"}"#).unwrap();
-        let none = tempfile::tempdir().unwrap();
-        let r = auth(&tool("http://127.0.0.1:1", None, bare.path(), none.path()), "whoami", None).await;
-        assert_eq!((r["ok"].as_bool(), r["data"]["authenticated"].as_bool(), r["data"]["source"].is_null()), (Some(true), Some(false), true));
-        assert!(!r.to_string().contains("legacyvalue"));
-    }
-
-    /// list is the CLI's rows; use is this process's; switch is the CLI's, and says it is global.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn list_use_and_switch() {
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        cli(bin.path());
-        let t = tool("http://127.0.0.1:1", None, home.path(), bin.path());
-
-        // Only the identities the CLI holds a usable credential for; admin/a is indexed, signed out.
-        let r = auth(&t, "list", None).await;
-        let keys: Vec<&str> = r["data"].as_array().unwrap().iter().filter_map(|i| i["key"].as_str()).collect();
-        assert_eq!(keys, ["hanzo/a", "hanzo/z"]);
-        assert_eq!(r["data"][1]["active"], true, "the rows are the CLI's, unchanged");
-
-        let r = auth(&t, "use", Some("hanzo/a")).await;
-        assert_eq!((r["data"]["identity"].as_str(), r["data"]["name"].as_str(), r["data"]["using"].as_str()), (Some("hanzo/a"), Some("A"), Some("hanzo/a")));
-        assert_eq!(r["data"]["scope"], "this MCP process only");
-        assert!(r["data"]["message"].as_str().unwrap().contains("CLI's active identity is unchanged"));
-        // Every later call in this process now acts as it, without saying so.
-        assert_eq!(auth(&t, "whoami", None).await["data"]["identity"], "hanzo/a");
-
-        let r = auth(&t, "use", Some("nobody")).await;
-        assert_eq!(r["error"]["code"], "NOT_AUTHENTICATED");
-        assert_eq!(auth(&t, "whoami", None).await["data"]["identity"], "hanzo/a", "a refused use changes nothing");
-
-        let r = auth(&t, "switch", Some("hanzo/z")).await;
-        assert_eq!(r["data"]["scope"], "global");
-        let said = r["data"]["message"].as_str().unwrap();
-        assert!(said.contains("global") && said.contains("every Hanzo tool and session on this machine"), "{said}");
-        assert!(said.contains("still acts as hanzo/a"), "this process kept its own choice: {said}");
-        let said = auth(&t, "switch", Some("hanzo/a")).await["data"]["message"].as_str().unwrap().to_string();
-        assert!(!said.contains("still acts"), "nothing to add when they agree: {said}");
-        assert_eq!(auth(&t, "switch", None).await["error"]["code"], "INVALID_ARGS");
-
-        let r = auth(&t, "use", None).await;
-        assert!(r["data"]["using"].is_null());
-        assert!(hanzo_api::using().is_none());
-    }
-
-    /// A word that is no verb is refused in one line that names the verb to use and lists the verbs.
-    #[tokio::test]
-    async fn an_unknown_auth_verb_names_the_right_one() {
-        let t = HanzoTool::new();
-        for (word, hint) in [("show", "use `whoami`"), ("status", "use `whoami`"), ("logout", "run `hanzo auth logout`")] {
-            let r = auth(&t, word, None).await;
-            assert_eq!(r["error"]["code"], "UNKNOWN_ACTION", "{r}");
-            let said = r["error"]["message"].as_str().unwrap();
-            assert!(!said.contains('\n'), "{said}");
-            assert!(said.starts_with(&format!("auth: no verb `{word}`; ")) && said.contains(&format!("{hint}. Verbs: ")), "{said}");
-            assert!(said.ends_with("Verbs: whoami, list, switch, use"), "{said}");
-        }
-        let said = auth(&t, "frobnicate", None).await["error"]["message"].as_str().unwrap().to_string();
-        assert_eq!(said, "auth: no verb `frobnicate`. Verbs: whoami, list, switch, use");
-        assert_eq!(actions_for("auth"), AUTH_VERBS);
-    }
-
-    #[test]
-    fn the_services_are_the_fleets() {
-        // What this tool offers is what cloud generated, not a list kept here.
-        let s = services();
-        assert!(s.contains(&"iam"), "iam is served");
-        assert!(s.contains(&"platform"), "platform is the name paas became");
-        assert!(!s.contains(&"paas"), "paas is the name the fleet left behind");
-        assert!(s.contains(&"auth"), "auth is answered locally and stays");
-        assert!(s.len() > 100, "expected the fleet, got {}", s.len());
-    }
-
-    #[test]
-    fn an_action_is_the_fleets_operation() {
-        assert!(actions_for("iam").contains(&"get_iam_users"));
-        // Withheld once, in cloud, and absent here because of it.
-        assert!(!actions_for("iam").contains(&"post_iam_users"));
-    }
-
-    #[test]
-    fn a_retired_alias_no_longer_redirects() {
-        // These aliases pointed at the OLD names, so they mapped a caller off the
-        // surface the fleet serves. Spelling is normalised; nothing is renamed.
-        assert_eq!(resolve_service(" Platform "), "platform");
-        assert_eq!(resolve_service("zero-trust"), "zero_trust");
-    }
-
-    #[tokio::test]
-    async fn deploy_and_cd_route_over_direct_rest() {
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        let (base, seen) = serve_as("200 OK", r#"{"installed":true,"applications":[{"name":"universe-cd"}]}"#).await;
-        let t = tool(&base, Some("sk-admin"), home.path(), bin.path());
-        let r = t.execute(call(json!({"resource": "cd", "action": "gitops"}))).await.unwrap();
-        assert_eq!(r["ok"], true, "{r}");
-        assert_eq!(r["data"]["installed"], true);
-        let req = seen.await.unwrap();
-        assert!(req.starts_with("GET /v1/cd HTTP/1.1"), "{req}");
-
-        let help = t.execute(call(json!({"resource": "deploy"}))).await.unwrap();
-        assert_eq!(help["ok"], true);
-        let acts = help["data"]["actions"].as_array().unwrap();
-        assert!(acts.iter().any(|a| a == "gitops") && acts.iter().any(|a| a == "sync") && acts.iter().any(|a| a == "reconcile"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn node_chain_mine_validate_dispatch_over_local_hanzod_zap_sock() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::UnixListener;
-
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        const GOLDEN_OK: &[u8] = &[
-            0x5a, 0x41, 0x50, 0x00, 0x01, 0x00, 0x00, 0x02, 0x10, 0x00, 0x00, 0x00, 0x81, 0x00, 0x00,
-            0x00, 0xc8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x02, 0x00,
-            0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x28,
-            0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x4f, 0x4b, 0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x01,
-            0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d,
-            0x54, 0x79, 0x70, 0x65, 0x10, 0x00, 0x00, 0x00, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61,
-            0x74, 0x69, 0x6f, 0x6e, 0x2f, 0x6a, 0x73, 0x6f, 0x6e, 0x7b, 0x22, 0x73, 0x74, 0x61, 0x74,
-            0x75, 0x73, 0x22, 0x3a, 0x22, 0x6f, 0x6b, 0x22, 0x7d,
-        ];
-
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join("hanzod.zap.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
-        let srv = tokio::spawn(async move {
-            let mut seen_frames = Vec::new();
-            for _ in 0..4 {
-                let (mut conn, _) = listener.accept().await.unwrap();
-                let mut pfx = [0u8; 4];
-                conn.read_exact(&mut pfx).await.unwrap();
-                let len = u32::from_be_bytes(pfx) as usize;
-                let mut req = vec![0u8; len];
-                conn.read_exact(&mut req).await.unwrap();
-                seen_frames.push(String::from_utf8_lossy(&req).into_owned());
-                conn.write_all(&(GOLDEN_OK.len() as u32).to_be_bytes()).await.unwrap();
-                conn.write_all(GOLDEN_OK).await.unwrap();
-            }
-            seen_frames
-        });
-
-        let prev = std::env::var("HANZO_DATA_DIR").ok();
-        std::env::set_var("HANZO_DATA_DIR", dir.path());
-
-        let t = HanzoTool::new();
-        for (svc, act) in [
-            ("node", "status"),
-            ("chain", "status"),
-            ("mine", "status"),
-            ("validate", "start"),
-        ] {
-            let r = t
-                .execute(call(json!({ "resource": svc, "action": act })))
-                .await
-                .unwrap();
-            assert_eq!(r["ok"], true, "{svc}/{act}: {r}");
-            assert_eq!(r["data"]["status"], "ok");
-        }
-
-        match prev {
-            Some(v) => std::env::set_var("HANZO_DATA_DIR", v),
-            None => std::env::remove_var("HANZO_DATA_DIR"),
-        }
-
-        let frames = srv.await.unwrap();
-        assert!(frames[0].contains("/v1/node"), "{}", frames[0]);
-        assert!(frames[1].contains("/v1/chain"), "{}", frames[1]);
-        assert!(frames[2].contains("/v1/node/mine"), "{}", frames[2]);
-        assert!(frames[3].contains("/v1/chain") && frames[3].contains("\"validator\":true"), "{}", frames[3]);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn get_task_projects_falls_back_when_factory_is_unavailable() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let srv = tokio::spawn(async move {
-            let mut paths = Vec::new();
-            for _ in 0..3 {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap();
-                    raw.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&raw).to_string();
-                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                        let len = head
-                            .lines()
-                            .find_map(|l| {
-                                l.to_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|v| v.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        if body.len() >= len {
-                            break;
-                        }
-                    }
-                    if n == 0 {
-                        break;
-                    }
-                }
-                let req = String::from_utf8_lossy(&raw).to_string();
-                let line = req.lines().next().unwrap_or("").to_string();
-                paths.push(line.clone());
-                let (status, body) = if line.starts_with("POST /v1/mcp ") {
-                    (
-                        "200 OK",
-                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Factory unavailable"}],"isError":true}}"#,
-                    )
-                } else if line.starts_with("GET /v1/task/issues?") {
-                    (
-                        "200 OK",
-                        r#"{"issues":[{"project":"HCC","number":1,"kind":"epic","source":"team","repo":"","title":"Track 0","status":"done","priority":"urgent","assignee":"neo","url":""},{"project":"AGT","number":2,"kind":"issue","source":"git","repo":"cli","title":"Audit","status":"todo","priority":"none","assignee":"hanzo","url":""}],"count":2}"#,
-                    )
-                } else if line.starts_with("GET /v1/git/repos?") {
-                    (
-                        "200 OK",
-                        r#"{"data":[{"id":"repo_1","org":"hanzo","name":"mcp","createdAt":"2026-12-25T16:01:25Z","updatedAt":"2026-12-25T16:01:25Z"}]}"#,
-                    )
-                } else {
-                    ("404 Not Found", r#"{"error":"not found"}"#)
-                };
-                let reply = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                sock.write_all(reply.as_bytes()).await.unwrap();
-            }
-            paths
-        });
-
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        let t = tool(&base, Some("sk-test"), home.path(), bin.path());
-        let r = t
-            .execute(call(json!({
-                "resource": "task",
-                "action": "get_task_projects",
-                "org": "hanzo"
-            })))
-            .await
-            .unwrap();
-        assert_eq!(r["ok"], true, "{r}");
-        let text = r["data"]["content"][0]["text"].as_str().unwrap();
-        let projects: Vec<Value> = serde_json::from_str(text).unwrap();
-        let keys: Vec<&str> = projects.iter().filter_map(|p| p["key"].as_str()).collect();
-        assert_eq!(keys, vec!["AGT", "HCC", "mcp"]);
-
-        let paths = srv.await.unwrap();
-        assert!(paths.iter().any(|p| p.starts_with("POST /v1/mcp ")));
-        assert!(paths.iter().any(|p| p.starts_with("GET /v1/task/issues?")));
-        assert!(paths.iter().any(|p| p.starts_with("GET /v1/git/repos?")));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn get_task_projects_preserves_refusal_when_fallbacks_also_fail() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let srv = tokio::spawn(async move {
-            for _ in 0..3 {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap();
-                    raw.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&raw).to_string();
-                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                        let len = head
-                            .lines()
-                            .find_map(|l| {
-                                l.to_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|v| v.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        if body.len() >= len {
-                            break;
-                        }
-                    }
-                    if n == 0 {
-                        break;
-                    }
-                }
-                let req = String::from_utf8_lossy(&raw).to_string();
-                let line = req.lines().next().unwrap_or("");
-                let (status, body) = if line.starts_with("POST /v1/mcp ") {
-                    (
-                        "200 OK",
-                        r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Factory unavailable"}],"isError":true}}"#,
-                    )
-                } else {
-                    ("503 Service Unavailable", r#"{"detail":"down"}"#)
-                };
-                let reply = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                sock.write_all(reply.as_bytes()).await.unwrap();
-            }
-        });
-
-        let home = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
-        let t = tool(&base, Some("sk-test"), home.path(), bin.path());
-        let r = t
-            .execute(call(json!({
-                "resource": "task",
-                "action": "get_task_projects"
-            })))
-            .await
-            .unwrap();
-        assert_eq!(r["ok"], false, "{r}");
-        assert_eq!(r["error"]["code"], "REFUSED");
-        assert_eq!(r["error"]["message"], "Factory unavailable");
-        srv.await.unwrap();
-    }
-}
+#[path = "hanzo_tool_tests.rs"]
+mod tests;

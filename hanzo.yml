@@ -64,7 +64,7 @@ test:
       cargo check --manifest-path rust/Cargo.toml -p hanzo-computer --target aarch64-apple-darwin
       cargo check --manifest-path rust/Cargo.toml -p hanzo-computer --target x86_64-pc-windows-gnu
 
-  - name: science-tool-tests
+  - name: door-tests
     run: |
       set -euo pipefail
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
@@ -73,6 +73,6 @@ test:
       export ZCCACHE_DISABLE=1
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
-      node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/tools/science.test.ts
-      cargo test --manifest-path rust/Cargo.toml --lib -- science_tool:: cloud_web::
-      cargo test --manifest-path rust/Cargo.toml --test test_science_tool --test test_tool_surface
+      node --experimental-vm-modules node_modules/jest/bin/jest.js --ci test/tools/door.test.ts
+      cargo test --manifest-path rust/Cargo.toml --lib -- hanzo_tool:: cloud_web::
+      cargo test --manifest-path rust/Cargo.toml --test test_tool_surface

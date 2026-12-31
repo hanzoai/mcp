@@ -158,7 +158,7 @@ impl WorkspaceTool {
                     "python": which("python3").is_ok(),
                     "rust": which("cargo").is_ok(),
                 },
-                "tools": ["fs", "exec", "code", "git", "fetch", "computer", "workspace", "browser", "think", "llm", "memory", "hanzo", "plan", "tasks", "mode"]
+                "tools": ["fs", "exec", "code", "git", "fetch", "computer", "workspace", "browser", "think", "llm", "memory", "hanzo", "plan", "mode"]
             },
             "error": null,
             "meta": { "tool": "workspace", "action": "capabilities" }

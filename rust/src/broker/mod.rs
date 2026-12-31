@@ -2,7 +2,7 @@
 //! servers, consented per agent, run in a sandbox, with connections to outside accounts held by
 //! Hanzo Cloud's broker, every decision on a hash-chained audit trail.
 //!
-//! Reached as `hanzo resource=broker action=<...>`; no tool is added to the 19.
+//! Reached as `hanzo svc=broker action=<...>`; no tool is added to the 19.
 //!
 //! The contracts it implements rather than restates: a package's manifest is HIP-1335's listing
 //! manifest (see [`manifest`] for the local-package amendment), a permission is HIP-1335's one
@@ -1071,10 +1071,14 @@ impl Broker {
             return Err(("DISABLED_IN_MODE", no_connections(mode)));
         }
         let norm = action.trim().to_ascii_lowercase().replace('-', "_");
+        // `<svc>.<verb>` ids that manage a connection's lifecycle or enumerate across providers.
+        let lifecycle = norm.split_once('.').is_some_and(|(_, v)| {
+            matches!(v, "list" | "connect" | "disconnect" | "reconnect" | "refresh" | "device" | "poll" | "rm" | "remove" | "delete")
+        });
         // Connection lifecycle and unscoped listing operations must run through
-        // `hanzo resource=broker` so device flow handles stay hidden, revocations are enforced
+        // `hanzo svc=broker` so device flow handles stay hidden, revocations are enforced
         // locally, cross-provider enumeration is prevented, and receipts are logged.
-        if matches!(
+        if lifecycle || matches!(
             norm.as_str(),
             "post_connection_by_provider_device"
                 | "post_connection_by_provider_device_by_flow_poll"
@@ -1093,7 +1097,7 @@ impl Broker {
             return Err((
                 "PERMISSION_DENIED",
                 format!(
-                    "provider {action} manages connection lifecycle or unscoped listing and must go through hanzo resource=broker so consent, revocation, and audit receipts are enforced"
+                    "provider {action} manages connection lifecycle or unscoped listing and must go through hanzo svc=broker so consent, revocation, and audit receipts are enforced"
                 ),
             ));
         }
@@ -1104,7 +1108,7 @@ impl Broker {
                 return Err((
                     "PERMISSION_DENIED",
                     format!(
-                        "provider {action} requires an explicit connector:<provider> broker grant; use hanzo resource=broker"
+                        "provider {action} requires an explicit connector:<provider> broker grant; use hanzo svc=broker"
                     ),
                 ));
             }
@@ -1126,7 +1130,7 @@ impl Broker {
             return Err((
                 "PERMISSION_DENIED",
                 format!(
-                    "agent {} has not been granted {permission}; ask with hanzo resource=broker action=request permissions=[\"{permission}\"]",
+                    "agent {} has not been granted {permission}; ask with hanzo action=call svc=broker verb=request permissions=[\"{permission}\"]",
                     self.agent
                 ),
             ));
@@ -1140,80 +1144,6 @@ impl Broker {
                 "REVOKED",
             );
             return Err(("REVOKED", format!("{provider} was revoked locally")));
-        }
-        Ok(())
-    }
-
-    /// Enforces broker mode, consent grants, and local revocation for `connectors` / `connection`
-    /// actions routed through `hanzo` or the legacy `connectors` tool.
-    pub fn authorize_connector_op(
-        &self,
-        action: &str,
-        p: &serde_json::Map<String, Value>,
-    ) -> Result<(), (&'static str, String)> {
-        let mode = self.mode();
-        if !mode.connections() {
-            return Err(("DISABLED_IN_MODE", no_connections(mode)));
-        }
-        let norm_action = action.trim().to_ascii_lowercase();
-        if norm_action == "list" {
-            return Ok(());
-        }
-        let raw_conn = p
-            .get("connector")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(|s| s.to_ascii_lowercase().replace('-', "_"));
-        let Some(conn) = raw_conn.filter(|x| connections::provider_ok(x)) else {
-            let _ = self.note("use", &format!("connectors/{norm_action}"), &[], "denied", "PERMISSION_DENIED: missing connector");
-            return Err((
-                "PERMISSION_DENIED",
-                format!(
-                    "connectors {action} requires a named connector with a connector:<provider> broker grant"
-                ),
-            ));
-        };
-        let canonical = match conn.as_str() {
-            "twitter" => "x",
-            "postiz" | "post" => "hanzo_post",
-            "gcal" | "calendar" => "google_calendar",
-            "gdrive" | "drive" => "google_drive",
-            "ga" | "analytics" => "google_analytics",
-            "teams" => "microsoft_teams",
-            other => other,
-        };
-        let consent: Consent = load(&self.paths.consent()).unwrap_or_default();
-        let perm_canon = format!("connector:{canonical}");
-        let perm_raw = format!("connector:{conn}");
-        let granted = self.holds(&consent, None, None, &perm_canon) || self.holds(&consent, None, None, &perm_raw);
-        if !granted {
-            let _ = self.note(
-                "use",
-                &format!("connectors/{canonical}/{norm_action}"),
-                std::slice::from_ref(&perm_canon),
-                "denied",
-                "PERMISSION_DENIED",
-            );
-            return Err((
-                "PERMISSION_DENIED",
-                format!(
-                    "agent {} has not been granted {perm_canon}; ask with hanzo resource=broker action=request permissions=[\"{perm_canon}\"]",
-                    self.agent
-                ),
-            ));
-        }
-        if self.get_connection(canonical).is_some_and(|c| c.status == ConnectionStatus::Revoked)
-            || self.get_connection(&conn).is_some_and(|c| c.status == ConnectionStatus::Revoked)
-        {
-            let _ = self.note(
-                "use",
-                &format!("connectors/{canonical}/{norm_action}"),
-                std::slice::from_ref(&perm_canon),
-                "denied",
-                "REVOKED",
-            );
-            return Err(("REVOKED", format!("{canonical} was revoked locally")));
         }
         Ok(())
     }

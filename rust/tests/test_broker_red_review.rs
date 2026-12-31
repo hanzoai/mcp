@@ -256,9 +256,9 @@ async fn finding_13_the_raw_token_operation_is_withheld_however_it_is_spelled() 
     setup();
     let tool = hanzo_mcp::tools::HanzoTool::new();
     for spelled in [" Get_Connection_By_Id_Token ", "get-connection-by-id-token"] {
-        let args = hanzo_mcp::tools::HanzoToolArgs { resource: Some("provider".into()), action: Some(spelled.into()), id: Some("x".into()), ..Default::default() };
+        let args = serde_json::from_value(json!({ "action": "call", "svc": "provider", "verb": spelled, "args": { "id": "x" } })).unwrap();
         let got = tool.execute(args).await.unwrap();
-        assert_eq!(code(&got), "WITHHELD", "{spelled:?}: {got}");
+        assert_eq!(got.content["code"], "WITHHELD", "{spelled:?}: {}", got.content);
     }
 }
 
@@ -369,48 +369,40 @@ async fn negative_self_consent_cli_refused_via_renamed_binary_in_agent_env_and_n
 /// deployment mode (`local`/`sovereign`), per-agent `connector:<provider>` grant, and local
 /// revocation before touching credentials or network.
 #[tokio::test]
-async fn negative_hanzo_tool_provider_and_connectors_enforce_broker_policy() {
+async fn negative_hanzo_tool_provider_enforces_broker_policy() {
     let state = Arc::new(Mutex::new(Cloud { expires_at: "2099-01-01T00:00:00Z".into(), ..Default::default() }));
     let url = cloud(state.clone()).await;
     let w = world(Mode::Local, &url);
     let tool = HanzoTool::with_broker(url.clone(), w.agent.paths.clone(), "writer".into());
 
-    let mk = |resource: &str, action: &str, extra: Value| -> HanzoToolArgs {
-        let mut obj = json!({ "resource": resource, "action": action });
-        if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-        serde_json::from_value(obj).unwrap()
+    let mk = |svc: &str, verb: &str, args: Value| -> HanzoToolArgs {
+        serde_json::from_value(json!({ "action": "call", "svc": svc, "verb": verb, "args": args })).unwrap()
     };
 
-    // 1. In `local` and `sovereign` modes, all `provider` and `connectors` calls are blocked.
+    // 1. In `local` and `sovereign` modes, all `provider` calls are blocked.
     for mode in [Mode::Local, Mode::Sovereign] {
         w.person.set_mode(mode);
         for args in [
             mk("provider", "post_provider_by_provider_run", json!({ "provider": "github", "action": "post_provider_by_provider_run" })),
             mk("provider", "post_provider_slack_messages", json!({ "channel": "C1", "text": "hi" })),
             mk("provider", "delete_connection_by_id", json!({ "id": "github:default" })),
-            mk("connectors", "request", json!({ "connector": "github", "path": "/user" })),
         ] {
             let got = tool.execute(args).await.unwrap();
-            assert_eq!(code(&got), "DISABLED_IN_MODE", "{mode:?}: {got}");
+            assert_eq!(got.content["code"], "DISABLED_IN_MODE", "{mode:?}: {}", got.content);
         }
     }
     assert!(ops(&state).is_empty(), "blocked local/sovereign calls reached the cloud: {:?}", ops(&state));
 
-    // 2. In `hybrid` mode without a broker grant, direct `provider` and `connectors` calls are denied.
+    // 2. In `hybrid` mode without a broker grant, direct `provider` calls are denied.
     w.person.set_mode(Mode::Hybrid);
     for args in [
         mk("provider", "post_provider_by_provider_run", json!({ "provider": "github" })),
         mk("provider", "post_provider_slack_messages", json!({ "channel": "C1", "text": "hi" })),
         mk("provider", "get_provider_github_repos", json!({})),
         mk("provider", "delete_connection_by_id", json!({ "id": "github:default" })),
-        mk("connectors", "request", json!({ "connector": "github", "path": "/user" })),
     ] {
         let got = tool.execute(args).await.unwrap();
-        assert_eq!(code(&got), "PERMISSION_DENIED", "without grant: {got}");
+        assert_eq!(got.content["code"], "PERMISSION_DENIED", "without grant: {}", got.content);
     }
     assert!(ops(&state).is_empty(), "ungranted calls reached the cloud: {:?}", ops(&state));
 
@@ -418,14 +410,14 @@ async fn negative_hanzo_tool_provider_and_connectors_enforce_broker_policy() {
     //    while consented `github` provider run succeeds.
     grant(&w, None, &["connector:github"], None).await;
     let slack = tool.execute(mk("provider", "post_provider_slack_messages", json!({ "channel": "C1" }))).await.unwrap();
-    assert_eq!(code(&slack), "PERMISSION_DENIED", "ungranted slack bypassed grant: {slack}");
+    assert_eq!(slack.content["code"], "PERMISSION_DENIED", "ungranted slack bypassed grant: {}", slack.content);
     let del = tool.execute(mk("provider", "delete_connection_by_id", json!({ "id": "github:default" }))).await.unwrap();
-    assert_eq!(code(&del), "PERMISSION_DENIED", "lifecycle delete must go through broker: {del}");
+    assert_eq!(del.content["code"], "PERMISSION_DENIED", "lifecycle delete must go through broker: {}", del.content);
     let allowed = tool
         .execute(mk("provider", "post_provider_by_provider_run", json!({ "provider": "github", "input": { "title": "ok" } })))
         .await
         .unwrap();
-    assert_eq!(allowed.get("ok"), Some(&json!(true)), "granted provider call should succeed: {allowed}");
+    assert!(allowed.success, "granted provider call should succeed: {}", allowed.content);
 
     // 4. After local revocation, even a re-granted agent is blocked (`REVOKED`) before network.
     w.agent.execute("connect", &json!({ "provider": "github" })).await;
@@ -437,12 +429,7 @@ async fn negative_hanzo_tool_provider_and_connectors_enforce_broker_policy() {
         .execute(mk("provider", "post_provider_by_provider_run", json!({ "provider": "github" })))
         .await
         .unwrap();
-    assert_eq!(code(&revoked), "REVOKED", "revoked provider bypassed broker: {revoked}");
-    let revoked_conn = tool
-        .execute(mk("connectors", "request", json!({ "connector": "github", "path": "/user" })))
-        .await
-        .unwrap();
-    assert_eq!(code(&revoked_conn), "REVOKED", "revoked connector bypassed broker: {revoked_conn}");
+    assert_eq!(revoked.content["code"], "REVOKED", "revoked provider bypassed broker: {}", revoked.content);
     assert_eq!(ops(&state).len(), before, "revoked calls reached the cloud");
 }
 
@@ -596,7 +583,7 @@ async fn negative_cross_provider_spoofing_and_unscoped_provider_ops_are_refused(
     grant(&w, None, &["connector:github"], None).await;
 
     let mk = |action: &str, args: Value| -> HanzoToolArgs {
-        serde_json::from_value(json!({ "resource": "provider", "action": action, "args": args })).unwrap()
+        serde_json::from_value(json!({ "action": "call", "svc": "provider", "verb": action, "args": args })).unwrap()
     };
 
     for (label, call) in [
@@ -609,7 +596,7 @@ async fn negative_cross_provider_spoofing_and_unscoped_provider_ops_are_refused(
         ("unscoped get_provider", mk("get_provider", json!({ "provider": "github" }))),
     ] {
         let got = tool.execute(call).await.unwrap();
-        assert_eq!(code(&got), "PERMISSION_DENIED", "{label}: {got}");
+        assert_eq!(got.content["code"], "PERMISSION_DENIED", "{label}: {}", got.content);
     }
     assert!(ops(&state).is_empty(), "spoofed/unscoped provider ops reached cloud: {:?}", ops(&state));
 }
@@ -645,10 +632,10 @@ async fn negative_connect_cannot_clear_revocation_or_overwrite_active_connection
     let used = w.agent.execute("use", &json!({ "provider": "github", "op": "create_issue" })).await;
     assert_eq!(code(&used), "REVOKED", "uncompleted connect cleared local revocation in broker use: {used}");
     let via_provider = tool
-        .execute(serde_json::from_value(json!({ "resource": "provider", "action": "post_provider_by_provider_run", "args": { "provider": "github" } })).unwrap())
+        .execute(serde_json::from_value(json!({ "action": "call", "svc": "provider", "verb": "post_provider_by_provider_run", "args": { "provider": "github" } })).unwrap())
         .await
         .unwrap();
-    assert_eq!(code(&via_provider), "REVOKED", "uncompleted connect cleared local revocation in hanzo provider: {via_provider}");
+    assert_eq!(via_provider.content["code"], "REVOKED", "uncompleted connect cleared local revocation in hanzo provider: {}", via_provider.content);
     assert_eq!(ops(&state).len(), before_use, "revoked provider call reached cloud after uncompleted connect");
 
     // 3. Corrupt audit trail blocks `connect` before any cloud request.
