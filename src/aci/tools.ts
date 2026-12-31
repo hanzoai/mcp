@@ -15,6 +15,7 @@ import {
   WindowedFileViewer,
   compactCommandOutput,
 } from './compact-response.js';
+import { validateLanguageSyntax } from './language-validators.js';
 
 export interface AciSessionOptions {
   workspaceRoot?: string;
@@ -157,6 +158,10 @@ export function createAciTools(options: AciSessionOptions = {}): Tool[] {
         auto_jump: { type: 'boolean', description: 'Jump viewport to first search_file match' },
         session_id: { type: 'string', description: 'Isolated agent session identifier' },
         tenant_id: { type: 'string', description: 'Optional multi-tenant scope identifier' },
+        validate_with_parser: {
+          type: 'boolean',
+          description: 'Run real per-language parser/compiler validation before committing to disk',
+        },
       },
       required: ['action'],
     },
@@ -253,10 +258,35 @@ export function createAciTools(options: AciSessionOptions = {}): Tool[] {
         const session = registry.getSession(args.session_id, {
           ...(args.tenant_id ? { tenantId: String(args.tenant_id) } : {}),
         });
+        const filePath = String(args.path ?? '');
+        const searchBlock = String(args.search_block ?? '');
+        const replaceBlock = String(args.replace_block ?? '');
+        let parserMeta: Record<string, unknown> | undefined;
+        if (args.validate_with_parser === true) {
+          const backend = session.viewer.getBackend();
+          const current = backend.readText(filePath);
+          const count = current.split(searchBlock).length - 1;
+          if (count === 1) {
+            const candidate = current.replace(searchBlock, () => replaceBlock);
+            const check = await validateLanguageSyntax(candidate, { filePath });
+            if (!check.ok) {
+              const summary = check.diagnostics
+                .slice(0, 3)
+                .map((d) => `L${d.line}:${d.column} [${d.code}] ${d.message}`)
+                .join('; ');
+              return {
+                content: [{ type: 'text', text: `[EDIT REJECTED: PARSER_SYNTAX_ERROR] (${check.engine}) ${summary}` }],
+                isError: true,
+                _meta: { errorCode: 'SYNTAX_ERROR', validatorEngine: check.engine, syntaxDiagnostics: check.diagnostics },
+              };
+            }
+            parserMeta = { validatorEngine: check.engine, validationMs: check.durationMs };
+          }
+        }
         const res = await session.editor.editAsync({
-          filePath: String(args.path ?? ''),
-          searchBlock: String(args.search_block ?? ''),
-          replaceBlock: String(args.replace_block ?? ''),
+          filePath,
+          searchBlock,
+          replaceBlock,
           baseHash: typeof args.base_hash === 'string' ? args.base_hash : undefined,
           expectedStartLine:
             typeof args.expected_start_line === 'number' ? args.expected_start_line : undefined,
@@ -274,6 +304,7 @@ export function createAciTools(options: AciSessionOptions = {}): Tool[] {
           newHash: res.newHash,
           editedRange: res.editedRange,
           metrics: res.metrics,
+          ...(parserMeta ?? {}),
         });
       } catch (err: any) {
         const code = err instanceof AciAccessError ? err.code : 'ACI_EDIT_ERROR';

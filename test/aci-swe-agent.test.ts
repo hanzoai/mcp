@@ -542,3 +542,27 @@ describe('SWE-agent ACI Optimization Suite (HIP-1347 / #48 / #44)', () => {
     expect(report.negativeControl.aggregates.swe_agent_guarded_aci.taskCompletionRatePct).toBe(100);
   });
 });
+
+describe('language-validators minimal child environment', () => {
+  test('strips secrets from process.env and preserves only minimal keys + extraEnv', async () => {
+    const { buildMinimalValidatorEnv } = await import('../src/aci/language-validators.js');
+    const env = buildMinimalValidatorEnv(
+      {
+        PATH: '/usr/bin:/bin',
+        HOME: '/tmp/home',
+        TMPDIR: '/tmp',
+        GITHUB_TOKEN: 'ghp_secret',
+        AWS_SECRET_ACCESS_KEY: 'aws_secret',
+        OPENAI_API_KEY: 'sk-secret',
+      },
+      { PYTHONDONTWRITEBYTECODE: '1' }
+    );
+    expect(env.PATH).toBe('/usr/bin:/bin');
+    expect(env.HOME).toBe('/tmp/home');
+    expect(env.TMPDIR).toBe('/tmp');
+    expect(env.PYTHONDONTWRITEBYTECODE).toBe('1');
+    expect(env.GITHUB_TOKEN).toBeUndefined();
+    expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+  });
+});
