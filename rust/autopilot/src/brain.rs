@@ -13,6 +13,9 @@ mod cases;
 mod context;
 #[cfg(test)]
 mod corrections;
+mod deed;
+#[cfg(test)]
+mod deeds;
 #[cfg(test)]
 mod desk;
 #[cfg(test)]

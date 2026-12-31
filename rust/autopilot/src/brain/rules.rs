@@ -24,7 +24,7 @@ pub(super) fn place(screen: &Screen) -> String {
 
 /// Whether a window goes by this name: its application, the last part of that,
 /// or its title, in any language.
-fn called(window: &crate::Window, name: &str) -> bool {
+pub(super) fn called(window: &crate::Window, name: &str) -> bool {
     let app = lang::plain(&window.app);
     let short = app.rsplit(['.', '-', '_']).next().unwrap_or_default();
     let meant = lang::meanings(name);
@@ -162,6 +162,23 @@ struct Done {
     name: String,
 }
 
+/// How far a request about a thing of the person's has come.
+#[derive(Debug)]
+pub(super) enum Aim {
+    /// The tab it is under is in front.
+    Under(String),
+    /// It is chosen.
+    Thing {
+        name: String,
+        /// What is left of the request once the deed is done.
+        rest: Option<String>,
+        /// Its other commands have been brought up.
+        deep: bool,
+    },
+    /// The new one is filled in.
+    Filled,
+}
+
 /// What the brain remembers between requests. Control ids are only used again
 /// while they are still on the screen.
 #[derive(Debug, Default)]
@@ -169,6 +186,8 @@ pub(super) struct Past {
     last: Option<Done>,
     /// The controls a question was asked about.
     asked: Vec<u64>,
+    /// What the part being read has chosen so far.
+    pub aim: Option<Aim>,
     /// The part being read and the one read before it.
     now: String,
     before: String,
@@ -230,6 +249,7 @@ impl Past {
     fn hear(&mut self, part: &str) {
         if self.now != part {
             self.before = std::mem::replace(&mut self.now, part.to_string());
+            self.aim = None;
         }
     }
 
@@ -498,12 +518,12 @@ fn behind_icon(line: &str) -> Option<&str> {
     (letter || "口品回曰田□".contains(first)).then(|| rest.trim_start())
 }
 
-fn field(e: &Element) -> bool {
+pub(super) fn field(e: &Element) -> bool {
     matches!(e.role, Role::Field | Role::Text)
 }
 
 impl Cx<'_> {
-    fn say(&self, key: &str, fill: &[(&str, &str)]) -> String {
+    pub(super) fn say(&self, key: &str, fill: &[(&str, &str)]) -> String {
         say(self.lang, key, fill)
     }
 
@@ -705,7 +725,7 @@ impl Cx<'_> {
         guard::risk(&step, &context) == Risk::Final
     }
 
-    fn switch(&mut self, said: &str, on: bool) -> Out {
+    pub(super) fn switch(&mut self, said: &str, on: bool) -> Out {
         let want = name(said, self.lang);
         let screen = self.screen;
         let found = find::matches(&want, shown(screen));
@@ -2126,7 +2146,7 @@ impl Cx<'_> {
     }
 
     /// What the rules make of one part: what it says, and failing that what it
-    /// points back at or implies.
+    /// does to a thing, points back at or implies.
     pub fn read(&mut self, part: &str) -> Out {
         self.past.hear(part);
         let out = self.stated(part);
@@ -2137,8 +2157,10 @@ impl Cx<'_> {
                 self.row(part).unwrap_or(out)
             }
             Out::Unknown { .. } | Out::Missing(_) | Out::No(_) | Out::Lost(_) => self
-                .referred(part)
+                .deed(part)
+                .or_else(|| self.referred(part))
                 .or_else(|| self.implied(part))
+                .or_else(|| self.away(part))
                 .unwrap_or(out),
             // Looking in the page is not looking for a letter or a meeting.
             _ if lang::read(part).is_some_and(|r| r.kind == "find_text") => {
@@ -2148,7 +2170,7 @@ impl Cx<'_> {
         }
     }
 
-    fn stated(&mut self, part: &str) -> Out {
+    pub(super) fn stated(&mut self, part: &str) -> Out {
         if let Some(out) = self.elsewhere(part) {
             return out;
         }

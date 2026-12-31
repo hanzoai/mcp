@@ -912,6 +912,14 @@ impl Core {
                     typed_as = None;
                     self.stirred = None;
                 }
+                // Where the caret went, or what was selected, shows in what is
+                // typed there.
+                Act::Keys { .. }
+                    if matches!(job.step.acts.get(job.done), Some(Act::Type { .. })) =>
+                {
+                    typed_as = None;
+                    self.stirred = None;
+                }
                 // In front already, so there is nothing to wait for.
                 Act::Open { .. } if self.already(&act)? => {
                     typed_as = None;

@@ -4,15 +4,24 @@
 use super::apps::Apps;
 use super::find::{self, name, near};
 use super::lang::{self, edits, plain};
-use super::rules::{shown, Cx, Out};
+use super::rules::{called, shown, Cx, Out};
 use crate::{Act, Element, Role};
 
-/// Applications a thing implies, the more particular first, and the names each
-/// goes by where it is installed.
-const HOMES: &[(&str, &[&str])] = &[
-    ("w.in_reminders", &["reminders", "tasks", "to do"]),
-    ("w.in_calendar", &["calendar", "gnome calendar"]),
-    ("w.in_mail", &["mail", "outlook", "thunderbird"]),
+/// The words for what an application holds, and the names it goes by where it
+/// is installed.
+pub(super) type Home = (&'static str, &'static [&'static str]);
+
+pub(super) const REMINDERS: Home = ("w.in_reminders", &["reminders", "tasks", "to do"]);
+pub(super) const CALENDAR: Home = ("w.in_calendar", &["calendar", "gnome calendar"]);
+pub(super) const MAIL: Home = ("w.in_mail", &["mail", "outlook", "thunderbird"]);
+pub(super) const SETTINGS: Home = ("w.in_settings", &["settings", "system settings"]);
+
+/// Applications a thing implies, the more particular first.
+pub(super) const HOMES: &[Home] = &[
+    REMINDERS,
+    CALENDAR,
+    MAIL,
+    ("w.in_contacts", &["contacts", "address book", "people"]),
     ("w.in_messages", &["messages"]),
     ("w.in_notes", &["notes", "sticky notes"]),
     ("w.in_music", &["music", "media player", "rhythmbox"]),
@@ -21,7 +30,7 @@ const HOMES: &[(&str, &[&str])] = &[
 
 /// Whether `text` holds `phrase` as words; scripts written together hold it
 /// anywhere.
-fn holds(text: &str, phrase: &str) -> bool {
+pub(super) fn holds(text: &str, phrase: &str) -> bool {
     if !phrase.is_ascii() {
         return text.contains(phrase);
     }
@@ -34,11 +43,11 @@ fn holds(text: &str, phrase: &str) -> bool {
     })
 }
 
-fn any(text: &str, list: &str) -> bool {
+pub(super) fn any(text: &str, list: &str) -> bool {
     lang::all(list).any(|w| holds(text, w))
 }
 
-fn starts(text: &str, list: &str) -> bool {
+pub(super) fn starts(text: &str, list: &str) -> bool {
     lang::all(list).any(|w| {
         text.strip_prefix(w)
             .is_some_and(|r| r.is_empty() || r.starts_with(' ') || !w.is_ascii())
@@ -344,23 +353,50 @@ impl Cx<'_> {
                 return Some(self.press(e, Vec::new(), false));
             }
         }
-        let (cue, names) = HOMES.iter().find(|(cue, _)| any(&low, cue))?;
-        let screen = self.screen;
-        let front = screen
+        let home = *HOMES.iter().find(|(cue, _)| any(&low, cue))?;
+        if self.fronts(home) && !self.screen.elements.is_empty() {
+            return None;
+        }
+        // A file is also whatever the application in front calls one.
+        if home.0 == "w.in_files" && self.shows(&low) {
+            return None;
+        }
+        self.go(home, part)
+    }
+
+    /// Whether the application is the one in front.
+    pub(super) fn fronts(&self, (_, names): Home) -> bool {
+        let front = self
+            .screen
             .window
             .as_ref()
             .map(|w| plain(&w.app))
             .unwrap_or_default();
-        let home = names.contains(&front.as_str())
+        names.contains(&front.as_str())
             || lang::meanings(&front)
                 .iter()
-                .any(|m| lang::meanings(names[0]).contains(m));
-        if home && !screen.elements.is_empty() {
-            return None;
-        }
-        // A file is also whatever the application in front calls one.
-        if *cue == "w.in_files" && self.shows(&low) {
-            return None;
+                .any(|m| lang::meanings(names[0]).contains(m))
+    }
+
+    /// Brings the application forward to do the rest there.
+    pub(super) fn go(&mut self, (_, names): Home, part: &str) -> Option<Out> {
+        let open = self
+            .screen
+            .windows
+            .iter()
+            .find(|w| w.pid != std::process::id() && names.iter().any(|name| called(w, name)));
+        if let Some(w) = open {
+            if self.screen.window.as_ref().is_some_and(|f| f.id == w.id) {
+                return None;
+            }
+            let why = format!("Switch to {}.", w.app);
+            return match self.act(vec![Act::Focus { window: w.id }], why) {
+                Out::Act { plan, .. } => Some(Out::Act {
+                    plan,
+                    then: Some(part.to_string()),
+                }),
+                out => Some(out),
+            };
         }
         let installed = names.iter().find_map(|n| {
             let mut apps = self

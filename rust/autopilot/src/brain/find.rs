@@ -106,7 +106,11 @@ pub(super) fn name(said: &str, tongue: usize) -> Name {
     }
     strip(&mut bare);
     // A colour says which it looks like, not what it is called.
-    if let Some(rest) = lang::all("w.colour").find_map(|w| after(&bare, w)) {
+    let known = !lang::meanings(&bare).is_empty();
+    if let Some(rest) = lang::all("w.colour")
+        .filter(|_| !known)
+        .find_map(|w| after(&bare, w))
+    {
         bare = rest.to_string();
     }
     Name {
@@ -272,7 +276,7 @@ pub(super) fn matches<'a>(
 }
 
 /// Whether `inner` is drawn wholly inside the larger `outer` of the same name.
-fn wraps(outer: &Element, inner: &Element) -> bool {
+pub(super) fn wraps(outer: &Element, inner: &Element) -> bool {
     let (o, i) = (outer.rect, inner.rect);
     let area = |r: crate::Rect| i64::from(r.w) * i64::from(r.h);
     outer.name == inner.name

@@ -1174,6 +1174,10 @@ impl World {
                         return self.perform(&Act::Press { element });
                     }
                     "ctrl+l" => self.set("ui.focus", "ui.address"),
+                    "ctrl+=" if self.front() == "Browser" => {
+                        self.set("web.zoom", "in");
+                        self.set("ui.status", "Zoomed in");
+                    }
                     _ => {}
                 }
             }

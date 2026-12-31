@@ -99,6 +99,8 @@ struct Book {
     langs: Vec<Lang>,
     /// Surest first.
     patterns: Vec<Pattern>,
+    /// What is asked done to a person's own things, surest first.
+    deeds: Vec<Pattern>,
     /// A folded name to the things it can mean.
     meanings: HashMap<String, Vec<&'static str>>,
     chords: HashMap<&'static str, Vec<&'static str>>,
@@ -156,6 +158,7 @@ fn load(text: &'static str) -> Book {
     let mut book = Book {
         langs: Vec::new(),
         patterns: Vec::new(),
+        deeds: Vec::new(),
         meanings: HashMap::new(),
         chords: HashMap::new(),
         tongues: HashMap::new(),
@@ -196,6 +199,9 @@ fn load(text: &'static str) -> Book {
         if let Some(kind) = key.strip_prefix("t.") {
             book.patterns
                 .extend(value.split(" | ").map(|p| pattern(p.trim(), kind, at)));
+        } else if let Some(kind) = key.strip_prefix("d.") {
+            book.deeds
+                .extend(value.split(" | ").map(|p| pattern(p.trim(), kind, at)));
         } else if key.starts_with("m.") {
             lang.says.insert(key, value);
         } else {
@@ -213,6 +219,7 @@ fn load(text: &'static str) -> Book {
     }
     // Stable, so the language written first wins a tie.
     book.patterns.sort_by_key(|p| std::cmp::Reverse(p.weight));
+    book.deeds.sort_by_key(|p| std::cmp::Reverse(p.weight));
     book
 }
 
@@ -258,6 +265,7 @@ pub(super) fn keys(lang: usize) -> Vec<&'static str> {
     keys.extend(
         book.patterns
             .iter()
+            .chain(&book.deeds)
             .filter(|p| p.lang == lang)
             .map(|p| p.key),
     );
@@ -544,7 +552,7 @@ pub(super) fn number(word: &str) -> Option<i32> {
 }
 
 /// The kinds whose text is kept exactly as said.
-fn literal(kind: &str) -> bool {
+pub(super) fn literal(kind: &str) -> bool {
     matches!(
         kind,
         "write" | "write_in" | "enter" | "run" | "tell" | "answer" | "set"
@@ -613,11 +621,59 @@ pub(super) fn trimmed(text: &str) -> String {
 type Match = (&'static Pattern, Vec<(char, usize, usize)>);
 
 fn exact(text: &str) -> Option<Request> {
+    surest(&book().patterns, text)
+}
+
+/// What is asked done to a person's own thing: a kind of request apart, read
+/// only where no control here is what was named.
+pub(super) fn deed(text: &str) -> Option<Request> {
+    let put = composed(text);
+    surest(&book().deeds, &trimmed(stopped(&put)))
+}
+
+/// Whether what follows an "and" is a deed of its own: "pin the note and
+/// archive the letter", but not "type salt and share it out".
+fn apart(before: &str, after: &str) -> bool {
+    let verb = |r: &Request| !matches!(r.kind, "on" | "off" | "settings");
+    let kept = |r: &Request| matches!(r.kind, "remind" | "event" | "mail" | "draft" | "append");
+    match (deed(before), deed(after)) {
+        (_, None) => false,
+        (Some(one), Some(two)) if states(&one) => states(&two) || verb(&two),
+        (Some(one), Some(two)) => verb(&two) && !kept(&one),
+        (None, Some(two)) => verb(&two) && read(before).is_some_and(|r| !literal(r.kind)),
+    }
+}
+
+/// "Wifi off", of something known to be on or off.
+fn states(r: &Request) -> bool {
+    let what = plain(r.slot('x'));
+    let what = all("w.article")
+        .find_map(|w| what.strip_prefix(w)?.strip_prefix(' '))
+        .unwrap_or(&what);
+    matches!(r.kind, "on" | "off") && !meanings(what).is_empty()
+}
+
+/// What follows an "and" where the state was said once: "dark mode on, and the
+/// night light too" is one thing on and then another.
+fn shared(before: &str, after: &str) -> Option<String> {
+    let said = deed(before).filter(states)?;
+    let after = all("w.and")
+        .find_map(|w| after.strip_prefix(w)?.strip_prefix(' '))
+        .unwrap_or(after);
+    let other = trimmed(after);
+    let names = other.split(' ').count() <= 4
+        && !commands(&other)
+        && deed(&other).is_none()
+        && !is("w.tail", &plain(&other));
+    names.then(|| phrase(said.lang, said.kind, &other))
+}
+
+fn surest(patterns: &'static [Pattern], text: &str) -> Option<Request> {
     let original: Vec<char> = text.chars().collect();
     let low: Vec<char> = original.iter().map(|&c| fold(c)).collect();
     let home = guess(text);
     let mut best: Option<Match> = None;
-    for pattern in &book().patterns {
+    for pattern in patterns {
         if let Some((found, _)) = &best {
             if pattern.weight < found.weight || found.lang == home {
                 break;
@@ -1198,6 +1254,14 @@ pub fn split(request: &str) -> Vec<String> {
                     let after: String = chars[i + with.len()..].iter().collect();
                     let after = after.trim();
                     let before: String = chars[..i].iter().collect();
+                    if let Some(other) = Some(key)
+                        .filter(|k| *k == "w.and" && !after.is_empty())
+                        .and_then(|_| shared(&before, after))
+                    {
+                        parts.push(before);
+                        rest = other;
+                        continue 'parts;
+                    }
                     // "abre Safari y Notas": the verb is said once.
                     if key == "w.and" && !after.is_empty() && !begins(after) {
                         let named = || applications().any(|a| a == plain(after));
@@ -1220,7 +1284,7 @@ pub fn split(request: &str) -> Vec<String> {
                         cut = Some((i, i + with.len()));
                         break 'scan;
                     }
-                    if !after.is_empty() && (sure || begins(after)) {
+                    if !after.is_empty() && (sure || begins(after) || apart(&before, after)) {
                         cut = Some((i, i + with.len()));
                         break 'scan;
                     }
