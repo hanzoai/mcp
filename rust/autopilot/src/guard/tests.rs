@@ -1071,3 +1071,26 @@ fn return_after_another_key_waits() {
         assert_eq!(verdicts(&step, &context), FINAL, "{key}");
     }
 }
+
+#[test]
+fn going_to_a_terminal_is_never_asked_about() {
+    let there = || vec![Act::Reach { element: 7 }];
+    let mut unplaced = terminal("zsh", false, None);
+    unplaced.tty = None;
+    let password = terminal("zsh", false, Some("[sudo] password for ada: "));
+    for t in [unplaced, password, terminal("claude", true, None)] {
+        let (step, context) = on(t, there());
+        assert_eq!(verdicts(&step, &context), ('H', 'R', 'R'));
+    }
+}
+
+#[test]
+fn nothing_is_typed_into_a_terminal_that_cannot_be_told_from_another() {
+    let mut unplaced = terminal("zsh", false, None);
+    unplaced.tty = None;
+    let (step, context) = on(
+        unplaced,
+        vec![Act::Reach { element: 7 }, Act::Type { text: "ls".into() }],
+    );
+    assert_eq!(verdicts(&step, &context), REFUSE);
+}

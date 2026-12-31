@@ -78,6 +78,26 @@ pub(super) fn name_of(i: usize, t: &Terminal) -> String {
     format!("terminal {} ({}{place})", i + 1, t.program)
 }
 
+/// That the work in a terminal is over, and the request that goes there, in
+/// one language.
+pub(super) fn news(lang: usize, i: usize, t: &Terminal) -> (String, String) {
+    let place = (t.cwd.as_deref()).and_then(|c| c.rsplit('/').find(|p| !p.is_empty()));
+    let name = match place {
+        Some(place) => format!("{} ({place})", t.program),
+        None => t.program.clone(),
+    };
+    let key = match t.state {
+        State::Asking => "m.asks",
+        State::Failed => "m.failed",
+        _ => "m.ended",
+    };
+    let at = (i + 1).to_string();
+    (
+        lang::say(lang, key, &[("x", &name)]),
+        lang::say(lang, "m.goto", &[("n", &at)]),
+    )
+}
+
 fn doing(i: usize, t: &Terminal) -> String {
     let state = match t.state {
         State::Working => "working".into(),

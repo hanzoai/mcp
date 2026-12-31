@@ -26,6 +26,7 @@ impl Core {
         self.complaint = None;
         self.lines(&terminals);
         self.wake(&terminals);
+        self.note(&terminals);
         // A held answer to a question that is gone answers nothing.
         self.drop_held(|job| {
             job.seen.terminal.as_ref().is_some_and(|seen| {

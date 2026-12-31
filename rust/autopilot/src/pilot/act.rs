@@ -691,7 +691,7 @@ impl Core {
             .map(|w| w.app.clone()))
     }
 
-    fn focused(&mut self, element: u64) -> Result<bool> {
+    pub(super) fn focused(&mut self, element: u64) -> Result<bool> {
         Ok(self
             .parts
             .native

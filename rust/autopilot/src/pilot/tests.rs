@@ -1600,7 +1600,10 @@ fn paused_at(mode: Mode) -> (Rig, Stub) {
         "zen7",
         json!({"answer": "Seven is all that is missing.", "request": "press 7"}),
     );
-    let mut desk = desk();
+    (paused(desk(), &stub.url, mode), stub)
+}
+
+fn paused(mut desk: Desk, local: &str, mode: Mode) -> Rig {
     desk.idle = Duration::from_millis(50);
     let pace = Pace {
         tick: Duration::from_millis(20),
@@ -1611,9 +1614,29 @@ fn paused_at(mode: Mode) -> (Rig, Stub) {
         gap: Duration::from_millis(80),
     };
     let home = tempfile::tempdir().expect("dir");
-    let rig = start_at(pace, Fake(Arc::new(Mutex::new(desk))), home, &stub.url, &[]);
+    let rig = start_at(pace, Fake(Arc::new(Mutex::new(desk))), home, local, &[]);
     rig.pilot.set_mode(mode);
-    (rig, stub)
+    rig
+}
+
+/// A person who has paused beside two terminals, the second at work.
+fn beside(mode: Mode) -> Rig {
+    let mut desk = with(Tab::shell(70));
+    let mut busy = Tab::shell(80);
+    busy.busy = true;
+    desk.tabs.push(busy);
+    let rig = paused(desk, NONE, mode);
+    looks();
+    rig
+}
+
+/// The second terminal's work ends `after` seconds, as `change` leaves it.
+fn over(r: &Rig, after: u64, change: impl Fn(&mut Tab)) {
+    let mut desk = r.desk.desk();
+    desk.now += after;
+    let tab = desk.tab(80).expect("the second terminal");
+    tab.busy = false;
+    change(tab);
 }
 
 impl Rig {
@@ -1662,4 +1685,57 @@ fn hanzo_looks_on_only_when_it_is_on() {
     let (r, stub) = paused_at(Mode::Manual);
     std::thread::sleep(Duration::from_millis(400));
     assert!(stub.lines().is_empty() && r.pilot.snapshot().hint.is_none());
+}
+
+#[test]
+fn work_over_in_another_terminal_is_told_and_a_yes_goes_there() {
+    let r = beside(Mode::Cowork);
+    over(&r, 90, |_| {});
+    let hint = r.hinted();
+    assert_eq!(hint.text, "zsh (work) is done.");
+    assert_eq!(hint.request, "switch to terminal 2");
+    assert!(r.desk.sent().is_empty(), "nothing is done unasked");
+    r.pilot.answer(hint.id, true, false);
+    let (_, verdict) = r.proposed();
+    assert_eq!(verdict, Verdict::Run);
+    assert!(r.ran().1);
+    assert_eq!(r.desk.sent(), vec![Act::Reach { element: 80 }]);
+}
+
+#[test]
+fn a_question_in_another_terminal_is_told_however_soon_it_comes() {
+    let r = beside(Mode::Cowork);
+    over(&r, 2, |tab| tab.question = Some("Deploy now?".into()));
+    assert_eq!(r.hinted().text, "zsh (work) is waiting for your answer.");
+}
+
+#[test]
+fn work_soon_over_is_not_remarked_on() {
+    let r = beside(Mode::Cowork);
+    over(&r, 5, |_| {});
+    looks();
+    assert_eq!(r.pilot.snapshot().hint, None);
+}
+
+#[test]
+fn whoever_is_in_the_terminal_is_not_told_its_work_is_over() {
+    let r = beside(Mode::Cowork);
+    r.desk.desk().front = Some(80);
+    over(&r, 90, |_| {});
+    looks();
+    assert_eq!(r.pilot.snapshot().hint, None);
+}
+
+#[test]
+fn work_taken_up_again_is_no_longer_over() {
+    let r = beside(Mode::Manual);
+    over(&r, 90, |_| {});
+    looks();
+    if let Some(tab) = r.desk.desk().tab(80) {
+        tab.busy = true;
+    }
+    looks();
+    r.pilot.set_mode(Mode::Cowork);
+    looks();
+    assert_eq!(r.pilot.snapshot().hint, None);
 }

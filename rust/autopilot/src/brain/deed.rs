@@ -387,7 +387,7 @@ impl Cx<'_> {
             Act::Keys {
                 chord: lang::chord("end", false)?,
             },
-            Act::Type { text: line.into() },
+            Act::Type { text: line },
         ];
         let why = format!("Add \"{text}\" to \"{}\".", e.name.trim());
         Some(self.act(acts, why))

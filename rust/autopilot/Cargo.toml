@@ -58,6 +58,10 @@ name = "tasks"
 harness = false
 
 [[bench]]
+name = "aside"
+harness = false
+
+[[bench]]
 name = "opinion"
 harness = false
 

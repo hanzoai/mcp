@@ -649,6 +649,21 @@ fn knows_its_own_tab() {
 }
 
 #[test]
+fn an_agent_keeps_its_name_while_a_question_covers_it() {
+    let mut watch = Watch::over(Box::new(Procs::default()));
+    let mut at = |text: &str, ms: u64| {
+        watch
+            .scan_at(&mut Fake::new(&[("notes", text)]), ms)
+            .unwrap()
+            .remove(0)
+    };
+    assert_eq!(at(CLAUDE_BUSY, 10_000).program, "claude");
+    let asking = at(CLAUDE_ASK, 11_000);
+    assert_eq!((asking.program.as_str(), asking.agent), ("claude", true));
+    assert_ne!(at("ada@box:~/app$ ", 12_000).program, "claude");
+}
+
+#[test]
 fn debounces_without_offering_a_stale_question() {
     let procs = Procs::default();
     procs.tab(1, "/home/ada/app", Some("claude"));

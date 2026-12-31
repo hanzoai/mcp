@@ -311,6 +311,9 @@ impl Brain {
         };
         let out = cx.read(part);
         let tongue = cx.lang;
+        if !matches!(out, rules::Out::Unknown { .. }) {
+            past.tongue = tongue;
+        }
         let switch = matches!(out, rules::Out::Act { .. }) && past.flips();
         (out, tongue, switch)
     }
@@ -701,6 +704,12 @@ impl Brain {
             let pixel = |key: &str| said.value[key].as_f64().map(|v| v.floor() as i64);
             ((pixel("x"), pixel("y")), said.name, said.ms)
         }))
+    }
+
+    /// What to say of a terminal whose work is over, the `at`th of the list, and
+    /// the request that goes there, in the language the person last used.
+    pub fn news(&self, at: usize, terminal: &Terminal) -> (String, String) {
+        terminal::news(held(&self.past).tongue, at, terminal)
     }
 
     /// Something worth saying to a person who has paused over a screen, given in

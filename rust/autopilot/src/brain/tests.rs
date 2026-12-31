@@ -535,3 +535,22 @@ fn a_picture_goes_to_the_vision_model_with_passwords_painted_out() {
         "the password field is blank"
     );
 }
+
+#[test]
+fn the_way_to_a_terminal_told_of_is_understood_in_every_language() {
+    let brain = brain(NONE, NONE, false);
+    let screen = Screen {
+        terminals: (50..53).map(|id| terminal(id, "claude", None)).collect(),
+        ..screen()
+    };
+    for lang in 0..lang::codes().len() {
+        for (at, t) in screen.terminals.iter().enumerate() {
+            let (text, request) = super::terminal::news(lang, at, t);
+            assert!(text.starts_with("claude (claude-repo)"), "{text}");
+            let there = vec![Act::Reach { element: t.element }];
+            let mut eyes = Pictures(|| Err(anyhow!("no picture")));
+            let thought = brain.think(&request, &screen, &mut eyes).expect("plan");
+            assert_eq!(acts(thought), there, "{request}");
+        }
+    }
+}

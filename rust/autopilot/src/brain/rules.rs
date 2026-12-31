@@ -191,6 +191,8 @@ pub(super) struct Past {
     /// The part being read and the one read before it.
     now: String,
     before: String,
+    /// The language last understood.
+    pub tongue: usize,
 }
 
 impl Past {

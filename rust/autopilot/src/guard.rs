@@ -206,6 +206,10 @@ fn in_terminal(element: u64, step: &Step, context: &Context) -> Result<Found, &'
     let Some(terminal) = context.terminal.as_ref().filter(|t| t.element == element) else {
         return Err("the terminal is not there");
     };
+    // Going to a terminal changes nothing in it.
+    if step.acts == [Act::Reach { element }] {
+        return Ok((Risk::Read, None));
+    }
     // A person naming the element has said which; the program in it need not be
     // told for their words to land there.
     if terminal.tty.is_none() && !context.once {

@@ -172,6 +172,11 @@ impl Watch {
                     let tail = tail(&text);
                     match old {
                         Some(track) => {
+                            // A question covers the agent's frame; only a shell's
+                            // prompt says the agent is gone.
+                            if screen.agent.is_none() && screen.prompt.is_none() {
+                                screen.agent = track.screen.agent;
+                            }
                             track.limit = limited(track.limit, screen.limit, now / 1000);
                             track.hash = hash;
                             track.screen = screen;

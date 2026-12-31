@@ -1,12 +1,13 @@
-//! What Hanzo says unasked. When the person pauses over something new on the
-//! screen, the model on this computer looks at it too, and now and then has
+//! What Hanzo says unasked. When the person pauses, it tells them of work that
+//! ended in a terminal they are not in. With no such news, the model on this
+//! computer looks at what is new on the screen too, and now and then has
 //! something worth saying. A yes makes it a request like any other.
 
 use super::lock;
 use super::run::Core;
 use crate::brain;
-use crate::{Caller, Event, Hint, State};
-use std::collections::VecDeque;
+use crate::{Caller, Event, Hint, State, Terminal};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 const AWAY: Duration = Duration::from_secs(60);
 /// How long a hint stands.
 const STAY: Duration = Duration::from_secs(45);
+/// Work over sooner than this, in seconds, goes unremarked.
+const LONG: u64 = 60;
 /// Hints remembered, so none is said twice.
 const SAID: usize = 8;
 /// The longest a run of refusals keeps Hanzo quiet.
@@ -30,6 +33,10 @@ pub(super) struct Hints {
     quiet: Instant,
     /// How long it stays quiet after a hint: twice as long for each one turned down.
     gap: Duration,
+    /// When the work under way in each terminal was first seen, in Unix seconds.
+    began: HashMap<u64, u64>,
+    /// Terminals whose work is over and the person not told, the latest last.
+    ended: Vec<u64>,
 }
 
 impl Hints {
@@ -42,6 +49,8 @@ impl Hints {
             looked: now,
             quiet: now + gap / 4,
             gap,
+            began: HashMap::new(),
+            ended: Vec::new(),
         }
     }
 }
@@ -93,21 +102,85 @@ impl Core {
         true
     }
 
-    /// Looks where the person has just paused, once a pause, and says what
-    /// would help them, if anything would.
+    /// Takes down which terminals are at work, and which no longer are.
+    pub(super) fn note(&mut self, terminals: &[Terminal]) {
+        let now = self.parts.watch.now();
+        let Hints { began, ended, .. } = &mut self.hints;
+        let there = |id: &u64| terminals.iter().any(|t| t.element == *id);
+        began.retain(|id, _| there(id));
+        ended.retain(there);
+        for t in terminals.iter().filter(|t| !t.own) {
+            match t.state {
+                State::Working => {
+                    began.entry(t.element).or_insert(now);
+                    ended.retain(|id| *id != t.element);
+                }
+                // Its limit lifts by itself, and the work goes on.
+                State::Waiting => {}
+                State::Asking | State::Failed | State::Idle => {
+                    let long = |from| t.state == State::Asking || now.saturating_sub(from) >= LONG;
+                    if began.remove(&t.element).is_some_and(long) {
+                        ended.push(t.element);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What to say of a terminal that needs the person, else one that failed,
+    /// else the latest that is done.
+    fn news(&mut self) -> Option<(String, String)> {
+        while !self.hints.ended.is_empty() {
+            let (at, place) = (self.hints.ended.iter().enumerate())
+                .filter_map(|(at, id)| {
+                    Some((at, self.shown.iter().position(|t| t.element == *id)?))
+                })
+                .max_by_key(|&(at, place)| {
+                    let urgent = match self.shown[place].state {
+                        State::Asking => 2,
+                        State::Failed => 1,
+                        _ => 0,
+                    };
+                    (urgent, at)
+                })?;
+            let id = self.hints.ended.remove(at);
+            // Whoever is in it sees for themselves.
+            if !self.focused(id).unwrap_or(false) {
+                return Some(self.parts.brain.news(place, &self.shown[place]));
+            }
+        }
+        None
+    }
+
+    /// Says something unasked, and keeps quiet for a while after.
+    fn tell(&mut self, text: String, request: String) {
+        self.hints.quiet = Instant::now() + self.hints.gap;
+        let id = self.number();
+        let hint = Hint { id, text, request };
+        self.hints.open = Some((hint.clone(), Instant::now()));
+        self.show(Some(hint));
+    }
+
+    /// Tells the person who has paused what is news, else looks where they have
+    /// paused, once a pause, and says what would help them, if anything would.
     pub(super) fn hint(&mut self, idle: Duration) {
         let now = Instant::now();
-        let ago = now - self.hints.looked;
-        // Looked at already, or nobody there.
-        if ago < self.pace.look || ago < idle || idle >= AWAY || now < self.hints.quiet {
-            return;
-        }
-        // Hanzo is at work, or waits for the person as it is.
-        if self.busy()
+        // Nobody there, or Hanzo is at work, or waits for the person as it is.
+        if idle >= AWAY
+            || now < self.hints.quiet
+            || self.busy()
             || self.open.is_some()
             || self.hints.open.is_some()
             || self.last_held().is_some()
-            || self.shown.iter().any(|t| t.state == State::Asking)
+        {
+            return;
+        }
+        if let Some((text, request)) = self.news() {
+            return self.tell(text, request);
+        }
+        let ago = now - self.hints.looked;
+        // Looked at already, or a terminal is the person's to answer first.
+        if ago < self.pace.look || ago < idle || self.shown.iter().any(|t| t.state == State::Asking)
         {
             return;
         }
@@ -140,10 +213,6 @@ impl Core {
         }
         self.hints.said.truncate(SAID - 1);
         self.hints.said.push_front(text.clone());
-        self.hints.quiet = Instant::now() + self.hints.gap;
-        let id = self.number();
-        let hint = Hint { id, text, request };
-        self.hints.open = Some((hint.clone(), Instant::now()));
-        self.show(Some(hint));
+        self.tell(text, request);
     }
 }
