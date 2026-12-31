@@ -243,6 +243,8 @@ struct World {
     sizes: HashMap<String, (u16, u16)>,
     me: u32,
     panes: Vec<(Pane, String)>,
+    cpu: HashMap<u32, u64>,
+    ended: Vec<i64>,
 }
 
 #[derive(Clone, Default)]
@@ -285,6 +287,13 @@ impl Procs {
 }
 
 impl Table for Procs {
+    fn cpu(&mut self, pid: u32) -> u64 {
+        self.0.lock().unwrap().cpu.get(&pid).copied().unwrap_or(0)
+    }
+    fn end(&mut self, id: i64) -> Result<()> {
+        self.0.lock().unwrap().ended.push(id);
+        Ok(())
+    }
     fn all(&mut self) -> Vec<Process> {
         self.0.lock().unwrap().processes.clone()
     }
@@ -1043,4 +1052,143 @@ fn a_limited_agent_waits_and_keeps_its_time() {
     let redrawn = format!("{stopped}accept-edits\n");
     let later = scan(&redrawn, 2_000_000);
     assert_eq!(later.limit, first.limit);
+}
+
+/// The window's terminal of one tab, stopped; gives what was signalled, and why
+/// nothing was.
+fn stopped(procs: &Procs, title: &str, text: &str) -> (Vec<i64>, String) {
+    let mut watch = Watch::over(Box::new(procs.clone()));
+    let terminals = watch
+        .scan_at(&mut Fake::new(&[(title, text)]), 1_000_000)
+        .unwrap();
+    let why = watch.finish("w-100-1", &terminals).err();
+    let ended = procs.0.lock().unwrap().ended.clone();
+    (ended, why.map(|e| e.to_string()).unwrap_or_default())
+}
+
+#[test]
+fn stopping_a_terminal_ends_its_foreground_group_and_nothing_else() {
+    let procs = Procs::default();
+    procs.tab(1, "/home/ada/app", Some("sleep 9"));
+    let (ended, _) = stopped(&procs, "ada@box:~/app [sleep 9]", "");
+    assert_eq!(ended, [-1011]);
+}
+
+#[test]
+fn a_terminal_that_cannot_be_told_or_runs_nothing_is_not_stopped() {
+    let idle = Procs::default();
+    idle.tab(1, "/home/ada/app", None);
+    let own = Procs::default();
+    own.tab(1, "/home/ada/app", Some("claude"));
+    own.0.lock().unwrap().me = 1011;
+    let twins = Procs::default();
+    twins.tab(1, "/home/ada/app", Some("claude"));
+    twins.tab(2, "/home/ada/app", Some("claude"));
+    for (procs, title, text, why) in [
+        (
+            &idle,
+            "ada@box:~/app",
+            "ada@box:~/app$ ",
+            "nothing is running",
+        ),
+        (&own, "✳ x", CLAUDE_DONE, "runs inside"),
+        (&twins, "✳ x", CLAUDE_DONE, "cannot be told"),
+    ] {
+        let (ended, said) = stopped(procs, title, text);
+        assert!(ended.is_empty() && said.contains(why), "{ended:?} {said}");
+    }
+}
+
+#[test]
+fn a_science_run_and_the_process_autopilot_runs_in_are_not_ended() {
+    let procs = Procs::default();
+    let run = "/var/hanzod/research/workspaces/run_7";
+    headless(&procs, 90, 1, run, "cargo test");
+    headless(&procs, 60, 1, "/srv/a", "codex exec");
+    headless(&procs, 61, 60, "/srv/a", "bash");
+    headless(&procs, 70, 1, "/srv/b", "codex exec");
+    procs.0.lock().unwrap().me = 61;
+    let mut watch = Watch::over(Box::new(procs.clone()));
+    let mut why = |id: &str| watch.finish(id, &[]).unwrap_err().to_string();
+    assert!(why("p-90-90").starts_with("Science runs it"));
+    assert!(why("p-60-60").starts_with("Autopilot runs inside"));
+    assert!(why("p-70-1").contains("finished"), "a pid used again");
+    assert!(procs.0.lock().unwrap().ended.is_empty());
+    watch.finish("p-70-70", &[]).unwrap();
+    assert_eq!(procs.0.lock().unwrap().ended, [70]);
+}
+
+#[test]
+fn only_an_agent_or_a_shell_is_started_and_only_in_a_folder() {
+    let mut watch = Watch::over(Box::new(Procs::default()));
+    let mut why = |folder: &str, program: &str| {
+        let refused = watch.begin(folder, program).unwrap_err();
+        refused.to_string()
+    };
+    let here = env!("CARGO_MANIFEST_DIR");
+    assert!(why(here, "rm").contains("not an agent or a shell"));
+    assert!(why(here, "/bin/bash").contains("not an agent or a shell"));
+    assert!(why("src", "claude").contains("not a folder"));
+    assert!(why("/no/such/folder", "bash").contains("not a folder"));
+}
+
+#[test]
+fn a_pane_that_was_replaced_is_sent_nothing() {
+    let procs = Procs::default();
+    procs.add(41, 1, 41, 7, "/home/ada/api", "claude");
+    let pane = Pane {
+        mux: Mux::Tmux {
+            socket: "/tmp/tmux-1/default".into(),
+            pane: "%1".into(),
+        },
+        pid: 41,
+        tty: "/dev/pts/7".into(),
+        label: "tmux work:0.0".into(),
+    };
+    procs
+        .0
+        .lock()
+        .unwrap()
+        .panes
+        .push((pane, CLAUDE_DONE.into()));
+    let mut watch = Watch::over(Box::new(procs.clone()));
+    assert_eq!(watch.listed(&[], 1_000_000).len(), 1);
+    procs.0.lock().unwrap().processes[0].start = 99;
+    let act = Act::Type { text: "y".into() };
+    let why = watch.pressed("m-41-41", &act).unwrap_err().to_string();
+    assert_eq!(why, "the pane is gone");
+}
+
+#[test]
+fn an_agent_with_no_terminal_is_working_while_it_uses_the_processor() {
+    let procs = Procs::default();
+    headless(&procs, 60, 1, "/srv/a", "codex exec");
+    let mut watch = Watch::over(Box::new(procs.clone()));
+    let mut at = |ms| {
+        let line = watch.listed(&[], ms).remove(0);
+        (line.state, line.since)
+    };
+    assert_eq!(at(1_000_000), (State::Idle, 0));
+    procs.0.lock().unwrap().cpu.insert(60, 100);
+    assert_eq!(at(1_001_000), (State::Working, 1001));
+    assert_eq!(at(1_010_999), (State::Working, 1001));
+    assert_eq!(at(1_011_000), (State::Idle, 1011));
+}
+
+#[test]
+fn an_agent_another_watcher_reports_is_listed_once() {
+    let procs = Procs::default();
+    headless(&procs, 60, 1, "/srv/a", "codex exec");
+    let mut watch = Watch::over(Box::new(procs));
+    let told = |task: &str| crate::Reported {
+        program: "codex".into(),
+        folder: "/srv/a".into(),
+        task: task.into(),
+        since: 5_000,
+    };
+    watch.told(vec![told("t1"), told("t2")]);
+    let lines = watch.listed(&[], 1_000_000);
+    let ids: Vec<&str> = lines.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(ids, ["p-60-60", "h-t2"]);
+    assert!(!lines[1].send);
 }

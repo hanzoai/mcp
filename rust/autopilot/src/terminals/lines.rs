@@ -678,3 +678,63 @@ impl Watch {
         Ok(format!("m-{pid}-{start}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_build_a_test_or_a_training_run_is_a_job() {
+        for (command, named) in [
+            ("cargo +nightly test -p x", Some("cargo test")),
+            ("/usr/bin/make -j8", Some("make")),
+            ("hanzo-engine train --steps 9", Some("hanzo-engine train")),
+            ("docker build .", Some("docker build")),
+            ("docker run x", None),
+            ("hanzo-engine serve", None),
+            ("cargo", None),
+            ("npm install", None),
+            ("vim Makefile", None),
+        ] {
+            let args: Vec<String> = command.split(' ').map(str::to_string).collect();
+            assert_eq!(job(&args).as_deref(), named, "{command}");
+        }
+        assert_eq!(job(&[]), None);
+    }
+
+    #[test]
+    fn an_id_names_a_process_a_window_or_neither() {
+        assert_eq!(process_of("p-41-99"), Some((41, 99)));
+        assert_eq!(window_of("w-100-1f"), Some(31));
+        for id in ["m-41-99", "p-41", "p--1", "p-a-1", "h-t1"] {
+            assert_eq!(process_of(id), None, "{id}");
+        }
+        for id in ["w-100", "w-100-zz", "m-1-2", "p-1-2"] {
+            assert_eq!(window_of(id), None, "{id}");
+        }
+        let run = "/var/hanzod/research/workspaces/run_7/src";
+        assert_eq!(run_of(run).as_deref(), Some("run_7"));
+        assert_eq!(run_of("/var/hanzod/research/workspaces/"), None);
+        assert_eq!(run_of("/home/ada/app"), None);
+    }
+
+    #[test]
+    fn the_branch_is_read_from_a_checkout_and_from_a_linked_worktree() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = home.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("repo/.git/HEAD", "ref: refs/heads/feat/x\n");
+        write("repo/src/lib.rs", "");
+        write("tree/.git", "gitdir: ../repo/.git/worktrees/tree\n");
+        write(
+            "repo/.git/worktrees/tree/HEAD",
+            "0123456789abcdef0123456789abcdef01234567\n",
+        );
+        let at = |folder: &str| branch(home.path().join(folder).to_str().unwrap());
+        assert_eq!(at("repo/src").as_deref(), Some("feat/x"));
+        assert_eq!(at("tree").as_deref(), Some("0123456789ab"));
+    }
+}
