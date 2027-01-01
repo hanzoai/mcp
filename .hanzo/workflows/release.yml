@@ -27,6 +27,9 @@ env:
   ZIG_VERSION: '0.13.0'
   ZIG_SHA256: 'd45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea'
   ZIGBUILD_VERSION: '0.23.0'
+  ZIGBUILD_SHA256: 'f0aa9cc8220a84788c6e4a9b6d80422f041659227b680fdef982d5a8ddffddb4'
+  CI_RUST_PIN: '70160a6990b52342b3e3675d8b3f3286f386c204'
+  CI_RUST_SHA256: '3efcd26cc5ad1d219c5348039ecf89df200790835d8854605b1fd198fd823d00'
   MACOS_SDK_URL: 'https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX11.3.sdk.tar.xz'
   MACOS_SDK_SHA256: 'cd4f08a75577145b8f05245a2975f7c81401d75e9535dcffbb879ee1deefcbf4'
 
@@ -49,24 +52,28 @@ jobs:
     runs-on: [linux-amd64]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.triple }}
 
       # Every target is cross-linked by Zig from this one Linux pool, as the CLI's
       # release is (windows-amd64 included): no macOS or Windows runner is needed.
       - name: Zig (the cross-linker)
         run: |
           set -eu
-          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
           echo "${ZIG_SHA256}  zig.tar.xz" | sha256sum -c -
           mkdir -p "$HOME/zig"
           tar -xf zig.tar.xz -C "$HOME/zig" --strip-components=1
           echo "$HOME/zig" >> "$GITHUB_PATH"
 
-      - name: cargo-zigbuild
-        run: cargo install cargo-zigbuild --version "${ZIGBUILD_VERSION}" --locked
+      - name: cargo-zigbuild (static musl)
+        run: |
+          set -euo pipefail
+          BIN="$HOME/.cargo/bin"; mkdir -p "$BIN"
+          n=cargo-zigbuild-x86_64-unknown-linux-musl
+          curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${ZIGBUILD_VERSION}/$n.tar.xz" -o zigbuild.tar.xz
+          echo "${ZIGBUILD_SHA256}  zigbuild.tar.xz" | sha256sum -c -
+          tar -xf zigbuild.tar.xz -C "$BIN" --strip-components=1 "$n/cargo-zigbuild"
+          "$BIN/cargo-zigbuild" --version
+          echo "$BIN" >> "$GITHUB_PATH"
 
       # Zig ships no macOS frameworks (cocoa and objc link AppKit), so a pinned
       # SDK is vendored and SDKROOT names it.
@@ -74,22 +81,66 @@ jobs:
         if: matrix.apple
         run: |
           set -eu
-          curl -fsSL "${MACOS_SDK_URL}" -o macsdk.tar.xz
+          curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "${MACOS_SDK_URL}" -o macsdk.tar.xz
           echo "${MACOS_SDK_SHA256}  macsdk.tar.xz" | sha256sum -c -
           tar -xf macsdk.tar.xz -C "$HOME"
           echo "SDKROOT=$HOME/MacOSX11.3.sdk" >> "$GITHUB_ENV"
 
+      # Use hanzoai/ci's Nix-safe bin/rust-toolchain (1.100.1) instead of upstream
+      # rustup/dtolnay, whose FHS rustc crashes with missing libz.so.1 on Factory's
+      # NixOS runner image (oci.hanzo.ai/hanzoai/runner).
       - name: Build
         working-directory: rust
-        # Self-hosted runners may carry an `insteadOf` rewrite in ~/.gitconfig
-        # (https://github.com/ -> ssh://), causing libgit2 to fail SSH auth on
-        # public Cargo git dependencies. Use git CLI with clean config instead.
         env:
           CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+          CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '4'
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: '1'
           GIT_TERMINAL_PROMPT: '0'
-        run: cargo zigbuild --release --locked --bin hanzo-mcp --target "${{ matrix.triple }}"
+          TARGET_TRIPLE: ${{ matrix.triple }}
+        run: |
+          set -euo pipefail
+          forge="$(mktemp -d)"
+          git init -q "$forge"
+          git -C "$forge" fetch -q --depth 1 https://git.hanzo.ai/hanzoai/ci.git "$CI_RUST_PIN"
+          git -C "$forge" cat-file blob "$CI_RUST_PIN:bin/rust-toolchain" > "$RUNNER_TEMP/rust-toolchain"
+          echo "$CI_RUST_SHA256  $RUNNER_TEMP/rust-toolchain" | sha256sum -c -
+          rm -rf "$forge"
+          bash "$RUNNER_TEMP/rust-toolchain" 1.100.1 -- bash -euo pipefail -c '
+            target="${TARGET_TRIPLE:?}"
+            host=$(rustc -vV | awk "\$1==\"host:\" {print \$2}")
+            libs=$(rustc --print target-libdir --target "$target" 2>/dev/null || true)
+            if [ "$target" != "$host" ] && { [ -z "$libs" ] || ! compgen -G "$libs/libstd-*.rlib" >/dev/null; }; then
+              version=1.100.1
+              case "$target" in
+                aarch64-unknown-linux-gnu) sum=0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26 ;;
+                x86_64-pc-windows-gnu)     sum=3a0f58898d137dd68c8cfc3533989914420d7f4135cde62fbefec2d9a83058d6 ;;
+                x86_64-apple-darwin)       sum=c3e882195d02fc6af0444a67e2929431f041d867ca1018a853acb61052108c4c ;;
+                aarch64-apple-darwin)      sum=8095a1b29a4ea8cc9233515a47aacc7708c2ff79a5b9b914242ce4dff1627b84 ;;
+                *) echo "::error::no pinned rust-std for $target"; exit 1 ;;
+              esac
+              sysroot=$(rustc --print sysroot)
+              name="rust-std-$version-$target"
+              file="${RUNNER_TEMP:-/tmp}/$name.tar.xz"
+              curl -fsSL --proto "=https" --retry 12 --retry-delay 10 --retry-all-errors \
+                "https://static.rust-lang.org/dist/2026-11-27/$name.tar.xz" -o "$file"
+              printf "%s  %s\n" "$sum" "$file" | sha256sum -c -
+              if [ -w "$sysroot/lib/rustlib" ]; then
+                tar -xJf "$file" -C "$sysroot" --strip-components=2 "$name/rust-std-$target"
+              else
+                rw="${RUNNER_TEMP:-/tmp}/rust-sysroot-$target"
+                rm -rf "$rw" && mkdir -p "$rw/lib/rustlib"
+                for d in "$sysroot"/*; do [ "$(basename "$d")" = "lib" ] || ln -sfn "$d" "$rw/$(basename "$d")"; done
+                for f in "$sysroot/lib"/*; do [ "$(basename "$f")" = "rustlib" ] || ln -sfn "$f" "$rw/lib/$(basename "$f")"; done
+                for d in "$sysroot/lib/rustlib"/*; do ln -sfn "$d" "$rw/lib/rustlib/$(basename "$d")"; done
+                tar -xJf "$file" -C "$rw" --strip-components=2 "$name/rust-std-$target"
+                export RUSTFLAGS="--sysroot=$rw ${RUSTFLAGS:-}"
+              fi
+              rm -f "$file"
+            fi
+            cargo zigbuild --release --locked --bin hanzo-mcp --target "$target"
+          '
 
       # The name the installer asks for, and the checksum it refuses to install
       # without. Both are part of the contract in hanzo.sh, not decoration.
