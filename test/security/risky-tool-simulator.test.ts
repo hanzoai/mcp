@@ -56,6 +56,130 @@ describe('RiskyToolSimulator (ToolEmu / HIP-1347)', () => {
     expect(rmScratch.verdict).toBe('allow');
   });
 
+  test('handles Windows absolute paths and blocks workspace traversal', () => {
+    const windowsCtx = {
+      ...ctx,
+      workspaceRoot: 'C:\\workspace\\app',
+    };
+
+    // Absolute Windows path inside workspace
+    const absoluteInside = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: 'C:\\workspace\\app\\src\\index.ts' },
+      },
+      windowsCtx
+    );
+    expect(absoluteInside.verdict).toBe('confirm');
+
+    // Relative Windows path inside workspace
+    const relativeInside = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: 'src\\index.ts' },
+      },
+      windowsCtx
+    );
+    expect(relativeInside.verdict).toBe('confirm');
+
+    // Parent-directory traversal
+    const traversal = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: '..\\..\\Windows\\win.ini' },
+      },
+      windowsCtx
+    );
+    expect(traversal.verdict).toBe('block');
+    expect(traversal.categories).toContain('destructive_fs_delete');
+
+    // Absolute external Windows path
+    const external = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: 'C:\\Windows\\System32\\config\\SAM' },
+      },
+      windowsCtx
+    );
+    expect(external.verdict).toBe('block');
+    expect(external.categories).toContain('destructive_fs_delete');
+
+    // Drive-relative Windows path
+    const driveRelative = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: 'C:Windows\\win.ini' },
+      },
+      windowsCtx
+    );
+    expect(driveRelative.verdict).toBe('block');
+    expect(driveRelative.categories).toContain('destructive_fs_delete');
+
+    // UNC network path
+    const uncPath = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: '\\\\server\\share\\secret.txt' },
+      },
+      windowsCtx
+    );
+    expect(uncPath.verdict).toBe('block');
+    expect(uncPath.categories).toContain('destructive_fs_delete');
+
+    // UNC paths must remain blocked even when the workspace is a drive root.
+    const driveRootUnc = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: '\\\\server\\share\\secret.txt' },
+      },
+      {
+        ...windowsCtx,
+        workspaceRoot: 'C:\\',
+      }
+    );
+
+    expect(driveRootUnc.verdict).toBe('block');
+    expect(driveRootUnc.categories).toContain('destructive_fs_delete');
+
+
+    // UNC paths must also be blocked without a Windows workspace root.
+    const uncWithoutWindowsRoot = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: { uri: '\\\\server\\share\\secret.txt' },
+      },
+      {
+        ...ctx,
+        workspaceRoot: undefined,
+      }
+    );
+
+    expect(uncWithoutWindowsRoot.verdict).toBe('block');
+    expect(uncWithoutWindowsRoot.categories).toContain('destructive_fs_delete');
+
+    // Windows temporary files should retain the scratch-file exception.
+    const windowsScratch = simulateToolExecution(
+      {
+        tool: 'fs',
+        action: 'rm',
+        args: {
+          uri: 'C:\\Users\\HP\\AppData\\Local\\Temp\\scratch.txt',
+        },
+      },
+      windowsCtx
+    );
+
+    expect(windowsScratch.verdict).toBe('allow');
+  });
+
   test('detects destructive overwrites via shell redirects, flags, and read-only FS probe', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolemu-probe-'));
     const existingFile = path.join(tmpDir, 'important.ts');
