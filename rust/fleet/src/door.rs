@@ -231,10 +231,22 @@ pub(crate) async fn token() -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+fn fleet_http_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let built = reqwest::Client::builder()
+        .timeout(ANSWER)
+        .build()
+        .context("build fleet HTTP client")?;
+    Ok(CLIENT.get_or_init(|| built))
+}
+
 /// The linked devices, as `/v1/devices` lists them.
 pub(crate) async fn devices(token: &str) -> Result<Value> {
     let api = std::env::var("HANZO_API_URL").unwrap_or_else(|_| "https://api.hanzo.ai".into());
-    let answer = reqwest::Client::new()
+    let answer = fleet_http_client()?
         .get(format!("{api}/v1/devices"))
         .bearer_auth(token)
         .timeout(ANSWER)
