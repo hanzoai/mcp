@@ -102,13 +102,13 @@ describe('the tool surface', () => {
       'lineage', 'replicate', 'release_status',
     ]);
     const said = JSON.stringify([scienceTool.description, scienceTool.inputSchema]);
-    for (const gone of ['/v1/flow', '/v1/workflow', 'gpu-jobs', 'namespace', 'queue', 'dispatch']) {
+    for (const gone of ['/v1/flow', '/v1/flows/engine', 'gpu-jobs', 'namespace', 'queue', 'dispatch']) {
       expect(said).not.toContain(gone);
     }
     expect(Object.keys(researchTool.inputSchema.properties)).toEqual(['query']);
   });
 
-  test('research asks /v1/ask and says where an action went', async () => {
+  test('research asks /v1/search/ask and says where an action went', async () => {
     for (const [action, hint] of [['jobs', 'use `runs`'], ['dispatch', 'use `run`'], ['runs', '`science` tool'], ['search', 'drop `action`']]) {
       const out = parseEnvelope(await researchTool.handler({ action }));
       expect(out.error.message).toContain(hint);
@@ -216,9 +216,9 @@ describe('science evidence', () => {
       'POST /v1/science/studies',
       'GET /v1/science/hypotheses',
       'POST /v1/science/hypotheses',
-      'POST /v1/research/evidence',
-      'GET /v1/research/compare?a=run-1&b=run-2',
-      'GET /v1/research/correlate?benchmark=gpqa&baseline_model=zen7',
+      'POST /v1/science/evidence',
+      'GET /v1/science/compare?a=run-1&b=run-2',
+      'GET /v1/science/correlate?benchmark=gpqa&baseline_model=zen7',
     ]);
   });
 
@@ -229,11 +229,11 @@ describe('science evidence', () => {
     await call({ action: 'candidates', subaction: 'qualify', id: 'cand-2', body: { gate: 'mmlu-pro' } });
     await call({ action: 'candidates', subaction: 'retract', id: 'cand-2', body: { reason: 'regression' } });
     expect(seen()).toEqual([
-      'GET /v1/research/candidates?project=zoo&family=zen',
-      'GET /v1/research/candidates/frontier?project=zoo',
-      'POST /v1/research/candidates',
-      'POST /v1/research/candidates/cand-2/qualify',
-      'POST /v1/research/candidates/cand-2/retract',
+      'GET /v1/science/candidates?project=zoo&family=zen',
+      'GET /v1/science/candidates/frontier?project=zoo',
+      'POST /v1/science/candidates',
+      'POST /v1/science/candidates/cand-2/qualify',
+      'POST /v1/science/candidates/cand-2/retract',
     ]);
     expect(recorded[2].headers['idempotency-key']).toBe('idem-2');
   });
@@ -246,7 +246,7 @@ describe('science records', () => {
       body: { answered: 198, dispatch: true },
     });
     await call({ action: 'start', body: { id: 'exp-1', subject: 'zen' } });
-    expect(seen()).toEqual(['POST /v1/science/runs', 'POST /v1/research/experiments']);
+    expect(seen()).toEqual(['POST /v1/science/runs', 'POST /v1/science/experiments']);
     expect(sent(0)).not.toHaveProperty('dispatch');
     expect(sent(0)).toMatchObject({ study_id: 'st-1', benchmark_id: 'gpqa', completion: 'complete', answered: 198 });
     expect(sent(1)).toEqual({ experiments: [{ id: 'exp-1', subject: 'zen' }], attempts: [] });
@@ -267,15 +267,15 @@ describe('science records', () => {
       expect((await call(args)).ok).toBe(true);
     }
     expect(seen()).toEqual([
-      'GET /v1/research/evidence/ev-1',
-      'POST /v1/research/evidence',
-      'GET /v1/research/evaluations?benchmark=gpqa',
-      'GET /v1/research/evidence/ev-1/dependents',
-      'GET /v1/research/experiments/exp-1/versions',
-      'GET /v1/research/claims',
-      'POST /v1/research/claims/cl-1/replicate',
-      'GET /v1/research/decisions',
-      'GET /v1/research/standard',
+      'GET /v1/science/evidence/ev-1',
+      'POST /v1/science/evidence',
+      'GET /v1/science/evaluations?benchmark=gpqa',
+      'GET /v1/science/evidence/ev-1/dependents',
+      'GET /v1/science/experiments/exp-1/versions',
+      'GET /v1/science/claims',
+      'POST /v1/science/claims/cl-1/replicate',
+      'GET /v1/science/decisions',
+      'GET /v1/science/standard',
     ]);
   });
 
@@ -289,7 +289,7 @@ describe('science records', () => {
     const grouped = await call({ action: 'scientists', study_id: 's', benchmark: 'b' });
     expect(grouped.data.groups).toHaveLength(1);
     expect(grouped.data.unattributed_run_ids).toEqual(['r-2']);
-    expect(seen()).toEqual(['GET /v1/research/runs?benchmark=b']);
+    expect(seen()).toEqual(['GET /v1/science/runs?benchmark=b']);
 
     recorded.length = 0;
     // The three reads race, so the stand-in answers each with the same body.
@@ -304,7 +304,7 @@ describe('science records', () => {
     expect(now.data.machines.online).toBe(1);
     expect(now.data.runs).toEqual([{ run_id: 'r-1' }]);
     expect(seen().sort()).toEqual([
-      'GET /v1/research/scientists/live',
+      'GET /v1/science/scientists/live',
       'GET /v1/science/machines',
       'GET /v1/science/runs',
     ]);

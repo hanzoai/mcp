@@ -249,7 +249,7 @@ async fn zoo_executes_all_29_actions_against_mock_server() {
             "body": "Independent verification complete.",
             "metrics": { "propaganda_eval": 1.0 },
             "commit_sha": "abcdef123456",
-            "receipt_url": "https://api.hanzo.ai/v1/research/artifacts/abc",
+            "receipt_url": "https://api.hanzo.ai/v1/science/artifacts/abc",
             "visibility": "internal"
         }))
         .await

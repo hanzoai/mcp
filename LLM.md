@@ -27,8 +27,8 @@ The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accep
 14. `memory` — Persistent memory & recall (`store`, `recall`, `search`, `list`, `delete`)
 15. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
 16. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
-17. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
-18. `research` — source-cited web research: one `query` to `/v1/ask`; `science` — Hanzo Science (`run`, `record`, `start`, `runs`, `status`, `cancel`, `machines`, `live`, `scientists`, `studies`, `hypotheses`, `ledger`, `evidence`, `artifacts`, `candidates`, `compare`, `correlate`, `evaluations`, `lineage`, `replicate`, `release_status`)
+17. `coding` — Hanzo Cloud `/v1/dev/runs` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
+18. `research` — source-cited web research: one `query` to `/v1/search/ask`; `science` — Hanzo Science (`run`, `record`, `start`, `runs`, `status`, `cancel`, `machines`, `live`, `scientists`, `studies`, `hypotheses`, `ledger`, `evidence`, `artifacts`, `candidates`, `compare`, `correlate`, `evaluations`, `lineage`, `replicate`, `release_status`)
 19. `rsi` — Pure-Rust `hanzo-rsi` Recursive Self-Improvement toolkit enforcing HIP-0369 §14 immutable safety boundaries (`corpus`, `probe`, `edit`, `quant`, `memory`, `harness`, `eval`)
 20. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
 21. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
@@ -87,11 +87,11 @@ work" filter (`?source=agent`) is only true if agents say so.
 
 `coding` (`rust/src/tools/coding_tool.rs`) is cloud's autonomous coding run: a repo
 and a task in, a pushed branch out, and a pull request when the work is ready. One tool, `action` picks the
-operation: `start` (`POST /v1/agent/coding`) answers at once with `{session,
+operation: `start` (`POST /v1/dev/runs`) answers at once with `{session,
 branch}` (`session` is the server's `sessionId` said under the name every later
 action takes); `progress` (`/v1/agent/sessions/{id}/progress`) is polled until
 `phase` is `done` or `error`; `changes`, `artifacts`, `tree`, `blob` read what the
-run left (`/v1/agent/coding/{session}/…`); `steer`, `merge` act on it; `stop` ends
+run left (`/v1/dev/runs/{session}/…`); `steer`, `merge` act on it; `stop` ends
 it. `start` with `after=<session>` continues an earlier run.
 
 It exists because the generated catalog reaches these only as ops of the `agent`
@@ -395,15 +395,15 @@ stays `<status>: <sentence>` (in Rust, the `UPSTREAM` envelope).
 bench, eval, train and serve at `POST /v1/science/runs` with `dispatch: true`; `target` is a device id or a
 name that cloud resolves. `record` files a finished bench, eval or train at the same route without `dispatch`
 (cloud refuses a finished build, test or serve). `start` registers an experiment, which neither does; a study is
-`studies`. `live` joins `/v1/research/scientists/live`, machines and runs. `scientists` groups a study's runs by
+`studies`. `live` joins `/v1/science/scientists/live`, machines and runs. `scientists` groups a study's runs by
 the `by` declaration on the ledger row, which `/v1/science/runs` does not take, so `record`ed runs list as
 unattributed. Evidence, experiments, evaluations, claims, artifacts, candidates, compare, correlate and release
-decisions stay on `/v1/research`.
+decisions stay on `/v1/science`.
 Rust also stamps the agent's model, harness and host (`rust/src/tools/attribution.rs`) on writes.
 
 ## `research` — one door, one question
 
-`research` (Rust `rust/src/tools/cloud_web.rs`) is POST `/v1/ask` with
+`research` (Rust `rust/src/tools/cloud_web.rs`) is POST `/v1/search/ask` with
 `mode: "research"` and `Accept: text/event-stream`. Deep research is a MODE of
 that one endpoint, never a second route, and the plan → search → read → rank →
 synthesize → cite loop runs server-side where it is bounded and billed — so the

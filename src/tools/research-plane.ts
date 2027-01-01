@@ -1,8 +1,8 @@
 /**
- * Hanzo Research Evidence Plane (/v1/research) MCP tools.
+ * Hanzo Research Evidence Plane (/v1/science) MCP tools.
  *
  * Exposes the canonical evidence-plane operations under a distinct namespace,
- * preventing collision with the web-research (/v1/ask) tools.
+ * preventing collision with the web-research (/v1/search/ask) tools.
  *
  * Tools:
  *   research_runs                  List runs by benchmark, system, or completion status
@@ -97,7 +97,7 @@ export const researchRunsTool: Tool = {
         mcp_client: args?.mcp_client,
         experiment_group: args?.experiment_group,
       });
-      const res = await request(`/v1/research/runs${query}`);
+      const res = await request(`/v1/science/runs${query}`);
       return ok(res);
     } catch (e: any) {
       return fail(e.message);
@@ -139,7 +139,7 @@ export const researchCorrelateTool: Tool = {
         baseline_harness: args?.baseline_harness,
         source: args?.source,
       });
-      const res = await request(`/v1/research/correlate${query}`);
+      const res = await request(`/v1/science/correlate${query}`);
       return ok(res);
     } catch (e: any) {
       return fail(e.message);
@@ -161,7 +161,7 @@ export const researchRunTool: Tool = {
   handler: async (args: any) => {
     try {
       const query = qs({ id: args?.id, project: args?.project });
-      const res = await request(`/v1/research/runs${query}`);
+      const res = await request(`/v1/science/runs${query}`);
       return ok(res);
     } catch (e: any) {
       return fail(e.message);
@@ -187,12 +187,12 @@ export const researchArtifactTool: Tool = {
     try {
       if (args?.action === 'get') {
         if (!args?.sha256) throw new Error('sha256 required for get');
-        const res = await request(`/v1/research/artifacts/${args.sha256}`);
+        const res = await request(`/v1/science/artifacts/${args.sha256}`);
         return ok(res);
       }
       if (args?.action === 'put') {
         if (!args?.content_b64) throw new Error('content_b64 required for put');
-        const res = await request('/v1/research/artifacts', {
+        const res = await request('/v1/science/artifacts', {
           method: 'POST',
           body: JSON.stringify({
             content: args.content_b64,
@@ -222,7 +222,7 @@ export const researchDatasetsTool: Tool = {
   handler: async (args: any) => {
     try {
       const query = qs({ id: args?.id, project: args?.project });
-      const res = await request(`/v1/research/benchmarks${query}`);
+      const res = await request(`/v1/science/benchmarks${query}`);
       return ok(res);
     } catch (e: any) {
       return fail(e.message);
@@ -244,7 +244,7 @@ export const researchCompareTool: Tool = {
   handler: async (args: any) => {
     try {
       const query = qs({ a: args?.run_a, b: args?.run_b });
-      const res = await request(`/v1/research/compare${query}`);
+      const res = await request(`/v1/science/compare${query}`);
       return ok(res);
     } catch (e: any) {
       return fail(e.message);
@@ -267,7 +267,7 @@ export const researchGateTool: Tool = {
   handler: async (args: any) => {
     try {
       if (args?.action === 'register') {
-        const res = await request('/v1/research/artifacts', {
+        const res = await request('/v1/science/artifacts', {
           method: 'POST',
           body: JSON.stringify({
             content: Buffer.from(JSON.stringify(args?.gate_spec)).toString('base64'),

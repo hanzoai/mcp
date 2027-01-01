@@ -191,7 +191,7 @@ export const fetchTool: Tool = {
            * from that on any day, which is the argument for our own endpoint
            * rather than a better regex.
            *
-           * Hanzo Cloud serves this at POST /v1/websearch — the same meta-search
+           * Hanzo Cloud serves this at POST /v1/search/web — the same meta-search
            * the product uses — so the tool now asks the API we ship. Credential
            * and base URL come from the same env the tracker tool reads, so the
            * MCP has ONE way to reach cloud rather than a second one here.
@@ -207,7 +207,7 @@ export const fetchTool: Tool = {
               NO_KEY,
             );
           }
-          const searchResp = await hanzoFetch(`${base}/v1/websearch`, {
+          const searchResp = await hanzoFetch(`${base}/v1/search/web`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -228,7 +228,7 @@ export const fetchTool: Tool = {
           try {
             payload = JSON.parse(searchText);
           } catch {
-            return fail('SEARCH_FAILED', `unreadable response from ${base}/v1/websearch`);
+            return fail('SEARCH_FAILED', `unreadable response from ${base}/v1/search/web`);
           }
           const maxResults = args.limit || 10;
           const results = (Array.isArray(payload?.results) ? payload.results : [])
@@ -253,7 +253,7 @@ export const fetchTool: Tool = {
           const base = resolveHanzoApiBase();
           const key = resolveHanzoToken();
           if (!key) return fail('NO_CREDENTIAL', NO_KEY);
-          const resp = await hanzoFetch(`${base}/v1/crawl`, {
+          const resp = await hanzoFetch(`${base}/v1/search/crawl`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
             body: JSON.stringify({ url: args.url }),

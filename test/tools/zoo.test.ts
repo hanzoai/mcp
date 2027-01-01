@@ -232,7 +232,7 @@ describe('zoo actions over local HTTP mock server', () => {
         body: 'Independent BF16 and PTQ1_0 gates passed.',
         metrics: { propaganda_eval: 1.0, identity: 1.0 },
         commit_sha: 'abcdef1234567890',
-        receipt_url: 'https://api.hanzo.ai/v1/research/artifacts/abc',
+        receipt_url: 'https://api.hanzo.ai/v1/science/artifacts/abc',
         visibility: 'internal',
       }),
     );
@@ -246,7 +246,7 @@ describe('zoo actions over local HTTP mock server', () => {
       body: 'Independent BF16 and PTQ1_0 gates passed.',
       metrics: { propaganda_eval: 1.0, identity: 1.0 },
       commit_sha: 'abcdef1234567890',
-      receipt_url: 'https://api.hanzo.ai/v1/research/artifacts/abc',
+      receipt_url: 'https://api.hanzo.ai/v1/science/artifacts/abc',
       visibility: 'internal',
     });
 

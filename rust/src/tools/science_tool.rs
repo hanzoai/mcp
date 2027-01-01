@@ -4,7 +4,7 @@
 //! `POST /v1/science/runs`; cloud names the machine and says why a run waits.
 //! `record` posts a finished run to the same route without dispatch. Evidence,
 //! experiments, evaluations, claims, artifacts, candidates, compare, correlate
-//! and release decisions stay on `/v1/research`.
+//! and release decisions stay on `/v1/science`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,11 +24,11 @@ const RUNS_PATH: &str = "/v1/science/runs";
 const MACHINES_PATH: &str = "/v1/science/machines";
 const STUDIES_PATH: &str = "/v1/science/studies";
 const HYPOTHESES_PATH: &str = "/v1/science/hypotheses";
-const LIVE_PATH: &str = "/v1/research/scientists/live";
-const EVIDENCE_PATH: &str = "/v1/research/evidence";
-const EXPERIMENTS_PATH: &str = "/v1/research/experiments";
-const EVALUATIONS_PATH: &str = "/v1/research/evaluations";
-const CLAIMS_PATH: &str = "/v1/research/claims";
+const LIVE_PATH: &str = "/v1/science/scientists/live";
+const EVIDENCE_PATH: &str = "/v1/science/evidence";
+const EXPERIMENTS_PATH: &str = "/v1/science/experiments";
+const EVALUATIONS_PATH: &str = "/v1/science/evaluations";
+const CLAIMS_PATH: &str = "/v1/science/claims";
 
 const ACTIONS: &[&str] = &[
     "run",
@@ -444,7 +444,7 @@ fn segment(id: &str) -> std::result::Result<String, String> {
 
 static EXPERIMENT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// The envelope `POST /v1/research/experiments` takes, each trial stamped with
+/// The envelope `POST /v1/science/experiments` takes, each trial stamped with
 /// who declared it and given an id when it has none.
 fn experiment_payload(
     args: &ScienceArgs,
@@ -862,7 +862,7 @@ impl ScienceTool {
         if let Some(v) = non_empty(&args.project) {
             query.push(("project", v.to_string()));
         }
-        let path = with_query("/v1/research/runs", &query);
+        let path = with_query("/v1/science/runs", &query);
         match self.api.call(Method::GET, &path, None, &[]).await {
             Ok(answer) => match attribution::report(&answer.body, study, benchmark) {
                 Ok(v) => ToolResult::ok(envelope_ok("science", A, v)),
@@ -1040,7 +1040,7 @@ impl ScienceTool {
                         .call_json(
                             "candidates",
                             Method::POST,
-                            "/v1/research/candidates",
+                            "/v1/science/candidates",
                             args.body.clone(),
                             idem,
                         )
@@ -1050,9 +1050,9 @@ impl ScienceTool {
                     cparams.push(("id", v.to_string()));
                 }
                 let base = if args.frontier == Some(true) {
-                    "/v1/research/candidates/frontier"
+                    "/v1/science/candidates/frontier"
                 } else {
-                    "/v1/research/candidates"
+                    "/v1/science/candidates"
                 };
                 let path = with_query(base, &cparams);
                 self.call_json("candidates", Method::GET, &path, None, None)
@@ -1060,7 +1060,7 @@ impl ScienceTool {
             }
 
             "frontier" => {
-                let path = with_query("/v1/research/candidates/frontier", &cparams);
+                let path = with_query("/v1/science/candidates/frontier", &cparams);
                 self.call_json("candidates", Method::GET, &path, None, None)
                     .await
             }
@@ -1077,7 +1077,7 @@ impl ScienceTool {
                 self.call_json(
                     "candidates",
                     Method::POST,
-                    "/v1/research/candidates",
+                    "/v1/science/candidates",
                     Some(payload),
                     idem,
                 )
@@ -1093,7 +1093,7 @@ impl ScienceTool {
                         format!("id required for candidates {sub}"),
                     ));
                 };
-                let path = format!("/v1/research/candidates/{}/{sub}", encode_component(id));
+                let path = format!("/v1/science/candidates/{}/{sub}", encode_component(id));
                 let payload = args.body.clone().unwrap_or_else(|| json!({}));
                 self.call_json("candidates", Method::POST, &path, Some(payload), idem)
                     .await
@@ -1132,7 +1132,7 @@ impl ScienceTool {
                 q.push((k, val.to_string()));
             }
         }
-        let path = with_query("/v1/research/correlate", &q);
+        let path = with_query("/v1/science/correlate", &q);
         self.call_json("correlate", Method::GET, &path, None, None)
             .await
     }
@@ -1154,7 +1154,7 @@ impl ScienceTool {
         if let Some(p) = non_empty(&args.project) {
             q.push(("project", p.to_string()));
         }
-        let path = with_query("/v1/research/compare", &q);
+        let path = with_query("/v1/science/compare", &q);
         self.call_json("compare", Method::GET, &path, None, None)
             .await
     }
@@ -1254,9 +1254,9 @@ impl MCPTool for ScienceTool {
             "release_status" => {
                 let set = non_empty(&args.kind).map(str::to_ascii_lowercase);
                 let path = match set.as_deref() {
-                    Some("commitments") => "/v1/research/commitments",
-                    Some("standard") => "/v1/research/standard",
-                    _ => "/v1/research/decisions",
+                    Some("commitments") => "/v1/science/commitments",
+                    Some("standard") => "/v1/science/standard",
+                    _ => "/v1/science/decisions",
                 };
                 Ok(self.list("release_status", path, qparams, args.limit).await)
             }
@@ -1363,7 +1363,7 @@ impl MCPTool for ScienceTool {
                             "artifact limit must be positive",
                         )));
                     }
-                    let mut reply = match self.api.get("/v1/research/artifacts", &filter).await {
+                    let mut reply = match self.api.get("/v1/science/artifacts", &filter).await {
                         Ok(reply) => reply,
                         Err(e) => {
                             return Ok(ToolResult::ok(envelope_err(
@@ -1566,7 +1566,7 @@ mod tests {
         assert_eq!(out["data"]["created"], false);
         assert!(!out.to_string().contains("sensitive"));
         let (header, body) = request.await.unwrap();
-        assert!(header.starts_with("post /v1/research/artifacts "));
+        assert!(header.starts_with("post /v1/science/artifacts "));
         assert!(header.contains("x-project-id: ours\r\n"));
         assert_eq!(
             body,
@@ -1581,7 +1581,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.content["ok"], false);
         let (header, _) = request.await.unwrap();
-        assert!(header.starts_with("get /v1/research/artifacts/"));
+        assert!(header.starts_with("get /v1/science/artifacts/"));
         assert!(header.contains("x-project-id: ours\r\n"));
     }
 
@@ -1647,7 +1647,7 @@ mod tests {
                 header.push(sock.read_u8().await.unwrap());
             }
             let request = String::from_utf8(header).unwrap();
-            assert!(request.starts_with("GET /v1/research/artifacts/"));
+            assert!(request.starts_with("GET /v1/science/artifacts/"));
             assert!(request
                 .to_ascii_lowercase()
                 .contains("authorization: bearer sk-test"));

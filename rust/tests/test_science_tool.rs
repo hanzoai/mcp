@@ -53,7 +53,7 @@ async fn research_asks_the_one_door_and_folds_the_stream() {
     assert_eq!(out.content["meta"]["tool"], "research");
 
     let seen = served.await.expect("server");
-    assert_eq!(seen.start, "POST /v1/ask HTTP/1.1");
+    assert_eq!(seen.start, "POST /v1/search/ask HTTP/1.1");
     assert_eq!(
         seen.headers.get("accept").map(String::as_str),
         Some("text/event-stream")
@@ -111,7 +111,7 @@ async fn science_and_research_are_advertised() {
     let said = def("science").to_string();
     for gone in [
         "/v1/flow",
-        "/v1/workflow",
+        "/v1/flows/engine",
         "gpu-jobs",
         "namespace",
         "queue",
@@ -283,8 +283,8 @@ async fn science_studies_hypotheses_ledger_and_correlate() {
             "POST /v1/science/studies HTTP/1.1",
             "GET /v1/science/hypotheses HTTP/1.1",
             "POST /v1/science/hypotheses HTTP/1.1",
-            "POST /v1/research/evidence HTTP/1.1",
-            "GET /v1/research/correlate?benchmark=gpqa&baseline_model=zen7 HTTP/1.1",
+            "POST /v1/science/evidence HTTP/1.1",
+            "GET /v1/science/correlate?benchmark=gpqa&baseline_model=zen7 HTTP/1.1",
         ]
     );
 }
@@ -311,7 +311,7 @@ async fn science_record_and_start_file_without_dispatching() {
     assert_eq!(seen[0].body["benchmark_id"], "gpqa");
     assert_eq!(seen[0].body["completion"], "complete");
     assert_eq!(seen[0].body["answered"], 198);
-    assert_eq!(seen[1].start, "POST /v1/research/experiments HTTP/1.1");
+    assert_eq!(seen[1].start, "POST /v1/science/experiments HTTP/1.1");
     assert_eq!(seen[1].body["experiments"][0]["id"], "exp-1");
     assert_eq!(seen[1].body["attempts"], json!([]));
 }
@@ -340,15 +340,15 @@ async fn science_evidence_evaluations_lineage_claims_and_release_status() {
     assert_eq!(
         starts,
         [
-            "GET /v1/research/evidence/ev-1 HTTP/1.1",
-            "POST /v1/research/evidence HTTP/1.1",
-            "GET /v1/research/evaluations?benchmark=gpqa HTTP/1.1",
-            "GET /v1/research/evidence/ev-1/dependents HTTP/1.1",
-            "GET /v1/research/experiments/exp-1/versions HTTP/1.1",
-            "GET /v1/research/claims HTTP/1.1",
-            "POST /v1/research/claims/cl-1/replicate HTTP/1.1",
-            "GET /v1/research/decisions HTTP/1.1",
-            "GET /v1/research/standard HTTP/1.1",
+            "GET /v1/science/evidence/ev-1 HTTP/1.1",
+            "POST /v1/science/evidence HTTP/1.1",
+            "GET /v1/science/evaluations?benchmark=gpqa HTTP/1.1",
+            "GET /v1/science/evidence/ev-1/dependents HTTP/1.1",
+            "GET /v1/science/experiments/exp-1/versions HTTP/1.1",
+            "GET /v1/science/claims HTTP/1.1",
+            "POST /v1/science/claims/cl-1/replicate HTTP/1.1",
+            "GET /v1/science/decisions HTTP/1.1",
+            "GET /v1/science/standard HTTP/1.1",
         ]
     );
 }
@@ -374,7 +374,7 @@ async fn science_scientists_groups_by_declaration_and_live_infers_from_runs() {
     assert_eq!(out["data"]["unattributed_run_ids"], json!(["r-2"]));
     assert_eq!(
         served.await.expect("server")[0].start,
-        "GET /v1/research/runs?benchmark=b HTTP/1.1"
+        "GET /v1/science/runs?benchmark=b HTTP/1.1"
     );
 
     // The three reads race, so the stand-in answers each with the same body.
@@ -402,7 +402,7 @@ async fn science_scientists_groups_by_declaration_and_live_infers_from_runs() {
     assert_eq!(
         starts,
         [
-            "GET /v1/research/scientists/live HTTP/1.1",
+            "GET /v1/science/scientists/live HTTP/1.1",
             "GET /v1/science/machines HTTP/1.1",
             "GET /v1/science/runs HTTP/1.1",
         ]
@@ -634,13 +634,13 @@ async fn science_candidates_lifecycle_list_frontier_create_qualify_retract() {
     assert_eq!(seen.len(), 5);
     assert_eq!(
         seen[0].start,
-        "GET /v1/research/candidates?project=zoo&family=zen HTTP/1.1"
+        "GET /v1/science/candidates?project=zoo&family=zen HTTP/1.1"
     );
     assert_eq!(
         seen[1].start,
-        "GET /v1/research/candidates/frontier?project=zoo&family=zen HTTP/1.1"
+        "GET /v1/science/candidates/frontier?project=zoo&family=zen HTTP/1.1"
     );
-    assert_eq!(seen[2].start, "POST /v1/research/candidates HTTP/1.1");
+    assert_eq!(seen[2].start, "POST /v1/science/candidates HTTP/1.1");
     assert_eq!(
         seen[2].headers.get("idempotency-key").map(String::as_str),
         Some("idem-cand-2")
@@ -648,12 +648,12 @@ async fn science_candidates_lifecycle_list_frontier_create_qualify_retract() {
     assert_eq!(seen[2].body["family"], "zen");
     assert_eq!(
         seen[3].start,
-        "POST /v1/research/candidates/cand-2/qualify HTTP/1.1"
+        "POST /v1/science/candidates/cand-2/qualify HTTP/1.1"
     );
     assert_eq!(seen[3].body, json!({ "gate": "mmlu-pro" }));
     assert_eq!(
         seen[4].start,
-        "POST /v1/research/candidates/cand-2/retract HTTP/1.1"
+        "POST /v1/science/candidates/cand-2/retract HTTP/1.1"
     );
     assert_eq!(seen[4].body, json!({ "reason": "regression" }));
     for req in &seen {
@@ -720,11 +720,11 @@ async fn science_compare_takes_baseline_and_candidate() {
     let seen = served.await.expect("server");
     assert_eq!(
         seen[0].start,
-        "GET /v1/research/compare?a=run-base-1&b=run-cand-2&project=zen5 HTTP/1.1"
+        "GET /v1/science/compare?a=run-base-1&b=run-cand-2&project=zen5 HTTP/1.1"
     );
     assert_eq!(
         seen[1].start,
-        "GET /v1/research/compare?a=run-alpha&b=run-beta HTTP/1.1"
+        "GET /v1/science/compare?a=run-alpha&b=run-beta HTTP/1.1"
     );
     assert_eq!(
         seen[0].headers.get("authorization").map(String::as_str),

@@ -368,7 +368,7 @@ impl HanzoApi {
         if !query.is_empty() {
             req = req.query(query);
         }
-        let research_read = path.starts_with("/v1/research/");
+        let research_read = path.starts_with("/v1/science/");
         if research_read || path.starts_with("/v1/tracker/") || path.starts_with("/v1/task/") {
             return Ok(self.checked_request(req, research_read).await?.body);
         }
@@ -426,7 +426,7 @@ impl HanzoApi {
         body: Option<Value>,
         headers: &[(&str, String)],
     ) -> Result<Answer> {
-        let research_read = method == reqwest::Method::GET && path.starts_with("/v1/research/");
+        let research_read = method == reqwest::Method::GET && path.starts_with("/v1/science/");
         let mut req = self.client().request(method, join_url(&self.base_url, path));
         for (k, v) in headers {
             req = req.header(*k, v);
@@ -495,7 +495,7 @@ impl HanzoApi {
             }
             body["git_sha"] = json!(rev);
         }
-        let url = join_url(&self.base_url, "/v1/research/artifacts");
+        let url = join_url(&self.base_url, "/v1/science/artifacts");
         // Never replay a private request body to a redirect target.
         let client = shared_no_redirect_client();
         let req = Self::artifact_scope(client.post(url).json(&body), project)?;
@@ -566,7 +566,7 @@ impl HanzoApi {
             return Err(anyhow!("artifact_format must be auto, receipt or base64"));
         }
         let expected = expected.to_ascii_lowercase();
-        let path = format!("/v1/research/artifacts/{expected}");
+        let path = format!("/v1/science/artifacts/{expected}");
         let req = self.client().get(join_url(&self.base_url, &path));
         let mut resp = self.response(Self::artifact_scope(req, project)?, true).await?;
         if resp.status() != reqwest::StatusCode::OK {
@@ -1137,16 +1137,16 @@ esac
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap();
-                assert!(String::from_utf8_lossy(&buf[..n]).starts_with(&format!("{method} /v1/research/runs?id=a%2Fb ")));
+                assert!(String::from_utf8_lossy(&buf[..n]).starts_with(&format!("{method} /v1/science/runs?id=a%2Fb ")));
                 let reply = format!("HTTP/1.1 {code} Test\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
                 sock.write_all(reply.as_bytes()).await.unwrap();
             }
         });
         let api = HanzoApi::with(base, Some("test".into()), None, None);
         let query = [("id", "a/b".to_string())];
-        assert!(api.get("/v1/research/runs", &query).await.is_ok());
-        assert!(api.call(reqwest::Method::POST,"/v1/research/runs?id=a%2Fb",None,&[]).await.is_err());
-        assert!(api.get("/v1/research/runs", &query).await.is_err());
+        assert!(api.get("/v1/science/runs", &query).await.is_ok());
+        assert!(api.call(reqwest::Method::POST,"/v1/science/runs?id=a%2Fb",None,&[]).await.is_err());
+        assert!(api.get("/v1/science/runs", &query).await.is_err());
         server.await.unwrap();
     }
 

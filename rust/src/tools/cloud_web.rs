@@ -1,8 +1,8 @@
 //! Cloud-backed web tools (HIP-0300).
 //!
-//! - `web_search` → GET  /v1/websearch/search (Bing meta-search)
-//! - `web_read`   → POST /v1/crawl            (URL → clean markdown, Crawl4AI)
-//! - `research`   → POST /v1/ask              (streamed, source-cited report)
+//! - `web_search` → GET  /v1/search/web/search (Bing meta-search)
+//! - `web_read`   → POST /v1/search/crawl            (URL → clean markdown, Crawl4AI)
+//! - `research`   → POST /v1/search/ask              (streamed, source-cited report)
 //!
 //! The local `fetch` tool keeps direct HTTP (`request`/`fetch`/`download`) and a
 //! DuckDuckGo fallback; these route through the platform for ranked results and
@@ -41,7 +41,7 @@ fn require_key(
 }
 
 // ---------------------------------------------------------------------------
-// web_search → GET /v1/websearch/search
+// web_search → GET /v1/search/web/search
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default, Deserialize)]
@@ -109,7 +109,7 @@ impl MCPTool for WebSearchTool {
             }
         };
         let q = [("q", query)];
-        Ok(match self.api.get("/v1/websearch/search", &q).await {
+        Ok(match self.api.get("/v1/search/web/search", &q).await {
             Ok(body) => ToolResult::ok(envelope_ok("web_search", "search", body)),
             Err(e) => ToolResult::ok(envelope_err(
                 "web_search",
@@ -122,7 +122,7 @@ impl MCPTool for WebSearchTool {
 }
 
 // ---------------------------------------------------------------------------
-// web_read → POST /v1/crawl
+// web_read → POST /v1/search/crawl
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Default, Deserialize)]
@@ -189,7 +189,7 @@ impl MCPTool for WebReadTool {
             }
         };
         let body = json!({ "url": url });
-        Ok(match self.api.post("/v1/crawl", body).await {
+        Ok(match self.api.post("/v1/search/crawl", body).await {
             Ok(body) => ToolResult::ok(envelope_ok("web_read", "read", body)),
             Err(e) => ToolResult::ok(envelope_err("web_read", "read", "UPSTREAM", e.to_string())),
         })
@@ -197,7 +197,7 @@ impl MCPTool for WebReadTool {
 }
 
 // ---------------------------------------------------------------------------
-// research → POST /v1/ask (mode=research)
+// research → POST /v1/search/ask (mode=research)
 // ---------------------------------------------------------------------------
 
 /// Project one streamed source down to what a citation needs.
@@ -296,7 +296,7 @@ impl ResearchTool {
     pub fn schema() -> Value {
         json!({
             "name": "research",
-            "description": "Ask a question of the web and get a source-cited report (/v1/ask). Builds, runs and evidence are the `science` tool.",
+            "description": "Ask a question of the web and get a source-cited report (/v1/search/ask). Builds, runs and evidence are the `science` tool.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -320,7 +320,7 @@ impl MCPTool for ResearchTool {
         "research"
     }
     fn description(&self) -> &str {
-        "Source-cited web research (/v1/ask)"
+        "Source-cited web research (/v1/search/ask)"
     }
     fn parameters(&self) -> Value {
         Self::schema()["inputSchema"].clone()
@@ -353,7 +353,7 @@ impl MCPTool for ResearchTool {
             return refuse("INVALID_ARGS", "query required".into());
         };
         let body = json!({ "q": query, "mode": "research" });
-        let events = match self.api.events("/v1/ask", body).await {
+        let events = match self.api.events("/v1/search/ask", body).await {
             Ok(events) => events,
             Err(e) => return refuse("UPSTREAM", e.to_string()),
         };

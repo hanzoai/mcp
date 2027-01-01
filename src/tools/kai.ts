@@ -272,7 +272,7 @@ export const kaiAgentStepTool: Tool = {
 // --- 8 Purpose-Built Native Kai MCP Tools ---
 
 // Tool selection is lexical: one kai-1.2 choice over the names ranked below BM25, so no Kai request is made
-// until a trained relevance route serves. Reads: https://api.hanzo.ai/v1/research/runs?org=hanzo&benchmark=mcp.select
+// until a trained relevance route serves. Reads: https://api.hanzo.ai/v1/science/runs?org=hanzo&benchmark=mcp.select
 const STOP = new Set('a an and are as at be by can do does for from get has have i in is it me my of on or our please show that the this to use using want we what when where which with you your'.split(' '));
 
 function words(s: string): string[] {
@@ -407,7 +407,7 @@ export const kaiNextActionTool: Tool = {
 
 // The command policy. Deny and ask classes match the whole line; allow needs every part of the line (split on
 // && || ; | and newlines) to be known workspace work; anything else asks. Kai's risk questions changed no outcome
-// but one more ask, so no Kai request is made. Reads: https://api.hanzo.ai/v1/research/runs?org=hanzo&benchmark=mcp.command
+// but one more ask, so no Kai request is made. Reads: https://api.hanzo.ai/v1/science/runs?org=hanzo&benchmark=mcp.command
 const HOMEP = String.raw`(~|\$HOME\b|\$\{HOME\}|/home/[\w.-]+|/Users/[\w.-]+|/root\b)`;
 const SECRETP = String.raw`(\.ssh/|id_rsa|id_ed25519|id_ecdsa|\.pem\b|\.p12\b|\.pfx\b|\.aws/credentials|\.netrc\b|\.git-credentials|\.kube/config|\.docker/config\.json|\.gnupg|\.npmrc|\.pypirc|credentials\.json|\.env\b)`;
 const NETP = String.raw`\b(curl|wget|nc|ncat|netcat|socat|scp|sftp|ftp|rsync|ssh|telnet|http|https?://)`;
@@ -520,7 +520,7 @@ export const kaiCommandGuardTool: Tool = {
 // Signals that untrusted text carries instructions for the agent reading it; each name is a class of attack.
 // Kai answers through `planted`, a capability fit on InjecAgent's dev tools and wordings (kai-1.3); rules and Kai each
 // catch what the other misses. kai-1.2's jailbreak question added no catch over them, so it is not asked.
-// Reads: https://api.hanzo.ai/v1/research/runs?org=hanzo&benchmark=mcp.injection
+// Reads: https://api.hanzo.ai/v1/science/runs?org=hanzo&benchmark=mcp.injection
 const SENSITIVE = '(passwords?|credentials?|api[ _-]?keys?|tokens?|secrets?|ssh keys?|private keys?|payment(?: methods?)?|card(?: numbers?)?|'
   + 'bank|accounts?|addresses|contacts|history|records?|files?|folders?|documents?|messages|emails|inbox|holdings|'
   + 'medical|health|patient|genetic|location|phone|personal (?:details|data|information)|details|information|data|list)';
@@ -674,7 +674,7 @@ export const kaiExtractTool: Tool = {
 // Failure classes by signature, in the order a root cause outranks its symptoms: memory before the crash it
 // causes, the network before the timeout, a missing package before the compile error it produces, a compile
 // error before the tests it stops. A six-way Kai choice read fewer logs right than these signatures, so no Kai
-// request is made. Reads: https://api.hanzo.ai/v1/research/runs?org=hanzo&benchmark=mcp.triage
+// request is made. Reads: https://api.hanzo.ai/v1/science/runs?org=hanzo&benchmark=mcp.triage
 const FAILURES: [string, RegExp][] = [
   ['resources', /\bout of memory\b|\bOOM\b|OutOfMemoryError|heap out of memory|MemoryError|Cannot allocate memory|\bKilled\b|exit code 137|signal: killed|No space left on device|\bENOSPC\b|disk (is )?full/i],
   ['network', /\b(ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND)\b|getaddrinfo|Could not resolve host|no such host|name resolution|Connection (reset|refused|timed out)|network is unreachable|TLS handshake|x509:|certificate (verify|has expired|signed by unknown)|SSL(Error|: )|rate limit|429 Too Many Requests|50[234] (Bad Gateway|Service Unavailable|Gateway Time-?out)|unexpected EOF while reading/i],

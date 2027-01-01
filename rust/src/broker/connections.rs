@@ -2,17 +2,17 @@
 //! (`plugin/provider` in hanzoai/cloud, reached as the fleet's `provider` subsystem).
 //!
 //! The OAuth token lives in the cloud and stays there. The broker never asks for it
-//! (`GET /v1/connection/{id}/token` is not called, and the `hanzo` router refuses it to agents):
+//! (`GET /v1/provider/connection/{id}/token` is not called, and the `hanzo` router refuses it to agents):
 //! a call through a connection is `POST /v1/provider/{provider}/run`, which the cloud makes with
 //! the token it holds. What is kept here is the connection's id, provider, status and expiry.
 //!
-//! - `connect`: starts the device flow (`POST /v1/connection/{provider}/device`). The person opens
+//! - `connect`: starts the device flow (`POST /v1/provider/connection/{provider}/device`). The person opens
 //!   `verifyUrl` and types `userCode`; finishing it there is their consent.
-//! - `poll`: `POST /v1/connection/{provider}/device/{flow}/poll` until `status` is `connected`.
-//! - `reconnect`: `POST /v1/connection/{id}/refresh`; also done by itself when a call finds the
+//! - `poll`: `POST /v1/provider/connection/{provider}/device/{flow}/poll` until `status` is `connected`.
+//! - `reconnect`: `POST /v1/provider/connection/{id}/refresh`; also done by itself when a call finds the
 //!   connection expired, or the cloud answers that it has.
 //! - `revoke`: marked revoked here first (so it is enforced at once, offline or not) and every
-//!   agent's grant on it removed; then `DELETE /v1/connection/{id}`.
+//!   agent's grant on it removed; then `DELETE /v1/provider/connection/{id}`.
 //! - In private mode every one of these that would reach the cloud is refused, and says so.
 
 use serde_json::{json, Map, Value};

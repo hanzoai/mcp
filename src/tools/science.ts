@@ -6,25 +6,25 @@
  * POST /v1/science/runs; cloud names the machine and says why a run waits.
  *   run          POST /v1/science/runs
  *   record       POST /v1/science/runs, without dispatch: a finished run
- *   start        POST /v1/research/experiments
- *   live         GET  /v1/research/scientists/live, machines and runs
- *   scientists   GET  /v1/research/runs, grouped by declared scientist
+ *   start        POST /v1/science/experiments
+ *   live         GET  /v1/science/scientists/live, machines and runs
+ *   scientists   GET  /v1/science/runs, grouped by declared scientist
  *   runs         GET  /v1/science/runs
  *   status       GET  /v1/science/runs/{run_id}
  *   cancel       POST /v1/science/runs/{run_id}/cancel
  *   machines     GET  /v1/science/machines
  *   studies      GET/POST /v1/science/studies
  *   hypotheses   GET/POST /v1/science/hypotheses
- *   ledger       GET/POST /v1/research/evidence
- *   artifacts    GET/POST /v1/research/artifacts
- *   candidates   GET/POST /v1/research/candidates
- *   compare      GET  /v1/research/compare
- *   correlate    GET  /v1/research/correlate
- *   evidence     GET/POST /v1/research/evidence[/{id}]
- *   evaluations  GET/POST /v1/research/evaluations
- *   lineage      GET  /v1/research/{experiments/.../versions, evidence/{id}/dependents}
- *   replicate    GET/POST /v1/research/claims[/{id}/replicate]
- *   release_status  GET /v1/research/{decisions, commitments, standard}
+ *   ledger       GET/POST /v1/science/evidence
+ *   artifacts    GET/POST /v1/science/artifacts
+ *   candidates   GET/POST /v1/science/candidates
+ *   compare      GET  /v1/science/compare
+ *   correlate    GET  /v1/science/correlate
+ *   evidence     GET/POST /v1/science/evidence[/{id}]
+ *   evaluations  GET/POST /v1/science/evaluations
+ *   lineage      GET  /v1/science/{experiments/.../versions, evidence/{id}/dependents}
+ *   replicate    GET/POST /v1/science/claims[/{id}/replicate]
+ *   release_status  GET /v1/science/{decisions, commitments, standard}
  */
 
 import { Tool, ToolResult } from '../types/index.js';
@@ -34,11 +34,11 @@ const RUNS_PATH = '/v1/science/runs';
 const MACHINES_PATH = '/v1/science/machines';
 const STUDIES_PATH = '/v1/science/studies';
 const HYPOTHESES_PATH = '/v1/science/hypotheses';
-const LIVE_PATH = '/v1/research/scientists/live';
-const EVIDENCE_PATH = '/v1/research/evidence';
-const EXPERIMENTS_PATH = '/v1/research/experiments';
-const EVALUATIONS_PATH = '/v1/research/evaluations';
-const CLAIMS_PATH = '/v1/research/claims';
+const LIVE_PATH = '/v1/science/scientists/live';
+const EVIDENCE_PATH = '/v1/science/evidence';
+const EXPERIMENTS_PATH = '/v1/science/experiments';
+const EVALUATIONS_PATH = '/v1/science/evaluations';
+const CLAIMS_PATH = '/v1/science/claims';
 
 export const SCIENCE_ACTIONS = [
   'run',
@@ -270,7 +270,7 @@ function segment(id: string): string | undefined {
 
 let experimentSeq = 0;
 
-/** The envelope POST /v1/research/experiments takes, each trial given an id when it has none. */
+/** The envelope POST /v1/science/experiments takes, each trial given an id when it has none. */
 function experimentPayload(args: any): { payload: Record<string, unknown> } | { error: string } {
   const kind = nonEmpty(args.kind)?.toLowerCase();
   if (kind === 'study') return { error: 'start registers an experiment; use `studies`' };
@@ -535,7 +535,7 @@ export const scienceTool: Tool = {
             return fail('scientists', 'INVALID_ARGS', 'study_id and benchmark required (who is working now is `live`)');
           }
           const out = report(
-            await jsonReq(`/v1/research/runs${qs({ benchmark, project: args.project })}`, key),
+            await jsonReq(`/v1/science/runs${qs({ benchmark, project: args.project })}`, key),
             study,
             benchmark,
           );
@@ -578,7 +578,7 @@ export const scienceTool: Tool = {
         case 'release_status': {
           const set = nonEmpty(args.kind)?.toLowerCase();
           const name = set === 'commitments' || set === 'standard' ? set : 'decisions';
-          return await list(`/v1/research/${name}`);
+          return await list(`/v1/science/${name}`);
         }
 
         case 'runs': {
@@ -623,13 +623,13 @@ export const scienceTool: Tool = {
               kind: args.kind || 'report',
               run_id: args.run_id || args.id || 'standalone',
             };
-            return envelope(await jsonReq('/v1/research/artifacts', key, 'POST', upload, idem), 'artifacts');
+            return envelope(await jsonReq('/v1/science/artifacts', key, 'POST', upload, idem), 'artifacts');
           }
           if (args.sha256) {
-            return envelope(await jsonReq(`/v1/research/artifacts/${encodeURIComponent(args.sha256)}`, key), 'artifacts');
+            return envelope(await jsonReq(`/v1/science/artifacts/${encodeURIComponent(args.sha256)}`, key), 'artifacts');
           }
           const q = qs({ run: nonEmpty(args.run_id) ?? nonEmpty(args.id), project: args.project });
-          return envelope(applyLimit(await jsonReq(`/v1/research/artifacts${q}`, key), limit), 'artifacts');
+          return envelope(applyLimit(await jsonReq(`/v1/science/artifacts${q}`, key), limit), 'artifacts');
         }
 
         case 'candidates': {
@@ -640,7 +640,7 @@ export const scienceTool: Tool = {
             benchmark: args.benchmark,
             system: args.system,
           };
-          const base = '/v1/research/candidates';
+          const base = '/v1/science/candidates';
           switch (sub) {
             case '':
             case 'list': {
@@ -680,7 +680,7 @@ export const scienceTool: Tool = {
           const a = nonEmpty(args.baseline);
           const b = nonEmpty(args.candidate);
           if (!a || !b) return fail('compare', 'INVALID_ARGS', 'baseline and candidate required for compare');
-          return envelope(await jsonReq(`/v1/research/compare${qs({ a, b, project: args.project })}`, key), 'compare');
+          return envelope(await jsonReq(`/v1/science/compare${qs({ a, b, project: args.project })}`, key), 'compare');
         }
 
         case 'correlate': {
@@ -699,7 +699,7 @@ export const scienceTool: Tool = {
             baseline_harness: args.baseline_harness,
             source: args.source,
           });
-          return envelope(await jsonReq(`/v1/research/correlate${q}`, key), 'correlate');
+          return envelope(await jsonReq(`/v1/science/correlate${q}`, key), 'correlate');
         }
 
         default:
