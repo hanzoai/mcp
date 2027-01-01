@@ -2,6 +2,7 @@
 //! comes out as heard. Nothing is captured while voice is off, no audio is
 //! written anywhere, and nothing here opens a connection.
 
+pub mod denoise;
 pub mod echo;
 pub mod hear;
 pub mod mel;
@@ -16,8 +17,13 @@ pub mod vad;
 pub mod wake;
 pub mod words;
 
+#[cfg(test)]
+mod bench_tests;
+
+pub use denoise::{DenoiseConfig, DenoiseMode, SpectralDenoiser};
+pub use echo::{Echo, NlmsAec, NlmsConfig, NlmsStats};
 pub use hear::{EarConfig, EarKind};
-pub use say::{MouthConfig, MouthKind};
+pub use say::{LuxTts, LuxTtsConfig, MouthConfig, MouthKind, VoicePrompt};
 
 /// Every model here hears 16 kHz mono.
 pub const RATE: u32 = 16_000;

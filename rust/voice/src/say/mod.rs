@@ -1,8 +1,10 @@
-//! Text to speech across Apache-2.0 CPU defaults (Kokoro EN+ZH) and open
-//! multi-language / ONNX / local neural backends.
+//! Text to speech across strict Apache-2.0 CPU defaults (Kokoro EN+ZH, LuxTTS
+//! ZipVoice 4-step 48 kHz voice-cloning) and open multi-language / ONNX / local
+//! neural backends.
 
 pub mod chatterbox;
 pub mod kokoro;
+pub mod luxtts;
 pub mod qwen;
 pub mod supertonic;
 pub mod tinyvoca;
@@ -18,6 +20,10 @@ use crate::{mel::resample, Language};
 
 pub use chatterbox::Chatterbox;
 pub use kokoro::{Kokoro, KOKORO_RATE};
+pub use luxtts::{
+    LuxTts, LuxTtsAsset, LuxTtsConfig, LuxTtsMetadata, VoicePrompt, LUXTTS_DEFAULT_STEPS,
+    LUXTTS_LICENSE, LUXTTS_METADATA, LUXTTS_RATE,
+};
 pub use qwen::Qwen3Tts;
 pub use supertonic::Supertonic;
 pub use tinyvoca::TinyVoca;
@@ -26,11 +32,14 @@ pub use tinyvoca::TinyVoca;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouthKind {
-    /// Kokoro-82M (Apache-2.0) for English and Chinese when present, Supertonic 3
-    /// for French, Korean, Polish, and Spanish (or when Kokoro EN lexicon is absent).
+    /// Strict Apache-2.0 CPU defaults: Kokoro-82M (EN+ZH) and LuxTTS 48 kHz when
+    /// installed (or when a voice-cloning prompt is provided), with Supertonic 3
+    /// for French, Korean, Polish, and Spanish.
     #[default]
     Auto,
     Kokoro,
+    /// LuxTTS (ZipVoice 4-step distilled 48 kHz zero-shot voice-cloning TTS, Apache-2.0).
+    LuxTts,
     Supertonic3,
     Chatterbox,
     Qwen3Tts,
@@ -45,6 +54,8 @@ pub struct MouthConfig {
     pub models: PathBuf,
     pub language: Language,
     pub tts_url: Option<String>,
+    /// Optional 3+ second reference WAV file for zero-shot voice cloning (`LuxTts`).
+    pub voice_prompt: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -75,11 +86,15 @@ pub struct Speech {
 pub(crate) enum Backend {
     Auto {
         kokoro: OnceLock<std::result::Result<Kokoro, String>>,
+        luxtts: OnceLock<std::result::Result<LuxTts, String>>,
         supertonic: OnceLock<std::result::Result<Supertonic, String>>,
         kokoro_dir: PathBuf,
+        luxtts_dir: PathBuf,
         supertonic_dir: PathBuf,
+        voice_prompt: Option<PathBuf>,
     },
     Kokoro(Box<Kokoro>),
+    LuxTts(Box<LuxTts>),
     Supertonic3(Box<Supertonic>),
     Chatterbox(Box<Chatterbox>),
     Qwen3Tts(Box<Qwen3Tts>),
@@ -101,26 +116,37 @@ impl Mouth {
             models: models.to_path_buf(),
             language,
             tts_url: None,
+            voice_prompt: None,
         })
     }
 
     /// Loads the configured TTS engine.
     pub fn open(config: MouthConfig) -> Result<Self> {
         let kokoro_dir = config.models.join("kokoro");
+        let luxtts_dir = config.models.join(LUXTTS_METADATA.folder);
         let supertonic_dir = config.models.join("supertonic3");
         let backend = match config.kind {
             MouthKind::Auto => {
                 let b = Backend::Auto {
                     kokoro: OnceLock::new(),
+                    luxtts: OnceLock::new(),
                     supertonic: OnceLock::new(),
                     kokoro_dir,
+                    luxtts_dir,
                     supertonic_dir,
+                    voice_prompt: config.voice_prompt.clone(),
                 };
-                // Validate the primary voice for the chosen language at startup
-                // so missing/corrupt model files fail immediately.
+                // Validate the primary Apache-2.0 voice for the chosen language at
+                // startup so missing/corrupt model files fail immediately.
                 match config.language {
                     Language::En | Language::Zh => {
-                        let _ = auto_kokoro(&b)?;
+                        if config.voice_prompt.is_some() {
+                            if auto_luxtts(&b).is_err() {
+                                let _ = auto_kokoro(&b)?;
+                            }
+                        } else if auto_kokoro(&b).is_err() {
+                            let _ = auto_luxtts(&b)?;
+                        }
                     }
                     _ => {
                         let _ = auto_supertonic(&b)?;
@@ -129,6 +155,13 @@ impl Mouth {
                 b
             }
             MouthKind::Kokoro => Backend::Kokoro(Box::new(Kokoro::new(&kokoro_dir)?)),
+            MouthKind::LuxTts => {
+                let lux_cfg = LuxTtsConfig {
+                    prompt_wav: config.voice_prompt.clone(),
+                    ..LuxTtsConfig::default()
+                };
+                Backend::LuxTts(Box::new(LuxTts::with_config(&luxtts_dir, lux_cfg)?))
+            }
             MouthKind::Supertonic3 => Backend::Supertonic3(Box::new(Supertonic::new(&supertonic_dir)?)),
             MouthKind::Chatterbox => {
                 Backend::Chatterbox(Box::new(Chatterbox::new(&config.models.join("chatterbox"))?))
@@ -161,6 +194,7 @@ impl Mouth {
         }
         match &self.backend {
             Backend::Kokoro(k) => k.say(text, language, manner),
+            Backend::LuxTts(l) => l.say(text, language, manner),
             Backend::Supertonic3(s) => s.say(text, language, manner),
             Backend::Chatterbox(c) => c.say(text, language, manner),
             Backend::Qwen3Tts(q) => q.say(text, language, manner),
@@ -171,9 +205,28 @@ impl Mouth {
     }
 
     fn say_auto(&self, text: &str, language: Language, manner: Manner) -> Result<Speech> {
+        let has_prompt = matches!(
+            &self.backend,
+            Backend::Auto {
+                voice_prompt: Some(_),
+                ..
+            }
+        );
         if matches!(language, Language::En) {
+            if has_prompt {
+                if let Ok(lux) = auto_luxtts(&self.backend) {
+                    if let Ok(speech) = lux.say(text, Language::En, manner) {
+                        return Ok(speech);
+                    }
+                }
+            }
             if let Ok(kokoro) = auto_kokoro(&self.backend) {
                 if let Ok(speech) = kokoro.say(text, Language::En, manner) {
+                    return Ok(speech);
+                }
+            }
+            if let Ok(lux) = auto_luxtts(&self.backend) {
+                if let Ok(speech) = lux.say(text, Language::En, manner) {
                     return Ok(speech);
                 }
             }
@@ -212,6 +265,31 @@ fn auto_kokoro(backend: &Backend) -> Result<&Kokoro> {
     };
     kokoro
         .get_or_init(|| Kokoro::new(kokoro_dir).map_err(|e| format!("{e:#}")))
+        .as_ref()
+        .map_err(|e| anyhow!("{e}"))
+}
+
+fn auto_luxtts(backend: &Backend) -> Result<&LuxTts> {
+    let Backend::Auto {
+        luxtts,
+        luxtts_dir,
+        voice_prompt,
+        ..
+    } = backend
+    else {
+        unreachable!()
+    };
+    luxtts
+        .get_or_init(|| {
+            LuxTts::with_config(
+                luxtts_dir,
+                LuxTtsConfig {
+                    prompt_wav: voice_prompt.clone(),
+                    ..LuxTtsConfig::default()
+                },
+            )
+            .map_err(|e| format!("{e:#}"))
+        })
         .as_ref()
         .map_err(|e| anyhow!("{e}"))
 }
