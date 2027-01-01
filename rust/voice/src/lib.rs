@@ -7,6 +7,7 @@ pub mod echo;
 pub mod hear;
 pub mod mel;
 pub mod mic;
+pub mod repair;
 pub mod say;
 pub mod session;
 pub mod sound;
@@ -23,6 +24,10 @@ mod bench_tests;
 pub use denoise::{DenoiseConfig, DenoiseMode, SpectralDenoiser};
 pub use echo::{Echo, NlmsAec, NlmsConfig, NlmsStats};
 pub use hear::{EarConfig, EarKind};
+pub use repair::{
+    damerau_levenshtein_bounded, double_metaphone_simplified, RepairEdit, RepairKind,
+    RepairResult, TranscriptRepairer, TranscriptRepairerConfig,
+};
 pub use say::{LuxTts, LuxTtsConfig, MouthConfig, MouthKind, VoicePrompt};
 pub use turn::{
     PacingDecision, PacingReason, ProsodyCues, SemanticTurnPacer, SemanticTurnPacerConfig,

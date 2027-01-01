@@ -9,6 +9,7 @@ pub mod ask;
 pub mod brain;
 pub mod frame_delta;
 pub mod guard;
+pub mod macro_exec;
 pub mod memory;
 pub mod pilot;
 pub mod preempt;
@@ -22,6 +23,10 @@ pub use frame_delta::{
     ActionVerifierConfig, FrameDelta, FrameDeltaConfig, FrameDeltaDetector, NormRect, TileGrid,
 };
 pub use hanzo_computer::{Act, Element, Native, Rect, Role, Tree, Window};
+pub use macro_exec::{
+    DestructiveActionGate, FrameView, MacroDriver, MacroExecConfig, MacroRunReport, MacroStep,
+    MacroStepKind, MacroStepReport, SkydiveMacroExecutor, SpeculativeMacro, REVIEW_CONFIRMATION_MS,
+};
 pub use preempt::{
     AgentActionLease, InputDisposition, PreemptConfig, PreemptReason, PreemptState, PreemptYield,
     PreemptionGuard,

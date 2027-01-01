@@ -575,8 +575,16 @@ impl Running {
                     }
                     Command::Busy(busy) => self.core.busy(busy),
                     Command::Denoise(mode) => self.core.denoise(mode),
-                    Command::Names(names) => self.names = names,
-                    Command::Terms(terms) => self.terms = terms,
+                    Command::Names(names) => {
+                        self.names = names;
+                        self.core
+                            .set_bias_terms(self.terms.iter().chain(self.names.iter()).cloned());
+                    }
+                    Command::Terms(terms) => {
+                        self.terms = terms;
+                        self.core
+                            .set_bias_terms(self.terms.iter().chain(self.names.iter()).cloned());
+                    }
                     Command::Fed(sound) if !self.muted => {
                         if !std::mem::replace(&mut self.fed, true) {
                             self.close();

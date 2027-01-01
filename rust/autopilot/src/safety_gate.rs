@@ -197,6 +197,18 @@ impl Default for SafetyGateConfig {
     }
 }
 
+impl SafetyGateConfig {
+    /// Skydive speculative macro configuration with a 3-second human review
+    /// confirmation countdown before any destructive, external-send, or financial step.
+    pub fn skydive_macro() -> Self {
+        Self {
+            default_review_countdown_ms: 3_000,
+            destructive_review_countdown_ms: 3_000,
+            ..Self::default()
+        }
+    }
+}
+
 /// Deterministic pre-action safety gate with optional [`KaiNoulVerdict`] fusion.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SafetyGate {
@@ -450,10 +462,16 @@ impl SafetyGate {
             };
         }
 
-        // 3. Targeted recursive delete (`rm -rf <subpath>`) -> PauseForReview.
+        // 3. Targeted recursive delete (`rm -rf <subpath>`) or git force push -> PauseForReview.
         if has_recursive_rm(&lc) {
             return GateOutcome::PauseForReview {
                 reason: format!("recursive delete requires review: {trimmed}"),
+                countdown_ms: self.config.destructive_review_countdown_ms,
+            };
+        }
+        if is_git_force_push(&lc) {
+            return GateOutcome::PauseForReview {
+                reason: format!("git force push requires review: {trimmed}"),
                 countdown_ms: self.config.destructive_review_countdown_ms,
             };
         }
@@ -617,6 +635,7 @@ const SECRET_FIELD_PHRASES: &[&str] = &[
 ];
 
 const DESTRUCTIVE_CLICK_PHRASES: &[&str] = &[
+    "delete",
     "delete permanently",
     "permanently delete",
     "empty trash",
@@ -631,6 +650,9 @@ const DESTRUCTIVE_CLICK_PHRASES: &[&str] = &[
     "delete account",
     "delete repository",
     "drop table",
+    "force push",
+    "git push --force",
+    "git push -f",
 ];
 
 const SEND_PHRASES: &[&str] = &[
@@ -649,11 +671,15 @@ const SEND_PHRASES: &[&str] = &[
 
 const FINANCIAL_PHRASES: &[&str] = &[
     "checkout",
+    "pay",
     "pay now",
+    "submit payment",
     "place order",
     "complete purchase",
     "confirm payment",
+    "transfer",
     "wire transfer",
+    "bank transfer",
     "send money",
     "transfer funds",
     "withdraw",
@@ -716,6 +742,18 @@ fn has_recursive_rm(cmd_lc: &str) -> bool {
             || (tok.starts_with('-')
                 && !tok.starts_with("--")
                 && (tok.contains('r') || tok.contains('R')))
+    })
+}
+
+fn is_git_force_push(cmd_lc: &str) -> bool {
+    if !contains_word(cmd_lc, "git") || !contains_word(cmd_lc, "push") {
+        return false;
+    }
+    cmd_lc.split_whitespace().any(|tok| {
+        tok == "-f"
+            || tok == "--force"
+            || tok.starts_with("--force-with-lease")
+            || tok == "--force-if-includes"
     })
 }
 

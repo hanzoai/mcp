@@ -390,3 +390,25 @@ fn fillers_thinking_pauses_and_self_corrections_merge() {
     let repaired = room.write(effects, "no wait Notes");
     assert_eq!(requests(&repaired), ["Show Notes"]);
 }
+
+#[test]
+fn core_applies_context_aware_phonetic_asr_repair_and_bias_lexicon() {
+    let mut room = Room::new();
+    room.core.set_bias_terms(["Zach King", "Ghostty"]);
+    assert_eq!(
+        requests(&room.say("change your voice to mail")),
+        ["change your voice to male"]
+    );
+    assert_eq!(
+        requests(&room.say("open hanzo mail")),
+        ["open hanzo mail"]
+    );
+    assert_eq!(
+        requests(&room.say("email zach kind about then 7")),
+        ["email Zach King about Zen 7"]
+    );
+    assert_eq!(
+        requests(&room.say("open ghost tea")),
+        ["open Ghostty"]
+    );
+}

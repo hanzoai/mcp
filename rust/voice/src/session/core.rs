@@ -8,6 +8,7 @@ use anyhow::Result;
 use crate::{
     denoise::{DenoiseMode, SpectralDenoiser},
     echo::Echo,
+    repair::TranscriptRepairer,
     turn::{PacingDecision, SemanticTurnPacer, Turn, Turns, FRAME},
     vad::Vad,
     wake::Wake,
@@ -116,6 +117,7 @@ pub struct Core {
     stay: Duration,
     alone: bool,
     corrections: Vec<Correction>,
+    repairer: TranscriptRepairer,
     /// Words were last made faster than they were said.
     fast: bool,
     /// A `Glance` is under way, and how much sound it or one before it had.
@@ -221,6 +223,7 @@ impl Core {
             stay: STAYS[1],
             alone: false,
             corrections: Vec::new(),
+            repairer: TranscriptRepairer::new(),
             fast: false,
             glancing: false,
             glanced: 0,
@@ -265,6 +268,25 @@ impl Core {
     /// `Settings.corrections`.
     pub fn corrections(&mut self, corrections: Vec<Correction>) {
         self.corrections = corrections;
+    }
+
+    /// Injects dynamic user app/contact names into the context-aware phonetic ASR repairer.
+    pub fn set_bias_terms<I, S>(&mut self, terms: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.repairer.set_bias_terms(terms);
+    }
+
+    /// Active context-aware phonetic ASR transcript repairer.
+    pub fn repairer(&self) -> &TranscriptRepairer {
+        &self.repairer
+    }
+
+    /// Mutable reference to the active context-aware phonetic ASR transcript repairer.
+    pub fn repairer_mut(&mut self) -> &mut TranscriptRepairer {
+        &mut self.repairer
     }
 
     /// Whether the last words were made faster than they were said, which is
@@ -568,7 +590,16 @@ impl Core {
             .filter(|h| Some(h.turn) == follows)
             .map(|h| h.text.as_str());
         let text = resolve_repair(self.language, held, &text);
+        let text = self.repair_transcript(text);
         correct(&text, &self.corrections)
+    }
+
+    fn repair_transcript(&self, text: String) -> String {
+        if self.language == Language::En {
+            self.repairer.repair(&text).text
+        } else {
+            text
+        }
     }
 
     /// Whether the recognizer wrote what waking takes.
@@ -841,6 +872,7 @@ impl Core {
         if self.wake.is_some() {
             self.awake = (!self.stay.is_zero()).then(|| now + self.stay);
         }
+        let text = self.repair_transcript(text);
         let text = correct(&text, &self.corrections);
         effects.push(Effect::Tell(Event::Said(text)));
     }
