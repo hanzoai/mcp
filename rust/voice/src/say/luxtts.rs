@@ -116,6 +116,12 @@ pub struct LuxTtsConfig {
     pub prompt_wav: Option<PathBuf>,
     /// Optional transcript corresponding to `prompt_wav`.
     pub prompt_text: Option<String>,
+    /// Optional voice clone profile name or ID resolved automatically from [`crate::clone_vault::VoiceCloneVault`].
+    #[serde(default)]
+    pub clone_profile: Option<String>,
+    /// Optional custom vault root directory (defaults to `~/.hanzo/voices/clones`).
+    #[serde(default)]
+    pub clone_vault_dir: Option<PathBuf>,
     /// Output/prompt RMS normalization target (`0.08` default, valid `0.005..=0.5`).
     pub target_rms: f32,
 }
@@ -129,6 +135,8 @@ impl Default for LuxTtsConfig {
             t_shift: 0.9,
             prompt_wav: None,
             prompt_text: None,
+            clone_profile: None,
+            clone_vault_dir: None,
             target_rms: 0.08,
         }
     }
@@ -198,15 +206,51 @@ pub struct VoicePrompt {
 impl VoicePrompt {
     /// Loads and validates a 3+ second zero-shot voice-cloning WAV prompt from disk.
     pub fn from_wav(path: &Path, transcript: Option<String>) -> Result<Self> {
+        Self::from_wav_with_min_secs(path, transcript, LUXTTS_MIN_PROMPT_SECS)
+    }
+
+    /// Resolves a consent-verified studio-cleaned `48 kHz` reference WAV directly from
+    /// a [`crate::clone_vault::VoiceCloneVault`] by profile name or content-addressed ID.
+    pub fn from_vault(
+        vault: &crate::clone_vault::VoiceCloneVault,
+        name_or_id: &str,
+        transcript_override: Option<String>,
+    ) -> Result<Self> {
+        let wav_path = vault.resolve_reference_wav(name_or_id, LUXTTS_RATE)?;
+        let transcript = match transcript_override {
+            Some(t) => Some(t),
+            None => vault.get_profile(name_or_id)?.and_then(|p| p.transcript),
+        };
+        Self::from_wav_with_min_secs(
+            &wav_path,
+            transcript,
+            crate::clone_vault::MIN_ACTIVE_SPEECH_SECS,
+        )
+    }
+
+    fn from_wav_with_min_secs(
+        path: &Path,
+        transcript: Option<String>,
+        min_secs: f32,
+    ) -> Result<Self> {
         let bytes = fs::read(path)
             .with_context(|| format!("cannot read LuxTTS voice prompt {}", path.display()))?;
         let (pcm, rate) = decode_wav_mono(&bytes)
             .with_context(|| format!("invalid WAV prompt {}", path.display()))?;
-        Self::from_pcm(&pcm, rate, transcript)
+        Self::from_pcm_with_min_secs(&pcm, rate, transcript, min_secs)
     }
 
     /// Prepares a 3+ second zero-shot voice-cloning prompt from mono PCM at `rate` Hz.
     pub fn from_pcm(samples: &[f32], rate: u32, transcript: Option<String>) -> Result<Self> {
+        Self::from_pcm_with_min_secs(samples, rate, transcript, LUXTTS_MIN_PROMPT_SECS)
+    }
+
+    fn from_pcm_with_min_secs(
+        samples: &[f32],
+        rate: u32,
+        transcript: Option<String>,
+        min_secs: f32,
+    ) -> Result<Self> {
         if !(8_000..=96_000).contains(&rate) {
             bail!("unsupported voice prompt sample rate: {rate} Hz");
         }
@@ -214,10 +258,10 @@ impl VoicePrompt {
             bail!("voice cloning prompt is empty");
         }
         let duration_secs = samples.len() as f32 / rate as f32;
-        if duration_secs + 1e-3 < LUXTTS_MIN_PROMPT_SECS {
+        if duration_secs + 1e-3 < min_secs {
             bail!(
                 "LuxTTS zero-shot voice cloning requires at least {:.1} s of reference audio (got {:.2} s)",
-                LUXTTS_MIN_PROMPT_SECS,
+                min_secs,
                 duration_secs
             );
         }
@@ -319,11 +363,7 @@ impl LuxTts {
             }
         };
 
-        let prompt = config
-            .prompt_wav
-            .as_deref()
-            .map(|p| VoicePrompt::from_wav(p, config.prompt_text.clone()))
-            .transpose()?;
+        let prompt = Self::resolve_prompt_from_config(&config)?;
 
         Ok(LuxTts {
             engine,
@@ -347,17 +387,34 @@ impl LuxTts {
             }
         }
         let kokoro = Kokoro::new(kokoro_dir)?;
-        let prompt = config
-            .prompt_wav
-            .as_deref()
-            .map(|p| VoicePrompt::from_wav(p, config.prompt_text.clone()))
-            .transpose()?;
+        let prompt = Self::resolve_prompt_from_config(&config)?;
         Ok(LuxTts {
             engine: Engine::KokoroFallback(Box::new(kokoro)),
             config,
             vocab: HashMap::new(),
             prompt,
         })
+    }
+
+    /// Resolves a [`VoicePrompt`] from `config.clone_profile` (via [`crate::clone_vault::VoiceCloneVault`])
+    /// or falls back to `config.prompt_wav`.
+    pub fn resolve_prompt_from_config(config: &LuxTtsConfig) -> Result<Option<VoicePrompt>> {
+        if let Some(name_or_id) = config.clone_profile.as_deref() {
+            let vault = match config.clone_vault_dir.as_deref() {
+                Some(dir) => crate::clone_vault::VoiceCloneVault::open(dir)?,
+                None => crate::clone_vault::VoiceCloneVault::open_default()?,
+            };
+            return Ok(Some(VoicePrompt::from_vault(
+                &vault,
+                name_or_id,
+                config.prompt_text.clone(),
+            )?));
+        }
+        config
+            .prompt_wav
+            .as_deref()
+            .map(|p| VoicePrompt::from_wav(p, config.prompt_text.clone()))
+            .transpose()
     }
 
     pub fn config(&self) -> &LuxTtsConfig {
@@ -375,6 +432,37 @@ impl LuxTts {
     /// Installs or replaces the active zero-shot 3-second voice-cloning prompt.
     pub fn set_voice_prompt(&mut self, prompt: VoicePrompt) {
         self.prompt = Some(prompt);
+    }
+
+    /// Loads and installs a voice clone profile directly from `vault` by name or ID,
+    /// automatically resolving its studio-cleaned `48 kHz` reference WAV.
+    pub fn set_voice_clone_profile(
+        &mut self,
+        vault: &crate::clone_vault::VoiceCloneVault,
+        name_or_id: &str,
+    ) -> Result<&VoicePrompt> {
+        let prompt = VoicePrompt::from_vault(vault, name_or_id, self.config.prompt_text.clone())?;
+        self.config.clone_profile = Some(name_or_id.to_string());
+        self.prompt = Some(prompt);
+        Ok(self.prompt.as_ref().unwrap())
+    }
+
+    /// Synthesizes with the 4-step flow driver using a vault profile name or ID directly.
+    pub fn synthesize_with_vault_profile<F, V>(
+        config: &LuxTtsConfig,
+        vault: &crate::clone_vault::VoiceCloneVault,
+        name_or_id: &str,
+        text: &str,
+        manner: Manner,
+        velocity_field: F,
+        vocoder: V,
+    ) -> Result<Speech>
+    where
+        F: FnMut(&[f32], f32, f32, &[f32], usize) -> Vec<f32>,
+        V: FnMut(&[f32], usize) -> Vec<f32>,
+    {
+        let prompt = VoicePrompt::from_vault(vault, name_or_id, config.prompt_text.clone())?;
+        Self::synthesize_with_flow_fn(config, text, manner, Some(&prompt), velocity_field, vocoder)
     }
 
     /// Clears the active voice-cloning prompt (reverts to built-in speaker voices).

@@ -3,6 +3,7 @@
 //! written anywhere, and nothing here opens a connection.
 
 pub mod barge_in;
+pub mod clone_vault;
 pub mod denoise;
 pub mod echo;
 pub mod hear;
@@ -25,6 +26,10 @@ mod bench_tests;
 pub use barge_in::{
     AcousticTick, BargeInConfig, BargeInController, BargeInDecision, InterruptReason,
     SemanticClass, DEFAULT_DUCK_GAIN_DB,
+};
+pub use clone_vault::{
+    speaker_similarity, EnrollOptions, PreparedReference, SpeakerFingerprint, VoiceCloneProfile,
+    VoiceCloneVault,
 };
 pub use denoise::{DenoiseConfig, DenoiseMode, SpectralDenoiser};
 pub use echo::{Echo, NlmsAec, NlmsConfig, NlmsStats};
