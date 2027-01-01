@@ -574,7 +574,8 @@ const NATIVE_SF_DATA: usize = 24;
 const NATIVE_SF_SLOTS: usize = 32;
 
 const NATIVE_ZAP_MAX_FRAME: u32 = 64 << 20;
-const DEFAULT_ZAP_TLS_PORT: u16 = 9651;
+pub const DEFAULT_ZAP_PORT: u16 = 9999;
+const RETIRED_ZAP_PORTS: &[u16] = &[9181, 9182, 2379];
 
 /// Resolve an existing local `hanzod.zap.sock` path (checking `HANZO_DATA_DIR`,
 /// `HANZO_HOME/node`, `~/.hanzo/node`, `~/.hanzo`, and `~/.local/share/hanzo`).
@@ -819,7 +820,7 @@ fn parse_zap_host_port(authority: &str, default_port: u16) -> io::Result<(String
     if authority.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "ZAP endpoint missing host"));
     }
-    if let Some(rest) = authority.strip_prefix('[') {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
         let (host, after) = rest
             .split_once(']')
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "malformed IPv6 ZAP host"))?;
@@ -831,17 +832,28 @@ fn parse_zap_host_port(authority: &str, default_port: u16) -> io::Result<(String
         } else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "malformed ZAP authority"));
         };
-        return Ok((host.to_string(), port));
-    }
-    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        (host.to_string(), port)
+    } else if let Some((host, port_str)) = authority.rsplit_once(':') {
         if !host.contains(':') {
             let port = port_str
                 .parse::<u16>()
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid ZAP port"))?;
-            return Ok((host.to_string(), port));
+            (host.to_string(), port)
+        } else {
+            (authority.to_string(), default_port)
         }
+    } else {
+        (authority.to_string(), default_port)
+    };
+    if RETIRED_ZAP_PORTS.contains(&port) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "retired port :{port} is removed; use canonical Pure-PQ ZAP port :{DEFAULT_ZAP_PORT}"
+            ),
+        ));
     }
-    Ok((authority.to_string(), default_port))
+    Ok((host, port))
 }
 
 fn zap_tls_connector() -> tokio_rustls::TlsConnector {
@@ -912,7 +924,7 @@ pub async fn send_endpoint_zap(
     {
         let frame = build_native_op_frame(method, target, token, org, body)?;
         let rest = s.split_once("://").map(|(_, r)| r).unwrap_or_default();
-        let (host, port) = parse_zap_host_port(rest, DEFAULT_ZAP_TLS_PORT)?;
+        let (host, port) = parse_zap_host_port(rest, DEFAULT_ZAP_PORT)?;
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
         let _ = tcp.set_nodelay(true);
         let server_name = rustls::ServerName::try_from(host.as_str()).map_err(|_| {
@@ -1202,15 +1214,36 @@ mod tests {
     #[tokio::test]
     async fn send_endpoint_zap_rejects_plaintext_and_legacy_schemes_fail_closed() {
         for bad in [
-            "zap://remote.hanzo.ai:9650",
-            "zap://127.0.0.1:9650",
-            "zap+tcp://127.0.0.1:9650",
-            "zap-http://127.0.0.1:9650",
+            "zap://remote.hanzo.ai:9999",
+            "zap://127.0.0.1:9999",
+            "zap+tcp://127.0.0.1:9999",
+            "zap-http://127.0.0.1:9999",
         ] {
             let err = send_endpoint_zap(bad, "GET", "/v1/node", None, None, None)
                 .await
                 .unwrap_err();
             assert!(err.to_string().contains("fail-closed"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn parse_zap_host_port_defaults_to_canonical_9999_and_rejects_retired_ports() {
+        assert_eq!(DEFAULT_ZAP_PORT, 9999);
+        assert_eq!(
+            parse_zap_host_port("127.0.0.1", DEFAULT_ZAP_PORT).unwrap(),
+            ("127.0.0.1".into(), 9999)
+        );
+        assert_eq!(
+            parse_zap_host_port("hanzod.zt", DEFAULT_ZAP_PORT).unwrap(),
+            ("hanzod.zt".into(), 9999)
+        );
+        assert_eq!(
+            parse_zap_host_port("[::1]", DEFAULT_ZAP_PORT).unwrap(),
+            ("::1".into(), 9999)
+        );
+        for retired in ["127.0.0.1:9181", "127.0.0.1:9182", "127.0.0.1:2379", "[::1]:9182"] {
+            let err = parse_zap_host_port(retired, DEFAULT_ZAP_PORT).unwrap_err();
+            assert!(err.to_string().contains("9999"), "{retired}: {err}");
         }
     }
 }
