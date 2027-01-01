@@ -5,14 +5,14 @@
 //! the work is ready. These are the
 //! operations the API publishes for it, named by the verb a caller uses:
 //!
-//!   start      POST /v1/agent/coding                       → {sessionId, branch, repo}
+//!   start      POST /v1/dev/runs                       → {sessionId, branch, repo}
 //!   progress   GET  /v1/agent/sessions/{id}/progress       → {phase, pct, activity}
-//!   changes    GET  /v1/agent/coding/{session}/changes     → commits, files, pull request
-//!   artifacts  GET  /v1/agent/coding/{session}/artifacts   → what the run saved
-//!   tree       GET  /v1/agent/coding/{session}/tree        → one directory of its repository
-//!   blob       GET  /v1/agent/coding/{session}/blob        → one file of its repository
-//!   steer      POST /v1/agent/coding/{session}/steer       → redirect it with new words
-//!   merge      POST /v1/agent/coding/{session}/merge       → merge its pull request
+//!   changes    GET  /v1/dev/runs/{session}/changes     → commits, files, pull request
+//!   artifacts  GET  /v1/dev/runs/{session}/artifacts   → what the run saved
+//!   tree       GET  /v1/dev/runs/{session}/tree        → one directory of its repository
+//!   blob       GET  /v1/dev/runs/{session}/blob        → one file of its repository
+//!   steer      POST /v1/dev/runs/{session}/steer       → redirect it with new words
+//!   merge      POST /v1/dev/runs/{session}/merge       → merge its pull request
 //!   stop       POST /v1/agent/sessions/{id}/stop           → end it
 //!
 //! `api.hanzo.ai/v1/mcp` offers the same operations as `op`s of its `agent`
@@ -213,7 +213,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             }
             Request {
                 method: Method::POST,
-                path: "/v1/agent/coding".into(),
+                path: "/v1/dev/runs".into(),
                 query: vec![],
                 headers,
                 body: Some(Value::Object(body)),
@@ -241,7 +241,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
         }
         "changes" | "artifacts" => Request {
             method: Method::GET,
-            path: format!("/v1/agent/coding/{}/{}", session_of(args)?, action),
+            path: format!("/v1/dev/runs/{}/{}", session_of(args)?, action),
             query: vec![],
             headers: vec![],
             body: None,
@@ -253,7 +253,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             }
             Request {
                 method: Method::GET,
-                path: format!("/v1/agent/coding/{}/{}", session_of(args)?, action),
+                path: format!("/v1/dev/runs/{}/{}", session_of(args)?, action),
                 query,
                 headers: vec![],
                 body: None,
@@ -263,7 +263,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             let text = said(&args.text).ok_or("text required: the new instruction for the run")?;
             Request {
                 method: Method::POST,
-                path: format!("/v1/agent/coding/{}/steer", session_of(args)?),
+                path: format!("/v1/dev/runs/{}/steer", session_of(args)?),
                 query: vec![],
                 headers: vec![],
                 body: Some(json!({ "text": text })),
@@ -285,7 +285,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
             }
             Request {
                 method: Method::POST,
-                path: format!("/v1/agent/coding/{}/pull", session_of(args)?),
+                path: format!("/v1/dev/runs/{}/pull", session_of(args)?),
                 query: vec![],
                 headers: vec![],
                 body: Some(Value::Object(body)),
@@ -298,7 +298,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
                 .ok_or("seconds required: how much longer the run may work, above zero")?;
             Request {
                 method: Method::POST,
-                path: format!("/v1/agent/coding/{}/extend", session_of(args)?),
+                path: format!("/v1/dev/runs/{}/extend", session_of(args)?),
                 query: vec![],
                 headers: vec![],
                 body: Some(json!({ "seconds": seconds })),
@@ -306,7 +306,7 @@ fn plan(args: &CodingArgs) -> std::result::Result<(String, Request), String> {
         }
         "merge" => Request {
             method: Method::POST,
-            path: format!("/v1/agent/coding/{}/merge", session_of(args)?),
+            path: format!("/v1/dev/runs/{}/merge", session_of(args)?),
             query: vec![],
             headers: vec![],
             body: None,
@@ -503,7 +503,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (r.method, r.path.as_str()),
-            (Method::POST, "/v1/agent/coding")
+            (Method::POST, "/v1/dev/runs")
         );
         assert_eq!(
             r.body.unwrap(),
@@ -540,7 +540,7 @@ mod tests {
         let r = planned(json!({ "action": "extend", "session": "ses-1", "seconds": 300 })).unwrap();
         assert_eq!(
             (r.method, r.path.as_str()),
-            (Method::POST, "/v1/agent/coding/ses-1/extend")
+            (Method::POST, "/v1/dev/runs/ses-1/extend")
         );
         assert_eq!(r.body.unwrap(), json!({ "seconds": 300 }));
         for bad in [json!({ "action": "extend", "session": "ses-1" }), json!({ "action": "extend", "session": "ses-1", "seconds": 0 })] {
@@ -575,7 +575,7 @@ mod tests {
         let r = planned(json!({ "action": "pull", "session": "ses-3" })).unwrap();
         assert_eq!(
             (r.method, r.path.as_str()),
-            (Method::POST, "/v1/agent/coding/ses-3/pull")
+            (Method::POST, "/v1/dev/runs/ses-3/pull")
         );
         assert_eq!(r.body.unwrap(), json!({}));
         let r = planned(json!({
@@ -595,12 +595,12 @@ mod tests {
         let at = |action: &str| planned(json!({ "action": action, "id": "ses-9" })).unwrap();
         assert_eq!(at("progress").path, "/v1/agent/sessions/ses-9/progress");
         assert_eq!(at("stop").path, "/v1/agent/sessions/ses-9/stop");
-        assert_eq!(at("changes").path, "/v1/agent/coding/ses-9/changes");
-        assert_eq!(at("artifacts").path, "/v1/agent/coding/ses-9/artifacts");
+        assert_eq!(at("changes").path, "/v1/dev/runs/ses-9/changes");
+        assert_eq!(at("artifacts").path, "/v1/dev/runs/ses-9/artifacts");
         let merge = at("merge");
         assert_eq!(
             (merge.method, merge.path.as_str(), merge.body),
-            (Method::POST, "/v1/agent/coding/ses-9/merge", None)
+            (Method::POST, "/v1/dev/runs/ses-9/merge", None)
         );
     }
 

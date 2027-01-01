@@ -2,15 +2,15 @@
  * coding — Hanzo Cloud autonomous coding runs as one MCP tool (HIP-0300).
  *
  * Mirrors rust/src/tools/coding_tool.rs 1-to-1:
- *   start      POST /v1/agent/coding                       -> {session, branch}
+ *   start      POST /v1/dev/runs                       -> {session, branch}
  *   progress   GET  /v1/agent/sessions/{id}/progress       -> {phase, pct, activity}
- *   changes    GET  /v1/agent/coding/{session}/changes     -> commits, files, pull request
- *   artifacts  GET  /v1/agent/coding/{session}/artifacts   -> what the run saved
- *   tree       GET  /v1/agent/coding/{session}/tree        -> directory listing
- *   blob       GET  /v1/agent/coding/{session}/blob        -> file contents
- *   steer      POST /v1/agent/coding/{session}/steer       -> redirect live run
- *   pull       POST /v1/agent/coding/{session}/pull        -> open pull request
- *   merge      POST /v1/agent/coding/{session}/merge       -> merge pull request
+ *   changes    GET  /v1/dev/runs/{session}/changes     -> commits, files, pull request
+ *   artifacts  GET  /v1/dev/runs/{session}/artifacts   -> what the run saved
+ *   tree       GET  /v1/dev/runs/{session}/tree        -> directory listing
+ *   blob       GET  /v1/dev/runs/{session}/blob        -> file contents
+ *   steer      POST /v1/dev/runs/{session}/steer       -> redirect live run
+ *   pull       POST /v1/dev/runs/{session}/pull        -> open pull request
+ *   merge      POST /v1/dev/runs/{session}/merge       -> merge pull request
  *   extend     POST /v1/agent/sessions/{id}/extend         -> extend timeoutSeconds
  *   stop       POST /v1/agent/sessions/{id}/stop           -> end run
  */
@@ -64,7 +64,7 @@ function fail(action: string, code: string, message: string): ToolResult {
 export const codingTool: Tool = {
   name: 'coding',
   description:
-    'Autonomous coding runs on Hanzo Cloud (/v1/agent/coding): start {repo, prompt} returns {session, branch}; poll progress {session}; inspect changes, artifacts, tree, blob; steer, pull, merge, extend, or stop.',
+    'Autonomous coding runs on Hanzo Cloud (/v1/dev/runs): start {repo, prompt} returns {session, branch}; poll progress {session}; inspect changes, artifacts, tree, blob; steer, pull, merge, extend, or stop.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -187,7 +187,7 @@ export const codingTool: Tool = {
           const repo = String(args.repo ?? '').trim();
           if (!repo && !after) return fail('start', 'INVALID_ARGS', 'repo (or after) required');
           method = 'POST';
-          urlPath = '/v1/agent/coding';
+          urlPath = '/v1/dev/runs';
           body = { prompt };
           if (repo) body.repo = repo;
           if (after) body.after = after;
@@ -222,24 +222,24 @@ export const codingTool: Tool = {
         }
         case 'changes': {
           const s = sessionOf(args);
-          urlPath = `/v1/agent/coding/${s}/changes`;
+          urlPath = `/v1/dev/runs/${s}/changes`;
           break;
         }
         case 'artifacts': {
           const s = sessionOf(args);
-          urlPath = `/v1/agent/coding/${s}/artifacts`;
+          urlPath = `/v1/dev/runs/${s}/artifacts`;
           break;
         }
         case 'tree': {
           const s = sessionOf(args);
           const q = args.path ? `?path=${encodeURIComponent(String(args.path))}` : '';
-          urlPath = `/v1/agent/coding/${s}/tree${q}`;
+          urlPath = `/v1/dev/runs/${s}/tree${q}`;
           break;
         }
         case 'blob': {
           const s = sessionOf(args);
           if (!args.path) return fail('blob', 'INVALID_ARGS', 'path required');
-          urlPath = `/v1/agent/coding/${s}/blob?path=${encodeURIComponent(String(args.path))}`;
+          urlPath = `/v1/dev/runs/${s}/blob?path=${encodeURIComponent(String(args.path))}`;
           break;
         }
         case 'steer': {
@@ -247,14 +247,14 @@ export const codingTool: Tool = {
           const text = String(args.text ?? args.message ?? '').trim();
           if (!text) return fail('steer', 'INVALID_ARGS', 'text required');
           method = 'POST';
-          urlPath = `/v1/agent/coding/${s}/steer`;
+          urlPath = `/v1/dev/runs/${s}/steer`;
           body = { text };
           break;
         }
         case 'pull': {
           const s = sessionOf(args);
           method = 'POST';
-          urlPath = `/v1/agent/coding/${s}/pull`;
+          urlPath = `/v1/dev/runs/${s}/pull`;
           body = {};
           for (const k of ['title', 'body', 'base', 'draft']) {
             if (args[k] !== undefined) body[k] = args[k];
@@ -264,7 +264,7 @@ export const codingTool: Tool = {
         case 'merge': {
           const s = sessionOf(args);
           method = 'POST';
-          urlPath = `/v1/agent/coding/${s}/merge`;
+          urlPath = `/v1/dev/runs/${s}/merge`;
           body = {};
           break;
         }
@@ -274,7 +274,7 @@ export const codingTool: Tool = {
             return fail('extend', 'INVALID_ARGS', 'positive seconds required');
           }
           method = 'POST';
-          urlPath = `/v1/agent/sessions/${s}/extend`;
+          urlPath = `/v1/dev/runs/${s}/extend`;
           body = { seconds: args.seconds };
           break;
         }

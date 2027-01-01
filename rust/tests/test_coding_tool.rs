@@ -145,7 +145,7 @@ async fn each_action_is_one_request_at_its_own_path() {
         json!({ "action": "start", "repo": "hanzoai/social", "prompt": "fix the footer", "after": "ses-6", "timeoutSeconds": 3600 }),
     )
     .await;
-    assert_eq!(seen.start, "POST /v1/agent/coding HTTP/1.1");
+    assert_eq!(seen.start, "POST /v1/dev/runs HTTP/1.1");
     assert_eq!(
         seen.headers.get("authorization").map(String::as_str),
         Some("Bearer sk-test")
@@ -176,7 +176,7 @@ async fn each_action_is_one_request_at_its_own_path() {
         json!({ "action": "changes", "session": "ses-7" }),
     )
     .await;
-    assert_eq!(seen.start, "GET /v1/agent/coding/ses-7/changes HTTP/1.1");
+    assert_eq!(seen.start, "GET /v1/dev/runs/ses-7/changes HTTP/1.1");
     assert_eq!(out["data"], pull);
 
     // steer → the new words as `text`.
@@ -185,7 +185,7 @@ async fn each_action_is_one_request_at_its_own_path() {
         json!({ "action": "steer", "session": "ses-7", "text": "also add tests" }),
     )
     .await;
-    assert_eq!(seen.start, "POST /v1/agent/coding/ses-7/steer HTTP/1.1");
+    assert_eq!(seen.start, "POST /v1/dev/runs/ses-7/steer HTTP/1.1");
     assert_eq!(seen.body.unwrap(), json!({ "text": "also add tests" }));
 
     // pull → the pull request, with only what was said.
@@ -194,7 +194,7 @@ async fn each_action_is_one_request_at_its_own_path() {
         json!({ "action": "pull", "session": "ses-7", "title": "Header" }),
     )
     .await;
-    assert_eq!(seen.start, "POST /v1/agent/coding/ses-7/pull HTTP/1.1");
+    assert_eq!(seen.start, "POST /v1/dev/runs/ses-7/pull HTTP/1.1");
     assert_eq!(seen.body.unwrap(), json!({ "title": "Header" }));
 
     // merge → bodyless.
@@ -203,7 +203,7 @@ async fn each_action_is_one_request_at_its_own_path() {
         json!({ "action": "merge", "session": "ses-7" }),
     )
     .await;
-    assert_eq!(seen.start, "POST /v1/agent/coding/ses-7/merge HTTP/1.1");
+    assert_eq!(seen.start, "POST /v1/dev/runs/ses-7/merge HTTP/1.1");
     assert!(seen.body.is_none());
 
     // stop → the session route, with the reason as `message`.
@@ -223,7 +223,7 @@ async fn each_action_is_one_request_at_its_own_path() {
     .await;
     assert_eq!(
         seen.start,
-        "GET /v1/agent/coding/ses-7/blob?path=src/a%20b.rs HTTP/1.1"
+        "GET /v1/dev/runs/ses-7/blob?path=src/a%20b.rs HTTP/1.1"
     );
 }
 
@@ -295,7 +295,7 @@ async fn an_issue_in_another_repository_reaches_cloud_as_written() {
         json!({ "action": "start", "repo": "hanzoai/iam", "prompt": "verify the signature", "issue": "hanzo-inc/cloud#464" }),
     )
     .await;
-    assert_eq!(seen.start, "POST /v1/agent/coding HTTP/1.1");
+    assert_eq!(seen.start, "POST /v1/dev/runs HTTP/1.1");
     assert_eq!(
         seen.body.unwrap(),
         json!({ "prompt": "verify the signature", "repo": "hanzoai/iam", "issue": "hanzo-inc/cloud#464" })
@@ -317,7 +317,7 @@ async fn start_forwards_budget_micro_usd_and_idempotency_key_and_rejects_non_pos
         }),
     )
     .await;
-    assert_eq!(seen.start, "POST /v1/agent/coding HTTP/1.1");
+    assert_eq!(seen.start, "POST /v1/dev/runs HTTP/1.1");
     assert_eq!(
         seen.headers.get("idempotency-key").map(String::as_str),
         Some("idem-coding-budget-1")

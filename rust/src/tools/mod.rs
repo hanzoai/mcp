@@ -199,7 +199,7 @@ pub fn list_tools() -> Vec<ToolEntry> {
         ToolEntry { name: "memory".into(), description: "Persistent memory & recall".into(), category: ToolCategory::Memory },
         ToolEntry { name: "tasks".into(), description: "Local private session todo list".into(), category: ToolCategory::Tasks },
         ToolEntry { name: "tracker".into(), description: "Cloud /v1/tracker boards & work items".into(), category: ToolCategory::Tracker },
-        ToolEntry { name: "coding".into(), description: "Cloud /v1/agent/coding autonomous runs".into(), category: ToolCategory::Coding },
+        ToolEntry { name: "coding".into(), description: "Cloud /v1/dev/runs autonomous runs".into(), category: ToolCategory::Coding },
         ToolEntry { name: "research".into(), description: "Source-cited web research".into(), category: ToolCategory::Research },
         ToolEntry { name: "science".into(), description: "Hanzo Science fleet runs, studies, evidence & candidates".into(), category: ToolCategory::Science },
         ToolEntry { name: "rsi".into(), description: "Pure-Rust Recursive Self-Improvement (RSI) toolkit enforcing HIP-0369 §14 boundaries".into(), category: ToolCategory::Rsi },

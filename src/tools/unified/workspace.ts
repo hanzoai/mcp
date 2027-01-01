@@ -210,7 +210,7 @@ export const workspaceTool: Tool = {
               memory: 'Persistent memory & recall: store, recall, search, list, delete',
               tasks: 'Local private session todo list (~/.hanzo/todos.json): list, add, update, complete, clear',
               tracker: 'Cloud /v1/tracker boards & issues: boards, issues, create, update',
-              coding: 'Cloud /v1/agent/coding autonomous runs: start, progress, changes, artifacts, tree, blob, steer, pull, merge, stop',
+              coding: 'Cloud /v1/dev/runs autonomous runs: start, progress, changes, artifacts, tree, blob, steer, pull, merge, stop',
               research: 'Source-cited web research: one question',
               science: 'Hanzo Science: run, record, start, runs, status, cancel, machines, live, scientists, studies, hypotheses, ledger, evidence, artifacts, candidates, compare, correlate, evaluations, lineage, replicate, release_status',
               skills: 'Hanzo Skills search, detection & SKILL.md installer: search, detect, get, install, list',

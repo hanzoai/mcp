@@ -1,6 +1,6 @@
 /**
  * Unit tests for canonical `coding` tool:
- *   - `start` accepts and forwards `budget_micro_usd` and `idempotency_key` verbatim to POST /v1/agent/coding
+ *   - `start` accepts and forwards `budget_micro_usd` and `idempotency_key` verbatim to POST /v1/dev/runs
  *   - Rejects invalid `budget_micro_usd` (<= 0 or non-integer) without network calls
  *   - Rereads `HANZO_API_KEY_FILE` on atomic rotation and fails closed when missing, empty, or whitespace-only
  */
@@ -95,7 +95,7 @@ describe('coding tool budget_micro_usd, idempotency_key, and credential file fai
     });
   });
 
-  test('start forwards budget_micro_usd and idempotency_key verbatim to POST /v1/agent/coding', async () => {
+  test('start forwards budget_micro_usd and idempotency_key verbatim to POST /v1/dev/runs', async () => {
     nextResponses = [{ body: { sessionId: 'ses-budget-1', branch: 'agent/ses-budget-1' } }];
 
     const res = await codingTool.handler({
@@ -112,7 +112,7 @@ describe('coding tool budget_micro_usd, idempotency_key, and credential file fai
 
     expect(recorded).toHaveLength(1);
     expect(recorded[0].method).toBe('POST');
-    expect(recorded[0].pathname).toBe('/v1/agent/coding');
+    expect(recorded[0].pathname).toBe('/v1/dev/runs');
     expect(recorded[0].headers['authorization']).toBe('Bearer sk-ts-coding');
     expect(recorded[0].headers['idempotency-key']).toBe('idem-coding-1');
     expect(JSON.parse(recorded[0].body)).toEqual({
