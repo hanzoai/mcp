@@ -24,6 +24,10 @@ pub use denoise::{DenoiseConfig, DenoiseMode, SpectralDenoiser};
 pub use echo::{Echo, NlmsAec, NlmsConfig, NlmsStats};
 pub use hear::{EarConfig, EarKind};
 pub use say::{LuxTts, LuxTtsConfig, MouthConfig, MouthKind, VoicePrompt};
+pub use turn::{
+    PacingDecision, PacingReason, ProsodyCues, SemanticTurnPacer, SemanticTurnPacerConfig,
+    TurnPace,
+};
 
 /// Every model here hears 16 kHz mono.
 pub const RATE: u32 = 16_000;

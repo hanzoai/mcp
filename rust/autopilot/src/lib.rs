@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub mod apps;
 pub mod ask;
 pub mod brain;
+pub mod frame_delta;
 pub mod guard;
 pub mod memory;
 pub mod pilot;
@@ -16,6 +17,10 @@ pub mod screen_stream;
 pub mod seat;
 pub mod terminals;
 
+pub use frame_delta::{
+    compute_frame_delta, ActionOutcome, ActionTarget, ActionVerification, ActionVerifier,
+    ActionVerifierConfig, FrameDelta, FrameDeltaConfig, FrameDeltaDetector, NormRect, TileGrid,
+};
 pub use hanzo_computer::{Act, Element, Native, Rect, Role, Tree, Window};
 pub use preempt::{
     AgentActionLease, InputDisposition, PreemptConfig, PreemptReason, PreemptState, PreemptYield,

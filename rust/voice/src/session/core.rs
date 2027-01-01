@@ -8,7 +8,7 @@ use anyhow::Result;
 use crate::{
     denoise::{DenoiseMode, SpectralDenoiser},
     echo::Echo,
-    turn::{Turn, Turns, FRAME},
+    turn::{PacingDecision, SemanticTurnPacer, Turn, Turns, FRAME},
     vad::Vad,
     wake::Wake,
     words::{
@@ -240,6 +240,16 @@ impl Core {
     /// Active acoustic echo canceller instance.
     pub fn echo(&self) -> &Echo {
         &self.echo
+    }
+
+    /// Configures the semantic/prosody-aware end-of-turn pacer.
+    pub fn set_turn_pacer(&mut self, pacer: SemanticTurnPacer) {
+        self.turns.set_pacer(pacer);
+    }
+
+    /// Active semantic end-of-turn pacing decision for the in-progress turn, if any.
+    pub fn active_turn_pacing(&self) -> Option<PacingDecision> {
+        self.turns.active_pacing()
     }
 
     /// `Settings.stay`.
@@ -546,6 +556,7 @@ impl Core {
         if plain(&shown).is_empty() {
             return Vec::new();
         }
+        self.turns.update_semantic_hint(&shown);
         vec![Effect::Tell(Event::Partial(shown))]
     }
 
@@ -660,7 +671,9 @@ impl Core {
                 }
                 self.stop(&mut effects);
             } else if !text.is_empty() && !overheard && !own && (!only || finishes) {
-                effects.push(Effect::Tell(Event::Early(self.shown(follows, text))));
+                let shown = self.shown(follows, text);
+                self.turns.update_semantic_hint(&shown);
+                effects.push(Effect::Tell(Event::Early(shown)));
             }
             return effects;
         }

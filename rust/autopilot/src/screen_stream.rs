@@ -9,6 +9,10 @@
 //!   return stack-allocated [`FrameBurst`] handles without heap allocation.
 //! - Fast `O(W*H)` L1 pixel delta with 8-byte word-skipping + 64-bit dHash.
 
+use crate::frame_delta::{
+    ActionTarget, ActionVerification, ActionVerifier, FrameDelta, FrameDeltaConfig,
+    FrameDeltaDetector,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::atomic::{compiler_fence, Ordering};
@@ -394,6 +398,57 @@ impl ScreenStreamRingBuffer {
         }
         let idx = (self.write_idx + self.config.capacity - 1) % self.config.capacity;
         Some(&self.slots[idx])
+    }
+
+    /// Returns the retained frame immediately preceding [`Self::latest`], if any.
+    pub fn previous(&self) -> Option<&ScreenFrame> {
+        if self.len < 2 {
+            return None;
+        }
+        let idx = (self.write_idx + self.config.capacity - 2) % self.config.capacity;
+        Some(&self.slots[idx])
+    }
+
+    /// Computes tile-grid [`FrameDelta`] between the last two retained frames in RAM.
+    pub fn latest_frame_delta(&self, config: FrameDeltaConfig) -> Option<FrameDelta> {
+        let curr = self.latest()?;
+        match self.previous() {
+            Some(prev) => FrameDeltaDetector::new(config).detect_frames(prev, curr).ok(),
+            None => Some(FrameDelta::full(config.grid)),
+        }
+    }
+
+    /// Verifies a UI action comparing `previous` vs `latest` frames strictly in RAM.
+    pub fn verify_last_action(
+        &self,
+        target: ActionTarget,
+        verifier: &ActionVerifier,
+    ) -> Option<ActionVerification> {
+        verifier.verify_frames(self.previous()?, self.latest()?, target).ok()
+    }
+
+    /// Ingests a frame and returns both the [`StreamDecision`] and tile-grid [`FrameDelta`].
+    pub fn push_frame_with_delta(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+        pixels: &[u8],
+        timestamp_ms: u64,
+        delta_config: FrameDeltaConfig,
+    ) -> Result<(StreamDecision<'_>, FrameDelta), ScreenStreamError> {
+        validate_buffer(width, height, format, pixels)?;
+        let delta = match self.latest() {
+            Some(prev)
+                if prev.width == width && prev.height == height && prev.format == format =>
+            {
+                FrameDeltaDetector::new(delta_config)
+                    .detect(prev.pixels(), pixels, width, height, format)?
+            }
+            _ => FrameDelta::full(delta_config.grid),
+        };
+        let decision = self.push_frame(width, height, format, pixels, timestamp_ms)?;
+        Ok((decision, delta))
     }
 
     /// Convenience wrapper accepting a [`hanzo_computer::Shot`] directly.
