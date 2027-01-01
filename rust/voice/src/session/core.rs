@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use crate::{
+    barge_in::{AcousticTick, BargeInController, BargeInDecision, SemanticClass},
     denoise::{DenoiseMode, SpectralDenoiser},
     echo::Echo,
     repair::TranscriptRepairer,
-    turn::{PacingDecision, SemanticTurnPacer, Turn, Turns, FRAME},
+    turn::{PacingDecision, SemanticTurnPacer, Turn, Turns, FRAME, FRAME_MS},
     vad::Vad,
     wake::Wake,
     words::{
@@ -118,6 +119,10 @@ pub struct Core {
     alone: bool,
     corrections: Vec<Correction>,
     repairer: TranscriptRepairer,
+    barge_in: BargeInController,
+    backchannel_aware_barge_in: bool,
+    barge_in_interrupted: bool,
+    noise_floor_rms: f32,
     /// Words were last made faster than they were said.
     fast: bool,
     /// A `Glance` is under way, and how much sound it or one before it had.
@@ -224,6 +229,10 @@ impl Core {
             alone: false,
             corrections: Vec::new(),
             repairer: TranscriptRepairer::new(),
+            barge_in: BargeInController::new(),
+            backchannel_aware_barge_in: false,
+            barge_in_interrupted: false,
+            noise_floor_rms: 0.002,
             fast: false,
             glancing: false,
             glanced: 0,
@@ -289,6 +298,49 @@ impl Core {
         &mut self.repairer
     }
 
+    /// Enables or disables acoustic-semantic backchannel-aware barge-in gating.
+    ///
+    /// When `false` (default), any detected speech onset while speaking immediately
+    /// emits `Effect::Quiet`. When `true`, [`BargeInController`] ducks TTS (`-4 dB`)
+    /// on listener backchannels and emits `Effect::Quiet` only on true barge-ins.
+    pub fn set_backchannel_aware_barge_in(&mut self, enabled: bool) {
+        self.backchannel_aware_barge_in = enabled;
+        self.barge_in.set_tts_speaking(self.speaking);
+    }
+
+    #[inline]
+    pub fn backchannel_aware_barge_in(&self) -> bool {
+        self.backchannel_aware_barge_in
+    }
+
+    /// Installs a custom-configured [`BargeInController`].
+    pub fn set_barge_in_controller(&mut self, mut controller: BargeInController) {
+        controller.set_tts_speaking(self.speaking);
+        self.barge_in = controller;
+    }
+
+    #[inline]
+    pub fn barge_in(&self) -> &BargeInController {
+        &self.barge_in
+    }
+
+    #[inline]
+    pub fn barge_in_mut(&mut self) -> &mut BargeInController {
+        &mut self.barge_in
+    }
+
+    /// Most recent acoustic-semantic barge-in decision while TTS is active.
+    #[inline]
+    pub fn barge_in_decision(&self) -> BargeInDecision {
+        self.barge_in.last_decision()
+    }
+
+    /// Current smoothed TTS ducking attenuation in dB (`0.0` normal, `-4.0` during backchannel).
+    #[inline]
+    pub fn tts_duck_gain_db(&self) -> f32 {
+        self.barge_in.smoothed_gain_db()
+    }
+
     /// Whether the last words were made faster than they were said, which is
     /// when words are read while a person speaks.
     pub fn pace(&mut self, fast: bool) {
@@ -350,6 +402,8 @@ impl Core {
     /// The speaker began or finished a reply.
     pub fn speaking(&mut self, speaking: bool) {
         self.speaking = speaking;
+        self.barge_in_interrupted = false;
+        self.barge_in.set_tts_speaking(speaking);
     }
 
     /// The person has been asked; a yes or no from now on answers it.
@@ -371,6 +425,7 @@ impl Core {
             self.replies.remove(0);
         }
         self.replies.push(words(text));
+        self.barge_in.set_tts_utterance(text);
     }
 
     /// Whether most of what was heard is what voice itself just said.
@@ -438,8 +493,34 @@ impl Core {
         Ok(effects)
     }
 
+    #[inline]
+    fn maybe_barge_in_quiet(&mut self, decision: BargeInDecision, effects: &mut Vec<Effect>) {
+        if self.backchannel_aware_barge_in
+            && decision.is_interrupt()
+            && !self.barge_in_interrupted
+        {
+            self.barge_in_interrupted = true;
+            effects.push(Effect::Quiet);
+        }
+    }
+
     fn block(&mut self, frame: &[f32], now: Instant, effects: &mut Vec<Effect>) -> Result<()> {
         let speech = self.vad.speech(frame)?;
+        if speech < 0.25 && !frame.is_empty() {
+            let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+            self.noise_floor_rms = (0.95 * self.noise_floor_rms + 0.05 * rms).max(5e-4);
+        }
+        if self.speaking {
+            let tick = AcousticTick::from_audio_frame(
+                frame,
+                speech,
+                self.noise_floor_rms,
+                self.echo.double_talk(),
+                FRAME_MS,
+            );
+            let decision = self.barge_in.tick_acoustic(tick);
+            self.maybe_barge_in_quiet(decision, effects);
+        }
         self.lead.extend_from_slice(frame);
         let excess = self.lead.len().saturating_sub(13 * FRAME);
         self.lead.drain(..excess);
@@ -448,7 +529,7 @@ impl Core {
         match turn {
             Some(Turn::Started) => {
                 self.turn += 1;
-                if self.speaking {
+                if self.speaking && !self.backchannel_aware_barge_in {
                     effects.push(Effect::Quiet);
                 }
                 let awake = self.awake.is_some_and(|until| now < until);
@@ -538,11 +619,13 @@ impl Core {
             return;
         }
         let waiting = self.wake.is_some();
-        let Some(current) = self
-            .current
-            .as_ref()
-            .filter(|c| c.wanted && !c.only && !c.early && !c.over && !c.overheard(waiting))
-        else {
+        let Some(current) = self.current.as_ref().filter(|c| {
+            c.wanted
+                && !c.only
+                && !c.early
+                && (!c.over || self.backchannel_aware_barge_in)
+                && !c.overheard(waiting)
+        }) else {
             return;
         };
         let sound = self.turns.sound();
@@ -579,7 +662,15 @@ impl Core {
             return Vec::new();
         }
         self.turns.update_semantic_hint(&shown);
-        vec![Effect::Tell(Event::Partial(shown))]
+        let mut effects = Vec::with_capacity(2);
+        if self.speaking {
+            let decision = self
+                .barge_in
+                .update_partial_transcript_with(&shown, &self.repairer);
+            self.maybe_barge_in_quiet(decision, &mut effects);
+        }
+        effects.push(Effect::Tell(Event::Partial(shown)));
+        effects
     }
 
     /// `text` as it is shown: after the words it finishes, put right.
@@ -704,6 +795,12 @@ impl Core {
             } else if !text.is_empty() && !overheard && !own && (!only || finishes) {
                 let shown = self.shown(follows, text);
                 self.turns.update_semantic_hint(&shown);
+                if self.speaking {
+                    let decision = self
+                        .barge_in
+                        .update_partial_transcript_with(&shown, &self.repairer);
+                    self.maybe_barge_in_quiet(decision, &mut effects);
+                }
                 effects.push(Effect::Tell(Event::Early(shown)));
             }
             return effects;
@@ -794,6 +891,16 @@ impl Core {
         let stop = whole == Some(Word::Stop) || ((overheard || own) && stops(self.language, &text));
         if stop {
             return self.stop(effects);
+        }
+        if self.backchannel_aware_barge_in
+            && pending.over
+            && !self.barge_in_interrupted
+            && held.is_none()
+            && self.question.is_none()
+            && self.barge_in.classify_text_with(&text, &self.repairer)
+                == SemanticClass::Backchannel
+        {
+            return;
         }
         // While a question waits, "no, the other one" is a no, and "yes, and
         // then we left" is neither an answer nor a request.

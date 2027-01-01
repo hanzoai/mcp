@@ -412,3 +412,61 @@ fn core_applies_context_aware_phonetic_asr_repair_and_bias_lexicon() {
         ["open Ghostty"]
     );
 }
+
+#[test]
+fn core_backchannel_aware_barge_in_ducks_acknowledgements_and_interrupts_commands() {
+    use hanzo_voice::{BargeInDecision, InterruptReason};
+
+    let mut room = Room::new();
+    room.core.set_backchannel_aware_barge_in(true);
+    room.core.pace(true);
+    room.core.speaking(true);
+    room.core.reply("Here is the deployment status for staging.");
+
+    // Brief (~256 ms) vocalization while TTS plays: ducks without cutting off TTS.
+    let brief = &sentence()[..4_096];
+    let effects = room.utter(brief);
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Quiet)),
+        "brief backchannel must not emit Effect::Quiet"
+    );
+    for e in &effects {
+        if let Effect::Glance(job) = e {
+            let g = room.core.glanced(job.turn, "mm-hmm".into());
+            assert!(
+                !g.iter().any(|ef| matches!(ef, Effect::Quiet)),
+                "backchannel glance must not cut off TTS"
+            );
+        }
+    }
+    let events = room.write(effects, "mm-hmm");
+    assert!(
+        requests(&events).is_empty(),
+        "pure backchannel over active TTS must not become a user command: {events:?}"
+    );
+
+    // Streaming partial redirect immediately interrupts TTS with Effect::Quiet.
+    room.core.speaking(true);
+    let mut effects = room.hear(&quiet(500));
+    effects.extend(room.hear(&sentence()[..5_120]));
+    let glance_turn = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Glance(job) => Some(job.turn),
+            _ => None,
+        })
+        .expect("expected Glance job during active speaking with backchannel_aware_barge_in");
+    let partial_effects = room
+        .core
+        .glanced(glance_turn, "actually open Notes".into());
+    assert!(
+        partial_effects.iter().any(|e| matches!(e, Effect::Quiet)),
+        "redirect partial must emit Effect::Quiet immediately"
+    );
+    assert_eq!(
+        room.core.barge_in_decision(),
+        BargeInDecision::Interrupt {
+            reason: InterruptReason::RedirectIntent
+        }
+    );
+}

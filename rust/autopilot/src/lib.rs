@@ -17,6 +17,7 @@ pub mod safety_gate;
 pub mod screen_stream;
 pub mod seat;
 pub mod terminals;
+pub mod vision_schedule;
 
 pub use frame_delta::{
     compute_frame_delta, ActionOutcome, ActionTarget, ActionVerification, ActionVerifier,
@@ -38,6 +39,11 @@ pub use screen_stream::{
     compute_dhash, compute_frame_diff, compute_l1_delta, FrameBurst, FrameDiffMetrics, PixelFormat,
     ScreenFrame, ScreenStreamConfig, ScreenStreamError, ScreenStreamRingBuffer, StreamDecision,
     StreamStats, MAX_BURST_FRAMES,
+};
+pub use vision_schedule::{
+    AdaptiveFrameScheduler, CaptureTier, ScheduleDecision, ScheduleReason, SchedulerConfig,
+    SchedulerSignals, SchedulerTelemetry, BURST_INTERVAL_US, IDLE_INTERVAL_US,
+    INTERACTIVE_INTERVAL_US, WATCH_INTERVAL_US,
 };
 
 /// How far it may go. Manual is the default and proposes only. Cowork runs a
