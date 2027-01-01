@@ -120,6 +120,37 @@ describe('fs', () => {
     expect(parsePatch('*** Delete File: x')).toEqual([{ op: 'delete', path: 'x', hunks: [], content: '' }]);
   });
 
+  // Same cases as rust/tests/test_fs_tools.rs: one grammar, one behaviour.
+  const update = async (name: string, before: string, hunks: string) => {
+    fs.writeFileSync(at(name), before);
+    const r = await call({ action: 'patch', input: `*** Begin Patch\n*** Update File: ${at(name)}\n${hunks}\n*** End Patch` });
+    return { result: r.data.results[0], after: fs.readFileSync(at(name), 'utf8') };
+  };
+  const twoFns = 'def f():\n    x = 1\ndef g():\n    x = 1\n';
+
+  test('patch replaces after its anchor, not at the first match', async () => {
+    const r = await update('r.py', twoFns, '@@ def g():\n-    x = 1\n+    x = 2');
+    expect(r.result).toMatchObject({ success: true, hunks_applied: 1 });
+    expect(r.after).toBe('def f():\n    x = 1\ndef g():\n    x = 2\n');
+    expect((await update('r.py', twoFns, '@@ def g():\n-def g():\n+def h():')).after).toBe('def f():\n    x = 1\ndef h():\n    x = 1\n');
+    expect((await update('r.py', twoFns, '@@ -1,2 +1,2 @@\n-def f():\n+def e():')).after).toBe('def e():\n    x = 1\ndef g():\n    x = 1\n');
+    expect((await update('r.py', '\nold\n', '@@\n \n-old\n+new')).after).toBe('\nnew\n');
+  });
+
+  test('patch fails and writes nothing when an anchor or a context is missing', async () => {
+    const anchor = await update('m.py', twoFns, '@@ def missing():\n-    x = 1\n+    x = 2');
+    expect(anchor.result).toMatchObject({ success: false, error: expect.stringContaining('anchor not found') });
+    expect(anchor.after).toBe(twoFns);
+    const context = await update('m.py', twoFns, '@@\n-def f():\n+def e():\n@@\n-nope\n+x');
+    expect(context.result).toMatchObject({ success: false, error: expect.stringContaining('Hunk 2') });
+    expect(context.after).toBe(twoFns);
+  });
+
+  test('patch inserts right after its anchor', async () => {
+    expect((await update('i.txt', 'a\nb\n', '@@ a\n+new')).after).toBe('a\nnew\nb\n');
+    expect((await update('i.txt', 'a\nb\n', '@@\n+new')).after).toBe('a\nb\nnew\n');
+  });
+
   test('mv, mkdir and a guarded rm', async () => {
     expect((await call({ action: 'mkdir', uri: at('x/y') })).data.created).toBe(true);
     expect((await call({ action: 'mkdir', uri: at('x/y') })).data.created).toBe(false);
