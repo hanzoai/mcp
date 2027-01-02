@@ -575,7 +575,7 @@ const NATIVE_SF_SLOTS: usize = 32;
 
 const NATIVE_ZAP_MAX_FRAME: u32 = 64 << 20;
 pub const DEFAULT_ZAP_PORT: u16 = 9999;
-const RETIRED_ZAP_PORTS: &[u16] = &[9181, 9182, 2379];
+const RETIRED_ZAP_PORTS: &[u16] = &[9181, 9182, 2379, 9651, 9998];
 
 /// Resolve an existing local `hanzod.zap.sock` path (checking `HANZO_DATA_DIR`,
 /// `HANZO_HOME/node`, `~/.hanzo/node`, `~/.hanzo`, and `~/.local/share/hanzo`).
@@ -1241,7 +1241,15 @@ mod tests {
             parse_zap_host_port("[::1]", DEFAULT_ZAP_PORT).unwrap(),
             ("::1".into(), 9999)
         );
-        for retired in ["127.0.0.1:9181", "127.0.0.1:9182", "127.0.0.1:2379", "[::1]:9182"] {
+        for retired in [
+            "local.zt:9181",
+            "local.zt:9182",
+            "local.zt:2379",
+            "local.zt:9651",
+            "local.zt:9998",
+            "127.0.0.1:9182",
+            "[::1]:9182",
+        ] {
             let err = parse_zap_host_port(retired, DEFAULT_ZAP_PORT).unwrap_err();
             assert!(err.to_string().contains("9999"), "{retired}: {err}");
         }

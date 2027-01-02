@@ -563,8 +563,8 @@ answered `initialize` in 52.7s with them as optional dependencies (241 packages)
 The browser is reached the way Python `hanzo-mcp` reaches it: through this
 login's ZAP router (zapd, HIP-0069). An fcntl lock on
 `$XDG_RUNTIME_DIR/zap/zapd.lock` elects one process as router; it owns
-`zapd.sock` and the loopback door (9998, else 21000-21007) that admits the
-Hanzo extension's Blink origin without pairing. The extension registers as
+`zapd.sock` (local ZAP UDS) and the multiplexed canonical `:9999` ZAP door
+that admits the Hanzo extension's origin without pairing. The extension registers as
 `browser/<host>/<engine>-<id>`; a command is one ROUTE (method + string
 params, the extension's `decodeCmd` body) answered by one RESPONSE (JSON, or
 `ERR:<why>`).
