@@ -1,5 +1,5 @@
-//! "Hey Hanzo", or the name alone when asked, found by a 3 MB keyword model (sherpa-onnx gigaspeech,
-//! Apache-2.0) that runs only while someone is speaking.
+//! "Hey Autopilot" (and legacy "Hey Hanzo"), or the name alone when asked, found by a 3 MB keyword
+//! model (sherpa-onnx gigaspeech, Apache-2.0) that runs only while someone is speaking.
 
 use std::path::Path;
 
@@ -12,14 +12,29 @@ use crate::{
     turn::FRAME,
 };
 
-pub const PHRASE: &str = "Hey Hanzo";
+pub const PHRASE: &str = "Hey Autopilot";
 /// The ways the model's tokens may spell the phrase.
 const SPELLINGS: &[&[&str]] = &[
+    // "Hey Autopilot" / "Hey Auto Pilot"
+    &["▁HE", "Y", "▁A", "U", "T", "O", "P", "IL", "O", "T"],
+    &["▁HE", "Y", "▁A", "U", "T", "O", "P", "I", "LO", "T"],
+    &["▁HE", "Y", "▁A", "U", "T", "O", "▁PI", "LO", "T"],
+    &["▁HE", "Y", "▁A", "U", "T", "O", "▁P", "IL", "O", "T"],
+    // Legacy "Hey Hanzo"
     &["▁HE", "Y", "▁HA", "N", "Z", "O"],
     &["▁HE", "Y", "▁", "H", "AN", "Z", "O"],
 ];
 /// The ways they may spell the name by itself.
-const NAME: &[&[&str]] = &[&["▁HA", "N", "Z", "O"], &["▁", "H", "AN", "Z", "O"]];
+const NAME: &[&[&str]] = &[
+    // "Autopilot" / "Auto Pilot"
+    &["▁A", "U", "T", "O", "P", "IL", "O", "T"],
+    &["▁A", "U", "T", "O", "P", "I", "LO", "T"],
+    &["▁A", "U", "T", "O", "▁PI", "LO", "T"],
+    &["▁A", "U", "T", "O", "▁P", "IL", "O", "T"],
+    // Legacy "Hanzo"
+    &["▁HA", "N", "Z", "O"],
+    &["▁", "H", "AN", "Z", "O"],
+];
 
 /// Feature frames the encoder takes at once, and how far it moves.
 const CHUNK: usize = 45;
@@ -133,6 +148,29 @@ pub struct Wake {
     mel: Mel,
 }
 
+fn token_id(tokens_txt: &str, token: &str) -> Result<usize> {
+    tokens_txt
+        .lines()
+        .filter_map(|l| l.rsplit_once(' '))
+        .find(|(t, _)| *t == token)
+        .and_then(|(_, i)| i.parse::<usize>().ok())
+        .with_context(|| format!("the wake model has no token `{token}`"))
+}
+
+fn build_follows(tokens_txt: &str, alone: bool) -> Result<Vec<Follow>> {
+    SPELLINGS
+        .iter()
+        .chain(NAME.iter().filter(|_| alone))
+        .map(|s| {
+            Ok(Follow::new(
+                s.iter()
+                    .map(|t| token_id(tokens_txt, t))
+                    .collect::<Result<_>>()?,
+            ))
+        })
+        .collect()
+}
+
 /// Quiet put before and after speech, so the model sees its edges.
 const EDGE: usize = 6_400;
 
@@ -143,18 +181,7 @@ impl Wake {
             |part: &str| dir.join(format!("{part}-epoch-12-avg-2-chunk-16-left-64.int8.onnx"));
         let list =
             std::fs::read_to_string(dir.join("tokens.txt")).context("cannot read tokens.txt")?;
-        let id = |token: &str| {
-            list.lines()
-                .filter_map(|l| l.rsplit_once(' '))
-                .find(|(t, _)| *t == token)
-                .and_then(|(_, i)| i.parse::<usize>().ok())
-                .with_context(|| format!("the wake model has no token `{token}`"))
-        };
-        let follows = SPELLINGS
-            .iter()
-            .chain(NAME.iter().filter(|_| alone))
-            .map(|s| Ok(Follow::new(s.iter().map(|t| id(t)).collect::<Result<_>>()?)))
-            .collect::<Result<_>>()?;
+        let follows = build_follows(&list, alone)?;
         let encoder = crate::load(&file("encoder"))?;
         let mut wake = Wake {
             inputs: encoder.input_ids().to_vec(),
@@ -302,6 +329,8 @@ fn log_softmax(logits: &[f32]) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    const KWS_TOKENS: &str = include_str!("../tests/fixtures/kws_tokens.txt");
+
     /// Frames where one token is near certain: `Some(t)` says it, `None` is quiet.
     fn follow(script: &[Option<usize>]) -> bool {
         let mut follow = Follow::new(vec![1, 2, 3]);
@@ -316,6 +345,34 @@ mod tests {
         })
     }
 
+    fn play_follows(follows: &mut [Follow], script: &[Option<usize>]) -> bool {
+        let vocab = KWS_TOKENS.lines().filter(|l| !l.trim().is_empty()).count();
+        script.iter().any(|said| {
+            let mut woke = false;
+            for follow in follows.iter_mut() {
+                woke |= follow
+                    .step(SURE, |_| {
+                        let mut odds = vec![-9.0; vocab];
+                        odds[said.unwrap_or(BLANK)] = -0.05;
+                        Ok(odds)
+                    })
+                    .unwrap();
+            }
+            woke
+        })
+    }
+
+    fn script_from_tokens(tokens: &[&str], gap_blanks: usize) -> Vec<Option<usize>> {
+        let mut out = Vec::new();
+        for (idx, token) in tokens.iter().enumerate() {
+            if idx > 0 {
+                out.extend(std::iter::repeat_n(None, gap_blanks));
+            }
+            out.push(Some(token_id(KWS_TOKENS, token).unwrap()));
+        }
+        out
+    }
+
     #[test]
     fn the_phrase_in_order_wakes_and_anything_else_does_not() {
         assert!(follow(&[Some(1), None, Some(2), None, None, Some(3)]));
@@ -326,5 +383,99 @@ mod tests {
         slow.extend([None; GAP + 2]);
         slow.push(Some(3));
         assert!(!follow(&slow));
+    }
+
+    #[test]
+    fn all_spellings_and_names_resolve_in_gigaspeech_kws_vocab() {
+        assert_eq!(PHRASE, "Hey Autopilot");
+        let hey_only = build_follows(KWS_TOKENS, false).unwrap();
+        assert_eq!(hey_only.len(), SPELLINGS.len());
+        let with_alone = build_follows(KWS_TOKENS, true).unwrap();
+        assert_eq!(with_alone.len(), SPELLINGS.len() + NAME.len());
+
+        // Verify exact Gigaspeech 500-token BPE IDs for Autopilot spellings.
+        assert_eq!(
+            hey_only[0].tokens,
+            vec![49, 17, 6, 28, 4, 22, 26, 90, 22, 4]
+        );
+        assert_eq!(
+            hey_only[1].tokens,
+            vec![49, 17, 6, 28, 4, 22, 26, 36, 120, 4]
+        );
+        assert_eq!(hey_only[2].tokens, vec![49, 17, 6, 28, 4, 22, 388, 120, 4]);
+        assert_eq!(
+            hey_only[3].tokens,
+            vec![49, 17, 6, 28, 4, 22, 76, 90, 22, 4]
+        );
+    }
+
+    #[test]
+    fn alone_false_wakes_only_on_hey_phrases() {
+        for tokens in SPELLINGS {
+            let mut follows = build_follows(KWS_TOKENS, false).unwrap();
+            assert!(
+                play_follows(&mut follows, &script_from_tokens(tokens, 1)),
+                "expected wake for {tokens:?}"
+            );
+        }
+
+        // Bare names must not wake when `alone = false`.
+        for tokens in NAME {
+            let mut follows = build_follows(KWS_TOKENS, false).unwrap();
+            assert!(
+                !play_follows(&mut follows, &script_from_tokens(tokens, 1)),
+                "unexpected wake without Hey for {tokens:?}"
+            );
+        }
+
+        // Partial / unrelated / out-of-order / gap-exceeded streams must not wake.
+        for negative in [
+            &["▁HE", "Y", "▁PI", "LO", "T"][..],
+            &["▁A", "U", "T", "O"][..],
+            &["▁PI", "LO", "T"][..],
+            &["▁A", "U", "T", "O", "▁HE", "Y", "P", "IL", "O", "T"][..],
+        ] {
+            let mut follows = build_follows(KWS_TOKENS, false).unwrap();
+            assert!(
+                !play_follows(&mut follows, &script_from_tokens(negative, 0)),
+                "unexpected wake for {negative:?}"
+            );
+        }
+
+        let mut slow = script_from_tokens(&["▁HE", "Y"], 0);
+        slow.extend(std::iter::repeat_n(None, GAP + 2));
+        slow.extend(script_from_tokens(&["▁A", "U", "T", "O", "P", "IL", "O", "T"], 0));
+        let mut follows = build_follows(KWS_TOKENS, false).unwrap();
+        assert!(!play_follows(&mut follows, &slow));
+    }
+
+    #[test]
+    fn alone_true_wakes_on_name_and_hey_phrases_and_rejects_noise() {
+        for tokens in SPELLINGS.iter().chain(NAME.iter()) {
+            let mut follows = build_follows(KWS_TOKENS, true).unwrap();
+            assert!(
+                play_follows(&mut follows, &script_from_tokens(tokens, 1)),
+                "expected wake with alone=true for {tokens:?}"
+            );
+        }
+
+        for negative in [
+            &["▁PI", "LO", "T"][..],
+            &["▁A", "U", "T", "O"][..],
+            &["▁I", "▁T", "O", "L", "D", "▁PI", "LO", "T"][..],
+            &["▁T", "O", "P", "IL", "O", "T"][..],
+        ] {
+            let mut follows = build_follows(KWS_TOKENS, true).unwrap();
+            assert!(
+                !play_follows(&mut follows, &script_from_tokens(negative, 0)),
+                "unexpected wake with alone=true for {negative:?}"
+            );
+        }
+
+        let mut slow = script_from_tokens(&["▁A", "U", "T", "O"], 0);
+        slow.extend(std::iter::repeat_n(None, GAP + 2));
+        slow.extend(script_from_tokens(&["P", "IL", "O", "T"], 0));
+        let mut follows = build_follows(KWS_TOKENS, true).unwrap();
+        assert!(!play_follows(&mut follows, &slow));
     }
 }

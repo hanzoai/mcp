@@ -312,24 +312,61 @@ mod tests {
 
     #[test]
     fn the_wake_phrase_is_not_part_of_the_request() {
+        // Primary Autopilot wake phrases
+        assert_eq!(unphrased("Hey Autopilot, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Hey, Autopilot, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Autopilot, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Hey auto pilot, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Auto pilot, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Auto-pilot, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Hey, Otto pilot, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Hey Autopilot."), "");
+        assert_eq!(unphrased("Autopilot."), "");
+        assert_eq!(unphrased("Auto-pilot"), "");
+        assert_eq!(unphrased("Hey auto pilot."), "");
+
+        // Legacy Hanzo wake phrases (backwards compatibility)
         assert_eq!(unphrased("Hey Hanzo, open Zed."), "open Zed.");
         assert_eq!(unphrased("Hey, Hanso open Zed"), "open Zed");
-        assert_eq!(unphrased("open my files"), "open my files");
+        assert_eq!(unphrased("Hanzo, open Zed."), "open Zed.");
+        assert_eq!(unphrased("Han zo, open Zed."), "open Zed.");
         assert_eq!(unphrased("Hey Hanzo."), "");
+
+        // Unrelated sentences remain untouched
+        assert_eq!(unphrased("open my files"), "open my files");
+        assert_eq!(unphrased("handle this file"), "handle this file");
+        assert_eq!(
+            unphrased("I told Autopilot about it"),
+            "I told Autopilot about it"
+        );
     }
 
     #[test]
     fn the_name_alone_counts_only_where_it_opens() {
         for said in [
+            "Autopilot, open Zed.",
+            "Auto pilot, open Zed.",
+            "Auto-pilot, open Zed.",
+            "Hey Autopilot.",
+            "Hey, Otto pilot, stop",
+            "Um, ottopilot open Zed",
             "Hanzo, open Zed.",
             "Um, Hanso open Zed",
             "Hey Hanzo.",
             "Han zo, stop",
             "汉佐打开",
         ] {
-            assert!(opens_with_name(said), "{said}");
+            assert!(named(said), "named({said})");
+            assert!(opens_with_name(said), "opens_with_name({said})");
         }
-        for said in ["I told Hanzo about it", "the Hanzo app", "open my files"] {
+        for said in [
+            "I told Autopilot about it",
+            "the Autopilot app",
+            "pilot the plane",
+            "I told Hanzo about it",
+            "the Hanzo app",
+            "open my files",
+        ] {
             assert!(!opens_with_name(said), "{said}");
         }
     }
@@ -349,7 +386,14 @@ mod tests {
         assert_eq!(hints(&terms, &names, false), ["Kowalski", "Zed"]);
         assert_eq!(
             hints(&terms, &names, true),
-            ["Kowalski", "Zed", "Hey Hanzo", "Hanzo"]
+            [
+                "Kowalski",
+                "Zed",
+                "Hey Autopilot",
+                "Autopilot",
+                "Hey Hanzo",
+                "Hanzo"
+            ]
         );
     }
 
@@ -384,9 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_uses_auto_engines() {
+    fn settings_default_uses_auto_engines_and_keeps_wake_off() {
         let settings = Settings::default();
         assert_eq!(settings.language, Language::En);
+        assert!(!settings.wake);
+        assert!(!settings.alone);
         assert_eq!(settings.ear, EarKind::Auto);
         assert_eq!(settings.mouth, MouthKind::Auto);
         assert_eq!(settings.denoise, DenoiseMode::Balanced);

@@ -1,4 +1,4 @@
-//! Waiting for "Hey Hanzo".
+//! Waiting for "Hey Autopilot" (and legacy "Hey Hanzo").
 
 mod support;
 
@@ -165,6 +165,40 @@ fn a_rest_that_takes_too_long_is_a_request_of_its_own() {
 fn the_name_alone_wakes_when_chosen() {
     let mut room = Room::alone();
     let events = say(&mut room, "Hanzo, click search.", "Hanzo, click Search.");
+    assert!(events.contains(&Event::Woke), "not woken: {events:?}");
+    assert_eq!(requests(&events), ["click Search."]);
+}
+
+#[test]
+fn autopilot_phrase_and_the_request_in_one_breath() {
+    let mut room = Room::with(true);
+    let events = say(
+        &mut room,
+        "Hey Autopilot, click search.",
+        "Hey Autopilot, click Search.",
+    );
+    assert!(events.contains(&Event::Woke), "not woken: {events:?}");
+    assert_eq!(requests(&events), ["click Search."]);
+}
+
+#[test]
+fn autopilot_phrase_a_pause_then_the_request() {
+    let mut room = Room::with(true);
+    let woke = say(&mut room, "Hey Autopilot.", "Hey Autopilot.");
+    assert!(woke.contains(&Event::Woke), "not woken: {woke:?}");
+    assert!(requests(&woke).is_empty());
+    let events = say(&mut room, "Click search.", "Click Search.");
+    assert_eq!(requests(&events), ["Click Search."]);
+}
+
+#[test]
+fn autopilot_alone_wakes_when_chosen() {
+    let mut room = Room::alone();
+    let events = say(
+        &mut room,
+        "Autopilot, click search.",
+        "Autopilot, click Search.",
+    );
     assert!(events.contains(&Event::Woke), "not woken: {events:?}");
     assert_eq!(requests(&events), ["click Search."]);
 }

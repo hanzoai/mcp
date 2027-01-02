@@ -139,16 +139,28 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// What the recognizer is told to favour while voice waits for its phrase, so
-/// it does not write "hands up" for our name.
-pub const PHRASE: [&str; 2] = ["Hey Hanzo", "Hanzo"];
+/// it does not write "otto pilot" or "hands up" for our wake name.
+pub const PHRASE: [&str; 4] = ["Hey Autopilot", "Autopilot", "Hey Hanzo", "Hanzo"];
 
-/// "Hanzo", "Hanso", "Han zo", or without the h, as a French or Spanish
-/// speaker says it.
-const NAMES: [&str; 5] = ["anzo", "anso", "onzo", "andzo", "汉"];
+/// "Autopilot", "Auto pilot", "Otto pilot", and legacy "Hanzo", "Hanso", "Han zo",
+/// or without the h, as a French or Spanish speaker says it.
+const NAMES: [&str; 7] = [
+    "autopilot",
+    "ottopilot",
+    "anzo",
+    "anso",
+    "onzo",
+    "andzo",
+    "汉",
+];
 
 /// Whether the recognizer wrote our name at the start.
 pub fn named(text: &str) -> bool {
-    let start: String = words(text).into_iter().take(4).collect();
+    let start: String = words(text)
+        .into_iter()
+        .take(4)
+        .map(|w| w.replace('-', ""))
+        .collect();
     NAMES.iter().any(|name| start.contains(name))
 }
 
@@ -158,7 +170,10 @@ pub(super) fn opens_with_name(text: &str) -> bool {
     const BEFORE: [&str; 11] = [
         "hey", "hay", "hi", "a", "um", "uh", "euh", "oh", "ok", "okay", "eh",
     ];
-    let words = words(text);
+    let words: Vec<String> = words(text)
+        .into_iter()
+        .map(|w| w.replace('-', ""))
+        .collect();
     let from = usize::from(words.first().is_some_and(|w| BEFORE.contains(&w.as_str())));
     let rest = &words[from..];
     let one = rest.first().cloned();
@@ -192,13 +207,52 @@ pub(super) fn hints(terms: &[String], names: &[String], wake: bool) -> Vec<Strin
 
 /// The request without the wake phrase in front of it.
 pub(super) fn unphrased(text: &str) -> String {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let name = words.iter().take(3).position(|w| {
-        let w = plain(w);
-        w.starts_with("han") || w.starts_with("汉")
+    const GREETING: [&str; 11] = [
+        "hey", "hay", "hi", "a", "um", "uh", "euh", "oh", "ok", "okay", "eh",
+    ];
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    if raw.is_empty() {
+        return String::new();
+    }
+    let norm = |w: &str| plain(w).replace('-', "");
+    let start = usize::from(
+        raw.first()
+            .is_some_and(|w| GREETING.contains(&norm(w).as_str())),
+    );
+    let rest = &raw[start..];
+    let strip_len = if rest.len() >= 2 {
+        let first = norm(rest[0]);
+        let second = norm(rest[1]);
+        let pair = format!("{first}{second}");
+        if matches!(pair.as_str(), "autopilot" | "ottopilot")
+            || (first == "han" && matches!(second.as_str(), "zo" | "so"))
+        {
+            Some(start + 2)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+    .or_else(|| {
+        let first = rest.first().map(|w| norm(w))?;
+        if first == "autopilot"
+            || first == "ottopilot"
+            || first.starts_with("hanzo")
+            || first.starts_with("hanso")
+            || first.starts_with("honzo")
+            || first.starts_with("handzo")
+            || first == "anzo"
+            || first == "anso"
+            || first.starts_with("汉")
+        {
+            Some(start + 1)
+        } else {
+            None
+        }
     });
-    match name {
-        Some(i) => words[i + 1..].join(" "),
+    match strip_len {
+        Some(i) => raw[i..].join(" "),
         None => text.trim().to_string(),
     }
 }

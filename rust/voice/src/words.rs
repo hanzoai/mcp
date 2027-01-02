@@ -33,6 +33,9 @@ fn lists(
                 "stop that",
                 "please stop",
                 "cancel",
+                "autopilot stop",
+                "auto pilot stop",
+                "auto-pilot stop",
                 "hanzo stop",
             ],
         ),
@@ -960,6 +963,21 @@ mod tests {
             Some(Answer::Allow(7))
         );
         assert_eq!(answer(&mut question, Word::Yes, later), None);
+    }
+
+    #[test]
+    fn autopilot_and_hanzo_stop_phrases_are_recognized() {
+        for phrase in [
+            "autopilot stop",
+            "Autopilot, stop.",
+            "auto pilot stop",
+            "auto-pilot stop",
+            "hanzo stop",
+        ] {
+            assert_eq!(read(Language::En, phrase), Some(Word::Stop), "{phrase}");
+            assert!(stops(Language::En, phrase), "{phrase}");
+        }
+        assert_eq!(read(Language::En, "stop the music"), None);
     }
 
     #[test]
