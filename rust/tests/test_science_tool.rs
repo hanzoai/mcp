@@ -160,7 +160,7 @@ async fn science_run_posts_one_dispatched_run() {
 
     let build = tool
         .execute(json!({
-            "action": "run", "kind": "build", "command": "make build", "target": "dgx",
+            "action": "run", "kind": "build", "command": "make build", "target": "gpu-0",
             "repo": "hanzoai/mcp", "ref": "feat/science", "idempotency_key": "idem-1"
         }))
         .await
@@ -189,7 +189,7 @@ async fn science_run_posts_one_dispatched_run() {
     assert_eq!(first["dispatch"], true);
     assert_eq!(first["kind"], "build");
     assert_eq!(first["command"], "make build");
-    assert_eq!(first["target"], "dgx", "cloud resolves the name");
+    assert_eq!(first["target"], "gpu-0", "cloud resolves the name");
     assert_eq!(first["ref"], "feat/science");
     let second = &seen[1].body;
     assert_eq!(second["dispatch"], true, "a body cannot turn dispatch off");
@@ -212,7 +212,7 @@ async fn science_runs_status_cancel_and_machines() {
         (200, json!({ "run_id": "r-1", "state": "canceled" })),
         (
             200,
-            json!({ "machines": [{ "name": "dgx" }, { "name": "evo" }] }),
+            json!({ "machines": [{ "name": "gpu-0" }, { "name": "gpu-1" }] }),
         ),
     ])
     .await;
@@ -379,8 +379,8 @@ async fn science_scientists_groups_by_declaration_and_live_infers_from_runs() {
 
     // The three reads race, so the stand-in answers each with the same body.
     let both = json!({
-        "scientists": [{ "host": "dgx" }],
-        "machines": [{ "name": "dgx", "online": true }, { "name": "evo", "online": false }],
+        "scientists": [{ "host": "gpu-0" }],
+        "machines": [{ "name": "gpu-0", "online": true }, { "name": "gpu-1", "online": false }],
         "runs": [{ "run_id": "r-1" }]
     });
     let (base, served) = serve_json((0..3).map(|_| (200, both.clone())).collect()).await;

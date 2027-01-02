@@ -432,7 +432,7 @@ fn apply_patch(a: &FsToolArgs) -> Answer {
     let p = path(a.uri.as_deref())?;
     let old = a.old_text.as_deref().ok_or_else(|| invalid("old_text required"))?;
     let new = a.new_text.as_deref().ok_or_else(|| invalid("new_text required"))?;
-    // base_hash is optional (hanzo-inc/cloud#758): requiring a read first cost a
+    // base_hash is optional: requiring a read first cost a
     // model a refused call, a read and a retry per edit. Without it, the unique
     // match below is the guard.
     let base = a.base_hash.as_deref().filter(|b| !b.is_empty());

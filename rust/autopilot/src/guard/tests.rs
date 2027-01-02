@@ -637,7 +637,7 @@ fn keys_text_clicks_and_opening() {
         UNDO
     );
     // Closing keys in a terminal window.
-    let term = screen("gnome-terminal", "z@dgx", vec![], "");
+    let term = screen("gnome-terminal", "user@workstation", vec![], "");
     assert_eq!(verdicts(&step(None, vec![keys("ctrl+w")]), &term), FINAL);
 }
 

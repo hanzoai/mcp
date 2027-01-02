@@ -590,9 +590,10 @@ impl HanzoTool {
 }
 
 /// One fleet operation over native binary `POST {base}/v1/zap` (`MethodMCP = 0x0021`,
-/// when `base` uses `zap+pq://` or `HANZO_ZAP_TRANSPORT=1`) or `POST {base}/v1/mcp`
-/// over the shared pooled HTTP/2 client: `Ok(Ok(result))`, or `Ok(Err(sentence))` when
-/// the fleet refused. Plain `zap://` is rejected fail-closed.
+/// when `base` uses canonical portless `zap://<host>.zt` or `HANZO_ZAP_TRANSPORT=1`) or
+/// `POST {base}/v1/mcp` over the shared pooled HTTP/2 client: `Ok(Ok(result))`, or
+/// `Ok(Err(sentence))` when the fleet refused. Non-canonical `zap://` and retired
+/// `zap+pq://` are rejected fail-closed.
 pub(crate) async fn fleet(
     client: &reqwest::Client,
     base: &str,
@@ -615,20 +616,24 @@ async fn invoke(
     org: Option<&str>,
 ) -> Result<std::result::Result<Value, String>> {
     let trimmed = base.trim();
-    if trimmed.to_ascii_lowercase().starts_with("zap://") {
+    let trimmed_is_zt = crate::zap::parse_canonical_zt_zap(trimmed).is_some();
+    let lower = trimmed.to_ascii_lowercase();
+    if (!trimmed_is_zt && lower.starts_with("zap://")) || lower.starts_with("zap+pq://") {
         return Err(anyhow::anyhow!(
-            "fail-closed: plain zap:// is forbidden ({trimmed}); use zap+pq://"
+            "fail-closed: non-canonical ZAP URL is forbidden ({trimmed}); use portless zap://<host>.zt"
         ));
     }
     let zap_override = crate::zap::configured_zap_endpoint();
     if let Some(ref ep) = zap_override {
-        if ep.to_ascii_lowercase().starts_with("zap://") {
+        let ep_is_zt = crate::zap::parse_canonical_zt_zap(ep).is_some();
+        let ep_lower = ep.trim().to_ascii_lowercase();
+        if (!ep_is_zt && ep_lower.starts_with("zap://")) || ep_lower.starts_with("zap+pq://") {
             return Err(anyhow::anyhow!(
-                "fail-closed: plain zap:// is forbidden ({ep}); use zap+pq://"
+                "fail-closed: non-canonical ZAP endpoint is forbidden ({ep}); use portless zap://<host>.zt or unix://"
             ));
         }
     }
-    let use_zap = trimmed.to_ascii_lowercase().starts_with("zap+pq://")
+    let use_zap = trimmed_is_zt
         || zap_override.is_some()
         || std::env::var("HANZO_ZAP_TRANSPORT")
             .ok()

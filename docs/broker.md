@@ -1,6 +1,6 @@
 # The local tool and connection broker
 
-hanzoai/mcp#72 (epic hanzo-inc/app#562). Rust runtime only (`rust/src/broker/`); reached as
+hanzoai/mcp#72. Rust runtime only (`rust/src/broker/`); reached as
 `hanzo resource=broker action=<...>`, so the 19-tool surface is unchanged.
 
 It does four things:
@@ -212,7 +212,7 @@ offline install needs three more things. Proposed, not yet accepted:
   with null stdin into every child process, and mutating `hanzo-mcp broker` CLI commands refuse to
   run when `HANZO_AGENT_EXEC` is set or when stdin is not an interactive TTY. Direct filesystem
   writes from arbitrary scripts outside `fs` still require a separate OS user, Visor microVM
-  (hanzo-inc/universe#224), or Desktop-held consent tokens.
+  isolation, or Desktop-held consent tokens.
 - **The audit chain has no key.** It finds an edited, reordered or dropped receipt, and receipts
   cut off the end (through `audit.head`). Anyone who can write the broker's directory as the
   person's OS user can rewrite the file and its head consistently.

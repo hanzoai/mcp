@@ -92,7 +92,7 @@ fn window() -> Window {
         id: 1,
         pid: 100,
         app: "gnome-terminal".into(),
-        title: "z@dgx".into(),
+        title: "user@workstation".into(),
         rect: Rect::default(),
         focused: true,
     }

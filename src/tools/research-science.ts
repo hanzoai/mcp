@@ -1,7 +1,7 @@
 /**
- * Hanzo Research Evidence Plane (/v1/science) MCP tools.
+ * Hanzo Science Evidence (/v1/science) MCP tools.
  *
- * Exposes the canonical evidence-plane operations under a distinct namespace,
+ * Exposes the canonical science evidence operations under a distinct namespace,
  * preventing collision with the web-research (/v1/search/ask) tools.
  *
  * Tools:
@@ -351,7 +351,7 @@ export const researchLineageTool: Tool = {
   },
 };
 
-export const researchPlaneTools: Tool[] = [
+export const researchScienceTools: Tool[] = [
   researchRunsTool,
   researchCorrelateTool,
   researchRunTool,
