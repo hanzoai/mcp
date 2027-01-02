@@ -11,14 +11,15 @@ on:
   workflow_dispatch:
 concurrency:
   group: cicd-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.ref_type == 'branch' && github.ref_name != 'main' && github.ref_name != 'master' && !startsWith(github.ref, 'refs/tags/')) }}
 
 jobs:
   cicd:
-    uses: hanzoai/ci/.github/workflows/build.yml@7da542ba7adf1e981153b7a79ddca2bb3954f9a5
+    uses: hanzoai/ci/.github/workflows/build.yml@ebb5dae46e34974eaf38686fb8c83c649a60736c
     with:
+      class: ramfs
       test-runners: '["linux-amd64"]'
-      runner: '["linux"]'
+      runner: '["ramfs", "mem=16Gi"]'
     permissions:
       contents: write
       packages: write

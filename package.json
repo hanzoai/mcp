@@ -18,16 +18,16 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "pnpm build:lib && pnpm build:cli",
+    "build": "bun run build:lib && bun run build:cli",
     "build:lib": "esbuild src/index.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/index.js --external:@modelcontextprotocol/sdk --external:glob --external:commander --external:zod --external:zod-to-json-schema --external:mime-types --external:@lancedb/lancedb --external:@xenova/transformers --external:path --external:fs --external:fs/promises --external:os --external:url",
     "build:cli": "esbuild src/cli.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/cli.js --external:@modelcontextprotocol/sdk --external:glob --external:commander --external:zod --external:zod-to-json-schema --external:mime-types --external:@lancedb/lancedb --external:@xenova/transformers --external:path --external:fs --external:fs/promises --external:os --external:url && node -e \"if (process.platform !== 'win32') fs.chmodSync('dist/cli.js', 0o755)\"",
     "dev": "tsc --watch",
     "smoke": "tsx scripts/smoke-mcp.ts",
-    "pretest": "pnpm build",
+    "pretest": "bun run build",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "test:native": "bun test",
     "lint": "echo 'No linter configured'",
-    "prepublishOnly": "pnpm build"
+    "prepublishOnly": "bun run build"
   },
   "keywords": [
     "mcp",

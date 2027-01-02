@@ -9,6 +9,10 @@ on:
     tags: ['rust-v*']
   workflow_dispatch:
 
+concurrency:
+  group: release-mcp-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: write
 
@@ -24,7 +28,7 @@ jobs:
   # One job: the targets share what they have in common, and the release waits for
   # one machine instead of seven.
   release:
-    runs-on: [linux-amd64, cpu=8, mem=8Gi, disk-req=5Gi]
+    runs-on: [ramfs-amd64, mem=16Gi]
     steps:
       - uses: actions/checkout@v4
 
@@ -52,6 +56,8 @@ jobs:
           TAG: ${{ startsWith(github.ref, 'refs/tags/rust-v') && github.ref_name || '' }}
           CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
           CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
           CARGO_BUILD_JOBS: '4'
           CARGO_PROFILE_RELEASE_LTO: 'thin'
           GIT_CONFIG_GLOBAL: /dev/null

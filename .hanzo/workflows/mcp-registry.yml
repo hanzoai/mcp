@@ -15,7 +15,7 @@ concurrency:
 jobs:
   publish:
     if: github.repository == 'hanzoai/mcp' && github.ref == 'refs/heads/main'
-    runs-on: [linux-amd64]
+    runs-on: [ramfs]
     timeout-minutes: 5
     permissions:
       contents: read
