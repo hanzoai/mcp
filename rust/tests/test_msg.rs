@@ -1,63 +1,130 @@
-//! `msg` against a stand-in cloud: two server processes exchange messages, delivery is first on
-//! a result and acknowledged by the next call, and the outbox holds what could not be sent.
+//! `msg` and `jobs` against a stand-in bus and queue: server processes exchange messages, which
+//! go first on a result, and share jobs, each of which has one holder.
 
-use hanzo_mcp::tools::jobs_tool::{parse, Request};
-use hanzo_mcp::tools::msg_tool::{block, put_first, Seat};
+use base64::Engine;
+use chrono::{DateTime, Duration, Utc};
+use hanzo_mcp::tools::jobs_tool::{clash, parse, view, Job, Request};
+use hanzo_mcp::tools::msg_tool::{block, put_first, resolve, Entry, Refusal, Seat};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+const QUEUE: &str = "/v1/flows/engine/activities";
+
+/// What the tools use of the bus and the queue, and no more.
 #[derive(Default)]
 struct Cloud {
-    sessions: Vec<String>,
-    /// (to, message, acknowledged)
-    mail: Vec<(String, Value, bool)>,
+    streams: BTreeMap<String, Vec<Value>>,
+    tasks: BTreeMap<String, Value>,
 }
 
-fn answer(cloud: &mut Cloud, path: &str, body: Value) -> Value {
-    match path {
-        "/v1/msg/join" => {
-            let id = format!("s{}", cloud.sessions.len() + 1);
-            cloud.sessions.push(body["name"].as_str().unwrap().to_string());
-            json!({ "id": id })
-        }
-        "/v1/msg/who" => json!({ "who": cloud.sessions, "more": 0 }),
-        "/v1/msg/send" => {
-            let to = body["to"].as_str().unwrap().to_string();
-            let message = json!({
-                "messageId": body["messageId"], "role": "ROLE_AGENT",
-                "parts": [{ "text": body["body"] }], "metadata": { "from": body["session"] }
-            });
-            cloud.mail.push((to.clone(), message, false));
-            json!({ "messageId": body["messageId"], "to": to })
-        }
-        _ => {
-            let acked = body["ack"].as_array().cloned().unwrap_or_default();
-            for m in &mut cloud.mail {
-                m.2 |= acked.contains(&m.1["messageId"]);
+impl Cloud {
+    fn answer(&mut self, method: &str, url: &str, body: Value) -> (u16, Value) {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let part: Vec<&str> = path.split('/').collect();
+        let number = |key: &str| {
+            let value = query.split('&').find_map(|q| q.strip_prefix(key)?.strip_prefix('='));
+            value.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
+        };
+        if path == "/v1/mq/publish" {
+            let stream = body["subject"].as_str().unwrap().split('.').next().unwrap().to_string();
+            let Some(kept) = self.streams.get_mut(&stream) else { return (200, json!({ "ok": true })) };
+            let id = &body["headers"]["Nats-Msg-Id"];
+            if kept.iter().all(|m| &m["id"] != id) {
+                let seq = kept.last().map_or(0, |m| m["sequence"].as_u64().unwrap()) + 1;
+                let data = base64::engine::general_purpose::STANDARD.encode(body["data"].as_str().unwrap());
+                kept.push(json!({
+                    "id": id, "subject": body["subject"], "sequence": seq, "data": data,
+                    "timestamp": format!("2027-01-01T00:00:00.{seq:09}Z")
+                }));
             }
-            let waiting: Vec<&Value> =
-                cloud.mail.iter().filter(|m| !m.2 && m.0 == body["session"]).map(|m| &m.1).collect();
-            json!({ "messages": waiting, "more": 0 })
+            return (200, json!({ "ok": true, "stream": stream }));
         }
+        if path == "/v1/mq/stream" {
+            self.streams.entry(body["name"].as_str().unwrap().to_string()).or_default();
+            return (201, json!({}));
+        }
+        if path.starts_with("/v1/mq/stream/") {
+            let Some(kept) = self.streams.get_mut(part[4]) else { return (404, json!({ "title": "Not Found" })) };
+            if path.ends_with("/purge") {
+                let same = kept.iter().filter(|m| m["subject"] == body["filter"]).count() as u64;
+                let mut drop = same.saturating_sub(body["keep"].as_u64().unwrap());
+                kept.retain(|m| {
+                    let goes = m["subject"] == body["filter"] && drop > 0;
+                    drop -= u64::from(goes);
+                    !goes
+                });
+                return (200, json!({ "purged": 0 }));
+            }
+            if path.ends_with("/message") {
+                let from = number("seq");
+                let found: Vec<&Value> =
+                    kept.iter().filter(|m| m["sequence"].as_u64().unwrap() >= from).take(number("limit") as usize).collect();
+                return (200, json!({ "messages": found }));
+            }
+            return (200, json!({ "state": { "last_seq": kept.last().map_or(json!(0), |m| m["sequence"].clone()) } }));
+        }
+        if path == QUEUE && method == "GET" {
+            return (200, json!({ "activities": self.tasks.values().collect::<Vec<_>>(), "nextCursor": "" }));
+        }
+        if path == QUEUE {
+            let id = body["activityId"].as_str().unwrap().to_string();
+            let task = json!({
+                "execution": { "workflowId": id, "runId": id }, "type": body["activityType"], "input": body["input"],
+                "status": "ACTIVITY_TASK_STATE_SCHEDULED", "startTime": "2027-01-01T00:00:00Z"
+            });
+            self.tasks.insert(id, task.clone());
+            return (200, task);
+        }
+        let now = Utc::now();
+        if path == format!("{QUEUE}/claim") {
+            let task = self.tasks.get_mut(body["taskQueue"].as_str().unwrap()).unwrap();
+            if task["status"] != "ACTIVITY_TASK_STATE_SCHEDULED" {
+                return (204, Value::Null);
+            }
+            task["status"] = json!("ACTIVITY_TASK_STATE_STARTED");
+            task["identity"] = json!("person");
+            task["leaseEpoch"] = json!(1);
+            task["leaseToken"] = json!("t");
+            task["leaseExpiry"] = json!((now + Duration::hours(1)).to_rfc3339());
+            return (200, task.clone());
+        }
+        let task = self.tasks.get_mut(part[5]).unwrap();
+        if body["leaseToken"] != task["leaseToken"] {
+            return (409, json!({ "error": "stale lease" }));
+        }
+        match part[7] {
+            "complete" => {
+                task["status"] = json!("ACTIVITY_TASK_STATE_COMPLETED");
+                task["result"] = body["result"].clone();
+                task["closeTime"] = json!(now.to_rfc3339());
+            }
+            "release" => {
+                task["status"] = json!("ACTIVITY_TASK_STATE_SCHEDULED");
+                task["lastBusyReason"] = body["reason"].clone();
+            }
+            other => panic!("{other} is not used here"),
+        }
+        (200, task.clone())
     }
 }
 
 /// An HTTP stand-in, one request per connection.
-fn serve() -> (String, Arc<Mutex<Cloud>>) {
+fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let cloud: Arc<Mutex<Cloud>> = Arc::default();
-    let shared = cloud.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream);
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
-            let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut words = first.split_whitespace();
+            let (method, url) = (words.next().unwrap_or("").to_string(), words.next().unwrap_or("").to_string());
             let mut length = 0;
             loop {
                 let mut line = String::new();
@@ -72,15 +139,16 @@ fn serve() -> (String, Arc<Mutex<Cloud>>) {
             let mut raw = vec![0; length];
             reader.read_exact(&mut raw).unwrap();
             let body = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-            let out = answer(&mut shared.lock().unwrap(), &path, body).to_string();
+            let (status, out) = cloud.lock().unwrap().answer(&method, &url, body);
+            let out = if out.is_null() { String::new() } else { out.to_string() };
             let _ = write!(
                 reader.into_inner(),
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{out}",
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{out}",
                 out.len()
             );
         }
     });
-    (base, cloud)
+    base
 }
 
 struct Server {
@@ -120,15 +188,20 @@ impl Server {
         serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
     }
 
-    /// The content blocks of a `msg` call, parsed.
-    fn msg(&mut self, arguments: Value) -> Vec<Value> {
-        let result = self.request("tools/call", json!({ "name": "msg", "arguments": arguments }));
+    /// The content blocks of a call, parsed.
+    fn call(&mut self, tool: &str, arguments: Value) -> Vec<Value> {
+        let result = self.request("tools/call", json!({ "name": tool, "arguments": arguments }));
         result["content"]
             .as_array()
             .unwrap()
             .iter()
             .map(|c| serde_json::from_str(c["text"].as_str().unwrap()).unwrap())
             .collect()
+    }
+
+    /// The answer itself, which is the last block.
+    fn ask(&mut self, tool: &str, arguments: Value) -> Value {
+        self.call(tool, arguments).pop().unwrap()
     }
 }
 
@@ -141,42 +214,89 @@ impl Drop for Server {
 
 #[test]
 fn two_sessions_exchange_messages() {
-    let (base, cloud) = serve();
+    let base = serve();
     let home = tempfile::tempdir().unwrap();
     let mut a = Server::start(home.path(), &base, "alpha");
-    let me = a.msg(json!({})).pop().unwrap()["data"]["self"].clone();
-    // `b` makes no call yet, so it has not asked; its id is read from the stand-in.
     let mut b = Server::start(home.path(), &base, "beta");
-    while cloud.lock().unwrap().sessions.len() < 2 {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(a.msg(json!({ "to": "s2", "body": "hello" })).pop().unwrap()["ok"], true);
+    let me = a.ask("msg", json!({}))["data"]["self"].clone();
+    let other = b.ask("msg", json!({}))["data"]["self"].clone();
+    assert!(other.as_str().unwrap().starts_with("beta-claude-code-"));
+    let sent = a.ask("msg", json!({ "to": "beta", "body": "hello" }));
+    assert_eq!(sent["data"], json!({ "from": me, "to": other }));
 
-    // Its first call asks; what is not back by then is on the next.
-    let mut got = b.msg(json!({}));
-    if got.len() == 1 {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        got = b.msg(json!({}));
-    }
+    let got = b.call("msg", json!({}));
     assert_eq!(got.len(), 2, "the messages come first");
-    assert_eq!(got[0]["msg"]["messages"][0]["parts"][0]["text"], "hello");
-    assert_eq!(got[0]["msg"]["messages"][0]["metadata"]["from"], me);
+    assert_eq!(got[0]["msg"]["messages"][0]["body"], "hello");
+    assert_eq!(got[0]["msg"]["messages"][0]["from"], me);
     assert!(got[0]["msg"]["notice"].as_str().unwrap().contains("not typed by the user"));
-    assert_eq!(b.msg(json!({})).len(), 1);
-    assert!(!cloud.lock().unwrap().mail[0].2, "acknowledged with the next ask, 20 seconds on");
+    assert_eq!(got[1]["data"]["who"].as_array().unwrap().len(), 2);
+    assert_eq!(b.call("msg", json!({})).len(), 1, "a message is shown once");
+    assert_eq!(a.ask("msg", json!({ "to": "gamma", "body": "x" }))["error"]["code"], "NOT_FOUND");
+}
+
+#[test]
+fn a_job_has_one_holder_and_shares_nothing_it_touches() {
+    let base = serve();
+    let home = tempfile::tempdir().unwrap();
+    let mut a = Server::start(home.path(), &base, "alpha");
+    let mut b = Server::start(home.path(), &base, "beta");
+    let me = a.ask("msg", json!({}))["data"]["self"].clone();
+    let first = a.ask("jobs", json!({ "title": "one", "touches": ["sql-2"] }))["data"]["id"].clone();
+    let second = b.ask("jobs", json!({ "title": "two", "touches": ["sql-2"] }))["data"]["id"].clone();
+
+    let taken = a.ask("jobs", json!({ "id": first, "take": true }));
+    assert_eq!((&taken["data"]["state"], &taken["data"]["by"]), (&json!("taken"), &me));
+    let refused = b.ask("jobs", json!({ "id": first, "take": true }));
+    assert_eq!(refused["error"]["message"], format!("{} has it.", me.as_str().unwrap()));
+    let refused = b.ask("jobs", json!({ "id": second, "take": true }));
+    assert!(refused["error"]["message"].as_str().unwrap().contains("touches sql-2"), "{refused}");
+    assert_eq!(b.ask("jobs", json!({ "id": first, "result": "mine" }))["error"]["code"], "CONFLICT");
+
+    assert_eq!(a.ask("jobs", json!({ "id": first, "result": "done" }))["data"]["state"], "done");
+    assert_eq!(b.ask("jobs", json!({ "id": second, "take": true }))["ok"], true);
+    assert_eq!(b.ask("jobs", json!({ "id": second, "back": "later" }))["data"]["note"], "later");
+    let listed = a.ask("jobs", json!({}));
+    let states: Vec<&Value> = listed["data"]["jobs"].as_array().unwrap().iter().map(|j| &j["state"]).collect();
+    assert_eq!(states, ["open", "done"]);
+}
+
+#[test]
+fn a_lease_that_ran_out_holds_nothing() {
+    let task = json!({
+        "execution": { "workflowId": "a" }, "input": { "title": "t", "touches": ["x"] },
+        "status": "ACTIVITY_TASK_STATE_STARTED", "identity": "p", "leaseExpiry": "2027-01-01T01:00:00Z"
+    });
+    let at = |t: &str| DateTime::parse_from_rfc3339(t).unwrap().with_timezone(&Utc);
+    let before = view(&task, &[], at("2027-01-01T00:59:00Z"));
+    let after = view(&task, &[], at("2027-01-01T01:01:00Z"));
+    assert_eq!((before.state, after.state), ("taken", "open"));
+    let other = Job { id: "b".into(), ..after.clone() };
+    assert_eq!(clash(&other, std::slice::from_ref(&before)), Some(&before));
+    assert_eq!(clash(&other, &[after]), None);
 }
 
 #[test]
 fn a_block_is_bounded_and_goes_first() {
-    let big: Vec<Value> = (0..5).map(|n| json!({ "messageId": n.to_string(), "parts": [{ "text": "x".repeat(3000) }] })).collect();
-    let mail = block(&big, 4, Vec::new()).unwrap();
-    assert_eq!(mail.ids, ["0", "1"]);
-    assert_eq!(serde_json::from_str::<Value>(&mail.block).unwrap()["msg"]["more"], 7);
-    assert!(block(&[], 0, Vec::new()).is_none());
-    assert!(block(&[], 0, vec![json!({ "error": "no such address" })]).is_some());
+    let entry = |seq: u64| Entry {
+        name: "me".into(), seq, at: format!("t{seq}"), data: json!({ "from": "x", "body": "x".repeat(3000) }),
+    };
+    let big: Vec<Entry> = (1..6).map(entry).collect();
+    let mail = block(&big).unwrap();
+    assert_eq!(mail.next, 3);
+    assert_eq!(serde_json::from_str::<Value>(&mail.block).unwrap()["msg"]["more"], 3);
+    assert!(block(&[]).is_none());
     let mut result = json!({ "content": [{ "type": "text", "text": "{\"n\":123456789012345678901}" }] });
     put_first(&mut result, mail.block);
     assert_eq!(result["content"][1]["text"], "{\"n\":123456789012345678901}");
+}
+
+#[test]
+fn a_name_is_an_id_or_the_start_of_one() {
+    let ids = ["web-1".to_string(), "w-2".to_string()];
+    assert_eq!(resolve("web", &ids), Ok("web-1".into()));
+    assert_eq!(resolve("all", &ids), Ok("all".into()));
+    assert!(matches!(resolve("w", &ids), Err(Refusal::Args(_))));
+    assert!(matches!(resolve("x", &ids), Err(Refusal::Missing(_))));
 }
 
 #[test]
@@ -184,12 +304,12 @@ fn a_job_request_is_one_thing() {
     let of = |v: Value| parse(&v).ok();
     assert_eq!(of(json!({})), Some(Request::List));
     assert_eq!(of(json!({ "title": "t" })), Some(Request::Add(json!({ "title": "t" }))));
-    assert_eq!(of(json!({ "id": "ENG-14", "take": true })), Some(Request::Take("ENG-14".into())));
-    assert_eq!(of(json!({ "id": "ENG-14", "back": "why" })), Some(Request::Done("ENG-14".into(), "back", "why".into())));
+    assert_eq!(of(json!({ "id": "job-1", "take": true })), Some(Request::Take("job-1".into())));
+    assert_eq!(of(json!({ "id": "job-1", "back": "why" })), Some(Request::End("job-1".into(), "back", "why".into())));
     for bad in [
         json!({ "id": "../x", "take": true }),
-        json!({ "id": "ENG-14" }),
-        json!({ "id": "ENG-14", "take": true, "result": "r" }),
+        json!({ "id": "job-1" }),
+        json!({ "id": "job-1", "take": true, "result": "r" }),
         json!({ "take": true }),
         json!({ "goal": "no title" }),
     ] {
@@ -198,14 +318,8 @@ fn a_job_request_is_one_thing() {
 }
 
 #[tokio::test]
-async fn without_a_stdio_client_there_is_no_mailbox() {
-    let dir = tempfile::tempdir().unwrap();
-    let seat = Seat::new(dir.path().join("outbox"), std::time::Duration::ZERO);
-    let refused = seat.call(&json!({})).await;
-    assert_eq!(refused["ok"], false);
-    assert!(seat.due().is_none());
-    seat.connect("claude-code");
-    seat.shown(["1".to_string()]);
-    assert_eq!(seat.due(), Some(vec!["1".to_string()]));
-    assert!(seat.due().is_none(), "one ask at a time");
+async fn a_server_with_no_one_reader_has_no_messages() {
+    let seat = Seat::new(std::time::Duration::ZERO);
+    assert_eq!(seat.call(&json!({})).await["ok"], false);
+    assert!(!seat.due());
 }

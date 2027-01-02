@@ -1,25 +1,25 @@
-//! `msg`: messages between the agents of one organization, through Hanzo Cloud.
+//! `msg`: messages between the agents of one organization, on Hanzo Cloud's bus (`/v1/mq`).
 //!
-//! `schema/msg.json` defines the tool, its limits and the four operations it calls; the
-//! TypeScript and Python servers do the same. The server knows who sends from the login, gives
-//! each session its id and drops the ones that are gone. Locally there is only an outbox, for
-//! a message the cloud could not be reached for.
+//! `schema/msg.json` defines the tool, its limits and its two streams; the TypeScript and Python
+//! servers do the same. `here.<id>` is a session's card: where it runs and which jobs it has. It
+//! is renewed while the session works, and the bus drops it an hour after. `msg.<id>` and
+//! `msg.all` are messages. The bus keeps each organization's streams apart; within one, `from` is
+//! what the sender said.
 //!
-//! A message is delivered, not fetched: [`Seat::take`] runs beside a tool call and
-//! [`put_first`] sets what came on its result. It is acknowledged when a later call arrives,
-//! because a result that was cancelled or cut off was never seen.
+//! A message is delivered, not fetched: [`Seat::fetch`] runs beside a tool call and [`put_first`]
+//! sets what came on its result. The place in the stream moves on once that result was written
+//! out, because a result that was cancelled was never seen.
 
 use crate::hanzo_api::{HanzoApi, SIGNED_OUT_TEXT};
 use crate::{Ctx, MCPTool, ToolResult};
 use anyhow::Result;
 use base64::Engine;
+use reqwest::Method;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::sync::OnceCell;
 
 const SCHEMA: &str = include_str!("../../schema/msg.json");
 
@@ -35,12 +35,13 @@ fn limit(name: &str) -> usize {
     schema()["limits"][name].as_u64().unwrap_or(0) as usize
 }
 
-/// Why an operation did not happen: a code and one sentence. `Away` is the one a message
-/// waits out in the outbox.
+/// Why an operation did not happen: a code and one sentence.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
     Args(String),
     SignedOut(String),
+    Missing(String),
+    Conflict(String),
     Refused(String),
     Away(String),
 }
@@ -50,47 +51,33 @@ impl Refusal {
         match self {
             Refusal::Args(_) => "INVALID_ARGS",
             Refusal::SignedOut(_) => "SIGNED_OUT",
+            Refusal::Missing(_) => "NOT_FOUND",
+            Refusal::Conflict(_) => "CONFLICT",
             Refusal::Refused(_) => "UPSTREAM",
             Refusal::Away(_) => "UNREACHABLE",
         }
     }
 
     pub fn message(&self) -> &str {
-        let (Refusal::Args(m) | Refusal::SignedOut(m) | Refusal::Refused(m) | Refusal::Away(m)) = self;
+        let (Refusal::Args(m)
+        | Refusal::SignedOut(m)
+        | Refusal::Missing(m)
+        | Refusal::Conflict(m)
+        | Refusal::Refused(m)
+        | Refusal::Away(m)) = self;
         m
     }
 }
 
-/// What goes on one result: the block, the ids of the messages in it, and the refusals of
-/// queued messages it reports.
-pub struct Mail {
-    pub block: String,
-    pub ids: Vec<String>,
-    pub failed: Vec<Value>,
-}
-
-/// The block for `messages`, with as many as fit its size (always one), the rest counted, and
-/// for `failed`, the queued messages the cloud refused. Pure.
-pub fn block(messages: &[Value], more: u64, failed: Vec<Value>) -> Option<Mail> {
-    let mut carried = Vec::new();
-    let mut size = 0;
-    for m in messages {
-        size += m.to_string().len();
-        if !carried.is_empty() && size > limit("block") {
-            break;
-        }
-        carried.push(m.clone());
+/// What a tool answers, or why it did not, in the envelope every tool shares.
+pub(crate) fn envelope(tool: &str, answer: Result<Value, Refusal>) -> Value {
+    match answer {
+        Ok(data) => json!({ "ok": true, "data": data, "error": null, "meta": { "tool": tool } }),
+        Err(e) => json!({
+            "ok": false, "data": null,
+            "error": { "code": e.code(), "message": e.message() }, "meta": { "tool": tool }
+        }),
     }
-    if carried.is_empty() && failed.is_empty() {
-        return None;
-    }
-    let ids = carried.iter().filter_map(|m| m["messageId"].as_str().map(String::from)).collect();
-    let more = more + (messages.len() - carried.len()) as u64;
-    let mut body = json!({ "notice": schema()["notice"], "messages": carried, "more": more });
-    if !failed.is_empty() {
-        body["failed"] = json!(failed);
-    }
-    Some(Mail { block: json!({ "msg": body }).to_string(), ids, failed })
 }
 
 /// Set the block as the first content block of an MCP result. The result's own blocks are not
@@ -99,38 +86,6 @@ pub fn put_first(result: &mut Value, block: String) {
     if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
         content.insert(0, json!({ "type": "text", "text": block }));
     }
-}
-
-#[derive(Default)]
-struct State {
-    /// The MCP client's name, set once a stdio client connects.
-    client: Option<String>,
-    /// This session's id, as the cloud gave it.
-    id: Option<String>,
-    /// Ids on results written out, to acknowledge with the next ask.
-    shown: BTreeSet<String>,
-    asked: Option<Instant>,
-    asking: bool,
-    /// Fetched and not yet on a result.
-    messages: Vec<Value>,
-    more: u64,
-    failed: Vec<Value>,
-}
-
-/// This process's session.
-pub struct Seat {
-    outbox: PathBuf,
-    every: Duration,
-    state: Mutex<State>,
-}
-
-/// The seat of this process, its outbox under `~/.hanzo/msg`.
-pub fn seat() -> &'static Seat {
-    static SEAT: OnceLock<Seat> = OnceLock::new();
-    SEAT.get_or_init(|| {
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        Seat::new(home.join(".hanzo").join("msg").join("outbox"), Duration::from_millis(limit("every") as u64))
-    })
 }
 
 /// The login's token, kept until it expires rather than asked of the CLI on every request. A
@@ -161,8 +116,7 @@ fn token(api: &HanzoApi) -> Result<String, Refusal> {
     Ok(token)
 }
 
-/// One request to Hanzo Cloud, as the signed-in person.
-pub(crate) async fn cloud(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+async fn request(method: Method, path: &str, body: Option<&Value>) -> Result<Value, Refusal> {
     static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
     let api = HanzoApi::from_env();
     let url = format!("{}{path}", api.base().trim_end_matches('/').trim_end_matches("/v1"));
@@ -173,247 +127,375 @@ pub(crate) async fn cloud(method: reqwest::Method, path: &str, body: Option<Valu
         }
     }
     if let Some(body) = body {
-        request = request.json(&body);
+        request = request.json(body);
     }
     let away = |why: String| Refusal::Away(format!("Hanzo Cloud could not be reached: {why}."));
     let response = request.send().await.map_err(|e| away(e.to_string()))?;
     let status = response.status().as_u16();
     let text = response.text().await.map_err(|e| away(e.to_string()))?;
+    let why = || format!("{status}: {}", text.chars().take(200).collect::<String>());
     match status {
+        200..=299 if text.trim().is_empty() => Ok(Value::Null),
         200..=299 => serde_json::from_str(&text).map_err(|_| Refusal::Refused(format!("{status}: not JSON"))),
         401 => {
             *TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
             Err(Refusal::SignedOut(SIGNED_OUT_TEXT.to_string()))
         }
+        404 => Err(Refusal::Missing(why())),
+        409 => Err(Refusal::Conflict(why())),
         500.. => Err(away(status.to_string())),
-        _ => Err(Refusal::Refused(format!("{status}: {}", text.chars().take(200).collect::<String>()))),
+        _ => Err(Refusal::Refused(why())),
     }
 }
 
-/// Write by create-then-rename, readable by the owner alone.
-fn keep(dir: &Path, id: &str, record: &Value) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+/// One request to Hanzo Cloud, as the signed-in person. It is repeated once when the cloud does
+/// not answer, unless `once`: then a second one would not do the same as the first.
+pub(crate) async fn cloud(method: Method, path: &str, body: Option<Value>, once: bool) -> Result<Value, Refusal> {
+    match request(method.clone(), path, body.as_ref()).await {
+        Err(Refusal::Away(_)) if !once => {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            request(method, path, body.as_ref()).await
+        }
+        done => done,
     }
-    let tmp = dir.join(format!(".{id}"));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(&tmp)?.write_all(record.to_string().as_bytes())?;
-    fs::rename(tmp, dir.join(format!("{id}.json")))
 }
 
-/// The messages waiting to be sent, oldest first.
-fn waiting(dir: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    found.sort();
-    found
-}
-
-/// An id that sorts by time, by which the server keeps a repeated send one message.
-fn message_id() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let mut b = [0u8; 8];
+pub(crate) fn random(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
     let _ = getrandom::getrandom(&mut b);
-    format!("{now:013}-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// One record of a stream: whom it is to, or whose card it is, and what it says.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub name: String,
+    pub seq: u64,
+    pub at: String,
+    pub data: Value,
+}
+
+/// Make the streams. Making one that is there changes nothing.
+async fn make() -> Result<(), Refusal> {
+    for stream in schema()["streams"].as_object().into_iter().flat_map(|s| s.values()) {
+        cloud(Method::POST, "/v1/mq/stream", Some(stream.clone()), false).await?;
+    }
+    Ok(())
+}
+
+/// Put a record on a stream. Its id makes a repeated one the same record.
+async fn publish(stream: &str, name: &str, data: Value) -> Result<(), Refusal> {
+    let record = json!({
+        "subject": format!("{stream}.{name}"), "data": data.to_string(), "headers": { "Nats-Msg-Id": random(8) }
+    });
+    let kept = |receipt: Value| receipt["stream"].as_str().is_some_and(|s| !s.is_empty());
+    if kept(cloud(Method::POST, "/v1/mq/publish", Some(record.clone()), false).await?) {
+        return Ok(());
+    }
+    // Nothing keeps this subject yet.
+    make().await?;
+    if kept(cloud(Method::POST, "/v1/mq/publish", Some(record), false).await?) {
+        return Ok(());
+    }
+    Err(Refusal::Away("the bus did not keep it.".into()))
+}
+
+/// One page of a stream from `seq` on, oldest first.
+async fn read(stream: &str, seq: u64) -> Result<Vec<Entry>, Refusal> {
+    let page = limit("page");
+    let path = format!("/v1/mq/stream/{stream}/message?next_by_subject={stream}.*&seq={seq}&limit={page}");
+    let found = match cloud(Method::GET, &path, None, false).await {
+        Err(Refusal::Missing(_)) => {
+            make().await?;
+            return Ok(Vec::new());
+        }
+        found => found?,
+    };
+    let entry = |m: &Value| Entry {
+        name: m["subject"].as_str().unwrap_or("").chars().skip(stream.len() + 1).collect(),
+        seq: m["sequence"].as_u64().unwrap_or(0),
+        at: m["timestamp"].as_str().unwrap_or("").to_string(),
+        // What is not ours has no fields and is passed over.
+        data: base64::engine::general_purpose::STANDARD
+            .decode(m["data"].as_str().unwrap_or(""))
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or(Value::Null),
+    };
+    Ok(found["messages"].as_array().into_iter().flatten().map(entry).collect())
+}
+
+/// A session that is here.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Peer {
+    pub id: String,
+    pub kind: String,
+    pub host: String,
+    pub cwd: String,
+    pub jobs: Vec<String>,
+    pub seen: String,
+}
+
+/// The sessions that are here, the latest heard from first.
+pub(crate) async fn who() -> Result<Vec<Peer>, Refusal> {
+    let mut peers = BTreeMap::new();
+    let mut seq = 1;
+    loop {
+        let page = read("here", seq).await?;
+        for e in &page {
+            let text = |key: &str| e.data[key].as_str().unwrap_or("").to_string();
+            let jobs = e.data["jobs"].as_array().into_iter().flatten().filter_map(|j| j.as_str().map(String::from)).collect();
+            let peer = Peer {
+                id: e.name.clone(), kind: text("kind"), host: text("host"), cwd: text("cwd"), jobs, seen: e.at.clone(),
+            };
+            peers.insert(e.name.clone(), peer);
+        }
+        match page.last() {
+            Some(last) if page.len() == limit("page") => seq = last.seq + 1,
+            _ => break,
+        }
+    }
+    let mut here: Vec<Peer> = peers.into_values().collect();
+    here.sort_by(|a, b| b.seen.cmp(&a.seen));
+    Ok(here)
+}
+
+/// The one of `ids` that `to` names: itself, or the only one it is the start of. Pure.
+pub fn resolve(to: &str, ids: &[String]) -> Result<String, Refusal> {
+    if to == "all" || ids.iter().any(|id| id == to) {
+        return Ok(to.to_string());
+    }
+    let fits: Vec<&String> = ids.iter().filter(|id| id.starts_with(to)).collect();
+    let names = |ids: Vec<&String>| ids.into_iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+    match fits.as_slice() {
+        [one] => Ok(one.to_string()),
+        [] => {
+            let here = if ids.is_empty() { "nobody else".to_string() } else { names(ids.iter().collect()) };
+            Err(Refusal::Missing(format!("nobody here is called {to}. Here: {here}.")))
+        }
+        _ => Err(Refusal::Args(format!("{to} could be {}.", names(fits.clone())))),
+    }
+}
+
+/// What goes on one result: the block, and the place in the stream after the last message in it.
+#[derive(Debug)]
+pub struct Mail {
+    pub block: String,
+    pub next: u64,
+}
+
+/// The block for `messages`, with as many as fit its size (always one) and the rest counted. Pure.
+pub fn block(messages: &[Entry]) -> Option<Mail> {
+    let mut carried = Vec::new();
+    let mut size = 0;
+    for m in messages {
+        let mut message = json!({ "from": m.data["from"], "body": m.data["body"], "at": m.at });
+        if m.name == "all" {
+            message["to"] = json!("all");
+        }
+        size += message.to_string().len();
+        if !carried.is_empty() && size > limit("block") {
+            break;
+        }
+        carried.push(message);
+    }
+    let next = messages.get(carried.len().checked_sub(1)?)?.seq + 1;
+    let more = messages.len() - carried.len();
+    let msg = json!({ "notice": schema()["notice"], "messages": carried, "more": more });
+    Some(Mail { block: json!({ "msg": msg }).to_string(), next })
+}
+
+#[derive(Default)]
+struct State {
+    /// The MCP client's name, set once a stdio client connects.
+    client: Option<String>,
+    /// The place in the stream: everything before it was shown or was not for this session.
+    next: u64,
+    asked: Option<Instant>,
+    /// When the card was last written; none when it is to be written with the next ask.
+    card: Option<Instant>,
+    /// Read and not yet on a result.
+    messages: Vec<Entry>,
+    /// The jobs this session has, each with its lease as the queue gave it.
+    jobs: BTreeMap<String, Value>,
+}
+
+/// This process's session.
+pub struct Seat {
+    every: Duration,
+    id: OnceCell<String>,
+    /// Held while reading, so that there is one read at a time.
+    reading: tokio::sync::Mutex<()>,
+    state: Mutex<State>,
+}
+
+/// The seat of this process.
+pub fn seat() -> &'static Seat {
+    static SEAT: OnceLock<Seat> = OnceLock::new();
+    SEAT.get_or_init(|| Seat::new(Duration::from_millis(limit("every") as u64)))
 }
 
 impl Seat {
-    pub fn new(outbox: PathBuf, every: Duration) -> Self {
-        Self { outbox, every, state: Mutex::default() }
+    pub fn new(every: Duration) -> Self {
+        Self { every, id: OnceCell::new(), reading: tokio::sync::Mutex::default(), state: Mutex::default() }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A stdio client connected: this process has one reader, so it may have a mailbox.
+    /// A stdio client connected: this process has one reader, so messages can reach it.
     pub fn connect(&self, client: &str) {
         self.state().client = Some(client.split('@').next().unwrap_or("").to_string());
     }
 
-    fn connected(&self) -> bool {
-        self.state().client.is_some()
+    /// This session's id, entering the directory on the first ask.
+    pub async fn join(&self) -> Result<&str, Refusal> {
+        self.id.get_or_try_init(|| self.enter()).await.map(String::as_str)
     }
 
-    /// This session's id, entering the directory on the first ask.
-    pub async fn join(&self) -> Result<String, Refusal> {
-        let (id, client) = {
-            let state = self.state();
-            (state.id.clone(), state.client.clone())
-        };
-        if let Some(id) = id {
-            return Ok(id);
-        }
-        let Some(kind) = client else {
-            return Err(Refusal::Refused("msg works over stdio, where a mailbox has one reader.".into()));
+    async fn enter(&self) -> Result<String, Refusal> {
+        let Some(client) = self.state().client.clone() else {
+            return Err(Refusal::Refused("msg and jobs work over stdio, where a session has one reader.".into()));
         };
         let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
         let folder = cwd.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("root");
-        let kind = if kind.is_empty() { "agent".to_string() } else { kind };
-        let body = json!({ "name": format!("{folder}-{kind}"), "kind": kind, "cwd": cwd });
-        let answer = cloud(reqwest::Method::POST, "/v1/msg/join", Some(body)).await?;
-        let Some(id) = answer["id"].as_str() else {
-            return Err(Refusal::Refused("the cloud gave this session no id.".into()));
-        };
-        self.state().id = Some(id.to_string());
-        Ok(id.to_string())
-    }
-
-    pub fn id(&self) -> Option<String> {
-        self.state().id.clone()
-    }
-
-    /// A result carrying these was written out.
-    pub fn shown(&self, ids: impl IntoIterator<Item = String>) {
-        self.state().shown.extend(ids);
-    }
-
-    /// A result was not written out: what it reported is reported again.
-    pub fn unsent(&self, failed: Vec<Value>) {
-        self.state().failed.extend(failed);
-    }
-
-    /// Whether this tool call is to ask for messages, and with what to acknowledge: at most
-    /// once in `every`, one ask at a time, and none while some still wait for a result.
-    pub fn due(&self) -> Option<Vec<String>> {
-        let mut state = self.state();
-        let recently = state.asked.is_some_and(|t| t.elapsed() < self.every);
-        if state.client.is_none() || state.asking || recently || !state.messages.is_empty() {
-            return None;
-        }
-        state.asking = true;
-        state.asked = Some(Instant::now());
-        Some(std::mem::take(&mut state.shown).into_iter().collect())
-    }
-
-    /// Ask, as [`Seat::due`] allowed. Nothing waits on this: what it finds goes on a result.
-    pub async fn fetch(&self, ack: Vec<String>) {
-        let found = async {
-            let session = self.join().await?;
-            self.flush(&session).await?;
-            let body = json!({ "session": session, "ack": ack, "bytes": limit("block") });
-            cloud(reqwest::Method::POST, "/v1/msg/take", Some(body)).await
-        }
-        .await;
-        let mut state = self.state();
-        state.asking = false;
-        match found {
-            Ok(mut answer) => {
-                state.more = answer["more"].as_u64().unwrap_or(0);
-                state.messages = answer["messages"].as_array_mut().map(std::mem::take).unwrap_or_default();
-            }
-            Err(_) => state.shown.extend(ack),
-        }
-    }
-
-    /// What has arrived, for the result at hand. Messages that do not fit are not
-    /// acknowledged, so the cloud gives them again.
-    pub fn carry(&self) -> Option<Mail> {
-        let (messages, more, failed) = {
-            let mut state = self.state();
-            let more = std::mem::take(&mut state.more);
-            (std::mem::take(&mut state.messages), more, std::mem::take(&mut state.failed))
-        };
-        block(&messages, more, failed)
-    }
-
-    /// The outbox of this session's name, so that a restart finds what it queued.
-    fn outbox(&self) -> PathBuf {
-        let client = self.state().client.clone().unwrap_or_default();
-        let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
-        let name: String = format!("{}-{client}", cwd.rsplit(['/', '\\']).next().unwrap_or(""))
+        let kind = if client.is_empty() { "agent" } else { client.as_str() };
+        let letters: String = format!("{folder}-{kind}")
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-            .take(64)
             .collect();
-        self.outbox.join(name)
+        let name = letters.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+        let id = format!("{}-{}", name.chars().take(48).collect::<String>(), random(2));
+        let last = match cloud(Method::GET, "/v1/mq/stream/msg", None, false).await {
+            Err(Refusal::Missing(_)) => {
+                make().await?;
+                0
+            }
+            stream => stream?["state"]["last_seq"].as_u64().unwrap_or(0),
+        };
+        self.state().next = last + 1;
+        self.card(&id).await?;
+        Ok(id)
     }
 
-    /// Send what waits in the outbox, oldest first, until the cloud is away. One it refuses is
-    /// reported to the sender on a result.
-    async fn flush(&self, session: &str) -> Result<(), Refusal> {
-        for path in waiting(&self.outbox()) {
-            let Some(mut record) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            else {
-                continue;
-            };
-            record["session"] = json!(session);
-            match cloud(reqwest::Method::POST, "/v1/msg/send", Some(record.clone())).await {
-                Ok(_) => {}
-                Err(e @ (Refusal::Away(_) | Refusal::SignedOut(_))) => return Err(e),
-                Err(e) => self.state().failed.push(
-                    json!({ "messageId": record["messageId"], "to": record["to"], "error": e.message() }),
-                ),
+    /// Say where this session is and what it has; only the latest card is kept.
+    async fn card(&self, id: &str) -> Result<(), Refusal> {
+        let card = {
+            let mut state = self.state();
+            state.card = Some(Instant::now());
+            let kind = state.client.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "agent".into());
+            let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+            let host = super::attribution::detect_hostname().unwrap_or_default();
+            let jobs: Vec<String> = state.jobs.keys().cloned().collect();
+            json!({ "kind": kind, "host": host, "cwd": cwd, "jobs": jobs })
+        };
+        publish("here", id, card).await?;
+        let older = json!({ "filter": format!("here.{id}"), "keep": 1 });
+        cloud(Method::POST, "/v1/mq/stream/here/purge", Some(older), false).await.map(|_| ())
+    }
+
+    /// Renew the leases of this session's jobs and its card.
+    async fn renew(&self, id: &str) -> Result<(), Refusal> {
+        let held = self.state().jobs.clone();
+        for (job, lease) in held {
+            let path = format!("/v1/flows/engine/activities/{job}/{job}/heartbeat");
+            // It ran out and the queue gave the job to another.
+            if let Err(Refusal::Conflict(_) | Refusal::Missing(_)) = cloud(Method::POST, &path, Some(lease), false).await {
+                self.state().jobs.remove(&job);
             }
-            let _ = fs::remove_file(path);
         }
-        Ok(())
+        self.card(id).await
+    }
+
+    /// This session has the job, or with no lease no longer has it. A card that could not be
+    /// written is written with the next ask.
+    pub(crate) async fn has(&self, job: &str, lease: Option<Value>) {
+        match lease {
+            Some(lease) => self.state().jobs.insert(job.to_string(), lease),
+            None => self.state().jobs.remove(job),
+        };
+        if let Some(id) = self.id.get() {
+            if self.card(id).await.is_err() {
+                self.state().card = None;
+            }
+        }
+    }
+
+    /// The result that carried messages up to `next` was written out.
+    pub fn shown(&self, next: u64) {
+        let mut state = self.state();
+        state.next = state.next.max(next);
+    }
+
+    /// Whether this tool call is to read what came: at most once in `every`, and not while some
+    /// still waits for a result.
+    pub fn due(&self) -> bool {
+        let mut state = self.state();
+        let recently = state.asked.is_some_and(|t| t.elapsed() < self.every);
+        if state.client.is_none() || recently || !state.messages.is_empty() {
+            return false;
+        }
+        state.asked = Some(Instant::now());
+        true
+    }
+
+    /// Read what came. A tool does not wait on this: what it finds goes on a result.
+    pub async fn fetch(&self) -> Result<(), Refusal> {
+        let _one = self.reading.lock().await;
+        let id = self.join().await?;
+        let stale = self.state().card.is_none_or(|t| t.elapsed().as_millis() > limit("card") as u128);
+        if stale {
+            self.renew(id).await?;
+        }
+        loop {
+            let next = self.state().next;
+            let page = read("msg", next).await?;
+            let (count, last) = (page.len(), page.last().map(|m| m.seq));
+            let mine: Vec<Entry> = page
+                .into_iter()
+                .filter(|m| (m.name == id || m.name == "all") && m.data["from"] != id && m.data["body"].is_string())
+                .collect();
+            if !mine.is_empty() {
+                self.state().messages = mine;
+                return Ok(());
+            }
+            if let Some(last) = last {
+                self.shown(last + 1);
+            }
+            if count < limit("page") {
+                return Ok(());
+            }
+        }
+    }
+
+    /// What has arrived, for the result at hand. What does not fit is read again.
+    pub fn carry(&self) -> Option<Mail> {
+        let messages = std::mem::take(&mut self.state().messages);
+        block(&messages)
     }
 
     async fn act(&self, args: &Value) -> Result<Value, Refusal> {
-        if !self.connected() {
-            return Err(Refusal::Refused("msg works over stdio, where a mailbox has one reader.".into()));
+        let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+        let me = self.join().await?;
+        if !given("to") && !given("body") {
+            let (here, _) = tokio::join!(who(), self.fetch());
+            return Ok(json!({ "self": me, "who": here? }));
         }
-        if args.get("to").is_none() && args.get("body").is_none() {
-            let me = self.join().await?;
-            let mut answer = cloud(reqwest::Method::GET, "/v1/msg/who", None).await?;
-            answer["self"] = json!(me);
-            return Ok(answer);
-        }
-        let text = |key: &str, max: usize| match args.get(key).and_then(Value::as_str) {
-            Some(s) if !s.is_empty() && s.len() <= max => Ok(s.to_string()),
-            _ => Err(Refusal::Args(format!("{key} must be 1 to {max} bytes."))),
+        let text = |key: &str| match args.get(key).and_then(Value::as_str) {
+            Some(s) if !s.is_empty() && s.len() <= limit(key) => Ok(s.to_string()),
+            _ => Err(Refusal::Args(format!("{key} must be 1 to {} bytes.", limit(key)))),
         };
-        let (to, body) = (text("to", limit("to"))?, text("body", limit("body"))?);
-        let id = message_id();
-        let record = json!({ "messageId": id, "to": to, "body": body });
-        let sent = async {
-            let session = self.join().await?;
-            self.flush(&session).await?;
-            let mut request = record.clone();
-            request["session"] = json!(session);
-            cloud(reqwest::Method::POST, "/v1/msg/send", Some(request)).await
-        };
-        match sent.await {
-            Err(Refusal::Away(why)) => {
-                let outbox = self.outbox();
-                if waiting(&outbox).len() >= limit("outbox") {
-                    return Err(Refusal::Away(format!("{why} The outbox is full.")));
-                }
-                keep(&outbox, &id, &record)
-                    .map_err(|e| Refusal::Away(format!("{why} It could not be kept either: {e}.")))?;
-                Ok(json!({ "messageId": id, "to": to, "queued": true }))
-            }
-            done => done,
-        }
+        let (name, body) = (text("to")?, text("body")?);
+        let others: Vec<String> = who().await?.into_iter().map(|p| p.id).filter(|id| id != me).collect();
+        let to = resolve(&name, &others)?;
+        publish("msg", &to, json!({ "from": me, "body": body })).await?;
+        Ok(json!({ "from": me, "to": to }))
     }
 
     /// One `msg` call, answered in the shared `{ok,data,error,meta}` envelope.
     pub async fn call(&self, args: &Value) -> Value {
-        match self.act(args).await {
-            Ok(data) => json!({ "ok": true, "data": data, "error": null, "meta": { "tool": "msg" } }),
-            Err(e) => json!({
-                "ok": false, "data": null,
-                "error": { "code": e.code(), "message": e.message() }, "meta": { "tool": "msg" }
-            }),
-        }
+        envelope("msg", self.act(args).await)
     }
 }
 

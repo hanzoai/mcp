@@ -740,26 +740,24 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
   Test: `test/tools/unified/fs.test.ts`. python-sdk `hanzo_tools.fs.FsTool` follows in hanzoai/python-sdk.
 - The Rust fix first ships in hanzo-mcp 1.1.37 (tag `rust-v1.1.37`); 1.1.36 predates it.
 
-## `msg`: messages between agent sessions
+## `msg` and `jobs`: agents working together
 
-No verbs: `msg {}` answers who is here, `msg {to, body}` sends. It goes through Hanzo Cloud, also between two
-sessions on one computer, so that every agent of the organization can be reached; `schema/msg.json` defines the
-tool and the operations (`/v1/msg/join|who|send|take`). The server takes the sender from the login and gives each
-session its id. A local outbox (`~/.hanzo/msg/outbox`) holds what could not be sent; it goes with the next call.
+`msg {}` answers who is here and what each works on; `msg {to, body}` sends, `to` being an id, the start of one or
+`all`. `jobs {}` lists the work; `{title, goal, touches}` adds; `{id, take: true}` takes; `{id, result | failed |
+back}` ends. Defined by `schema/msg.json` and `schema/jobs.json`; the same in Rust, TypeScript and Python.
 
-Waiting messages are not fetched by the model: each tool call takes them beside itself and sets them as the
-**first** content block of its result (at most about 8 KB, the rest counted), with the notice that a peer is not
-the user. Nothing else in the result is rewritten. They are acknowledged when a later call arrives, so a cancelled
-or cut-off answer repeats them. stdio only. Same in Rust, TypeScript and Python.
+Both are clients of what the cloud has: `msg` is two streams of `/v1/mq`, `here` (one card for each session, dropped
+an hour after it was last renewed) and `msg` (kept seven days); a job is a task at `/v1/flows/engine/activities`,
+type `job`, on a queue of its own name, with an hour's lease. Nothing is kept on the computer. The bus and the queue
+keep organizations apart. Within one, `from` is what the sender said and the queue records whose login took a job.
+
+Waiting messages are not fetched by the model: at most once in 20 s a tool call reads them beside itself and sets
+them as the **first** content block of its result (at most about 8 KB, the rest counted), with the notice that a peer
+is not the user. Nothing else in the result is rewritten. The place in the stream moves on once the result was written
+out. A session needs one reader, so both work over stdio only.
 
 ## `schema/tools.json`: one tool surface
 
 `tools` is the definition, `differs` what an implementation advertises instead, `absent` what it lacks. Each
 implementation has a test against it, which prints what the server really has when they disagree. Closing a
 difference means deleting its entry. Python keeps a hashed copy (`hanzo_mcp/schema/SHA256`).
-
-## `jobs`: shared work
-
-`jobs {}` lists; `{title, goal, touches, to}` adds; `{id, take: true}` takes; `{id, result | failed | back}` ends.
-Defined by `schema/jobs.json`, served by `/v1/jobs`; nothing is kept locally. A session asks for `msg` mail at most
-once in 20 s, beside a tool call, and never waits for it; the login token is kept until it expires.
