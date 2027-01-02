@@ -87,7 +87,7 @@ impl Cloud {
                 return (204, Value::Null);
             }
             task["status"] = json!("ACTIVITY_TASK_STATE_STARTED");
-            task["identity"] = json!("person");
+            task["identity"] = body["identity"].clone();
             task["leaseEpoch"] = json!(1);
             task["leaseToken"] = json!("t");
             task["leaseExpiry"] = json!((now + Duration::hours(1)).to_rfc3339());
@@ -333,15 +333,17 @@ fn shell(home: &Path, base: &str, key: &str, args: &[&str]) -> (bool, String, St
         .env("HOME", home)
         .env("HANZO_API_BASE", base)
         .env("HANZO_API_KEY", key)
+        .env_remove("HANZO_API_KEY_FILE")
+        .env_remove("HANZO_ORG")
         .output()
         .unwrap();
     let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
     (done.status.success(), text(done.stdout), text(done.stderr))
 }
 
-/// A login's token for the subject `a`.
-fn login() -> String {
-    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "sub": "a" }).to_string());
+/// A login's token for `subject`.
+fn login(subject: &str) -> String {
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "sub": subject }).to_string());
     format!("e30.{claims}.x")
 }
 
@@ -356,7 +358,7 @@ fn a_person_in_a_shell_reads_and_answers_without_a_card() {
     let home = tempfile::tempdir().unwrap();
     let mut agent = Server::start(home.path(), &base, "alpha");
     let other = agent.ask("msg", json!({}))["data"]["self"].as_str().unwrap().to_string();
-    let run = |args: &[&str]| shell(home.path(), &base, &login(), args);
+    let run = |args: &[&str]| shell(home.path(), &base, &login("a"), args);
 
     let (ok, out, err) = run(&["msg", &other, "two", "--words"]);
     assert_eq!((ok, out), (true, format!("sent\t{other}\n")), "{err}");
@@ -370,13 +372,20 @@ fn a_person_in_a_shell_reads_and_answers_without_a_card() {
     assert!(out.contains(&format!("\t{other}\tperson-e40c292c\tone line \n")), "{out}");
     assert_eq!(out.lines().count(), 3, "one card and two messages: {out}");
     assert_eq!(agent.ask("msg", json!({}))["data"]["who"].as_array().unwrap().len(), 1);
+
+    // A page of messages to others does not push the person's own out.
+    for n in 0..100 {
+        agent.ask("msg", json!({ "to": "person-00000000", "body": n.to_string() }));
+    }
+    let (_, out, _) = run(&["msg"]);
+    assert_eq!(out.lines().count(), 3, "{out}");
 }
 
 #[test]
 fn a_person_in_a_shell_adds_takes_and_ends_a_job() {
     let base = serve();
     let home = tempfile::tempdir().unwrap();
-    let run = |args: &[&str]| shell(home.path(), &base, &login(), args);
+    let run = |args: &[&str]| shell(home.path(), &base, &login("a"), args);
 
     let (ok, added, err) = run(&["jobs", "add", "fix it", "--touches", "sql-2,main"]);
     assert!(ok, "{err}");
@@ -384,9 +393,65 @@ fn a_person_in_a_shell_adds_takes_and_ends_a_job() {
     assert_eq!(added, format!("{id}\topen\t\tperson-e40c292c\tfix it\tsql-2,main\t\t\n"));
     let (_, taken, _) = run(&["jobs", "take", &id]);
     assert!(taken.starts_with(&format!("{id}\ttaken\tperson-e40c292c\t")), "{taken}");
+    // Nobody else ends a person's job, card or no card.
+    let (ok, _, err) = shell(home.path(), &base, &login("b"), &["jobs", "result", &id, "mine"]);
+    assert_eq!((ok, err), (false, "CONFLICT: person-e40c292c has it.\n".to_string()));
+    let mut agent = Server::start(home.path(), &base, "alpha");
+    assert_eq!(agent.ask("jobs", json!({ "id": id, "back": "mine" }))["error"]["code"], "CONFLICT");
+
     let (_, done, _) = run(&["jobs", "result", &id, "all", "done"]);
     assert!(done.starts_with(&format!("{id}\tdone\t")) && done.ends_with("\tall done\n"), "{done}");
     assert_eq!(run(&["jobs"]).1.lines().count(), 1);
+}
+
+#[test]
+fn a_reason_quotes_others_as_text() {
+    let base = serve();
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| shell(home.path(), &base, &login("a"), args);
+    let add = |title: &str| run(&["jobs", "add", title, "--touches", "main"]).1.split('\t').next().unwrap().to_string();
+    let (first, second) = (add("bad\u{1b}title"), add("next"));
+    assert!(run(&["jobs", "take", &first]).0);
+    let (ok, _, err) = run(&["jobs", "take", &second]);
+    assert!(!ok && err.contains("(bad title)") && !err.contains('\u{1b}'), "{err:?}");
+}
+
+/// A `hanzo` that answers `auth token --as acme/z` and refuses every other name.
+#[cfg(unix)]
+#[test]
+fn a_named_organization_is_the_login_that_speaks() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = serve();
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("hanzo");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n'auth token --as acme/z') echo {} ;;\n*) echo \"you hold no identity in $4\" >&2; exit 1 ;;\nesac\n",
+        login("b")
+    );
+    std::fs::write(&cli, script).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A file just written is busy while another test's fork still holds it open.
+    while Command::new(&cli).output().is_err_and(|e| e.raw_os_error() == Some(26)) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let run = |org: &str| {
+        let done = Command::new(env!("CARGO_BIN_EXE_hanzo-mcp"))
+            .args(["msg", "all", "hi"])
+            .env("HOME", home.path())
+            .env("HANZO_API_BASE", &base)
+            .env("HANZO_API_KEY", login("a"))
+            .env_remove("HANZO_API_KEY_FILE")
+            .env("HANZO_ORG", org)
+            .output()
+            .unwrap();
+        (done.status.success(), String::from_utf8(done.stderr).unwrap())
+    };
+    let (ok, err) = run("acme/z");
+    assert!(ok, "{err}");
+    let (ok, err) = run("other");
+    assert!(!ok && err.contains("you hold no identity in other"), "{err}");
 }
 
 #[test]

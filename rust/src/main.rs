@@ -151,7 +151,7 @@ enum JobCmd {
         #[clap(long, value_delimiter = ',')]
         touches: Vec<String>,
     },
-    /// Take a job before you start on it.
+    /// Take a job before you start on it; from a shell it is yours for one hour, then open again.
     Take { id: String },
     /// Finish it: a link, a commit or a short text.
     #[clap(name = "result")]
@@ -195,7 +195,8 @@ fn say(answer: std::result::Result<String, msg_tool::Refusal>) -> Result<()> {
             Ok(())
         }
         Err(e) => {
-            eprintln!("{}: {}", e.code(), e.message());
+            // A reason can quote what another agent wrote, so it is filtered like any line.
+            eprint!("{}", msg_tool::line(&[&format!("{}: {}", e.code(), e.message())]));
             std::process::exit(1)
         }
     }
