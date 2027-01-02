@@ -180,7 +180,7 @@ export type {
 
 // Import Tool type and tool configuration for use in function signatures
 import { Tool, listed } from './types/index.js';
-import { connect, seat } from './tools/msg.js';
+import { INSTRUCTIONS, connect, seat } from './tools/msg.js';
 import { ToolConfig } from './tools/index.js';
 
 // Main server factory
@@ -217,6 +217,7 @@ export async function createMCPServer(config?: {
         tools: {},
         resources: {},
       },
+      instructions: INSTRUCTIONS,
     }
   );
   

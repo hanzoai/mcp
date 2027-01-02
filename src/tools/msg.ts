@@ -19,6 +19,9 @@ import { Tool, ToolResult } from '../types/index.js';
 import { SIGNED_OUT_TEXT, requireHanzoToken, resolveHanzoApiBase, applyHanzoOrgHeader } from './hanzo-auth.js';
 import schema from './msg.json';
 
+/** What a client puts in its model's system prompt: that it is not the only agent here. */
+export const INSTRUCTIONS = schema.instructions;
+
 const LIMITS = schema.limits;
 const WAIT_MS = 10000;
 

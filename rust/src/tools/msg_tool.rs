@@ -31,6 +31,11 @@ fn schema() -> &'static Value {
     DEFINITION.get_or_init(|| serde_json::from_str(SCHEMA).expect("schema/msg.json is JSON"))
 }
 
+/// What every agent is told as it connects: that it is not the only one here.
+pub(crate) fn instructions() -> &'static str {
+    schema()["instructions"].as_str().unwrap_or("")
+}
+
 fn limit(name: &str) -> usize {
     schema()["limits"][name].as_u64().unwrap_or(0) as usize
 }

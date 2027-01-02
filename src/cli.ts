@@ -34,7 +34,7 @@ import {
   resolveTool,
 } from './tools/index.js';
 import { Tool, listed } from './types/index.js';
-import { connect, seat } from './tools/msg.js';
+import { INSTRUCTIONS, connect, seat } from './tools/msg.js';
 import { getSystemPrompt } from './prompts/system.js';
 
 // Version from package.json
@@ -866,6 +866,7 @@ async function startStdioServer(options: any, toolConfig: ToolConfig) {
         tools: {},
         resources: {},
       },
+      instructions: INSTRUCTIONS,
     }
   );
 
