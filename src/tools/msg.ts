@@ -281,46 +281,42 @@ export class Store {
       throw new Refusal('FULL', `${name} has ${LIMITS.unread} unread messages already.`);
     }
     write(dir, `${message.id}.json`, toA2a(message));
-    this.prune(path.join(dir, 'seen'));
+    this.prune(path.join(dir, 'delivered'));
   }
 
-  /** Unread messages for `me`, oldest first, marked read as taken; `all` adds read ones. */
-  take(me: Peer, all: boolean): Message[] {
-    const peers = this.who();
-    const dir = this.dir('box', me.name);
-    const seen = this.dir('box', me.name, 'seen');
-    const mine = (m: Message | undefined): m is Message => !!m && visible(m.to, me, peers);
-    const out = all
-      ? records(seen).map((f) => read(path.join(seen, f), parseMessage)).filter(mine).slice(-LIMITS.page)
-      : [];
-    let taken = 0;
-    for (const file of records(dir)) {
-      if (taken === LIMITS.page) break;
-      const message = read(path.join(dir, file), parseMessage);
-      // The rename decides which of two readers got it.
-      if (mine(message) && attempt(() => fs.renameSync(path.join(dir, file), path.join(seen, file)))) {
-        out.push(message);
-        taken++;
-      }
-    }
-    this.prune(seen);
-    return out;
-  }
-
-  unread(me: Peer): number {
+  /** The oldest messages waiting for `me`, as many as one result carries, and how many are left. */
+  waiting(me: Peer): { messages: Message[]; more: number } {
     const dir = path.join(this.root, 'box', me.name);
     const found = records(dir).map((f) => read(path.join(dir, f), parseMessage)).filter((m): m is Message => !!m);
-    if (!found.length) return 0;
+    if (!found.length) return { messages: [], more: 0 };
     const peers = this.who();
-    return found.filter((m) => visible(m.to, me, peers)).length;
+    const mine = found.filter((m) => visible(m.to, me, peers));
+    const messages: Message[] = [];
+    let size = 0;
+    for (const m of mine.slice(0, LIMITS.carry)) {
+      size += Buffer.byteLength(m.body);
+      if (size > LIMITS.bytes) break;
+      messages.push(m);
+    }
+    return { messages, more: mine.length - messages.length };
   }
 
-  private prune(seen: string): void {
-    const all = records(seen);
-    const excess = all.length - LIMITS.seen;
+  /** Mark one message of `name`'s box delivered. */
+  delivered(name: string, id: string): void {
+    attempt(() => {
+      const done = this.dir('box', name, 'delivered');
+      // Another result may have marked it already.
+      attempt(() => fs.renameSync(path.join(this.root, 'box', name, `${id}.json`), path.join(done, `${id}.json`)));
+      this.prune(done);
+    });
+  }
+
+  private prune(done: string): void {
+    const all = records(done);
+    const excess = all.length - LIMITS.delivered;
     const oldest = Date.now() - LIMITS.age;
     all.forEach((file, i) => {
-      if (i < excess || Number(file.split('-')[0]) < oldest) attempt(() => fs.unlinkSync(path.join(seen, file)));
+      if (i < excess || Number(file.split('-')[0]) < oldest) attempt(() => fs.unlinkSync(path.join(done, file)));
     });
   }
 }
@@ -329,6 +325,8 @@ export class Store {
 export class Seat {
   private me?: Peer;
   private calls = 0;
+  /** Messages put on a result that is not yet written out. */
+  private readonly sending = new Set<string>();
 
   constructor(readonly store: Store) {}
 
@@ -364,7 +362,7 @@ export class Seat {
     }
   }
 
-  /** Run one tool call: busy while it runs, and its result says how many messages wait. */
+  /** Run one tool call, busy while it runs, and put on its result what waits. */
   async answer(call: () => Promise<ToolResult>): Promise<ToolResult> {
     this.running(1);
     let result: ToolResult;
@@ -373,49 +371,59 @@ export class Seat {
     } finally {
       this.running(-1);
     }
-    let unread = 0;
-    attempt(() => { unread = this.me ? this.store.unread(this.me) : 0; });
-    return stamp(result, unread);
+    return this.deliver(result);
+  }
+
+  /**
+   * Put what waits on a result as a text block of its own: the result's own blocks are not
+   * touched, so a program that parses them still can. A block is what a client hands its
+   * model; `_meta` and structured fields may not be.
+   */
+  deliver(result: ToolResult): ToolResult {
+    let found = { messages: [] as Message[], more: 0 };
+    attempt(() => { if (this.me) found = this.store.waiting(this.me); });
+    if (!found.messages.length) return result;
+    const messages = found.messages.map((m) => {
+      this.sending.add(m.id);
+      const a = toA2a(m);
+      return { ...a, metadata: { ...a.metadata, notice: schema.notice } };
+    });
+    const text = JSON.stringify({ msg: { messages, more: found.more } });
+    return { ...result, content: [...result.content, { type: 'text', text }] };
+  }
+
+  /** `output` has been written out: the messages it carries are delivered. */
+  written(output: string): void {
+    for (const id of this.sending) {
+      if (this.me && output.includes(id)) {
+        this.store.delivered(this.me.name, id);
+        this.sending.delete(id);
+      }
+    }
   }
 
   private act(client: string, args: Record<string, unknown>): unknown {
     const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : undefined);
     const me = this.join(client);
-    switch (text('action')) {
-      case 'who': {
-        const peers = this.store.who();
-        const from = Number.parseInt(text('cursor') ?? '', 10) || 0;
-        const next = from + LIMITS.page;
-        return { self: me.id, who: peers.slice(from, next).map(card), ...(next < peers.length ? { cursor: String(next) } : {}) };
-      }
-      case 'send': {
-        const address = parseAddress(text('to') ?? '');
-        const body = text('body');
-        if (!isBody(body)) throw new Refusal('INVALID_ARGS', `body must be 1 to ${LIMITS.body} bytes.`);
-        const peers = this.store.who();
-        const { name, to } = route(address, peers, this.store.known(), me.host);
-        const shared = peers.some((p) => p.name === me.name && p.id !== me.id);
-        const time = Date.now();
-        const message: Message = {
-          id: messageId(time), from: shared ? me.id : me.name, to, body, time, mode: 'unknown',
-        };
-        this.store.put(name, message);
-        return { messageId: message.id, to: message.to, from: message.from };
-      }
-      case 'recv':
-        return { messages: this.store.take(me, args.all === true).map((m) => {
-          const a = toA2a(m);
-          return { ...a, metadata: { ...a.metadata, notice: schema.notice } };
-        }) };
-      default:
-        throw new Refusal('INVALID_ARGS', `msg: no verb \`${text('action') ?? ''}\`. Verbs: who, send, recv`);
+    if (args.to === undefined && args.body === undefined) {
+      const peers = this.store.who();
+      return { self: me.id, who: peers.slice(0, LIMITS.peers).map(card), more: Math.max(0, peers.length - LIMITS.peers) };
     }
+    const address = parseAddress(text('to') ?? '');
+    const body = text('body');
+    if (!isBody(body)) throw new Refusal('INVALID_ARGS', `body must be 1 to ${LIMITS.body} bytes.`);
+    const peers = this.store.who();
+    const { name, to } = route(address, peers, this.store.known(), me.host);
+    const shared = peers.some((p) => p.name === me.name && p.id !== me.id);
+    const time = Date.now();
+    const message: Message = { id: messageId(time), from: shared ? me.id : me.name, to, body, time, mode: 'unknown' };
+    this.store.put(name, message);
+    return { messageId: message.id, to: message.to, from: message.from };
   }
 
   /** One `msg` call, answered in the shared `{ok,data,error,meta}` envelope. */
   call(client: string, args: Record<string, unknown>): ToolResult {
-    const action = typeof args.action === 'string' ? args.action : '';
-    const meta = { tool: 'msg', action };
+    const meta = { tool: 'msg' };
     let body: object;
     try {
       body = { ok: true, data: this.act(client, args), error: null, meta };
@@ -429,27 +437,19 @@ export class Seat {
   }
 }
 
-/** Say in a finished result how many messages wait: in its `meta` object, else in a block of its own. */
-export function stamp(result: ToolResult, unread: number): ToolResult {
-  if (!unread) return result;
-  const [first, ...rest] = result.content;
-  try {
-    const body = JSON.parse((first as { text: string }).text);
-    // Only an envelope is rewritten: other JSON with a `meta` is someone's data.
-    if (typeof body?.ok === 'boolean' && body.meta && typeof body.meta === 'object' && !Array.isArray(body.meta)) {
-      body.meta.unread = unread;
-      return { ...result, content: [{ ...first, text: JSON.stringify(body) }, ...rest] };
-    }
-  } catch {
-    // Not an envelope.
-  }
-  return { ...result, content: [...result.content, { type: 'text', text: JSON.stringify({ meta: { unread } }) }] };
-}
-
 export const seat = new Seat(new Store(path.join(os.homedir(), '.hanzo', 'msg')));
 
 /** The MCP client's name, from `initialize`; set by the server that heard it. */
 let client = '';
+
+/** Learn from the transport when a result has gone out. */
+export function watch(transport: { send: (...args: any[]) => Promise<void> }): void {
+  const send = transport.send.bind(transport);
+  transport.send = async (...args: any[]) => {
+    await send(...args);
+    process.stdout.write('', () => seat.written(JSON.stringify(args[0])));
+  };
+}
 
 /** Enter the directory when a client connects, and leave it with the process. */
 export function connect(name: string | undefined): void {

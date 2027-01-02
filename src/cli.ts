@@ -34,7 +34,7 @@ import {
   resolveTool,
 } from './tools/index.js';
 import { Tool, listed } from './types/index.js';
-import { connect, seat } from './tools/msg.js';
+import { connect, seat, watch } from './tools/msg.js';
 import { getSystemPrompt } from './prompts/system.js';
 
 // Version from package.json
@@ -881,6 +881,7 @@ async function startStdioServer(options: any, toolConfig: ToolConfig) {
 
   // Start the MCP stdio server
   const transport = new StdioServerTransport();
+  watch(transport);
   server.oninitialized = () => connect(server.getClientVersion()?.name);
   await server.connect(transport);
 

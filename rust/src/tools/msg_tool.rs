@@ -15,6 +15,7 @@ use crate::{Ctx, MCPTool, ToolResult};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -537,58 +538,50 @@ impl Store {
             return refuse("FULL", format!("{} has {max} unread messages already.", name.as_str()));
         }
         write(&dir, &format!("{}.json", message.id.as_str()), message)?;
-        self.prune(&dir.join("seen"));
+        self.prune(&dir.join("delivered"));
         Ok(())
     }
 
-    /// Unread messages for `me`, oldest first, marked read as they are taken; with `all`, the
-    /// newest read ones before them.
-    pub fn take(&self, me: &Peer, all: bool) -> Result<Vec<Message>, Refusal> {
-        let peers = self.who();
-        let page = limit("page") as usize;
-        let dir = self.dir(&["box", me.name.as_str()])?;
-        let seen = self.dir(&["box", me.name.as_str(), "seen"])?;
-        let mut out = Vec::new();
-        if all {
-            out = records(&seen)
-                .iter()
-                .filter_map(|(_, path)| read::<Message>(path))
-                .filter(|m| visible(&m.to, me, &peers))
-                .collect();
-            out.drain(..out.len().saturating_sub(page));
-        }
-        let mut taken = 0;
-        for (file, path) in records(&dir) {
-            if taken == page {
-                break;
-            }
-            let Some(message) = read::<Message>(&path) else { continue };
-            // The rename decides which of two readers got it.
-            if visible(&message.to, me, &peers) && fs::rename(&path, seen.join(&file)).is_ok() {
-                out.push(message);
-                taken += 1;
-            }
-        }
-        self.prune(&seen);
-        Ok(out)
-    }
-
-    pub fn unread(&self, me: &Peer) -> usize {
+    /// The oldest messages waiting for `me`, as many as one result carries, and how many are
+    /// left. Nothing is marked: see [`Store::delivered`].
+    pub fn waiting(&self, me: &Peer) -> (Vec<Message>, usize) {
         let found: Vec<Message> = records(&self.root.join("box").join(me.name.as_str()))
             .iter()
             .filter_map(|(_, path)| read(path))
             .collect();
         if found.is_empty() {
-            return 0;
+            return (found, 0);
         }
         let peers = self.who();
-        found.iter().filter(|m| visible(&m.to, me, &peers)).count()
+        let mut mine: Vec<Message> = found.into_iter().filter(|m| visible(&m.to, me, &peers)).collect();
+        let (carry, bytes) = (limit("carry") as usize, limit("bytes") as usize);
+        let mut size = 0;
+        let fit = mine
+            .iter()
+            .take(carry)
+            .take_while(|m| {
+                size += m.body.0.len();
+                size <= bytes
+            })
+            .count();
+        let more = mine.len() - fit;
+        mine.truncate(fit);
+        (mine, more)
     }
 
-    /// Drop read messages past their age or beyond the count kept.
-    fn prune(&self, seen: &Path) {
-        let all = records(seen);
-        let excess = all.len().saturating_sub(limit("seen") as usize);
+    /// Mark one message of `name`'s box delivered.
+    pub fn delivered(&self, name: &Name, id: &MessageId) {
+        let Ok(done) = self.dir(&["box", name.as_str(), "delivered"]) else { return };
+        let file = format!("{}.json", id.as_str());
+        // Another result may have marked it already.
+        let _ = fs::rename(self.root.join("box").join(name.as_str()).join(&file), done.join(&file));
+        self.prune(&done);
+    }
+
+    /// Drop delivered messages past their age or beyond the count kept.
+    fn prune(&self, done: &Path) {
+        let all = records(done);
+        let excess = all.len().saturating_sub(limit("delivered") as usize);
         let oldest = now().saturating_sub(limit("age"));
         for (i, (file, path)) in all.iter().enumerate() {
             let time: u64 = file.split('-').next().and_then(|t| t.parse().ok()).unwrap_or(0);
@@ -603,6 +596,8 @@ impl Store {
 pub struct Seat {
     store: Store,
     me: Mutex<Option<(Peer, usize)>>,
+    /// Messages put on a result that is not yet written out.
+    sending: Mutex<BTreeSet<MessageId>>,
 }
 
 /// Held while a tool call runs; the session is busy as long as one is held.
@@ -625,7 +620,7 @@ pub fn seat() -> &'static Seat {
 
 impl Seat {
     pub fn new(store: Store) -> Self {
-        Self { store, me: Mutex::new(None) }
+        Self { store, me: Mutex::new(None), sending: Mutex::default() }
     }
 
     /// Register this session, once. `client` is the MCP client's name.
@@ -674,96 +669,88 @@ impl Seat {
         Busy(self)
     }
 
-    pub fn unread(&self) -> usize {
-        let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(p, _)| p.clone());
-        me.map_or(0, |me| self.store.unread(&me))
+    fn peer(&self) -> Option<Peer> {
+        self.me.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(p, _)| p.clone())
+    }
+
+    /// Put what waits on a finished MCP result, as a text block of its own: the result's own
+    /// blocks are not touched, so a program that parses them still can. A block is what a
+    /// client hands its model; `_meta` and structured fields may not be.
+    pub fn deliver(&self, result: &mut Value) {
+        let Some(me) = self.peer() else { return };
+        let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { return };
+        let (messages, more) = self.store.waiting(&me);
+        if messages.is_empty() {
+            return;
+        }
+        let mut sending = self.sending.lock().unwrap_or_else(|e| e.into_inner());
+        let messages: Vec<Value> = messages
+            .into_iter()
+            .map(|m| {
+                sending.insert(m.id.clone());
+                let mut v = json!(m);
+                v["metadata"]["notice"] = schema()["notice"].clone();
+                v
+            })
+            .collect();
+        let block = json!({ "msg": { "messages": messages, "more": more } });
+        content.push(json!({ "type": "text", "text": block.to_string() }));
+    }
+
+    /// `output` has been written out: the messages it carries are delivered.
+    pub fn written(&self, output: &str) {
+        let mut sending = self.sending.lock().unwrap_or_else(|e| e.into_inner());
+        if sending.is_empty() {
+            return;
+        }
+        let Some(me) = self.peer() else { return };
+        sending.retain(|id| {
+            let carried = output.contains(id.as_str());
+            if carried {
+                self.store.delivered(&me.name, id);
+            }
+            !carried
+        });
     }
 
     fn act(&self, client: &str, args: &Value) -> Result<Value, Refusal> {
         let text = |key: &str| args.get(key).and_then(Value::as_str);
         let me = self.join(client)?;
-        match text("action").unwrap_or("") {
-            "who" => {
-                let peers = self.store.who();
-                let page = limit("page") as usize;
-                let from: usize = text("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
-                let shown: Vec<Value> = peers.iter().skip(from).take(page).map(card).collect();
-                let mut out = json!({ "self": me.id, "who": shown });
-                if from + page < peers.len() {
-                    out["cursor"] = json!((from + page).to_string());
-                }
-                Ok(out)
-            }
-            "send" => {
-                let address = Address::parse(text("to").unwrap_or(""))?;
-                let body = Body::parse(text("body").unwrap_or(""))?;
-                let peers = self.store.who();
-                let (name, to) = route(&address, &peers, &self.store.known(), &me.host)?;
-                let shared = peers.iter().any(|p| p.name == me.name && p.id != me.id);
-                let from = if shared { me.id.as_str() } else { me.name.as_str() };
-                let time = now();
-                let message = Message {
-                    id: MessageId(format!("{time:013}-{}", random())),
-                    from: Target::parse(from)?,
-                    to,
-                    body,
-                    time,
-                    mode: Mode::Unknown,
-                };
-                self.store.put(&name, &message)?;
-                Ok(json!({ "messageId": message.id, "to": message.to, "from": message.from }))
-            }
-            "recv" => {
-                let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
-                let notice = &schema()["notice"];
-                let messages: Vec<Value> = self
-                    .store
-                    .take(&me, all)?
-                    .into_iter()
-                    .map(|m| {
-                        let mut v = json!(m);
-                        v["metadata"]["notice"] = notice.clone();
-                        v
-                    })
-                    .collect();
-                Ok(json!({ "messages": messages }))
-            }
-            other => refuse(
-                "INVALID_ARGS",
-                crate::tools::no_verb("msg", other, &["who", "send", "recv"], &[]),
-            ),
+        if args.get("to").is_none() && args.get("body").is_none() {
+            let peers = self.store.who();
+            let most = limit("peers") as usize;
+            let who: Vec<Value> = peers.iter().take(most).map(card).collect();
+            return Ok(json!({ "self": me.id, "who": who, "more": peers.len().saturating_sub(most) }));
         }
+        let address = Address::parse(text("to").unwrap_or(""))?;
+        let body = Body::parse(text("body").unwrap_or(""))?;
+        let peers = self.store.who();
+        let (name, to) = route(&address, &peers, &self.store.known(), &me.host)?;
+        let shared = peers.iter().any(|p| p.name == me.name && p.id != me.id);
+        let from = if shared { me.id.as_str() } else { me.name.as_str() };
+        let time = now();
+        let message = Message {
+            id: MessageId(format!("{time:013}-{}", random())),
+            from: Target::parse(from)?,
+            to,
+            body,
+            time,
+            mode: Mode::Unknown,
+        };
+        self.store.put(&name, &message)?;
+        Ok(json!({ "messageId": message.id, "to": message.to, "from": message.from }))
     }
 
     /// One `msg` call, answered in the shared `{ok,data,error,meta}` envelope.
     pub fn call(&self, client: &str, args: &Value) -> Value {
-        let action = args.get("action").and_then(Value::as_str).unwrap_or("");
         match self.act(client, args) {
-            Ok(data) => crate::tools::envelope_ok("msg", action, data),
-            Err(r) => crate::tools::envelope_err("msg", action, r.code, r.message),
+            Ok(data) => json!({ "ok": true, "data": data, "error": null, "meta": { "tool": "msg" } }),
+            Err(r) => json!({
+                "ok": false, "data": null,
+                "error": { "code": r.code, "message": r.message }, "meta": { "tool": "msg" }
+            }),
         }
     }
-}
-
-/// Say in a finished MCP result how many messages wait: in its `meta` object when its text is
-/// an envelope, else in a text block of its own.
-pub fn stamp(result: &mut Value, unread: usize) {
-    if unread == 0 {
-        return;
-    }
-    let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { return };
-    if let Some(text) = content.first_mut().and_then(|c| c.get_mut("text")) {
-        if let Some(Ok(mut body)) = text.as_str().map(serde_json::from_str::<Value>) {
-            // Only an envelope is rewritten: other JSON with a `meta` is someone's data.
-            let envelope = body.get("ok").is_some_and(Value::is_boolean);
-            if let Some(meta) = body.get_mut("meta").and_then(Value::as_object_mut).filter(|_| envelope) {
-                meta.insert("unread".into(), json!(unread));
-                *text = Value::String(body.to_string());
-                return;
-            }
-        }
-    }
-    content.push(json!({ "type": "text", "text": json!({ "meta": { "unread": unread } }).to_string() }));
 }
 
 #[derive(Default)]

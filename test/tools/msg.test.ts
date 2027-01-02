@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { allUnifiedTools } from '../../src/tools/unified/index.js';
-import { Peer, Seat, Store, kindOf, nameOf, parseAddress, route, stamp } from '../../src/tools/msg.js';
+import { Peer, Seat, Store, kindOf, nameOf, parseAddress, route } from '../../src/tools/msg.js';
 
 const here = path.resolve('schema');
 let dir = '';
@@ -59,10 +59,11 @@ describe('msg', () => {
     store.put('b-agy', message(1, 'b-agy'));
     const back = peer('b-agy', '00000004');
     store.join(back);
-    expect(store.unread(back)).toBe(1);
-    expect(store.take(back, false)).toHaveLength(1);
-    expect(store.take(back, false)).toHaveLength(0);
-    expect(store.take(back, true)).toHaveLength(1);
+    // Waiting until marked delivered, so a result never written out loses nothing.
+    expect(store.waiting(back).messages).toHaveLength(1);
+    expect(store.waiting(back).messages).toHaveLength(1);
+    store.delivered('b-agy', store.waiting(back).messages[0].id);
+    expect(store.waiting(back).messages).toHaveLength(0);
   });
 
   test('the limits hold and the files are private', () => {
@@ -73,7 +74,7 @@ describe('msg', () => {
     const file = fs.readdirSync(box).find((f) => f.endsWith('.json'))!;
     expect(fs.statSync(path.join(box, file)).mode & 0o777).toBe(0o600);
     const seat = new Seat(store);
-    const sent = seat.call('claude', { action: 'send', to: 'b-agy', body: 'x'.repeat(16385) });
+    const sent = seat.call('claude', { to: 'b-agy', body: 'x'.repeat(16385) });
     expect(JSON.parse(sent.content[0].text!).error.code).toBe('INVALID_ARGS');
     seat.leave();
   });
@@ -85,14 +86,21 @@ describe('msg', () => {
       const text = fs.readFileSync(path.join(here, 'msg', `${server}.json`), 'utf-8');
       fs.writeFileSync(path.join(dir, 'msg', 'box', 'omega-agy', `${JSON.parse(text).messageId}.json`), text);
     }
-    expect(store.take(me, false).map((m) => m.from)).toEqual(['alpha-claude', 'beta-agy', 'gamma-dev']);
+    expect(store.waiting(me).messages.map((m) => m.from)).toEqual(['alpha-claude', 'beta-agy', 'gamma-dev']);
   });
 
-  test('the count goes in meta or beside', () => {
-    const envelope = stamp({ content: [{ type: 'text', text: '{"ok":true,"meta":{"tool":"fs"}}' }] }, 2);
-    expect(JSON.parse(envelope.content[0].text!).meta.unread).toBe(2);
-    const plain = stamp({ content: [{ type: 'text', text: 'done' }] }, 1);
-    expect(plain.content[1].text).toBe('{"meta":{"unread":1}}');
+  test('delivery adds a block, bounded, and waits for the write', () => {
+    const seat = new Seat(store);
+    const me = seat.join('claude-code');
+    for (let n = 0; n < 12; n++) store.put(me.name, message(n, me.name));
+    const result = seat.deliver({ content: [{ type: 'text', text: '{"kept":1}' }] });
+    expect(result.content[0].text).toBe('{"kept":1}');
+    const carried = JSON.parse(result.content[1].text!).msg;
+    expect([carried.messages.length, carried.more]).toEqual([10, 2]);
+    expect(store.waiting(me).more).toBe(2);
+    seat.written(JSON.stringify(result));
+    expect(store.waiting(me).messages).toHaveLength(2);
+    seat.leave();
   });
 
   test('the shipped definition is the one in schema/', () => {

@@ -172,6 +172,7 @@ impl MCPServer {
                 }
                 stdout.write_all(&buf).await?;
                 stdout.flush().await?;
+                msg_tool::seat().written(&String::from_utf8_lossy(&buf));
             }
             Ok::<_, std::io::Error>(())
         });
@@ -326,7 +327,8 @@ impl MCPServer {
                     answer = async {
                         let _slot = slots.acquire_owned().await.ok();
                         if let Some((tool_name, tool_params)) = direct_call {
-                            let result_val = execute_tool_call(&tools_clone, &tool_name, tool_params, &ctx).await;
+                            let mut result_val = execute_tool_call(&tools_clone, &tool_name, tool_params, &ctx).await;
+                            msg_tool::seat().deliver(&mut result_val);
                             id.as_ref().map(|id_json| format_jsonrpc_result(id_json, &result_val))
                         } else {
                             handler.handle_request(&line, ctx).await
@@ -345,7 +347,6 @@ impl MCPServer {
         }
 
         while running.join_next().await.is_some() {}
-        msg_tool::seat().leave();
         drop(out);
         // Every answer is queued by now. A sender some tool still holds would keep the writer
         // open, so it gets a moment to flush, not forever.
@@ -354,6 +355,7 @@ impl MCPServer {
             Ok(Err(e)) => error!("[MCP] stdout writer failed: {e}"),
             Err(_) => debug!("[MCP] stdout writer still held at exit"),
         }
+        msg_tool::seat().leave();
 
         Ok(())
     }
@@ -405,12 +407,8 @@ async fn execute_tool_call(
     tool_params: Value,
     ctx: &Ctx,
 ) -> Value {
-    let seat = msg_tool::seat();
-    let busy = seat.busy();
-    let mut answer = call(tools, tool_name, tool_params, ctx).await;
-    drop(busy);
-    msg_tool::stamp(&mut answer, seat.unread());
-    answer
+    let _busy = msg_tool::seat().busy();
+    call(tools, tool_name, tool_params, ctx).await
 }
 
 async fn call(

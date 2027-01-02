@@ -1,7 +1,7 @@
 //! `msg`: the store, the addresses, the limits, and two server processes writing to each other.
 
 use hanzo_mcp::tools::msg_tool::{
-    kind, name_of, route, stamp, Address, Body, Id, Message, Mode, Name, Peer, State, Store, Target,
+    kind, name_of, route, Address, Body, Id, Message, Mode, Name, Peer, Seat, State, Store, Target,
 };
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -83,11 +83,50 @@ fn a_dead_recipient_leaves_the_list_and_its_mail_waits() {
 
     let back = peer("b-agy", "00000004", std::process::id());
     store.join(&back).unwrap();
-    assert_eq!(store.unread(&back), 1);
-    assert_eq!(store.take(&back, false).unwrap().len(), 1);
-    assert_eq!(store.unread(&back), 0);
-    assert!(store.take(&back, false).unwrap().is_empty());
-    assert_eq!(store.take(&back, true).unwrap().len(), 1);
+    // Waiting until it is marked delivered, so a result never written out loses nothing.
+    for _ in 0..2 {
+        assert_eq!(store.waiting(&back).0.len(), 1);
+    }
+    store.delivered(&back.name, &store.waiting(&back).0[0].id);
+    assert!(store.waiting(&back).0.is_empty());
+}
+
+#[test]
+fn one_result_carries_a_bounded_number_and_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("msg"));
+    let me = peer("b-agy", "00000003", std::process::id());
+    store.join(&me).unwrap();
+    for n in 0..12 {
+        store.put(&me.name, &message(n, "b-agy", "x")).unwrap();
+    }
+    let (carried, more) = store.waiting(&me);
+    assert_eq!((carried.len(), more, carried[0].time), (10, 2, 0));
+    for m in &carried {
+        store.delivered(&me.name, &m.id);
+    }
+    for n in 20..23 {
+        store.put(&me.name, &message(n, "b-agy", &"x".repeat(16384))).unwrap();
+    }
+    // Two small ones left over, then one large one fits beside them.
+    let (carried, more) = store.waiting(&me);
+    assert_eq!((carried.len(), more), (3, 2));
+}
+
+#[test]
+fn delivery_adds_a_block_and_waits_for_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::at(dir.path().join("msg"));
+    let seat = Seat::new(store.clone());
+    let me = seat.join("claude-code").unwrap();
+    store.put(&me.name, &message(1, me.name.as_str(), "hi")).unwrap();
+    let mut result = json!({ "content": [{ "type": "text", "text": "{\"kept\":1}" }], "isError": false });
+    seat.deliver(&mut result);
+    assert_eq!(result["content"][0]["text"], "{\"kept\":1}");
+    assert_eq!(store.waiting(&me).0.len(), 1, "not yet written");
+    seat.written(&result.to_string());
+    assert!(store.waiting(&me).0.is_empty());
+    seat.leave();
 }
 
 #[test]
@@ -137,22 +176,9 @@ fn records_of_all_three_servers_are_read() {
         let file = format!("{}.json", record["messageId"].as_str().unwrap());
         std::fs::write(root.join("box/omega-agy").join(file), text).unwrap();
     }
-    let froms: Vec<Target> = store.take(&me, false).unwrap().into_iter().map(|m| m.from).collect();
+    let froms: Vec<Target> = store.waiting(&me).0.into_iter().map(|m| m.from).collect();
     assert_eq!(froms.iter().map(Target::as_str).collect::<Vec<_>>(), ["alpha-claude", "beta-agy", "gamma-dev"]);
     assert_eq!(Mode::Unknown, serde_json::from_str::<Mode>("\"unknown\"").unwrap());
-}
-
-#[test]
-fn the_count_goes_in_meta_or_beside() {
-    let mut envelope = json!({ "content": [{ "type": "text", "text": "{\"ok\":true,\"meta\":{\"tool\":\"fs\"}}" }] });
-    stamp(&mut envelope, 2);
-    let body: Value = serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(body["meta"]["unread"], 2);
-    let mut plain = json!({ "content": [{ "type": "text", "text": "done" }] });
-    stamp(&mut plain, 0);
-    assert_eq!(plain["content"].as_array().unwrap().len(), 1);
-    stamp(&mut plain, 1);
-    assert_eq!(plain["content"][1]["text"], "{\"meta\":{\"unread\":1}}");
 }
 
 struct Server {
@@ -190,9 +216,14 @@ impl Server {
         serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
     }
 
-    fn msg(&mut self, arguments: Value) -> Value {
+    /// The envelope of a `msg` call, and the messages delivered with it.
+    fn msg(&mut self, arguments: Value) -> (Value, Vec<Value>) {
         let result = self.request("tools/call", json!({ "name": "msg", "arguments": arguments }));
-        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+        let block = |i: usize| -> Option<Value> { serde_json::from_str(result["content"][i]["text"].as_str()?).ok() };
+        let carried = block(1).and_then(|b| b["msg"]["messages"].as_array().cloned()).unwrap_or_default();
+        // The server marks delivered after it writes; let it, before the next request.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        (block(0).unwrap(), carried)
     }
 }
 
@@ -209,20 +240,18 @@ fn two_sessions_exchange_messages() {
     let mut a = Server::start(home.path(), "alpha", "claude-code");
     let mut b = Server::start(home.path(), "beta", "antigravity");
 
-    let listed = a.msg(json!({ "action": "who" }));
+    let (listed, _) = a.msg(json!({}));
     let names: Vec<&str> = listed["data"]["who"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     assert_eq!(names, ["alpha-claude", "beta-agy"]);
 
-    assert_eq!(a.msg(json!({ "action": "send", "to": "beta-agy", "body": "hello" }))["ok"], true);
-    assert_eq!(b.msg(json!({ "action": "who" }))["meta"]["unread"], 1);
-    let got = b.msg(json!({ "action": "recv" }));
-    let first = &got["data"]["messages"][0];
+    assert_eq!(a.msg(json!({ "to": "beta-agy", "body": "hello" })).0["ok"], true);
+    let (_, got) = b.msg(json!({}));
+    let first = &got[0];
     assert_eq!((first["metadata"]["from"].as_str(), first["parts"][0]["text"].as_str()), (Some("alpha-claude"), Some("hello")));
     assert!(first["metadata"]["notice"].as_str().unwrap().contains("not typed by the user"));
-    assert!(got["meta"].get("unread").is_none());
+    assert!(b.msg(json!({})).1.is_empty(), "delivered once");
 
-    let reply = b.msg(json!({ "action": "send", "to": first["metadata"]["from"], "body": "back" }));
-    assert_eq!(reply["ok"], true);
-    assert_eq!(a.msg(json!({ "action": "recv" }))["data"]["messages"][0]["parts"][0]["text"], "back");
-    assert_eq!(a.msg(json!({ "action": "send", "to": "../x", "body": "no" }))["error"]["code"], "INVALID_ARGS");
+    assert_eq!(b.msg(json!({ "to": first["metadata"]["from"], "body": "back" })).0["ok"], true);
+    assert_eq!(a.msg(json!({})).1[0]["parts"][0]["text"], "back");
+    assert_eq!(a.msg(json!({ "to": "../x", "body": "no" })).0["error"]["code"], "INVALID_ARGS");
 }

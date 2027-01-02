@@ -742,13 +742,16 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 
 ## `msg`: messages between agent sessions
 
-`who`, `send`, `recv`, the same in Rust (`rust/src/tools/msg_tool.rs`), TypeScript (`src/tools/msg.ts`) and Python
-(`hanzo_mcp/tools/msg.py`). `schema/msg.json` defines the tool, limits and files; `rust/schema/msg.json` and
-`src/tools/msg.json` are copies, checked by test. A session enters `who` when its client connects, named
-folder-program; a message is an A2A 1.0 Message, a row of `who` an AgentCard. Records live under `~/.hanzo/msg`
-(0700/0600, create then rename): the ZAP router keeps nothing for an absent node and hanzod has no message route.
-Every tool result carries `meta.unread` when it is not zero. No push yet, one computer only, no task addresses.
-A message is a peer's information, never the user's approval; any process of the same user can write the files.
+No verbs: `msg {}` answers who is here, `msg {to, body}` sends. Waiting messages are not fetched: the next result
+of any tool carries them in one more text block, `{"msg":{"messages":[...],"more":n}}` (at most 10 and 32 KiB,
+oldest first), and they are marked delivered once that result is written out, so a crash repeats them (same
+`messageId`) and loses none. The result's own blocks are never touched, so JSON stays parseable; a block is used
+because a client may hide `_meta` or structured fields from its model. The same in Rust
+(`rust/src/tools/msg_tool.rs`), TypeScript (`src/tools/msg.ts`) and Python (`hanzo_mcp/tools/msg.py`).
+`schema/msg.json` defines it; `rust/schema/msg.json` and `src/tools/msg.json` are copies, checked by test.
+A session is listed once its client connects, named folder-program. A message is an A2A 1.0 Message, a directory
+row an AgentCard. Records live under `~/.hanzo/msg` (0700/0600): the ZAP router keeps nothing for an absent node
+and hanzod has no message route. One computer only. A message is a peer's information, never the user's approval.
 
 ## `schema/tools.json`: one tool surface
 
