@@ -10,8 +10,8 @@ on:
   pull_request:
   workflow_dispatch:
 concurrency:
-  group: cicd-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: cicd-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   cicd:
