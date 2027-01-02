@@ -61,13 +61,13 @@ jobs:
           set -euo pipefail
           token=""
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            resp=$(curl -sS -w '\n%{http_code}' "${KMS_ENDPOINT}/v1/kms/auth/login" \
-              -H 'Content-Type: application/json' \
-              -d "{\"clientId\":\"${KMS_CLIENT_ID}\",\"clientSecret\":\"${KMS_CLIENT_SECRET}\"}" || true)
+            resp=$(curl -sS -w '\n%{http_code}' "${KMS_ENDPOINT}/v1/iam/oauth/token" \
+              --data-urlencode grant_type=client_credentials --data-urlencode scope=openid \
+              --data-urlencode "client_id=${KMS_CLIENT_ID}" --data-urlencode "client_secret=${KMS_CLIENT_SECRET}" || true)
             code=$(printf '%s\n' "${resp}" | tail -n 1)
             body=$(printf '%s\n' "${resp}" | sed '$d')
             if [ "${code}" = "200" ]; then
-              token=$(printf '%s' "${body}" | jq -r '.accessToken // empty' 2>/dev/null || true)
+              token=$(printf '%s' "${body}" | jq -r '.access_token // empty' 2>/dev/null || true)
               [ -n "${token}" ] && break
             fi
             case "${code}" in
@@ -76,7 +76,7 @@ jobs:
             esac
           done
           if [ -z "${token}" ]; then
-            echo "::error::KMS login failed at ${KMS_ENDPOINT}/v1/kms/auth/login (HTTP ${code:-000}; check KMS_CLIENT_ID/KMS_CLIENT_SECRET)."
+            echo "::error::IAM sign-in failed at ${KMS_ENDPOINT}/v1/iam/oauth/token (HTTP ${code:-000}; check KMS_CLIENT_ID/KMS_CLIENT_SECRET)."
             exit 1
           fi
           url="${KMS_ENDPOINT}/v1/kms/secrets/${KMS_NPM_PATH:+${KMS_NPM_PATH}/}NPM_TOKEN?env=${KMS_SECRET_ENV}"
