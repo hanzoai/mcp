@@ -131,6 +131,7 @@ describe('msg', () => {
     expect((await data(join(), { to: 'all', body: 'x'.repeat(6145) })).error.code).toBe('INVALID_ARGS');
     expect((await data(join(), { to: 'nobody', body: 'x' })).error.code).toBe('NOT_FOUND');
     expect(resolve('web', ['web-1', 'api-1'])).toBe('web-1');
+    expect(resolve('person-0a1b2c3d', [])).toBe('person-0a1b2c3d');
     expect(() => resolve('w', ['web-1', 'w-2'])).toThrow('could be');
     expect(wellFormed('a\uD800b')).toBe('a\uFFFDb');
     const big = [1, 2, 3, 4, 5].map((seq) => ({ name: 'me', seq, at: `t${seq}`, data: { from: 'x', body: 'x'.repeat(3000) } }));

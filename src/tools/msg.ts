@@ -164,9 +164,10 @@ export async function who(): Promise<Peer[]> {
   return [...peers.values()].sort((a, b) => (a.seen < b.seen ? 1 : -1));
 }
 
-/** The one of `ids` that `to` names: itself, or the only one it is the start of. Pure. */
+/** The one of `ids` that `to` names: itself, or the only one it is the start of. A person keeps
+ *  one id and reads later, so a person need not be here. Pure. */
 export function resolve(to: string, ids: string[]): string {
-  if (to === 'all' || ids.includes(to)) return to;
+  if (to === 'all' || ids.includes(to) || /^person-[0-9a-f]{8}$/.test(to)) return to;
   const fits = ids.filter((id) => id.startsWith(to));
   if (fits.length === 1) return fits[0];
   if (fits.length) throw new Refusal('INVALID_ARGS', `${to} could be ${fits.join(', ')}.`);

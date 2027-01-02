@@ -295,6 +295,7 @@ fn a_name_is_an_id_or_the_start_of_one() {
     let ids = ["web-1".to_string(), "w-2".to_string()];
     assert_eq!(resolve("web", &ids), Ok("web-1".into()));
     assert_eq!(resolve("all", &ids), Ok("all".into()));
+    assert_eq!(resolve("person-0a1b2c3d", &ids), Ok("person-0a1b2c3d".into()));
     assert!(matches!(resolve("w", &ids), Err(Refusal::Args(_))));
     assert!(matches!(resolve("x", &ids), Err(Refusal::Missing(_))));
 }

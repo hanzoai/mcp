@@ -271,9 +271,11 @@ pub(crate) async fn who() -> Result<Vec<Peer>, Refusal> {
     Ok(here)
 }
 
-/// The one of `ids` that `to` names: itself, or the only one it is the start of. Pure.
+/// The one of `ids` that `to` names: itself, or the only one it is the start of. A person keeps
+/// one id and reads later, so a person need not be here. Pure.
 pub fn resolve(to: &str, ids: &[String]) -> Result<String, Refusal> {
-    if to == "all" || ids.iter().any(|id| id == to) {
+    let hex = |s: &str| s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if to == "all" || ids.iter().any(|id| id == to) || to.strip_prefix("person-").is_some_and(hex) {
         return Ok(to.to_string());
     }
     let fits: Vec<&String> = ids.iter().filter(|id| id.starts_with(to)).collect();
