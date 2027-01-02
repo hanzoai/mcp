@@ -834,7 +834,7 @@ export async function getAppCoverage() {
     honesty_guarantee: {
       advertises_unimplemented_tools: false,
       placeholder_tools_registered: 0,
-      top_level_canonical_tool_count: 23,
+      top_level_canonical_tool_count: 24,
     },
   };
 }

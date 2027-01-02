@@ -34,6 +34,7 @@ import {
   resolveTool,
 } from './tools/index.js';
 import { Tool, listed } from './types/index.js';
+import { connect, seat } from './tools/msg.js';
 import { getSystemPrompt } from './prompts/system.js';
 
 // Version from package.json
@@ -668,7 +669,7 @@ function registerHandlers(
     }
     try {
       console.error(`Executing tool: ${tool.name}`);
-      return await tool.handler(request.params.arguments || {});
+      return await seat.answer(() => tool.handler(request.params.arguments || {}));
     } catch (error: any) {
       console.error(`Tool error: ${error.message}`);
       return {
@@ -880,6 +881,7 @@ async function startStdioServer(options: any, toolConfig: ToolConfig) {
 
   // Start the MCP stdio server
   const transport = new StdioServerTransport();
+  server.oninitialized = () => connect(server.getClientVersion()?.name);
   await server.connect(transport);
 
   let shuttingDown = false;
