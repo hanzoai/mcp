@@ -34,6 +34,7 @@ test:
   - name: rust-tests
     run: |
       set -euo pipefail
+      export CARGO_PROFILE_DEV_DEBUG=0
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
       . scripts/login.sh
       export GIT_CONFIG_GLOBAL=/dev/null
@@ -51,6 +52,7 @@ test:
   - name: desktop-tests
     run: |
       set -euo pipefail
+      export CARGO_PROFILE_DEV_DEBUG=0
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
       . scripts/login.sh
       export GIT_CONFIG_GLOBAL=/dev/null
