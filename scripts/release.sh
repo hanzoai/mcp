@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# release.sh [TAG]: build hanzo-mcp for every target. With TAG, put the files on TAG's GitHub release, where
+# release.sh [TAG]: build hanzo-mcp for every target; its tests ran in CI for the same commit (hanzo.yml). With TAG, put the files on TAG's GitHub release, where
 # hanzo.sh downloads them, and publish it: a release has every target or is not there.
 # Run it through scripts/rust.sh, with zig and cargo-zigbuild on PATH, MACOS_SDK (a folder) and, for a TAG, TOKEN.
 set -euo pipefail
 tag=${1:-}
 cd "$(dirname "$0")/../rust"
-
-# What agents depend on comes first: it takes minutes and stops a bad release before the long part.
-env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy NO_PROXY=127.0.0.1,localhost CARGO_PROFILE_DEV_DEBUG=0 \
-  cargo test --locked --test test_msg --test test_parity --test test_tool_surface
 
 # The compiler brings the standard library of its own machine; the others are added to a copy of it.
 root=$(mktemp -d)

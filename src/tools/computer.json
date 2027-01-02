@@ -88,10 +88,6 @@
       "type": "integer",
       "description": "read: how many lines"
     },
-    "have": {
-      "type": "integer",
-      "description": "look on another computer: the last view you hold, to wait for news"
-    },
     "x": {
       "type": "integer",
       "description": "X coordinate (or drag start X when end_x is set)"
