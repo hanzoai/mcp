@@ -185,8 +185,14 @@ async fn make() -> Result<(), Refusal> {
 
 /// Put a record on a stream. Its id makes a repeated one the same record.
 async fn publish(stream: &str, name: &str, data: Value) -> Result<(), Refusal> {
+    let data = data.to_string();
+    // The bus counts the headers too.
+    let most = schema()["streams"][stream]["max_msg_size"].as_u64().unwrap_or(0) as usize - 256;
+    if data.len() > most {
+        return Err(Refusal::Args(format!("that is more than {most} bytes once encoded.")));
+    }
     let record = json!({
-        "subject": format!("{stream}.{name}"), "data": data.to_string(), "headers": { "Nats-Msg-Id": random(8) }
+        "subject": format!("{stream}.{name}"), "data": data, "headers": { "Nats-Msg-Id": random(8) }
     });
     let kept = |receipt: Value| receipt["stream"].as_str().is_some_and(|s| !s.is_empty());
     if kept(cloud(Method::POST, "/v1/mq/publish", Some(record.clone()), false).await?) {
@@ -312,8 +318,8 @@ struct State {
     /// The place in the stream: everything before it was shown or was not for this session.
     next: u64,
     asked: Option<Instant>,
-    /// When the card was last written; none when it is to be written with the next ask.
-    card: Option<Instant>,
+    /// When the card and the leases were last renewed; none when that is due with the next ask.
+    renewed: Option<Instant>,
     /// Read and not yet on a result.
     messages: Vec<Entry>,
     /// The jobs this session has, each with its lease as the queue gave it.
@@ -376,14 +382,14 @@ impl Seat {
         };
         self.state().next = last + 1;
         self.card(&id).await?;
+        self.state().renewed = Some(Instant::now());
         Ok(id)
     }
 
-    /// Say where this session is and what it has; only the latest card is kept.
+    /// Say where this session is and what it has. The latest card counts; older ones are dropped.
     async fn card(&self, id: &str) -> Result<(), Refusal> {
         let card = {
-            let mut state = self.state();
-            state.card = Some(Instant::now());
+            let state = self.state();
             let kind = state.client.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "agent".into());
             let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
             let host = super::attribution::detect_hostname().unwrap_or_default();
@@ -392,12 +398,17 @@ impl Seat {
         };
         publish("here", id, card).await?;
         let older = json!({ "filter": format!("here.{id}"), "keep": 1 });
-        cloud(Method::POST, "/v1/mq/stream/here/purge", Some(older), false).await.map(|_| ())
+        let _ = cloud(Method::POST, "/v1/mq/stream/here/purge", Some(older), false).await;
+        Ok(())
     }
 
     /// Renew the leases of this session's jobs and its card.
     async fn renew(&self, id: &str) -> Result<(), Refusal> {
-        let held = self.state().jobs.clone();
+        let held = {
+            let mut state = self.state();
+            state.renewed = Some(Instant::now());
+            state.jobs.clone()
+        };
         for (job, lease) in held {
             let path = format!("/v1/flows/engine/activities/{job}/{job}/heartbeat");
             // It ran out and the queue gave the job to another.
@@ -408,18 +419,19 @@ impl Seat {
         self.card(id).await
     }
 
-    /// This session has the job, or with no lease no longer has it. A card that could not be
-    /// written is written with the next ask.
-    pub(crate) async fn has(&self, job: &str, lease: Option<Value>) {
+    /// This session has the job, or with no lease no longer has it, and its card says so. A card
+    /// that could not be written is written again with the next ask.
+    pub(crate) async fn has(&self, job: &str, lease: Option<Value>) -> Result<(), Refusal> {
         match lease {
             Some(lease) => self.state().jobs.insert(job.to_string(), lease),
             None => self.state().jobs.remove(job),
         };
-        if let Some(id) = self.id.get() {
-            if self.card(id).await.is_err() {
-                self.state().card = None;
-            }
+        let id = self.join().await?;
+        let written = self.card(id).await;
+        if written.is_err() {
+            self.state().renewed = None;
         }
+        written
     }
 
     /// The result that carried messages up to `next` was written out.
@@ -444,13 +456,17 @@ impl Seat {
     pub async fn fetch(&self) -> Result<(), Refusal> {
         let _one = self.reading.lock().await;
         let id = self.join().await?;
-        let stale = self.state().card.is_none_or(|t| t.elapsed().as_millis() > limit("card") as u128);
+        let stale = self.state().renewed.is_none_or(|t| t.elapsed().as_millis() > limit("card") as u128);
         if stale {
             self.renew(id).await?;
         }
         loop {
             let next = self.state().next;
             let page = read("msg", next).await?;
+            // What this read from there was shown meanwhile.
+            if self.state().next != next {
+                continue;
+            }
             let (count, last) = (page.len(), page.last().map(|m| m.seq));
             let mine: Vec<Entry> = page
                 .into_iter()

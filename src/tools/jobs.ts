@@ -140,14 +140,18 @@ async function take(id: string): Promise<Job> {
   if (other) busy(other);
   const task = await cloud('POST', `${QUEUE}/claim`, { taskQueue: id, identity: me, leaseSeconds: LIMITS.lease }, true);
   if (!task) return conflict('someone took it just now.');
-  // Two that touch the same thing may be taken at one moment. Each then sees the other here, and
-  // gives its own back: never both, at worst neither.
-  const same = clash(job, (await board()).jobs);
-  if (same) {
-    await act(id, 'release', { ...leaseOf(task), reason: `${same.id} touches the same` });
-    return busy(same);
+  const lease = leaseOf(task);
+  try {
+    await seat.has(id, lease);
+    // Two that touch the same thing may be taken at one moment. Each then sees the other here,
+    // and gives its own back: never both, at worst neither.
+    const same = clash(job, (await board()).jobs);
+    if (same) busy(same);
+  } catch (e: any) {
+    await act(id, 'release', { ...lease, reason: e.message }).catch(() => {});
+    await seat.has(id).catch(() => {});
+    throw e;
   }
-  await seat.has(id, leaseOf(task));
   return { ...view(task, [], Date.now()), by: me };
 }
 
@@ -161,7 +165,7 @@ async function end(id: string, how: (typeof ENDS)[number], text: string): Promis
   const task = how === 'result' ? await act(id, 'complete', { ...lease, result: { text, by: me } })
     : how === 'failed' ? await act(id, 'fail', { ...lease, cause: text })
       : await act(id, 'release', { ...lease, reason: text });
-  await seat.has(id);
+  await seat.has(id).catch(() => {});
   return view(task, [], Date.now());
 }
 

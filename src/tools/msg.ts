@@ -113,6 +113,9 @@ const make = () => Promise.all(Object.values(schema.streams).map((s) => cloud('P
 /** Put a record on a stream. Its id makes a repeated one the same record. */
 async function publish(stream: Stream, name: string, data: object): Promise<void> {
   const record = { subject: `${stream}.${name}`, data: JSON.stringify(data), headers: { 'Nats-Msg-Id': random(8) } };
+  // The bus counts the headers too.
+  const most = schema.streams[stream].max_msg_size - 256;
+  if (Buffer.byteLength(record.data) > most) throw new Refusal('INVALID_ARGS', `that is more than ${most} bytes once encoded.`);
   if ((await cloud('POST', '/v1/mq/publish', record))?.stream) return;
   // Nothing keeps this subject yet.
   await make();
@@ -199,7 +202,8 @@ export class Seat {
   private next = 1;
   private askedAt = -Infinity;
   private asking?: Promise<void>;
-  private cardAt = -Infinity;
+  /** When the card and the leases were last renewed. */
+  private renewedAt = -Infinity;
   /** Read and not yet on a result. */
   private messages: Entry[] = [];
   /** On results not yet written out: the place after each, by its mark. */
@@ -233,20 +237,20 @@ export class Seat {
       await make();
     }
     await this.card();
+    this.renewedAt = Date.now();
     return id;
   }
 
-  /** Say where this session is and what it has; only the latest card is kept. */
+  /** Say where this session is and what it has. The latest card counts; older ones are dropped. */
   private async card(): Promise<void> {
-    this.cardAt = Date.now();
     const card = { kind: this.client || 'agent', host: os.hostname(), cwd: process.cwd(), jobs: [...this.jobs.keys()] };
     await publish('here', this.id!, card);
-    await cloud('POST', '/v1/mq/stream/here/purge', { filter: `here.${this.id}`, keep: 1 });
+    await cloud('POST', '/v1/mq/stream/here/purge', { filter: `here.${this.id}`, keep: 1 }).catch(() => {});
   }
 
   /** Renew the leases of this session's jobs and its card. */
   private async renew(): Promise<void> {
-    this.cardAt = Date.now();
+    this.renewedAt = Date.now();
     for (const [id, lease] of this.jobs) {
       try {
         await cloud('POST', `/v1/flows/engine/activities/${id}/${id}/heartbeat`, lease);
@@ -258,12 +262,17 @@ export class Seat {
     await this.card();
   }
 
-  /** This session has the job, or with no lease no longer has it. A card that could not be
-   *  written is written with the next ask. */
+  /** This session has the job, or with no lease no longer has it, and its card says so. A card
+   *  that could not be written is written again with the next ask. */
   async has(id: string, lease?: Lease): Promise<void> {
     if (lease) this.jobs.set(id, lease);
     else this.jobs.delete(id);
-    await this.card().catch(() => { this.cardAt = -Infinity; });
+    try {
+      await this.card();
+    } catch (e) {
+      this.renewedAt = -Infinity;
+      throw e;
+    }
   }
 
   /** `output` has been written out: the messages it carries were shown. */
@@ -290,9 +299,12 @@ export class Seat {
 
   private async fetch(): Promise<void> {
     const id = await this.join();
-    if (Date.now() - this.cardAt > LIMITS.card) await this.renew();
+    if (Date.now() - this.renewedAt > LIMITS.card) await this.renew();
     for (let more = true; more;) {
-      const page = await read('msg', this.next);
+      const from = this.next;
+      const page = await read('msg', from);
+      // What this read from there was shown meanwhile.
+      if (this.next !== from) continue;
       const mine = page.filter((m) => (m.name === id || m.name === 'all') && m.data.from !== id && typeof m.data.body === 'string');
       if (mine.length) {
         this.messages = mine;

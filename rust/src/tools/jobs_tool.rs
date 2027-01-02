@@ -233,10 +233,10 @@ async fn add(mut job: Value) -> Result<Value, Refusal> {
     Ok(json!(view(&task, &[], Utc::now())))
 }
 
-async fn take(id: &str) -> Result<Value, Refusal> {
+async fn take(id: String) -> Result<Value, Refusal> {
     let me = seat().join().await?;
     let before = board().await?;
-    let job = before.find(id)?;
+    let job = before.find(&id)?;
     let holder = |j: &Job| j.by.clone().unwrap_or_else(|| "someone".into());
     match job.state {
         "open" => {}
@@ -255,13 +255,19 @@ async fn take(id: &str) -> Result<Value, Refusal> {
     if task.is_null() {
         return Err(Refusal::Conflict("someone took it just now.".into()));
     }
-    // Two that touch the same thing may be taken at one moment. Each then sees the other here,
-    // and gives its own back: never both, at worst neither.
-    if let Some(other) = clash(job, &board().await?.jobs) {
-        step(id, "release", &lease(&task), "reason", json!(format!("{} touches the same", other.id))).await?;
-        return Err(busy(other));
+    let lease = lease(&task);
+    let kept = async {
+        seat().has(&id, Some(lease.clone())).await?;
+        // Two that touch the same thing may be taken at one moment. Each then sees the other
+        // here, and gives its own back: never both, at worst neither.
+        clash(job, &board().await?.jobs).map_or(Ok(()), |other| Err(busy(other)))
     }
-    seat().has(id, Some(lease(&task))).await;
+    .await;
+    if let Err(why) = kept {
+        let _ = step(&id, "release", &lease, "reason", json!(why.message())).await;
+        let _ = seat().has(&id, None).await;
+        return Err(why);
+    }
     Ok(json!(Job { by: Some(me.to_string()), ..view(&task, &[], Utc::now()) }))
 }
 
@@ -281,7 +287,7 @@ async fn end(id: &str, how: &str, said: String) -> Result<Value, Refusal> {
         "failed" => step(id, "fail", &lease, "cause", json!(said)).await?,
         _ => step(id, "release", &lease, "reason", json!(said)).await?,
     };
-    seat().has(id, None).await;
+    let _ = seat().has(id, None).await;
     Ok(json!(view(&task, &[], Utc::now())))
 }
 
@@ -289,7 +295,8 @@ async fn act(args: &Value) -> Result<Value, Refusal> {
     match parse(args)? {
         Request::List => list().await,
         Request::Add(job) => add(job).await,
-        Request::Take(id) => take(&id).await,
+        // On its own, so that a cancelled call does not stop between the claim and the card.
+        Request::Take(id) => tokio::spawn(take(id)).await.unwrap_or_else(|e| Err(Refusal::Refused(e.to_string()))),
         Request::End(id, how, said) => end(&id, how, said).await,
     }
 }
