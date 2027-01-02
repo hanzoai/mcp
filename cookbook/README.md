@@ -2,6 +2,8 @@
 
 Fifteen runnable recipes for the `kai_*` MCP tools in Claude Code, Codex, Cursor and Hanzo Dev.
 
+[עברית](../README.he.md)
+
 Most of these tools make no model call: where kai-1.2 read a task at or near chance, rules and BM25 decide it,
 and Kai is asked only where it measured better. Each tool's reads, this handler beside the one it replaced,
 are research runs with their items stored beside them; [hanzo.ai/benchmarks](https://hanzo.ai/benchmarks) draws them.
