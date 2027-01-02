@@ -24,7 +24,7 @@ jobs:
   # One job: the targets share what they have in common, and the release waits for
   # one machine instead of seven.
   release:
-    runs-on: [linux-amd64, cpu=12, mem=16Gi, disk-req=3Gi]
+    runs-on: [linux-amd64, cpu=12, mem=3Gi, disk-req=3Gi]
     steps:
       - uses: actions/checkout@v4
 
