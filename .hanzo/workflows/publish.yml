@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: [linux-amd64]
+    runs-on: [light-linux]
     env:
       npm_config_registry: https://registry.npmjs.org
     steps:

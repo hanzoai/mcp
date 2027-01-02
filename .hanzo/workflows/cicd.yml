@@ -18,7 +18,7 @@ jobs:
     uses: hanzoai/ci/.github/workflows/build.yml@7da542ba7adf1e981153b7a79ddca2bb3954f9a5
     with:
       test-runners: '["linux-amd64"]'
-      runner: '["linux-amd64"]'
+      runner: '["linux"]'
     permissions:
       contents: write
       packages: write
