@@ -25,9 +25,14 @@ STD
 rm "$root/std.tar.xz"
 export RUSTFLAGS="--sysroot=$root ${RUSTFLAGS:-}"
 
+# One processor at a time: cargo gives every target of one call the same features, and
+# hanzo-rsi asks for sha2's assembler on ARM only, which refuses Windows.
 build() { cargo zigbuild --release --locked --bin hanzo-mcp "${@/#/--target=}"; }
-build x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-gnu
-SDKROOT="$MACOS_SDK" build x86_64-apple-darwin aarch64-apple-darwin
+build x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
+build aarch64-unknown-linux-gnu
+export SDKROOT="$MACOS_SDK"
+build x86_64-apple-darwin
+build aarch64-apple-darwin
 
 # hanzo.sh asks for these names, and for a checksum in the form `sha256sum -c` reads.
 out=$(mktemp -d)
