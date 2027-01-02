@@ -435,7 +435,8 @@ export function stamp(result: ToolResult, unread: number): ToolResult {
   const [first, ...rest] = result.content;
   try {
     const body = JSON.parse((first as { text: string }).text);
-    if (body?.meta && typeof body.meta === 'object' && !Array.isArray(body.meta)) {
+    // Only an envelope is rewritten: other JSON with a `meta` is someone's data.
+    if (typeof body?.ok === 'boolean' && body.meta && typeof body.meta === 'object' && !Array.isArray(body.meta)) {
       body.meta.unread = unread;
       return { ...result, content: [{ ...first, text: JSON.stringify(body) }, ...rest] };
     }

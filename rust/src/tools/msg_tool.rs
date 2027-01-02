@@ -754,7 +754,9 @@ pub fn stamp(result: &mut Value, unread: usize) {
     let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { return };
     if let Some(text) = content.first_mut().and_then(|c| c.get_mut("text")) {
         if let Some(Ok(mut body)) = text.as_str().map(serde_json::from_str::<Value>) {
-            if let Some(meta) = body.get_mut("meta").and_then(Value::as_object_mut) {
+            // Only an envelope is rewritten: other JSON with a `meta` is someone's data.
+            let envelope = body.get("ok").is_some_and(Value::is_boolean);
+            if let Some(meta) = body.get_mut("meta").and_then(Value::as_object_mut).filter(|_| envelope) {
                 meta.insert("unread".into(), json!(unread));
                 *text = Value::String(body.to_string());
                 return;
