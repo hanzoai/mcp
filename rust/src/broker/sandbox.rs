@@ -22,8 +22,8 @@
 //!   this process is inherited.
 //!
 //! Where none of this is available the call is refused, never run with less. The system
-//! directories (`/usr`, `/etc`, ...) stay readable, as a program needs them; the microVM
-//! (hanzo-inc/universe#224) is what removes those too.
+//! directories (`/usr`, `/etc`, ...) stay readable, as a program needs them; microVM
+//! isolation is what removes those too.
 //!
 //! A listing that asks `network:<host>` installs, and its tools that need the host report
 //! themselves unavailable: holding a process to one host is the egress boundary's job

@@ -68,7 +68,7 @@ import { vaultTool } from '../vault.js';
 import { connectorsTool } from '../connectors.js';
 import { crmTool } from '../crm.js';
 import { refactorTool } from '../refactor.js';
-import { researchPlaneTools } from '../research-plane.js';
+import { researchScienceTools } from '../research-science.js';
 
 export const CANONICAL_TOOL_NAMES = [
   'fs',
@@ -212,7 +212,7 @@ export const legacyAliasTools: Tool[] = [
   kaiCompactTool,
   ...trackerTools,
   ...codeIntelTools,
-  ...researchPlaneTools,
+  ...researchScienceTools,
   llmTool,
   agentAlias,
   modeTool,

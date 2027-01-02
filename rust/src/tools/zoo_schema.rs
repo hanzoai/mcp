@@ -224,7 +224,7 @@ pub fn zoo_schema() -> Value {
                 },
                 "node": {
                     "type": "string",
-                    "description": "Compute node name, e.g. dgx, halo, spark (claim)"
+                    "description": "Compute node name, e.g. gpu-0, worker-1 (claim)"
                 },
                 "job_id": {
                     "type": "string",

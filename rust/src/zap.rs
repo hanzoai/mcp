@@ -131,26 +131,42 @@ pub fn is_session_ticket(raw: &[u8]) -> bool {
     raw.len() >= ZAP_TICKET_MIN_BYTES && raw.starts_with(ZAP_TICKET_MAGIC)
 }
 
-/// Normalizes an API base URL (`https://...`, `http://...`, or `zap+pq://...`) into
-/// an HTTP(S) base for unary `POST /v1/zap` delivery, rejecting plain `zap://` fail-closed.
+/// Returns the portless Zero-Trust host (`<host>.zt`) for canonical Pure-PQ ZAP URLs
+/// (`zap://<host>.zt`, HIP-1528). Rejects explicit ports, paths, and non-`.zt` hosts.
+pub fn parse_canonical_zt_zap(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.len() <= 6 || !trimmed[..6].eq_ignore_ascii_case("zap://") {
+        return None;
+    }
+    let host = trimmed[6..].trim_end_matches('/');
+    if host.len() > 3
+        && host.to_ascii_lowercase().ends_with(".zt")
+        && !host.contains(':')
+        && !host.contains('/')
+        && !host.chars().any(char::is_whitespace)
+    {
+        Some(host)
+    } else {
+        None
+    }
+}
+
+/// Normalizes an API base URL (`https://...`, `http://...`, or canonical portless `zap://<host>.zt`)
+/// into an HTTP(S) base for unary `POST /v1/zap` delivery, rejecting non-canonical `zap://`
+/// and retired `zap+pq://` fail-closed.
 pub fn http_base_for(api_base: &str) -> io::Result<String> {
     let raw = api_base.trim();
+    if let Some(host) = parse_canonical_zt_zap(raw) {
+        return Ok(format!("https://{host}"));
+    }
     let lower = raw.to_ascii_lowercase();
-    if lower.starts_with("zap://") {
+    if lower.starts_with("zap://") || lower.starts_with("zap+pq://") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("fail-closed: plain zap:// is forbidden ({raw}); use zap+pq://"),
+            format!(
+                "fail-closed: non-canonical ZAP URL is forbidden ({raw}); use portless zap://<host>.zt"
+            ),
         ));
-    }
-    if lower.starts_with("zap+pq://") {
-        let rest = raw["zap+pq://".len()..].trim_end_matches('/');
-        if rest.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "zap+pq:// endpoint is missing host",
-            ));
-        }
-        return Ok(format!("https://{rest}"));
     }
     let trimmed = raw.trim_end_matches('/');
     if trimmed.is_empty() {
@@ -575,7 +591,7 @@ const NATIVE_SF_SLOTS: usize = 32;
 
 const NATIVE_ZAP_MAX_FRAME: u32 = 64 << 20;
 pub const DEFAULT_ZAP_PORT: u16 = 9999;
-const RETIRED_ZAP_PORTS: &[u16] = &[9181, 9182, 2379, 9651, 9998];
+const RETIRED_ZAP_PORTS: &[u16] = &[2379, 2380, 9181, 9182, 9631, 9651, 9998, 19653];
 
 /// Resolve an existing local `hanzod.zap.sock` path (checking `HANZO_DATA_DIR`,
 /// `HANZO_HOME/node`, `~/.hanzo/node`, `~/.hanzo`, and `~/.local/share/hanzo`).
@@ -874,9 +890,10 @@ fn zap_tls_connector() -> tokio_rustls::TlsConnector {
 }
 
 /// Send one Pure Native Binary ZAP (`0x82`/`0x83`/`0x84`) request over a configured
-/// endpoint (`unix://` / `zap+unix://` / `/path`, or TLS `zap+pq://` / `zap+purepq://` /
-/// `zap+native+pq://` / `zaps://` / `zap+tls://`). Plaintext `zap://`, `zap+tcp://`,
-/// and legacy ZAP-HTTP schemes are rejected fail-closed.
+/// endpoint (`unix://` / `zap+unix://` / `/path`, canonical portless `zap://<host>.zt`
+/// over Pure-PQ mTLS 1.3 `:9999`, or TLS `zaps://` / `zap+tls://`). Non-`.zt` `zap://`,
+/// explicit ports on `zap://<host>.zt`, retired `zap+pq://`, `zap+tcp://`, and legacy
+/// ZAP-HTTP schemes are rejected fail-closed.
 pub async fn send_endpoint_zap(
     endpoint: &str,
     method: &str,
@@ -903,7 +920,19 @@ pub async fn send_endpoint_zap(
             ));
         }
     }
+    if let Some(host) = parse_canonical_zt_zap(s) {
+        let frame = build_native_op_frame(method, target, token, org, body)?;
+        let tcp = tokio::net::TcpStream::connect((host, DEFAULT_ZAP_PORT)).await?;
+        let _ = tcp.set_nodelay(true);
+        let server_name = rustls::ServerName::try_from(host).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("invalid TLS host {host}"))
+        })?;
+        let mut tls = zap_tls_connector().connect(server_name, tcp).await?;
+        let (status, raw) = exchange_native_zap(&mut tls, &frame).await?;
+        return Ok(decode_json_body(status, raw));
+    }
     if lower.starts_with("zap://")
+        || lower.starts_with("zap+pq://")
         || lower.starts_with("zap+tcp://")
         || lower.starts_with("zap-http://")
         || lower.starts_with("zap+http://")
@@ -912,16 +941,11 @@ pub async fn send_endpoint_zap(
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "fail-closed: plaintext or legacy ZAP-HTTP endpoint is forbidden ({s}); use zap+pq:// or unix://"
+                "fail-closed: non-canonical or legacy ZAP endpoint is forbidden ({s}); use portless zap://<host>.zt or unix://"
             ),
         ));
     }
-    if lower.starts_with("zap+pq://")
-        || lower.starts_with("zap+purepq://")
-        || lower.starts_with("zap+native+pq://")
-        || lower.starts_with("zaps://")
-        || lower.starts_with("zap+tls://")
-    {
+    if lower.starts_with("zaps://") || lower.starts_with("zap+tls://") {
         let frame = build_native_op_frame(method, target, token, org, body)?;
         let rest = s.split_once("://").map(|(_, r)| r).unwrap_or_default();
         let (host, port) = parse_zap_host_port(rest, DEFAULT_ZAP_PORT)?;
@@ -1001,11 +1025,12 @@ mod tests {
     }
 
     #[test]
-    fn http_base_for_rejects_plain_zap_fail_closed() {
+    fn http_base_for_enforces_canonical_zt_zap_fail_closed() {
         assert!(http_base_for("zap://api.hanzo.ai").is_err());
         assert!(http_base_for("ZAP://127.0.0.1:9650").is_err());
-        assert!(http_base_for("zap+pq://").is_err());
-        assert_eq!(http_base_for("zap+pq://api.hanzo.ai/").unwrap(), "https://api.hanzo.ai");
+        assert!(http_base_for("zap://cloud.zt:9999").is_err());
+        assert!(http_base_for("zap+pq://api.hanzo.ai/").is_err());
+        assert_eq!(http_base_for("zap://cloud.zt/").unwrap(), "https://cloud.zt");
         assert_eq!(http_base_for("https://api.hanzo.ai/").unwrap(), "https://api.hanzo.ai");
     }
 
@@ -1216,6 +1241,8 @@ mod tests {
         for bad in [
             "zap://remote.hanzo.ai:9999",
             "zap://127.0.0.1:9999",
+            "zap://hanzod.zt:9999",
+            "zap+pq://hanzod.zt",
             "zap+tcp://127.0.0.1:9999",
             "zap-http://127.0.0.1:9999",
         ] {
@@ -1229,6 +1256,8 @@ mod tests {
     #[test]
     fn parse_zap_host_port_defaults_to_canonical_9999_and_rejects_retired_ports() {
         assert_eq!(DEFAULT_ZAP_PORT, 9999);
+        assert_eq!(parse_canonical_zt_zap("zap://hanzod.zt"), Some("hanzod.zt"));
+        assert_eq!(parse_canonical_zt_zap("zap://hanzod.zt:9999"), None);
         assert_eq!(
             parse_zap_host_port("127.0.0.1", DEFAULT_ZAP_PORT).unwrap(),
             ("127.0.0.1".into(), 9999)
@@ -1242,11 +1271,14 @@ mod tests {
             ("::1".into(), 9999)
         );
         for retired in [
+            "local.zt:2379",
+            "local.zt:2380",
             "local.zt:9181",
             "local.zt:9182",
-            "local.zt:2379",
+            "local.zt:9631",
             "local.zt:9651",
             "local.zt:9998",
+            "local.zt:19653",
             "127.0.0.1:9182",
             "[::1]:9182",
         ] {

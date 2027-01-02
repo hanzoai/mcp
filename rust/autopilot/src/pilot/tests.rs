@@ -15,7 +15,7 @@ use serde_json::json;
 /// never a length of time, so a slow machine changes nothing.
 const HUNG: Duration = Duration::from_secs(60);
 
-const PROMPT: &str = "z@dgx:~/work$ ";
+const PROMPT: &str = "user@workstation:~/work$ ";
 
 /// A "Clear" key with nothing to clear.
 const IDLE: u64 = 21;

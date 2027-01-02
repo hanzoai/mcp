@@ -2,11 +2,17 @@
 
 Guidance for AI agents working in this repo.
 
-## Executive Leadership & Co-CEOs
-- **Co-CEOs**: Hanzo AI is co-led by **Antje Worring** and **Zach Kelling**.
-  - **Antje Worring**: Co-CEO ([LinkedIn](https://www.linkedin.com/in/antje-worring/) · [GitHub: zooqueen](https://github.com/zooqueen)) — corporate leadership, operations, ecosystem partnerships, and strategic execution.
-  - **Zach Kelling**: Co-CEO & Founding CTO ([LinkedIn](https://www.linkedin.com/in/zeekay/) · [GitHub: zeekay](https://github.com/zeekay)) — foundational architecture, engineering, systems, and open-source models.
+## Executive Leadership
+- **CEO**: **Antje Worring** ([LinkedIn](https://www.linkedin.com/in/antje-worring/) · [GitHub: zooqueen](https://github.com/zooqueen)) — sole CEO, corporate leadership, operations, ecosystem partnerships, and strategic execution.
+- **Founding CTO**: **Zach Kelling** ([LinkedIn](https://www.linkedin.com/in/zeekay/) · [GitHub: zeekay](https://github.com/zeekay)) — foundational architecture, engineering, systems, and open-source models.
 - **Location**: `San Francisco, CA` (do not share street addresses publicly).
+
+## Canonical Standards (HIP-1528)
+
+- **Naming:** Plain CS/systems nouns only (`db`, `lease`, `id`, `idempotency`, `redact`, `geo`, `meter`, `drain`, `rpc`, `cluster`, `testutil`) in flat namespaces with hidden internals. Never introduce poetic/thesaurus-Latin identifiers (`locus`, `tenure`, `mint`, `once`, `scrub`, `locate`, `supply`, `plane`, `coord`, `kit`, `seam`, `wire`, `forge`).
+- **Data Topology:** 1 DB per service (`<service>.db` SQLite locally; `<service>` Postgres DB on the shared `hanzo-sql` cluster in production) with `org_id` + fail-closed Postgres RLS (`USING (org_id = NULLIF(current_setting('app.org_id', true), ''))`). Never create per-tenant `s_<52>` schemas outside lazy `base` custom tables. Offload heavy append-only/index data (`audit_log`, telemetry, search indices, CI logs) to `hanzo-datastore` + `s3`.
+- **Transport & Ports:** All native binary traffic runs on unified Pure-PQ mTLS 1.3 ZAP `:9999` (`zap://<host>.zt`, zero port numbers in config) over the network and ZAP over UDS locally. Zero HTTP for consensus/P2P/bootstrap/state-sync; legacy ports `:9182`, `:2380`, `:9631`, `:19653` are retired. Optional HTTP JSON-RPC is bounded to `127.0.0.1:3690` (`hanzod`), `:9630` (`luxd`), and `:2000` (`zood`).
+- **Multi-Agent Coordination & Factory:** Coordinate via `hanzo-mcp` (`memory`, `tracker`, `think`, `research`). Push, open PRs, track issues, and run CI strictly on Hanzo Factory (`git@git.zt` / `https://factory.hanzo.ai`) — never push to GitHub. Keep `LLM.md` as the sole tracked repo memory file; symlink `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `QWEN.md` → `LLM.md` locally (gitignored, never tracked).
 
 ## What this is
 The Rust and TypeScript servers advertise the same 24 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
@@ -730,7 +736,7 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
   - Python: `hanzo-mcp` (`python-sdk/pkg/hanzo-mcp` — delegates `serve` to native Rust `hanzo-mcp` unless `HANZO_MCP_PURE_PYTHON=1`, and provides all 19 canonical tools in pure-Python mode)
 
 
-## fs apply_patch: base_hash is optional (2026-11-16, hanzo-inc/cloud#758)
+## fs apply_patch: base_hash is optional
 - Rust `fs` (`rust/src/tools/fs_tool.rs`, crate 1.1.x): `apply_patch` takes `uri`, `old_text`
   (must match exactly once), `new_text`; `base_hash` is optional and still refuses a stale edit
   when sent. Requiring a read first made models loop (refused call, read, retry) and burned
