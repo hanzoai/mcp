@@ -1,18 +1,7 @@
-# Builds the hanzo-mcp binary for every target the installer offers, and
-# attaches each with its checksum.
-#
-# There was no such lane. hanzo.yml declares a TypeScript gate and publish.yml
-# ships the npm package; neither produces a binary, so the tarballs on the
-# rust-v1.1.23 release arrived some other way and only ever covered Linux.
-# hanzo.sh offers `mcp` as a native download, so Linux and macOS on both
-# architectures are built here, and Windows on amd64: zapd's router and the
-# browser's native host speak a named pipe there.
-#
-# Tagged rust-v*, because the binary is the Rust crate in rust/ — its
-# Cargo.toml is the one that calls itself hanzo-mcp.
-#
-# The Factory runs this and builds everything; GitHub holds only the finished
-# files, because that is where hanzo.sh downloads from.
+# Builds the hanzo-mcp binary for Linux, macOS and Windows, and puts each with its
+# checksum on the GitHub release, because that is where hanzo.sh downloads from.
+# Tagged rust-v*, because the binary is the Rust crate in rust/. The steps are
+# scripts/release.sh; without a tag they build and publish nothing.
 name: release
 
 on:
@@ -28,202 +17,51 @@ env:
   ZIG_SHA256: 'd45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea'
   ZIGBUILD_VERSION: '0.23.0'
   ZIGBUILD_SHA256: 'f0aa9cc8220a84788c6e4a9b6d80422f041659227b680fdef982d5a8ddffddb4'
-  CI_RUST_PIN: '70160a6990b52342b3e3675d8b3f3286f386c204'
-  CI_RUST_SHA256: '3efcd26cc5ad1d219c5348039ecf89df200790835d8854605b1fd198fd823d00'
   MACOS_SDK_URL: 'https://github.com/joseluisq/macosx-sdks/releases/download/14.5/MacOSX14.5.sdk.tar.xz'
   MACOS_SDK_SHA256: '6e146275d19f027faa2e8354da5e0267513abf013b8f16ad65a231653a2b1c5d'
 
 jobs:
-  # The draft exists before the targets start, so parallel builds cannot each
-  # create one.
-  draft:
-    runs-on: [linux-amd64]
-    steps:
-      - name: Create the draft release
-        if: startsWith(github.ref, 'refs/tags/rust-v')
-        env:
-          TOKEN: ${{ secrets.GH_PAT }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          api="https://api.github.com/repos/$REPO"
-          auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-          # /releases/tags/<tag> does not answer for a draft, so read the list.
-          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
-            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
-          [ -n "$id" ] || curl -fsS -X POST "${auth[@]}" \
-            -d "$(jq -nc --arg t "$TAG" '{tag_name:$t,name:("hanzo-mcp " + $t),draft:true,generate_release_notes:true}')" \
-            "$api/releases" >/dev/null
-
-  build:
-    needs: draft
-    strategy:
-      # One target failing leaves the others uploaded to the draft, so a re-run
-      # builds what is missing.
-      fail-fast: false
-      matrix:
-        include:
-          - { target: linux-amd64,   triple: x86_64-unknown-linux-gnu,  bin: hanzo-mcp }
-          - { target: linux-arm64,   triple: aarch64-unknown-linux-gnu, bin: hanzo-mcp }
-          - { target: darwin-amd64,  triple: x86_64-apple-darwin,       bin: hanzo-mcp, apple: true }
-          - { target: darwin-arm64,  triple: aarch64-apple-darwin,      bin: hanzo-mcp, apple: true }
-          - { target: windows-amd64, triple: x86_64-pc-windows-gnu,     bin: hanzo-mcp.exe }
-    runs-on: [linux-amd64]
+  # One job: the targets share what they have in common, and the release waits for
+  # one machine instead of seven.
+  release:
+    runs-on: [linux-amd64, cpu=12, mem=16Gi, disk-req=3Gi]
     steps:
       - uses: actions/checkout@v4
 
-      # Every target is cross-linked by Zig from this one Linux pool, as the CLI's
-      # release is (windows-amd64 included): no macOS or Windows runner is needed.
-      - name: Zig (the cross-linker)
-        run: |
-          set -eu
-          curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
-          echo "${ZIG_SHA256}  zig.tar.xz" | sha256sum -c -
-          mkdir -p "$HOME/zig"
-          tar -xf zig.tar.xz -C "$HOME/zig" --strip-components=1
-          echo "$HOME/zig" >> "$GITHUB_PATH"
-
-      - name: cargo-zigbuild (static musl)
+      - name: Tools (Zig links every target from Linux; the SDK has the frameworks it lacks)
         run: |
           set -euo pipefail
-          BIN="$HOME/.cargo/bin"; mkdir -p "$BIN"
-          n=cargo-zigbuild-x86_64-unknown-linux-musl
-          curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "https://github.com/rust-cross/cargo-zigbuild/releases/download/v${ZIGBUILD_VERSION}/$n.tar.xz" -o zigbuild.tar.xz
-          echo "${ZIGBUILD_SHA256}  zigbuild.tar.xz" | sha256sum -c -
-          tar -xf zigbuild.tar.xz -C "$BIN" --strip-components=1 "$n/cargo-zigbuild"
-          "$BIN/cargo-zigbuild" --version
-          echo "$BIN" >> "$GITHUB_PATH"
+          get() { curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "$1" -o "$3"; echo "$2  $3" | sha256sum -c -; }
+          cd "$RUNNER_TEMP"
+          get "https://ziglang.org/download/$ZIG_VERSION/zig-linux-x86_64-$ZIG_VERSION.tar.xz" "$ZIG_SHA256" zig.tar.xz &
+          get "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$ZIGBUILD_VERSION/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz" "$ZIGBUILD_SHA256" zigbuild.tar.xz &
+          get "$MACOS_SDK_URL" "$MACOS_SDK_SHA256" sdk.tar.xz &
+          for _ in 1 2 3; do wait -n; done
+          mkdir -p zig bin
+          tar -xf zig.tar.xz -C zig --strip-components=1
+          tar -xf zigbuild.tar.xz -C bin --strip-components=1 cargo-zigbuild-x86_64-unknown-linux-musl/cargo-zigbuild
+          tar -xf sdk.tar.xz
+          rm zig.tar.xz zigbuild.tar.xz sdk.tar.xz
+          printf '%s\n' "$PWD/zig" "$PWD/bin" >> "$GITHUB_PATH"
+          echo "MACOS_SDK=$(echo "$PWD"/MacOSX*.sdk)" >> "$GITHUB_ENV"
 
-      # Zig ships no macOS frameworks, so a pinned SDK is vendored and SDKROOT names
-      # it. 14 is the first one with the screen capture calls used here.
-      - name: Vendor macOS SDK
-        if: matrix.apple
-        run: |
-          set -eu
-          curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "${MACOS_SDK_URL}" -o macsdk.tar.xz
-          echo "${MACOS_SDK_SHA256}  macsdk.tar.xz" | sha256sum -c -
-          tar -xf macsdk.tar.xz -C "$HOME"
-          echo "SDKROOT=$HOME/MacOSX14.5.sdk" >> "$GITHUB_ENV"
-
-      # Use hanzoai/ci's Nix-safe bin/rust-toolchain (1.100.1) instead of upstream
-      # rustup/dtolnay, whose FHS rustc crashes with missing libz.so.1 on Factory's
-      # NixOS runner image (oci.hanzo.ai/hanzoai/runner).
-      - name: Build
-        working-directory: rust
+      # GH_PAT, because `github.token` here is the Factory's own.
+      - name: Build, and with a tag publish
         env:
+          TOKEN: ${{ secrets.GH_PAT }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/rust-v') && github.ref_name || '' }}
           CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
           CARGO_INCREMENTAL: '0'
-          CARGO_BUILD_JOBS: '4'
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: '1'
           GIT_TERMINAL_PROMPT: '0'
-          TARGET_TRIPLE: ${{ matrix.triple }}
         run: |
           set -euo pipefail
-          . ../scripts/login.sh
-          forge="$(mktemp -d)"
-          git init -q "$forge"
-          git -C "$forge" fetch -q --depth 1 https://git.hanzo.ai/hanzoai/ci.git "$CI_RUST_PIN"
-          git -C "$forge" cat-file blob "$CI_RUST_PIN:bin/rust-toolchain" > "$RUNNER_TEMP/rust-toolchain"
-          echo "$CI_RUST_SHA256  $RUNNER_TEMP/rust-toolchain" | sha256sum -c -
-          rm -rf "$forge"
-          bash "$RUNNER_TEMP/rust-toolchain" 1.100.1 -- bash -euo pipefail -c '
-            target="${TARGET_TRIPLE:?}"
-            host=$(rustc -vV | awk "\$1==\"host:\" {print \$2}")
-            libs=$(rustc --print target-libdir --target "$target" 2>/dev/null || true)
-            if [ "$target" != "$host" ] && { [ -z "$libs" ] || ! compgen -G "$libs/libstd-*.rlib" >/dev/null; }; then
-              version=1.100.1
-              case "$target" in
-                aarch64-unknown-linux-gnu) sum=0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26 ;;
-                x86_64-pc-windows-gnu)     sum=3a0f58898d137dd68c8cfc3533989914420d7f4135cde62fbefec2d9a83058d6 ;;
-                x86_64-apple-darwin)       sum=c3e882195d02fc6af0444a67e2929431f041d867ca1018a853acb61052108c4c ;;
-                aarch64-apple-darwin)      sum=8095a1b29a4ea8cc9233515a47aacc7708c2ff79a5b9b914242ce4dff1627b84 ;;
-                *) echo "::error::no pinned rust-std for $target"; exit 1 ;;
-              esac
-              sysroot=$(rustc --print sysroot)
-              name="rust-std-$version-$target"
-              file="${RUNNER_TEMP:-/tmp}/$name.tar.xz"
-              curl -fsSL --proto "=https" --retry 12 --retry-delay 10 --retry-all-errors \
-                "https://static.rust-lang.org/dist/2026-11-27/$name.tar.xz" -o "$file"
-              printf "%s  %s\n" "$sum" "$file" | sha256sum -c -
-              if [ -w "$sysroot/lib/rustlib" ]; then
-                tar -xJf "$file" -C "$sysroot" --strip-components=2 "$name/rust-std-$target"
-              else
-                rw="${RUNNER_TEMP:-/tmp}/rust-sysroot-$target"
-                rm -rf "$rw" && mkdir -p "$rw/lib/rustlib"
-                for d in "$sysroot"/*; do [ "$(basename "$d")" = "lib" ] || ln -sfn "$d" "$rw/$(basename "$d")"; done
-                for f in "$sysroot/lib"/*; do [ "$(basename "$f")" = "rustlib" ] || ln -sfn "$f" "$rw/lib/$(basename "$f")"; done
-                for d in "$sysroot/lib/rustlib"/*; do ln -sfn "$d" "$rw/lib/rustlib/$(basename "$d")"; done
-                tar -xJf "$file" -C "$rw" --strip-components=2 "$name/rust-std-$target"
-                export RUSTFLAGS="--sysroot=$rw ${RUSTFLAGS:-}"
-              fi
-              rm -f "$file"
-            fi
-            cargo zigbuild --release --locked --bin hanzo-mcp --target "$target"
-          '
+          . scripts/login.sh
+          bash scripts/rust.sh bash scripts/release.sh "$TAG"
 
-      # The name the installer asks for, and the checksum it refuses to install
-      # without. Both are part of the contract in hanzo.sh, not decoration.
-      - name: Package
-        run: |
-          set -eu
-          asset="hanzo-mcp-${{ matrix.target }}.tar.gz"
-          tar -C "rust/target/${{ matrix.triple }}/release" -czf "$asset" "${{ matrix.bin }}"
-          # "<hash>  <name>", the line `sha256sum -c` reads: install.sh verifies
-          # the download with exactly that, and a bare hash fails it.
-          sha256sum "$asset" > "$asset.sha256"
-          ls -l "$asset" "$asset.sha256"
-
-      # Into a draft, over the REST API: the runner carries curl and jq and no gh.
-      # A draft is invisible to the installer, so a target that fails leaves no
-      # half-built release where it looks for the newest one.
-      #
-      # GH_PAT, because `github.token` here is the Factory's own and hanzo.sh
-      # downloads from the GitHub release.
-      - name: Upload
-        if: startsWith(github.ref, 'refs/tags/rust-v')
-        env:
-          TOKEN: ${{ secrets.GH_PAT }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          api="https://api.github.com/repos/$REPO"
-          uploads="https://uploads.github.com/repos/$REPO"
-          auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
-            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
-          [ -n "$id" ] || { echo "::error::no draft release for $TAG"; exit 1; }
-          for f in "hanzo-mcp-${{ matrix.target }}.tar.gz" "hanzo-mcp-${{ matrix.target }}.tar.gz.sha256"; do
-            # The same name twice is refused, so a re-run replaces its own file.
-            old="$(curl -fsS "${auth[@]}" "$api/releases/$id/assets" | jq -r --arg n "$f" '.[] | select(.name==$n) | .id')"
-            [ -z "$old" ] || curl -fsS -X DELETE "${auth[@]}" "$api/releases/assets/$old"
-            curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/octet-stream" \
-              --data-binary @"$f" "$uploads/releases/$id/assets?name=$f" | jq -r '"uploaded \(.name)"'
-          done
-
-  # Published once every target is on it: a release is whole or absent.
-  release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/rust-v')
-    runs-on: [linux-amd64]
-    steps:
-      - name: Publish the draft
-        env:
-          TOKEN: ${{ secrets.GH_PAT }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          api="https://api.github.com/repos/$REPO"
-          auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
-            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
-          [ -n "$id" ] || { echo "::error::no release for $TAG; the builds create it"; exit 1; }
-          curl -fsS -X PATCH "${auth[@]}" -d '{"draft":false}' "$api/releases/$id" \
-            | jq -r '"published \(.tag_name): \(.html_url)"'
       - name: Mirror release to Factory-native hanzo.sh/releases (S3)
+        if: startsWith(github.ref, 'refs/tags/rust-v')
         env:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
