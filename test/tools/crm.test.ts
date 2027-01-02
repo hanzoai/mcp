@@ -61,8 +61,8 @@ describe('crm MCP tool (TypeScript)', () => {
     }
   });
 
-  test('preserves 23-tool HIP-0300 surface while wiring legacy alias and hanzo router', () => {
-    expect(allUnifiedTools).toHaveLength(23);
+  test('preserves 25-tool HIP-0300 surface while wiring legacy alias and hanzo router', () => {
+    expect(allUnifiedTools).toHaveLength(25);
     expect(allUnifiedTools.some((t) => t.name === 'crm')).toBe(false);
     expect(legacyToolAliasMap.get('crm')).toBe(crmTool);
     expect(hanzoTool.inputSchema.properties.resource.enum).toContain('crm');

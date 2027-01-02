@@ -6,8 +6,10 @@ fn canonical_tools_are_advertised_with_zero_legacy_leakage() {
     let defs = registry.get_definitions();
     let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
     assert_eq!(names.as_slice(), CANONICAL_TOOLS);
-    assert_eq!(defs.len(), 23);
+    assert_eq!(defs.len(), 25);
     assert!(names.contains(&"zoo"));
+    assert!(names.contains(&"msg"));
+    assert!(names.contains(&"jobs"));
 
     // Zero fragmented tools in tools/list
     for legacy in LEGACY_ALIASES {
@@ -42,7 +44,7 @@ fn read_only_tools_say_so_and_the_rest_do_not() {
         let d = defs.iter().find(|d| d["name"] == *t).unwrap_or_else(|| panic!("{t} is not listed"));
         assert_eq!(d["annotations"]["readOnlyHint"], true, "{t}");
     }
-    for t in ["shell", "repl", "fs", "git", "kai", "skills", "tracker", "coding", "zoo", "hanzo", "memory"] {
+    for t in ["shell", "repl", "fs", "git", "kai", "skills", "tracker", "coding", "zoo", "msg", "jobs", "hanzo", "memory"] {
         let d = defs.iter().find(|d| d["name"] == t).unwrap_or_else(|| panic!("{t} is not listed"));
         assert_ne!(d["annotations"]["readOnlyHint"], true, "{t} must not claim to be read-only");
     }
@@ -128,7 +130,7 @@ async fn test_fs_execute() {
 #[test]
 fn test_version() {
     let v = version();
-    assert_eq!(v["tools"], 23);
+    assert_eq!(v["tools"], 25);
 }
 
 #[test]

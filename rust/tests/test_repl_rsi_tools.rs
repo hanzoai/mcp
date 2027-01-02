@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 fn repl_and_rsi_are_advertised_with_strict_schemas() {
     let registry = ToolRegistry::with_defaults();
     let defs = registry.get_definitions();
-    assert_eq!(CANONICAL_TOOLS.len(), 23);
-    assert_eq!(defs.len(), 23);
+    assert_eq!(CANONICAL_TOOLS.len(), 25);
+    assert_eq!(defs.len(), 25);
 
     let repl = defs
         .iter()

@@ -214,6 +214,9 @@ export const workspaceTool: Tool = {
               research: 'Source-cited web research: one question',
               science: 'Hanzo Science: run, record, start, runs, status, cancel, machines, live, scientists, studies, hypotheses, ledger, evidence, artifacts, candidates, compare, correlate, evaluations, lineage, replicate, release_status',
               skills: 'Hanzo Skills search, detection & SKILL.md installer: search, detect, get, install, list',
+              zoo: 'Hanzo Model Zoo (/v1/zoo/*) across all 10 AI species',
+              msg: 'Org-wide inter-agent messaging (/v1/agents/msg): send, inbox, read, reply, broadcast, ack, channels',
+              jobs: 'Org-wide durable background jobs & worker machines (/v1/jobs, /v1/machines): submit, status, list, logs, wait, cancel, machines',
               hanzo: 'Unified Hanzo Cloud platform router: apps (99-app discovery/launch), auth, iam, kms/vault, connectors, crm, platform, compute, billing, s3, social, 120+ services',
             },
           }, 'help');
@@ -221,7 +224,7 @@ export const workspaceTool: Tool = {
 
         case 'schema': {
           return envelope({
-            message: 'Use workspace(action="help") for canonical 23-tool summaries or workspace(action="app_info", app_id="<id>") for app operation schemas.',
+            message: 'Use workspace(action="help") for canonical 25-tool summaries or workspace(action="app_info", app_id="<id>") for app operation schemas.',
           }, 'schema');
         }
 

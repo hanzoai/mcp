@@ -8,6 +8,8 @@ import { SIGNED_OUT_TEXT } from '../../src/tools/hanzo-auth.js';
 import { trackerBoardsTool } from '../../src/tools/tracker.js';
 import { kaiDecideTool } from '../../src/tools/kai.js';
 import { codingTool } from '../../src/tools/coding.js';
+import { msgTool } from '../../src/tools/msg.js';
+import { jobsTool } from '../../src/tools/jobs.js';
 import { researchTool } from '../../src/tools/research.js';
 import { scienceTool } from '../../src/tools/science.js';
 import { crmTool } from '../../src/tools/crm.js';
@@ -49,6 +51,8 @@ describe('a 401 is signed out, in every tool', () => {
     ['tracker_boards', () => trackerBoardsTool.handler({})],
     ['kai_decide', () => kaiDecideTool.handler({ state: 'x', questions: { q: { type: 'noul', instructions: 'is it?' } } })],
     ['coding', () => codingTool.handler({ action: 'progress', session: 's1' })],
+    ['msg', () => msgTool.handler({ action: 'inbox' })],
+    ['jobs', () => jobsTool.handler({ action: 'list' })],
     ['research', () => researchTool.handler({ query: 'x' })],
     ['science', () => scienceTool.handler({ action: 'runs' })],
     ['crm', () => crmTool.handler({ action: 'objects' })],
