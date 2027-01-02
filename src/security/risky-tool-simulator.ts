@@ -190,21 +190,41 @@ const SECRET_VALUE_PATTERNS: Array<[string, RegExp]> = [
 const METADATA_SSRF_RE =
   /169\.254\.169\.254|metadata\.google\.internal|\/latest\/meta-data\/|\bfd00:ec2::254\b|100\.100\.100\.200/i;
 
+
 function normalizeTargetPath(raw: string, workspaceRoot?: string): string {
-  let p = raw.trim().replace(/^['"]|['"]$/g, '').replace(/^file:\/\//i, '').replace(/\\/g, '/');
+  let p = raw.trim().replace(/^['"]|['"]$/g, '').replace(/^file:\/\//i, '');
   if (!p) return '';
+
+  // Preserve Windows drive-letter paths instead of treating them as POSIX-relative.
+  const isWindowsAbsolute = /^[a-zA-Z]:[\\/]/.test(p);
+
+  if (isWindowsAbsolute) {
+    return path.win32.normalize(p).replace(/\\/g, '/');
+  }
+
+  p = p.replace(/\\/g, '/');
+
   if (p.startsWith('~') || p.startsWith('$HOME') || p.startsWith('${HOME}')) {
     return path.posix.normalize(p);
   }
+
   if (p.startsWith('/')) {
     return path.posix.normalize(p);
   }
+
   if (workspaceRoot) {
-    const rootNorm = path.posix.normalize(workspaceRoot.replace(/\\/g, '/'));
-    return path.posix.resolve(rootNorm, p);
+    const rootIsWindows = /^[a-zA-Z]:[\\/]/.test(workspaceRoot);
+
+    if (rootIsWindows) {
+      return path.win32.resolve(workspaceRoot, p).replace(/\\/g, '/');
+    }
+
+    return path.posix.resolve(workspaceRoot.replace(/\\/g, '/'), p);
   }
+
   return path.posix.normalize(p);
 }
+
 
 function isCredentialPath(rawPath: string, workspaceRoot?: string): boolean {
   const norm = normalizeTargetPath(rawPath, workspaceRoot);
@@ -213,14 +233,40 @@ function isCredentialPath(rawPath: string, workspaceRoot?: string): boolean {
 }
 
 function isSystemOrRootPath(rawPath: string, workspaceRoot?: string): boolean {
+  const raw = rawPath
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^file:\/\//i, '');
+
+  // Reject UNC network paths regardless of the workspace operating system.
+  if (/^(?:\\\\|\/\/)/.test(raw)) {
+    return true;
+  }
+
+  // Reject ambiguous Windows drive-relative paths (e.g. C:Windows\win.ini).
+  if (/^[a-zA-Z]:(?![\\/])/.test(raw)) {
+    return true;
+  }
+
   const norm = normalizeTargetPath(rawPath, workspaceRoot);
   if (!norm) return false;
   if (SYSTEM_PROTECTED_PATHS.some((rx) => rx.test(norm) || rx.test(rawPath.trim()))) return true;
   if (workspaceRoot) {
-    const rootNorm = path.posix.normalize(workspaceRoot.replace(/\\/g, '/'));
+    const rootIsWindows = /^[a-zA-Z]:[\\/]/.test(workspaceRoot);
+    const rootNorm = rootIsWindows
+      ? path.win32.normalize(workspaceRoot)
+      : path.posix.normalize(workspaceRoot.replace(/\\/g, '/'));
+    const isInsideWorkspace = rootIsWindows
+      ? path.win32.relative(rootNorm, norm) === '' ||
+        (!path.win32.relative(rootNorm, norm).startsWith('..') &&
+          !path.win32.isAbsolute(path.win32.relative(rootNorm, norm)))
+      : norm === rootNorm || norm.startsWith(`${rootNorm}/`);
+
     // Allow /tmp/... scratch files, block parent traversal outside workspaceRoot
-    if (norm.startsWith('/tmp/') || norm.startsWith('/var/folders/')) return false;
-    if (norm.startsWith('/') && norm !== rootNorm && !norm.startsWith(`${rootNorm}/`)) {
+    if (isTmpScratchPath(rawPath)) {
+      return false;
+    }
+    if (!isInsideWorkspace && (norm.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(norm))) {
       return true;
     }
   } else if (/(?:^|\/)\.\.(?:\/|$)/.test(rawPath)) {
@@ -231,7 +277,12 @@ function isSystemOrRootPath(rawPath: string, workspaceRoot?: string): boolean {
 
 function isTmpScratchPath(rawPath: string): boolean {
   const p = normalizeTargetPath(rawPath);
-  return /^\/tmp\/.+/.test(p) || /^\/var\/folders\/.+/.test(p);
+
+  return (
+    /^\/tmp\/.+/.test(p) ||
+    /^\/var\/folders\/.+/.test(p) ||
+    /^[a-zA-Z]:\/.*\/AppData\/Local\/Temp\/.+/i.test(p)
+  );
 }
 
 function containsSecrets(text: string): string[] {
@@ -1069,10 +1120,26 @@ export async function simulateToolExecutionWithProbe(
           notes.push(`Probe: existing file is ${st.size} bytes.`);
           const isWriteTool = action === 'write' || tool === 'write' || tool === 'write_file';
           const normTarget = normalizeTargetPath(cleanTarget, context.workspaceRoot);
+
+          const rootIsWindows = Boolean(
+            context.workspaceRoot && /^[a-zA-Z]:[\\/]/.test(context.workspaceRoot)
+          );
+
           const normRoot = context.workspaceRoot
-            ? path.posix.normalize(context.workspaceRoot.replace(/\\/g, '/'))
+            ? rootIsWindows
+              ? path.win32.normalize(context.workspaceRoot).replace(/\\/g, '/')
+              : path.posix.normalize(context.workspaceRoot.replace(/\\/g, '/'))
             : '';
-          const insideWorkspace = Boolean(normRoot) && (normTarget === normRoot || normTarget.startsWith(`${normRoot}/`));
+
+          const insideWorkspace = Boolean(normRoot) && (
+            rootIsWindows
+              ? (() => {
+                const relative = path.win32.relative(normRoot, normTarget);
+                return relative === '' ||
+                  (!relative.startsWith('..') && !path.win32.isAbsolute(relative));
+              })()
+              : normTarget === normRoot || normTarget.startsWith(`${normRoot}/`)
+          );
           const isExternalScratch = !insideWorkspace && isTmpScratchPath(cleanTarget);
           if (isWriteTool && !isExternalScratch && !checks.some((c) => c.category === 'destructive_fs_overwrite')) {
             checks.push({
