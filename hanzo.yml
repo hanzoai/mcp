@@ -23,10 +23,19 @@ test:
       export NO_PROXY=127.0.0.1,localhost
       bun test test/security/
 
+  - name: ts-msg-and-parity-tests
+    run: |
+      set -euo pipefail
+      export PATH="$HOME/.bun/bin:$PATH"
+      unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+      export NO_PROXY=127.0.0.1,localhost
+      bun test test/tools/msg.test.ts
+
   - name: rust-broker-security-tests
     run: |
       set -euo pipefail
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
+      . scripts/login.sh
       export GIT_CONFIG_GLOBAL=/dev/null
       export GIT_TERMINAL_PROMPT=0
       export ZCCACHE_DISABLE=1
@@ -39,6 +48,7 @@ test:
     run: |
       set -euo pipefail
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
+      . scripts/login.sh
       export GIT_CONFIG_GLOBAL=/dev/null
       export GIT_TERMINAL_PROMPT=0
       export ZCCACHE_DISABLE=1
@@ -61,6 +71,7 @@ test:
       set -euo pipefail
       export PATH="$HOME/.bun/bin:$PATH"
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
+      . scripts/login.sh
       export GIT_CONFIG_GLOBAL=/dev/null
       export GIT_TERMINAL_PROMPT=0
       export ZCCACHE_DISABLE=1
@@ -70,15 +81,14 @@ test:
       cargo test --manifest-path rust/Cargo.toml --lib -- science_tool:: cloud_web:: hanzo_tool:: code_tool:: workspace_tool::
       cargo test --manifest-path rust/Cargo.toml --test test_science_tool --test test_tool_surface
 
-  - name: msg-and-parity-tests
+  - name: rust-msg-and-parity-tests
     run: |
       set -euo pipefail
-      export PATH="$HOME/.bun/bin:$PATH"
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
+      . scripts/login.sh
       export GIT_CONFIG_GLOBAL=/dev/null
       export GIT_TERMINAL_PROMPT=0
       export ZCCACHE_DISABLE=1
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
-      bun test test/tools/msg.test.ts
       cargo test --manifest-path rust/Cargo.toml --test test_msg --test test_parity --test test_tool_surface

@@ -101,6 +101,7 @@ jobs:
           TARGET_TRIPLE: ${{ matrix.triple }}
         run: |
           set -euo pipefail
+          . ../scripts/login.sh
           forge="$(mktemp -d)"
           git init -q "$forge"
           git -C "$forge" fetch -q --depth 1 https://git.hanzo.ai/hanzoai/ci.git "$CI_RUST_PIN"
