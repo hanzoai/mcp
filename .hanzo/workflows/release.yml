@@ -62,9 +62,6 @@ jobs:
       # One target failing leaves the others uploaded to the draft, so a re-run
       # builds what is missing.
       fail-fast: false
-      # Each target has a worker with a disk of its own; three at once leaves
-      # room for other work.
-      max-parallel: 3
       matrix:
         include:
           - { target: linux-amd64,   triple: x86_64-unknown-linux-gnu,  bin: hanzo-mcp }

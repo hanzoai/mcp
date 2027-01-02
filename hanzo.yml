@@ -26,7 +26,7 @@ test:
   - name: rust-broker-security-tests
     run: |
       set -euo pipefail
-      export CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0
+      export CARGO_PROFILE_DEV_DEBUG=0
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
       export GIT_CONFIG_GLOBAL=/dev/null
       export GIT_TERMINAL_PROMPT=0
@@ -39,7 +39,7 @@ test:
   - name: desktop-tests
     run: |
       set -euo pipefail
-      export CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0
+      export CARGO_PROFILE_DEV_DEBUG=0
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
       export GIT_CONFIG_GLOBAL=/dev/null
       export GIT_TERMINAL_PROMPT=0
@@ -61,7 +61,7 @@ test:
   - name: science-tool-tests
     run: |
       set -euo pipefail
-      export CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0
+      export CARGO_PROFILE_DEV_DEBUG=0
       export PATH="$HOME/.bun/bin:$PATH"
       export CARGO_NET_GIT_FETCH_WITH_CLI=true
       export GIT_CONFIG_GLOBAL=/dev/null
