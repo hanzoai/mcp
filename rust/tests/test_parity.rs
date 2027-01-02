@@ -42,3 +42,13 @@ fn the_surface_is_the_one_defined() {
     }
     assert!(wrong.is_empty(), "schema/tools.json differs from this server; it has:\n{}", wrong.join(",\n"));
 }
+
+/// `msg` is listed with exactly the schema that defines it: types, required and descriptions.
+#[test]
+fn msg_is_listed_as_defined() {
+    let schema: Value = serde_json::from_str(include_str!("../../schema/msg.json")).unwrap();
+    assert_eq!(include_str!("../schema/msg.json"), include_str!("../../schema/msg.json"));
+    let listed = ToolRegistry::with_defaults().get_definitions().into_iter().find(|d| d["name"] == "msg").unwrap();
+    assert_eq!(listed["description"], schema["description"]);
+    assert_eq!(listed["inputSchema"], schema["inputSchema"]);
+}

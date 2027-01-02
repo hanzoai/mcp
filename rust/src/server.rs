@@ -172,7 +172,6 @@ impl MCPServer {
                 }
                 stdout.write_all(&buf).await?;
                 stdout.flush().await?;
-                msg_tool::seat().written(&String::from_utf8_lossy(&buf));
             }
             Ok::<_, std::io::Error>(())
         });
@@ -197,11 +196,13 @@ impl MCPServer {
 
             if method == Some("initialize") {
                 let info = message.as_ref().and_then(extract_client_info);
-                // The session enters the directory when its client connects. A store that
-                // cannot be written leaves the server working, and `msg` says why.
-                if let Err(e) = msg_tool::seat().join(info.as_deref().unwrap_or("")) {
-                    log::warn!("[msg] not listed: {}", e.message);
-                }
+                // Enter the directory as the client connects, without waiting on the cloud.
+                msg_tool::seat().connect(info.as_deref().unwrap_or(""));
+                tokio::spawn(async {
+                    if let Err(e) = msg_tool::seat().join().await {
+                        debug!("[msg] not listed: {}", e.message());
+                    }
+                });
                 if let Some(info) = info {
                     if let Ok(mut guard) = client_info.lock() {
                         *guard = Some(info);
@@ -313,6 +314,9 @@ impl MCPServer {
                 None
             };
 
+            // Taken as the call arrives: what an earlier result showed has now been seen.
+            let ack = direct_call.as_ref().map(|_| msg_tool::seat().arrived());
+
             let (handler, tools_clone, out, in_flight, slots) = (
                 handler.clone(),
                 Arc::clone(&tools),
@@ -323,24 +327,33 @@ impl MCPServer {
             running.spawn(async move {
                 let answer = tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => None,
+                    _ = cancel.cancelled() => (None, None),
                     answer = async {
                         let _slot = slots.acquire_owned().await.ok();
                         if let Some((tool_name, tool_params)) = direct_call {
-                            let mut result_val = execute_tool_call(&tools_clone, &tool_name, tool_params, &ctx).await;
-                            msg_tool::seat().deliver(&mut result_val);
-                            id.as_ref().map(|id_json| format_jsonrpc_result(id_json, &result_val))
+                            let (mut result_val, mail) = tokio::join!(
+                                execute_tool_call(&tools_clone, &tool_name, tool_params, &ctx),
+                                msg_tool::seat().take(ack.unwrap_or_default()),
+                            );
+                            let ids = mail.map(|mail| {
+                                msg_tool::put_first(&mut result_val, mail.block);
+                                mail.ids
+                            });
+                            (id.as_ref().map(|id_json| format_jsonrpc_result(id_json, &result_val)), ids)
                         } else {
-                            handler.handle_request(&line, ctx).await
+                            (handler.handle_request(&line, ctx).await, None)
                         }
                     } => answer,
                 };
                 if let (Some(id), Ok(mut map)) = (&id, in_flight.lock()) {
                     map.remove(id);
                 }
-                // A cancelled request is not answered.
+                // A cancelled request is not answered, so its messages were not shown.
+                let (answer, ids) = answer;
                 if let Some(answer) = answer.filter(|_| !cancel.is_cancelled()) {
-                    let _ = out.send(answer);
+                    if out.send(answer).is_ok() {
+                        msg_tool::seat().shown(ids.unwrap_or_default());
+                    }
                 }
             });
             while running.try_join_next().is_some() {}
@@ -355,7 +368,6 @@ impl MCPServer {
             Ok(Err(e)) => error!("[MCP] stdout writer failed: {e}"),
             Err(_) => debug!("[MCP] stdout writer still held at exit"),
         }
-        msg_tool::seat().leave();
 
         Ok(())
     }
@@ -402,16 +414,6 @@ impl MCPServer {
 }
 
 async fn execute_tool_call(
-    tools: &Arc<RwLock<ToolRegistry>>,
-    tool_name: &str,
-    tool_params: Value,
-    ctx: &Ctx,
-) -> Value {
-    let _busy = msg_tool::seat().busy();
-    call(tools, tool_name, tool_params, ctx).await
-}
-
-async fn call(
     tools: &Arc<RwLock<ToolRegistry>>,
     tool_name: &str,
     tool_params: Value,

@@ -180,7 +180,7 @@ export type {
 
 // Import Tool type and tool configuration for use in function signatures
 import { Tool, listed } from './types/index.js';
-import { connect, seat, watch } from './tools/msg.js';
+import { connect, seat } from './tools/msg.js';
 import { ToolConfig } from './tools/index.js';
 
 // Main server factory
@@ -282,8 +282,7 @@ export async function createMCPServer(config?: {
 
     async start() {
       const transport = new StdioServerTransport();
-      watch(transport);
-      server.oninitialized = () => connect(server.getClientVersion()?.name);
+      connect(server, transport);
       await server.connect(transport);
       console.error(`${name} MCP server started with ${configuredTools.length} tools`);
     },

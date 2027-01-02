@@ -1,115 +1,108 @@
 /** `msg` and the tool surface; mirrors rust/tests/test_msg.rs and test_parity.rs. */
 
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { spawnSync } from 'node:child_process';
+import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { AddressInfo } from 'node:net';
 import { allUnifiedTools } from '../../src/tools/unified/index.js';
-import { Peer, Seat, Store, kindOf, nameOf, parseAddress, route } from '../../src/tools/msg.js';
+import { Seat, block, msgTool, putFirst, wellFormed } from '../../src/tools/msg.js';
 
 const here = path.resolve('schema');
+const mail: { to: string; message: any; acked: boolean }[] = [];
+let sessions = 0;
+let down = false;
 let dir = '';
-let store: Store;
+let server: http.Server;
+const saved = { base: process.env.HANZO_API_BASE, key: process.env.HANZO_API_KEY };
 
-beforeEach(() => {
+beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-'));
-  store = new Store(path.join(dir, 'msg'));
+  server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      let out: any = { who: [], more: 0 };
+      if (req.url === '/v1/msg/join') out = { id: `s${++sessions}` };
+      if (req.url === '/v1/msg/send') {
+        mail.push({ to: body.to, message: { messageId: body.messageId, parts: [{ text: body.body }] }, acked: false });
+        out = { messageId: body.messageId, to: body.to };
+      }
+      if (req.url === '/v1/msg/take') {
+        for (const m of mail) m.acked ||= body.ack.includes(m.message.messageId);
+        out = { messages: mail.filter((m) => !m.acked && m.to === body.session).map((m) => m.message), more: 0 };
+      }
+      res.writeHead(down ? 503 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(out));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  process.env.HANZO_API_BASE = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.HANZO_API_KEY = 'sk-test';
 });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-const peer = (name: string, id: string, pid = process.pid): Peer =>
-  ({ name, id, kind: 'claude', host: 'here', pid, cwd: '/tmp', state: 'idle', since: 1 });
-const message = (n: number, to: string) => ({
-  id: `${1798761700000 + n}-${n.toString(16).padStart(8, '0')}`,
-  from: 'alpha-claude', to, body: 'x', time: n, mode: 'unknown' as const,
-});
-const code = (run: () => unknown) => {
-  try {
-    run();
-  } catch (e: any) {
-    return e.code;
+afterAll(() => {
+  server.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+  for (const [name, value] of [['HANZO_API_BASE', saved.base], ['HANZO_API_KEY', saved.key]] as const) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
   }
-  return 'ok';
+});
+
+const seat = (name: string) => {
+  const s = new Seat(path.join(dir, name));
+  s.connect('claude-code');
+  return s;
 };
+const data = async (s: Seat, args: Record<string, unknown>) => JSON.parse((await s.call(args)).content[0].text!);
+const plain = async () => ({ content: [{ type: 'text' as const, text: '{"n":123456789012345678901}' }] });
 
 describe('msg', () => {
-  test('an address cannot name a path', () => {
-    for (const bad of ['', '../x', 'a/b', '.hidden', '..', 'A-b', 'a b', 'a@', '@host', 'a@../h', 'x\0y']) {
-      expect(code(() => parseAddress(bad))).toBe('INVALID_ARGS');
-    }
-    expect(parseAddress('ENG-14').kind).toBe('task');
-    expect(nameOf('/w/Sky Fall', kindOf('claude-code@2.1'))).toBe('sky-fall-claude');
-    expect(nameOf('/', kindOf(''))).toBe('root-agent');
+  test('delivery goes first and is acknowledged by the next call', async () => {
+    const a = seat('a');
+    const b = seat('b');
+    const to = await b.join();
+    expect((await data(a, { to, body: 'hello' })).ok).toBe(true);
+    const result = await b.answer(plain);
+    expect(JSON.parse(result.content[0].text!).msg.messages[0].parts[0].text).toBe('hello');
+    expect(result.content[1].text).toBe('{"n":123456789012345678901}');
+    b.written(JSON.stringify(result));
+    expect(mail[0].acked).toBe(false);
+    expect((await b.answer(plain)).content).toHaveLength(1);
+    expect(mail[0].acked).toBe(true);
   });
 
-  test('routing refuses what it cannot deliver', () => {
-    const live = [peer('a-claude', '00000001'), peer('a-claude', '00000002')];
-    const refused = (to: string) => code(() => route(parseAddress(to), live, [], 'here'));
-    expect(refused('a-claude')).toBe('AMBIGUOUS');
-    expect(refused('c-claude')).toBe('NOT_FOUND');
-    expect(refused('a-claude@elsewhere')).toBe('UNREACHABLE');
-    expect(refused('00000002')).toBe('ok');
+  test('what cannot be sent waits in the outbox and goes with the next call', async () => {
+    const a = seat('c');
+    await a.join();
+    down = true;
+    expect((await data(a, { to: 's9', body: 'later' })).data.queued).toBe(true);
+    down = false;
+    const before = mail.length;
+    await data(a, { to: 's9', body: 'now' });
+    expect(mail.slice(before).map((m) => m.message.parts[0].text)).toEqual(['later', 'now']);
   });
 
-  test('a dead recipient leaves the list and its mail waits', () => {
-    const gone = spawnSync('true').pid;
-    store.join(peer('b-agy', '00000003', gone));
-    expect(store.who()).toEqual([]);
-    store.put('b-agy', message(1, 'b-agy'));
-    const back = peer('b-agy', '00000004');
-    store.join(back);
-    // Waiting until marked delivered, so a result never written out loses nothing.
-    expect(store.waiting(back).messages).toHaveLength(1);
-    expect(store.waiting(back).messages).toHaveLength(1);
-    store.delivered('b-agy', store.waiting(back).messages[0].id);
-    expect(store.waiting(back).messages).toHaveLength(0);
-  });
-
-  test('the limits hold and the files are private', () => {
-    for (let n = 0; n < 100; n++) store.put('b-agy', message(n, 'b-agy'));
-    expect(code(() => store.put('b-agy', message(100, 'b-agy')))).toBe('FULL');
-    const box = path.join(dir, 'msg', 'box', 'b-agy');
-    expect(fs.statSync(box).mode & 0o777).toBe(0o700);
-    const file = fs.readdirSync(box).find((f) => f.endsWith('.json'))!;
-    expect(fs.statSync(path.join(box, file)).mode & 0o777).toBe(0o600);
-    const seat = new Seat(store);
-    const sent = seat.call('claude', { to: 'b-agy', body: 'x'.repeat(16385) });
-    expect(JSON.parse(sent.content[0].text!).error.code).toBe('INVALID_ARGS');
-    seat.leave();
-  });
-
-  test('records of all three servers are read', () => {
-    const me = peer('omega-agy', '0000000a');
-    store.join(me);
-    for (const server of ['rust', 'typescript', 'python']) {
-      const text = fs.readFileSync(path.join(here, 'msg', `${server}.json`), 'utf-8');
-      fs.writeFileSync(path.join(dir, 'msg', 'box', 'omega-agy', `${JSON.parse(text).messageId}.json`), text);
-    }
-    expect(store.waiting(me).messages.map((m) => m.from)).toEqual(['alpha-claude', 'beta-agy', 'gamma-dev']);
-  });
-
-  test('delivery adds a block, bounded, and waits for the write', () => {
-    const seat = new Seat(store);
-    const me = seat.join('claude-code');
-    for (let n = 0; n < 12; n++) store.put(me.name, message(n, me.name));
-    const result = seat.deliver({ content: [{ type: 'text', text: '{"kept":1}' }] });
-    expect(result.content[0].text).toBe('{"kept":1}');
-    const carried = JSON.parse(result.content[1].text!).msg;
-    expect([carried.messages.length, carried.more]).toEqual([10, 2]);
-    expect(store.waiting(me).more).toBe(2);
-    seat.written(JSON.stringify(result));
-    expect(store.waiting(me).messages).toHaveLength(2);
-    seat.leave();
-  });
-
-  test('the shipped definition is the one in schema/', () => {
-    const copy = fs.readFileSync(path.resolve('src/tools/msg.json'), 'utf-8');
-    expect(copy).toBe(fs.readFileSync(path.join(here, 'msg.json'), 'utf-8'));
+  test('limits, Unicode and a block of bounded size', async () => {
+    expect((await data(seat('d'), { to: 's1', body: 'x'.repeat(6145) })).error.code).toBe('INVALID_ARGS');
+    expect(wellFormed('a\uD800b')).toBe('a\uFFFDb');
+    const big = [0, 1, 2, 3, 4].map((n) => ({ messageId: String(n), parts: [{ text: 'x'.repeat(3000) }] }));
+    expect(block(big, 4)!.ids).toEqual(['0', '1']);
+    expect(putFirst({ content: [] }, 'x').content).toEqual([{ type: 'text', text: 'x' }]);
   });
 });
 
 describe('parity', () => {
+  test('msg is listed with exactly the schema that defines it', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(here, 'msg.json'), 'utf-8'));
+    expect(fs.readFileSync(path.resolve('src/tools/msg.json'), 'utf-8')).toBe(fs.readFileSync(path.join(here, 'msg.json'), 'utf-8'));
+    expect(msgTool.description).toBe(schema.description);
+    expect(msgTool.inputSchema).toEqual(schema.inputSchema);
+  });
+
   test('the surface is the one schema/tools.json defines', () => {
     const schema = JSON.parse(fs.readFileSync(path.join(here, 'tools.json'), 'utf-8'));
     const absent: string[] = schema.absent.typescript;

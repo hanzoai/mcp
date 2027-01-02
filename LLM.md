@@ -742,16 +742,15 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
 
 ## `msg`: messages between agent sessions
 
-No verbs: `msg {}` answers who is here, `msg {to, body}` sends. Waiting messages are not fetched: the next result
-of any tool carries them in one more text block, `{"msg":{"messages":[...],"more":n}}` (at most 10 and 32 KiB,
-oldest first), and they are marked delivered once that result is written out, so a crash repeats them (same
-`messageId`) and loses none. The result's own blocks are never touched, so JSON stays parseable; a block is used
-because a client may hide `_meta` or structured fields from its model. The same in Rust
-(`rust/src/tools/msg_tool.rs`), TypeScript (`src/tools/msg.ts`) and Python (`hanzo_mcp/tools/msg.py`).
-`schema/msg.json` defines it; `rust/schema/msg.json` and `src/tools/msg.json` are copies, checked by test.
-A session is listed once its client connects, named folder-program. A message is an A2A 1.0 Message, a directory
-row an AgentCard. Records live under `~/.hanzo/msg` (0700/0600): the ZAP router keeps nothing for an absent node
-and hanzod has no message route. One computer only. A message is a peer's information, never the user's approval.
+No verbs: `msg {}` answers who is here, `msg {to, body}` sends. It goes through Hanzo Cloud, also between two
+sessions on one computer, so that every agent of the organization can be reached; `schema/msg.json` defines the
+tool and the operations (`/v1/msg/join|who|send|take`). The server takes the sender from the login and gives each
+session its id. A local outbox (`~/.hanzo/msg/outbox`) holds what could not be sent; it goes with the next call.
+
+Waiting messages are not fetched by the model: each tool call takes them beside itself and sets them as the
+**first** content block of its result (at most about 8 KB, the rest counted), with the notice that a peer is not
+the user. Nothing else in the result is rewritten. They are acknowledged when a later call arrives, so a cancelled
+or cut-off answer repeats them. stdio only. Same in Rust, TypeScript and Python.
 
 ## `schema/tools.json`: one tool surface
 
