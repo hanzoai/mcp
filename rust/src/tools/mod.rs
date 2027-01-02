@@ -54,15 +54,17 @@ pub mod deploy_tool;
 pub mod kai_suite_tool;
 pub mod repl_tool;
 pub mod rsi_tool;
+pub mod who_tool;
 pub mod msg_tool;
-pub mod jobs_tool;
+pub mod job_tool;
 mod zoo_builders;
 pub mod zoo_schema;
 pub mod zoo_tool;
 
 // Re-export tools — HIP-0300 canonical names
+pub use who_tool::WhoTool;
 pub use msg_tool::MsgTool;
-pub use jobs_tool::JobsTool;
+pub use job_tool::JobTool;
 pub use fs_tool::{FsTool, FsToolArgs, FsToolDefinition};
 pub use exec_tool::{ExecTool, ExecToolArgs, ExecToolDefinition};
 pub use verdict::{Classify, Risk, Verdict};
@@ -150,7 +152,7 @@ pub(crate) fn refused(tool: &str, action: &str, e: &anyhow::Error) -> Option<cra
 /// Tool category for organization
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolCategory {
-    /// Core & Canonical HIP-0300 tools (25 orthogonal tools)
+    /// Core & Canonical HIP-0300 tools (26 orthogonal tools)
     FileSystem,    // fs
     Execution,     // exec
     Repl,          // repl
@@ -165,8 +167,9 @@ pub enum ToolCategory {
     Reasoning,     // think
     Planning,      // plan
     Memory,        // memory
+    Who,           // who
     Message,       // msg
-    Jobs,          // jobs
+    Job,           // job
     Tasks,         // tasks
     Tracker,       // tracker
     Coding,        // coding
@@ -186,7 +189,7 @@ pub struct ToolEntry {
     pub category: ToolCategory,
 }
 
-/// Get all available tools (HIP-0300 canonical 25-tool surface)
+/// Get all available tools (HIP-0300 canonical 26-tool surface)
 pub fn list_tools() -> Vec<ToolEntry> {
     vec![
         ToolEntry { name: "fs".into(), description: "Local filesystem & native tgrep search".into(), category: ToolCategory::FileSystem },
@@ -203,8 +206,9 @@ pub fn list_tools() -> Vec<ToolEntry> {
         ToolEntry { name: "think".into(), description: "Structured reasoning, consensus, LLM & sub-agent delegation".into(), category: ToolCategory::Reasoning },
         ToolEntry { name: "plan".into(), description: "Execution plan creation & step tracking".into(), category: ToolCategory::Planning },
         ToolEntry { name: "memory".into(), description: "Persistent memory & recall".into(), category: ToolCategory::Memory },
+        ToolEntry { name: "who".into(), description: "Agent sessions that are here".into(), category: ToolCategory::Who },
         ToolEntry { name: "msg".into(), description: "Messages between agent sessions".into(), category: ToolCategory::Message },
-        ToolEntry { name: "jobs".into(), description: "Shared work of the organization".into(), category: ToolCategory::Jobs },
+        ToolEntry { name: "job".into(), description: "Shared work of the organization".into(), category: ToolCategory::Job },
         ToolEntry { name: "tasks".into(), description: "Local private session todo list".into(), category: ToolCategory::Tasks },
         ToolEntry { name: "tracker".into(), description: "Cloud /v1/tracker boards & work items".into(), category: ToolCategory::Tracker },
         ToolEntry { name: "coding".into(), description: "Cloud /v1/dev/runs autonomous runs".into(), category: ToolCategory::Coding },

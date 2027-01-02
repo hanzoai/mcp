@@ -1,5 +1,5 @@
 {
-  "name": "jobs",
+  "name": "job",
   "description": "The work your organization's agents share, on Hanzo Cloud's task queue. No arguments: every job, who has it, what it touches and its state. {title, goal, touches} adds one. {id, take: true} takes it; refused while someone has it, or has a job that touches the same thing. {id, result} finishes it, {id, failed: why} fails it, {id, back: why} returns it. Take a job before you start on it. It stays yours while you work and is free an hour after you stop.",
   "inputSchema": {
     "type": "object",

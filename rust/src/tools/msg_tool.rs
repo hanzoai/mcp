@@ -10,7 +10,7 @@
 //! sets what came on its result. The place in the stream moves on once that result was written
 //! out, because a result that was cancelled was never seen.
 //!
-//! From a shell (`hanzo-mcp msg` and `jobs`) the sender is the signed-in person, not a session:
+//! From a shell (`hanzo-mcp msg` and `job`) the sender is the signed-in person, not a session:
 //! the id the apps give them, and no card.
 
 use crate::hanzo_api::{claims, set_using, HanzoApi, SIGNED_OUT_TEXT};
@@ -212,28 +212,23 @@ pub fn line(fields: &[&str]) -> String {
     fields.iter().map(plain).collect::<Vec<_>>().join("\t") + "\n"
 }
 
-/// `hanzo-mcp msg`: who is here and the person's newest messages, or with `to` send `text`.
+/// `hanzo-mcp msg`: the person's newest messages, or with `to` send `text`.
 pub async fn shell(to: Option<&str>, text: &[String]) -> Result<String, Refusal> {
     let me = sign_in().await?;
     if let Some(to) = to {
         let sent = seat().act(&json!({ "to": to, "body": text.join(" ") })).await?;
         return Ok(line(&["sent", sent["to"].as_str().unwrap_or("")]));
     }
-    let (here, mut messages) = tokio::try_join!(who(), all("msg"))?;
+    let mut messages = all("msg").await?;
     messages.retain(|m| {
         let said = m.data["body"].as_str().is_some_and(|body| !body.is_empty());
         said && (m.name == me || m.name == "all" || m.data["from"] == me)
     });
-    let mut out: String = here
-        .iter()
-        .filter(|p| p.id != me)
-        .map(|p| line(&["here", &p.id, &p.kind, &p.host, &p.cwd, &p.jobs.join(","), &p.seen]))
-        .collect();
-    for m in &messages[messages.len().saturating_sub(limit("page"))..] {
+    let row = |m: &Entry| {
         let (from, body) = (m.data["from"].as_str().unwrap_or(""), m.data["body"].as_str().unwrap_or(""));
-        out += &line(&["msg", &m.at, from, &m.name, body]);
-    }
-    Ok(out)
+        line(&[&m.at, from, &m.name, body])
+    };
+    Ok(messages[messages.len().saturating_sub(limit("page"))..].iter().map(row).collect())
 }
 
 /// One record of a stream: whom it is to, or whose card it is, and what it says.
@@ -438,7 +433,7 @@ impl Seat {
 
     async fn enter(&self) -> Result<String, Refusal> {
         let Some(client) = self.state().client.clone() else {
-            return Err(Refusal::Refused("msg and jobs work over stdio, where a session has one reader.".into()));
+            return Err(Refusal::Refused("who, msg and job work over stdio, where a session has one reader.".into()));
         };
         let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
         let folder = cwd.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("root");
@@ -573,8 +568,8 @@ impl Seat {
         let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
         let me = self.join().await?;
         if !given("to") && !given("body") {
-            let (here, _) = tokio::join!(who(), self.fetch());
-            return Ok(json!({ "self": me, "who": here? }));
+            self.fetch().await?;
+            return Ok(json!({ "self": me, "waiting": self.state().messages.len() }));
         }
         let text = |key: &str| match args.get(key).and_then(Value::as_str) {
             Some(s) if !s.is_empty() && s.len() <= limit(key) => Ok(s.to_string()),

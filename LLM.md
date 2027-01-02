@@ -15,7 +15,7 @@ Guidance for AI agents working in this repo.
 - **Multi-Agent Coordination & Factory:** Coordinate via `hanzo-mcp` (`memory`, `tracker`, `think`, `research`). Push, open PRs, track issues, and run CI strictly on Hanzo Factory (`git@git.zt` / `https://factory.hanzo.ai`) — never push to GitHub. Keep `LLM.md` as the sole tracked repo memory file; symlink `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `QWEN.md` → `LLM.md` locally (gitignored, never tracked).
 
 ## What this is
-The Rust and TypeScript servers advertise the same 25 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
+The Rust and TypeScript servers advertise the same 26 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
 2. `shell` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
@@ -746,25 +746,26 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
   Test: `test/tools/unified/fs.test.ts`. python-sdk `hanzo_tools.fs.FsTool` follows in hanzoai/python-sdk.
 - The Rust fix first ships in hanzo-mcp 1.1.37 (tag `rust-v1.1.37`); 1.1.36 predates it.
 
-## `msg` and `jobs`: agents working together
+## `who`, `msg` and `job`: agents working together
 
-`msg {}` answers who is here and what each works on; `msg {to, body}` sends, `to` being an id, the start of one or
-`all`. `jobs {}` lists the work; `{title, goal, touches}` adds; `{id, take: true}` takes; `{id, result | failed |
-back}` ends. Defined by `schema/msg.json` and `schema/jobs.json`; the same in Rust, TypeScript and Python.
+`who {}` answers who is here and what each works on. `msg {to, body}` sends, `to` being an id, the start of one or
+`all`; `msg {}` reads what waits now. `job {}` lists the work; `{title, goal, touches}` adds; `{id, take: true}` takes;
+`{id, result | failed | back}` ends. Defined by `schema/who.json`, `schema/msg.json` and `schema/job.json`; the same in
+Rust, TypeScript and Python.
 
-Both are clients of what the cloud has: `msg` is two streams of `/v1/mq`, `here` (one card for each session, dropped
-an hour after it was last renewed) and `msg` (kept seven days); a job is a task at `/v1/flows/engine/activities`,
-type `job`, on a queue of its own name, with an hour's lease. Nothing is kept on the computer. The bus and the queue
-keep organizations apart. Within one, `from` is what the sender said and the queue records whose login took a job.
+They are clients of what the cloud has: two streams of `/v1/mq`, `here` (one card for each session, dropped an hour
+after it was last renewed) and `msg` (kept seven days); a job is a task at `/v1/flows/engine/activities`, type `job`,
+on a queue of its own name, with an hour's lease. Nothing is kept on the computer. The bus and the queue keep
+organizations apart. Within one, `from` is what the sender said and the queue records whose login took a job.
 
-Waiting messages are not fetched by the model: at most once in 20 s a tool call reads them beside itself and sets
-them as the **first** content block of its result (at most about 8 KB, the rest counted), with the notice that a peer
-is not the user. Nothing else in the result is rewritten. The place in the stream moves on once the result was written
-out. A session needs one reader, so both work over stdio only.
+A model need not ask for messages: at most once in 20 s a tool call reads them beside itself and sets them as the
+**first** content block of its result (at most about 8 KB, the rest counted), with the notice that a peer is not the
+user. Nothing else in the result is rewritten. The place in the stream moves on once the result was written out. A
+session needs one reader, so all three work over stdio only.
 
-A person has the same two in a shell: `hanzo-mcp msg [<id|all> <text>]` and `hanzo-mcp jobs
-[add|take|result|failed|back]` (`hanzo msg` and `hanzo jobs` pass their arguments here). The sender is the person's id,
-as the apps make it from the login's subject; no card is written, and each item is one tab-separated line.
+A person has the same three in a shell: `hanzo-mcp who`, `hanzo-mcp msg [<id|all> <text>]` and `hanzo-mcp job
+[add|take|result|failed|back]` (`hanzo who`, `hanzo msg` and `hanzo job` pass their arguments here). The sender is the
+person's id, as the apps make it from the login's subject; no card is written, and each item is one tab-separated line.
 
 ## `schema/tools.json`: one tool surface
 

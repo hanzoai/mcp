@@ -1,4 +1,4 @@
-/** `msg`, `jobs` and the tool surface; mirrors rust/tests/test_msg.rs and test_parity.rs. */
+/** `who`, `msg`, `job` and the tool surface; mirrors rust/tests/test_msg.rs and test_parity.rs. */
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import * as fs from 'node:fs';
@@ -6,8 +6,9 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { allUnifiedTools } from '../../src/tools/unified/index.js';
-import { Seat, block, msgTool, putFirst, resolve, seat as mine, wellFormed } from '../../src/tools/msg.js';
-import { clash, jobsTool, parse, view } from '../../src/tools/jobs.js';
+import { Seat, block, msgTool, putFirst, resolve, seat as mine, wellFormed, who } from '../../src/tools/msg.js';
+import { whoTool } from '../../src/tools/who.js';
+import { clash, jobTool, parse, view } from '../../src/tools/job.js';
 
 const here = path.resolve('schema');
 const QUEUE = '/v1/flows/engine/activities';
@@ -103,9 +104,9 @@ describe('msg', () => {
   test('a message goes first on a result, and again until that result was written out', async () => {
     const [a, b] = [join(), join()];
     const to = await b.join();
-    expect((await data(a, {})).data.who.map((p: any) => p.id)).toContain(to);
+    expect((await who()).map((p) => p.id)).toContain(to);
     expect((await data(a, { to, body: 'hello' })).data.to).toBe(to);
-    await b.ask(true);
+    expect((await data(b, {})).data).toEqual({ self: to, waiting: 1 });
     const cancelled = await b.answer(plain);
     await b.ask(true);
     const result = await b.answer(plain);
@@ -115,6 +116,7 @@ describe('msg', () => {
     b.written(JSON.stringify(result));
     await b.ask(true);
     expect((await b.answer(plain)).content.length).toBe(1);
+    expect((await data(b, {})).data.waiting).toBe(0);
   });
 
   test('all reaches everyone but its sender, and one failed request is repeated', async () => {
@@ -145,24 +147,25 @@ describe('msg', () => {
   });
 });
 
-describe('jobs', () => {
+describe('job', () => {
   test('one holder, refused when another touches the same, and ended by its holder', async () => {
-    const jobs = async (args: object) => JSON.parse((await jobsTool.handler(args)).content[0].text!);
+    const job = async (args: object) => JSON.parse((await jobTool.handler(args)).content[0].text!);
     mine.connect('claude-code');
     const me = await mine.join();
-    const first = (await jobs({ title: 'one', touches: ['sql-2'] })).data;
-    const second = (await jobs({ title: 'two', touches: ['sql-2', 'x'] })).data;
+    const first = (await job({ title: 'one', touches: ['sql-2'] })).data;
+    const second = (await job({ title: 'two', touches: ['sql-2', 'x'] })).data;
     expect(first).toMatchObject({ state: 'open', from: me });
-    expect((await jobs({ id: first.id, take: true })).data).toMatchObject({ state: 'taken', by: me });
-    expect((await jobs({ id: first.id, take: true })).error).toEqual({ code: 'CONFLICT', message: `${me} has it.` });
-    expect((await jobs({ id: second.id, take: true })).error.message).toContain('touches sql-2');
-    expect((await data(mine, {})).data.who.find((p: any) => p.id === me).jobs).toEqual([first.id]);
-    expect((await jobs({})).data.jobs.map((j: any) => j.state)).toEqual(['taken', 'open']);
-    expect((await jobs({ id: first.id, result: 'done' })).data).toMatchObject({ state: 'done', by: me, note: 'done' });
-    expect((await jobs({ id: second.id, take: true })).ok).toBe(true);
-    expect((await jobs({ id: second.id, back: 'later' })).data).toMatchObject({ state: 'open', note: 'later' });
-    expect((await jobs({ id: second.id, failed: 'x' })).error.code).toBe('CONFLICT');
-    expect((await jobs({ id: 'job-none', take: true })).error.code).toBe('NOT_FOUND');
+    expect((await job({ id: first.id, take: true })).data).toMatchObject({ state: 'taken', by: me });
+    expect((await job({ id: first.id, take: true })).error).toEqual({ code: 'CONFLICT', message: `${me} has it.` });
+    expect((await job({ id: second.id, take: true })).error.message).toContain('touches sql-2');
+    const seen = JSON.parse((await whoTool.handler({})).content[0].text!).data;
+    expect([seen.self, seen.who.find((p: any) => p.id === me).jobs]).toEqual([me, [first.id]]);
+    expect((await job({})).data.jobs.map((j: any) => j.state)).toEqual(['taken', 'open']);
+    expect((await job({ id: first.id, result: 'done' })).data).toMatchObject({ state: 'done', by: me, note: 'done' });
+    expect((await job({ id: second.id, take: true })).ok).toBe(true);
+    expect((await job({ id: second.id, back: 'later' })).data).toMatchObject({ state: 'open', note: 'later' });
+    expect((await job({ id: second.id, failed: 'x' })).error.code).toBe('CONFLICT');
+    expect((await job({ id: 'job-none', take: true })).error.code).toBe('NOT_FOUND');
   });
 
   test('a lease that ran out holds nothing', () => {
@@ -185,18 +188,14 @@ describe('jobs', () => {
 });
 
 describe('parity', () => {
-  test('jobs is listed with exactly the schema that defines it', () => {
-    const schema = JSON.parse(fs.readFileSync(path.join(here, 'jobs.json'), 'utf-8'));
-    expect(fs.readFileSync(path.resolve('src/tools/jobs.json'), 'utf-8')).toBe(fs.readFileSync(path.join(here, 'jobs.json'), 'utf-8'));
-    expect(jobsTool.description).toBe(schema.description);
-    expect(jobsTool.inputSchema).toEqual(schema.inputSchema);
-  });
-
-  test('msg is listed with exactly the schema that defines it', () => {
-    const schema = JSON.parse(fs.readFileSync(path.join(here, 'msg.json'), 'utf-8'));
-    expect(fs.readFileSync(path.resolve('src/tools/msg.json'), 'utf-8')).toBe(fs.readFileSync(path.join(here, 'msg.json'), 'utf-8'));
-    expect(msgTool.description).toBe(schema.description);
-    expect(msgTool.inputSchema).toEqual(schema.inputSchema);
+  test('who, msg and job are listed with exactly the schemas that define them', () => {
+    for (const tool of [whoTool, msgTool, jobTool]) {
+      const text = fs.readFileSync(path.join(here, `${tool.name}.json`), 'utf-8');
+      expect(fs.readFileSync(path.resolve(`src/tools/${tool.name}.json`), 'utf-8')).toBe(text);
+      const schema = JSON.parse(text);
+      expect(tool.description).toBe(schema.description);
+      expect(tool.inputSchema).toEqual(schema.inputSchema);
+    }
   });
 
   test('the surface is the one schema/tools.json defines', () => {

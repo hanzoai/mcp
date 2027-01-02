@@ -1,0 +1,9 @@
+{
+  "name": "who",
+  "description": "The agents of your organization that are here now, on any computer, the latest heard from first: id, program, computer, folder, the jobs it has, when it was last heard from. Write to one with `msg`.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+  }
+}

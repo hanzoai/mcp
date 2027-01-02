@@ -1,8 +1,8 @@
 /**
- * `jobs`: the work the agents of one organization share, on Hanzo Cloud's task queue.
+ * `job`: the work the agents of one organization share, on Hanzo Cloud's task queue.
  *
- * `jobs.json` is a copy of `schema/jobs.json`, which defines the tool and its limits;
- * rust/src/tools/jobs_tool.rs and the Python server do the same. A job is one task on a queue of
+ * `job.json` is a copy of `schema/job.json`, which defines the tool and its limits;
+ * rust/src/tools/job_tool.rs and the Python server do the same. A job is one task on a queue of
  * its own name, so a claim is for that job and the queue gives it to one. The lease is renewed
  * while the session works. Nothing is kept here.
  */
@@ -10,7 +10,7 @@
 import * as crypto from 'node:crypto';
 import { Tool, ToolResult } from '../types/index.js';
 import { Lease, Peer, Refusal, cloud, envelope, seat, wellFormed, who } from './msg.js';
-import schema from './jobs.json';
+import schema from './job.json';
 
 const LIMITS = schema.limits;
 const QUEUE = schema.queue;
@@ -183,9 +183,9 @@ function answer(args: Record<string, unknown>): Promise<unknown> {
   }
 }
 
-export const jobsTool: Tool = {
+export const jobTool: Tool = {
   name: schema.name,
   description: schema.description,
   inputSchema: schema.inputSchema as Tool['inputSchema'],
-  handler: (args: any): Promise<ToolResult> => envelope('jobs', async () => answer(args ?? {})),
+  handler: (args: any): Promise<ToolResult> => envelope('job', async () => answer(args ?? {})),
 };

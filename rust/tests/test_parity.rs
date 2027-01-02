@@ -43,14 +43,17 @@ fn the_surface_is_the_one_defined() {
     assert!(wrong.is_empty(), "schema/tools.json differs from this server; it has:\n{}", wrong.join(",\n"));
 }
 
-/// `msg` and `jobs` are listed with exactly the schemas that define them: types, required and
-/// descriptions.
+/// `who`, `msg` and `job` are listed with exactly the schemas that define them: types, required
+/// and descriptions.
 #[test]
-fn msg_and_jobs_are_listed_as_defined() {
-    assert_eq!(include_str!("../schema/msg.json"), include_str!("../../schema/msg.json"));
-    assert_eq!(include_str!("../schema/jobs.json"), include_str!("../../schema/jobs.json"));
+fn who_msg_and_job_are_listed_as_defined() {
     let definitions = ToolRegistry::with_defaults().get_definitions();
-    for (name, text) in [("msg", include_str!("../../schema/msg.json")), ("jobs", include_str!("../../schema/jobs.json"))] {
+    for (name, built, text) in [
+        ("who", include_str!("../schema/who.json"), include_str!("../../schema/who.json")),
+        ("msg", include_str!("../schema/msg.json"), include_str!("../../schema/msg.json")),
+        ("job", include_str!("../schema/job.json"), include_str!("../../schema/job.json")),
+    ] {
+        assert_eq!(built, text);
         let schema: Value = serde_json::from_str(text).unwrap();
         let listed = definitions.iter().find(|d| d["name"] == name).unwrap();
         assert_eq!(listed["description"], schema["description"]);

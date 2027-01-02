@@ -2,7 +2,7 @@ mod share;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use hanzo_mcp::tools::{jobs_tool, msg_tool};
+use hanzo_mcp::tools::{job_tool, msg_tool, who_tool};
 use hanzo_mcp::{Config, MCPServer};
 use log::info;
 use serde_json::{json, Value};
@@ -115,16 +115,18 @@ enum Cmd {
         args: Vec<String>,
     },
 
-    /// Who is here and your newest messages; with TO and TEXT, send (`msg all done`).
+    /// The agents of your organization that are here, one a line.
+    Who,
+    /// Your newest messages; with TO and TEXT, send (`msg all done`).
     Msg {
-        /// An id from the list, the start of one, or `all`
+        /// An id from `who`, the start of one, or `all`
         to: Option<String>,
         /// The message
         #[clap(trailing_var_arg = true, allow_hyphen_values = true)]
         text: Vec<String>,
     },
     /// The jobs your organization's agents share; with no action, list them.
-    Jobs {
+    Job {
         #[clap(subcommand)]
         action: Option<JobCmd>,
     },
@@ -174,7 +176,7 @@ enum JobCmd {
     },
 }
 
-/// The arguments the `jobs` tool takes for an action (`schema/jobs.json`).
+/// The arguments the `job` tool takes for an action (`schema/job.json`).
 fn job_args(action: Option<JobCmd>) -> Value {
     match action {
         None => json!({}),
@@ -186,7 +188,7 @@ fn job_args(action: Option<JobCmd>) -> Value {
     }
 }
 
-/// What `msg` and `jobs` print: their lines on stdout, or why not on stderr.
+/// What `who`, `msg` and `job` print: their lines on stdout, or why not on stderr.
 fn say(answer: std::result::Result<String, msg_tool::Refusal>) -> Result<()> {
     match answer {
         // A reader that stopped early, as `head` does, is not an error.
@@ -315,11 +317,14 @@ async fn main() -> Result<()> {
         let code = tokio::task::spawn_blocking(move || hanzo_mcp::actions::cli::main(&args)).await?;
         std::process::exit(code);
     }
+    if let Some(Cmd::Who) = &args.command {
+        return say(who_tool::shell().await);
+    }
     if let Some(Cmd::Msg { to, text }) = &args.command {
         return say(msg_tool::shell(to.as_deref(), text).await);
     }
-    if let Some(Cmd::Jobs { action }) = args.command {
-        return say(jobs_tool::shell(job_args(action)).await);
+    if let Some(Cmd::Job { action }) = args.command {
+        return say(job_tool::shell(job_args(action)).await);
     }
     if let Some(Cmd::Doctor { json, fix }) = args.command {
         let report = hanzo_mcp::doctor::run_doctor(fix).await?;

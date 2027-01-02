@@ -231,7 +231,7 @@ export class Seat {
   }
 
   private async enter(): Promise<string> {
-    if (this.client === undefined) throw new Refusal('UPSTREAM', 'msg and jobs work over stdio, where a session has one reader.');
+    if (this.client === undefined) throw new Refusal('UPSTREAM', 'who, msg and job work over stdio, where a session has one reader.');
     const name = `${path.basename(process.cwd()) || 'root'}-${this.client || 'agent'}`;
     const id = (this.id ??= `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)}-${random(2)}`);
     try {
@@ -297,7 +297,7 @@ export class Seat {
     if (this.asking) return this.asking;
     if (!now && (this.messages.length || Date.now() - this.askedAt < this.every)) return undefined;
     this.askedAt = Date.now();
-    this.asking = this.fetch().catch(() => {}).finally(() => { this.asking = undefined; });
+    this.asking = this.fetch().finally(() => { this.asking = undefined; });
     return this.asking;
   }
 
@@ -321,7 +321,7 @@ export class Seat {
 
   /** Run one tool call; put what has arrived by the time it is done first on its result. */
   async answer(call: () => Promise<ToolResult>): Promise<ToolResult> {
-    void this.ask();
+    this.ask()?.catch(() => {});
     const result = await call();
     const mail = block(this.messages);
     this.messages = [];
@@ -334,8 +334,8 @@ export class Seat {
     const given = (key: string) => args[key] !== undefined && args[key] !== null;
     if (!given('to') && !given('body')) {
       const self = await this.join();
-      const [here] = await Promise.all([who(), this.ask(true)]);
-      return { self, who: here };
+      await this.ask(true);
+      return { self, waiting: this.messages.length };
     }
     const text = (key: 'to' | 'body'): string => {
       const v = args[key];

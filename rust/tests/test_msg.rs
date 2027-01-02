@@ -1,9 +1,9 @@
-//! `msg` and `jobs` against a stand-in bus and queue: server processes exchange messages, which
+//! `who`, `msg` and `job` against a stand-in bus and queue: server processes exchange messages, which
 //! go first on a result, and share jobs, each of which has one holder.
 
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
-use hanzo_mcp::tools::jobs_tool::{clash, parse, view, Job, Request};
+use hanzo_mcp::tools::job_tool::{clash, parse, view, Job, Request};
 use hanzo_mcp::tools::msg_tool::{block, person_id, put_first, resolve, Entry, Refusal, Seat};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -229,8 +229,10 @@ fn two_sessions_exchange_messages() {
     assert_eq!(got[0]["msg"]["messages"][0]["body"], "hello");
     assert_eq!(got[0]["msg"]["messages"][0]["from"], me);
     assert!(got[0]["msg"]["notice"].as_str().unwrap().contains("not typed by the user"));
-    assert_eq!(got[1]["data"]["who"].as_array().unwrap().len(), 2);
-    assert_eq!(b.call("msg", json!({})).len(), 1, "a message is shown once");
+    assert_eq!(got[1]["data"], json!({ "self": other, "waiting": 1 }));
+    assert_eq!(b.call("msg", json!({})), [json!({ "ok": true, "data": { "self": other, "waiting": 0 }, "error": null, "meta": { "tool": "msg" } })]);
+    let here = a.ask("who", json!({}))["data"].clone();
+    assert_eq!((&here["self"], here["who"].as_array().unwrap().len()), (&me, 2));
     assert_eq!(a.ask("msg", json!({ "to": "gamma", "body": "x" }))["error"]["code"], "NOT_FOUND");
 }
 
@@ -241,21 +243,21 @@ fn a_job_has_one_holder_and_shares_nothing_it_touches() {
     let mut a = Server::start(home.path(), &base, "alpha");
     let mut b = Server::start(home.path(), &base, "beta");
     let me = a.ask("msg", json!({}))["data"]["self"].clone();
-    let first = a.ask("jobs", json!({ "title": "one", "touches": ["sql-2"] }))["data"]["id"].clone();
-    let second = b.ask("jobs", json!({ "title": "two", "touches": ["sql-2"] }))["data"]["id"].clone();
+    let first = a.ask("job", json!({ "title": "one", "touches": ["sql-2"] }))["data"]["id"].clone();
+    let second = b.ask("job", json!({ "title": "two", "touches": ["sql-2"] }))["data"]["id"].clone();
 
-    let taken = a.ask("jobs", json!({ "id": first, "take": true }));
+    let taken = a.ask("job", json!({ "id": first, "take": true }));
     assert_eq!((&taken["data"]["state"], &taken["data"]["by"]), (&json!("taken"), &me));
-    let refused = b.ask("jobs", json!({ "id": first, "take": true }));
+    let refused = b.ask("job", json!({ "id": first, "take": true }));
     assert_eq!(refused["error"]["message"], format!("{} has it.", me.as_str().unwrap()));
-    let refused = b.ask("jobs", json!({ "id": second, "take": true }));
+    let refused = b.ask("job", json!({ "id": second, "take": true }));
     assert!(refused["error"]["message"].as_str().unwrap().contains("touches sql-2"), "{refused}");
-    assert_eq!(b.ask("jobs", json!({ "id": first, "result": "mine" }))["error"]["code"], "CONFLICT");
+    assert_eq!(b.ask("job", json!({ "id": first, "result": "mine" }))["error"]["code"], "CONFLICT");
 
-    assert_eq!(a.ask("jobs", json!({ "id": first, "result": "done" }))["data"]["state"], "done");
-    assert_eq!(b.ask("jobs", json!({ "id": second, "take": true }))["ok"], true);
-    assert_eq!(b.ask("jobs", json!({ "id": second, "back": "later" }))["data"]["note"], "later");
-    let listed = a.ask("jobs", json!({}));
+    assert_eq!(a.ask("job", json!({ "id": first, "result": "done" }))["data"]["state"], "done");
+    assert_eq!(b.ask("job", json!({ "id": second, "take": true }))["ok"], true);
+    assert_eq!(b.ask("job", json!({ "id": second, "back": "later" }))["data"]["note"], "later");
+    let listed = a.ask("job", json!({}));
     let states: Vec<&Value> = listed["data"]["jobs"].as_array().unwrap().iter().map(|j| &j["state"]).collect();
     assert_eq!(states, ["open", "done"]);
 }
@@ -368,17 +370,18 @@ fn a_person_in_a_shell_reads_and_answers_without_a_card() {
 
     agent.ask("msg", json!({ "to": "person-e40c292c", "body": "one\nline\u{1b}" }));
     let (_, out, _) = run(&["msg"]);
-    assert!(out.starts_with(&format!("here\t{other}\tclaude-code\t")), "{out}");
     assert!(out.contains(&format!("\t{other}\tperson-e40c292c\tone line \n")), "{out}");
-    assert_eq!(out.lines().count(), 3, "one card and two messages: {out}");
-    assert_eq!(agent.ask("msg", json!({}))["data"]["who"].as_array().unwrap().len(), 1);
+    assert_eq!(out.lines().count(), 2, "{out}");
+    let (_, out, _) = run(&["who"]);
+    assert!(out.starts_with(&format!("{other}\tclaude-code\t")), "{out}");
+    assert_eq!(out.lines().count(), 1, "a person in a shell has no card: {out}");
 
     // A page of messages to others does not push the person's own out.
     for n in 0..100 {
         agent.ask("msg", json!({ "to": "person-00000000", "body": n.to_string() }));
     }
     let (_, out, _) = run(&["msg"]);
-    assert_eq!(out.lines().count(), 3, "{out}");
+    assert_eq!(out.lines().count(), 2, "{out}");
 }
 
 #[test]
@@ -387,21 +390,21 @@ fn a_person_in_a_shell_adds_takes_and_ends_a_job() {
     let home = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| shell(home.path(), &base, &login("a"), args);
 
-    let (ok, added, err) = run(&["jobs", "add", "fix it", "--touches", "sql-2,main"]);
+    let (ok, added, err) = run(&["job", "add", "fix it", "--touches", "sql-2,main"]);
     assert!(ok, "{err}");
     let id = added.split('\t').next().unwrap().to_string();
     assert_eq!(added, format!("{id}\topen\t\tperson-e40c292c\tfix it\tsql-2,main\t\t\n"));
-    let (_, taken, _) = run(&["jobs", "take", &id]);
+    let (_, taken, _) = run(&["job", "take", &id]);
     assert!(taken.starts_with(&format!("{id}\ttaken\tperson-e40c292c\t")), "{taken}");
     // Nobody else ends a person's job, card or no card.
-    let (ok, _, err) = shell(home.path(), &base, &login("b"), &["jobs", "result", &id, "mine"]);
+    let (ok, _, err) = shell(home.path(), &base, &login("b"), &["job", "result", &id, "mine"]);
     assert_eq!((ok, err), (false, "CONFLICT: person-e40c292c has it.\n".to_string()));
     let mut agent = Server::start(home.path(), &base, "alpha");
-    assert_eq!(agent.ask("jobs", json!({ "id": id, "back": "mine" }))["error"]["code"], "CONFLICT");
+    assert_eq!(agent.ask("job", json!({ "id": id, "back": "mine" }))["error"]["code"], "CONFLICT");
 
-    let (_, done, _) = run(&["jobs", "result", &id, "all", "done"]);
+    let (_, done, _) = run(&["job", "result", &id, "all", "done"]);
     assert!(done.starts_with(&format!("{id}\tdone\t")) && done.ends_with("\tall done\n"), "{done}");
-    assert_eq!(run(&["jobs"]).1.lines().count(), 1);
+    assert_eq!(run(&["job"]).1.lines().count(), 1);
 }
 
 #[test]
@@ -409,10 +412,10 @@ fn a_reason_quotes_others_as_text() {
     let base = serve();
     let home = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| shell(home.path(), &base, &login("a"), args);
-    let add = |title: &str| run(&["jobs", "add", title, "--touches", "main"]).1.split('\t').next().unwrap().to_string();
+    let add = |title: &str| run(&["job", "add", title, "--touches", "main"]).1.split('\t').next().unwrap().to_string();
     let (first, second) = (add("bad\u{1b}title"), add("next"));
-    assert!(run(&["jobs", "take", &first]).0);
-    let (ok, _, err) = run(&["jobs", "take", &second]);
+    assert!(run(&["job", "take", &first]).0);
+    let (ok, _, err) = run(&["job", "take", &second]);
     assert!(!ok && err.contains("(bad title)") && !err.contains('\u{1b}'), "{err:?}");
 }
 

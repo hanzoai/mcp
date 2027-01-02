@@ -1,6 +1,6 @@
-//! `jobs`: the work the agents of one organization share, on Hanzo Cloud's task queue.
+//! `job`: the work the agents of one organization share, on Hanzo Cloud's task queue.
 //!
-//! `schema/jobs.json` defines the tool and its limits; the TypeScript and Python servers do the
+//! `schema/job.json` defines the tool and its limits; the TypeScript and Python servers do the
 //! same. A job is one task on a queue of its own name, so a claim is for that job and the queue
 //! gives it to one. The lease is renewed while the session works. Nothing is kept here.
 
@@ -13,11 +13,11 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-const SCHEMA: &str = include_str!("../../schema/jobs.json");
+const SCHEMA: &str = include_str!("../../schema/job.json");
 
 fn schema() -> &'static Value {
     static DEFINITION: OnceLock<Value> = OnceLock::new();
-    DEFINITION.get_or_init(|| serde_json::from_str(SCHEMA).expect("schema/jobs.json is JSON"))
+    DEFINITION.get_or_init(|| serde_json::from_str(SCHEMA).expect("schema/job.json is JSON"))
 }
 
 fn limit(name: &str) -> usize {
@@ -58,7 +58,7 @@ fn is_id(s: &str) -> bool {
 }
 
 pub fn parse(args: &Value) -> Result<Request, Refusal> {
-    let Some(args) = args.as_object() else { return refused("jobs takes an object.") };
+    let Some(args) = args.as_object() else { return refused("job takes an object.") };
     let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
     let ends: Vec<&'static str> = ["result", "failed", "back"].into_iter().filter(|k| given(k)).collect();
     let take = args.get("take").and_then(Value::as_bool) == Some(true);
@@ -312,7 +312,7 @@ fn row(job: &Value) -> String {
     line(&[text("id"), text("state"), text("by"), text("from"), text("title"), &touches, text("goal"), text("note")])
 }
 
-/// `hanzo-mcp jobs`: the tool's own request, as the signed-in person.
+/// `hanzo-mcp job`: the tool's own request, as the signed-in person.
 pub async fn shell(args: Value) -> Result<String, Refusal> {
     sign_in().await?;
     let answer = act(&args).await?;
@@ -324,18 +324,18 @@ pub async fn shell(args: Value) -> Result<String, Refusal> {
 }
 
 #[derive(Default)]
-pub struct JobsTool;
+pub struct JobTool;
 
-impl JobsTool {
+impl JobTool {
     pub fn new() -> Self {
         Self
     }
 }
 
 #[async_trait::async_trait]
-impl MCPTool for JobsTool {
+impl MCPTool for JobTool {
     fn name(&self) -> &str {
-        "jobs"
+        "job"
     }
 
     fn description(&self) -> &str {
@@ -347,6 +347,6 @@ impl MCPTool for JobsTool {
     }
 
     async fn execute(&self, params: Value) -> Result<ToolResult> {
-        Ok(ToolResult::ok(envelope("jobs", act(&params).await)))
+        Ok(ToolResult::ok(envelope("job", act(&params).await)))
     }
 }
