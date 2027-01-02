@@ -108,7 +108,7 @@ ALIAS_MAP = {
     "find": "Find", "glob": "Find", "locate": "Find",
     "git": "git", "vcs": "git",
     "fetch": "fetch", "curl": "fetch", "http": "fetch",
-    "browser": "browser", "playwright": "browser", "cdp": "browser"
+    "browser": "browser", "cdp": "browser"
 }
 
 def deterministic_match(query: str, tools: List[Dict]) -> Tuple[List[str], float, bool]:

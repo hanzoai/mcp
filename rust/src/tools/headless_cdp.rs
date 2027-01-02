@@ -3,7 +3,7 @@
 //!
 //! Automatically activates when the Hanzo Browser Extension over native ZAP is
 //! unpaired or unreachable, or when `target_browser` is `"embedded"`,
-//! `"sandbox"`, or `"nanobrowser"`. Uses zero Node/Playwright scripts — only
+//! `"sandbox"`, or `"nanobrowser"`. Uses zero external Node/JS driver scripts — only
 //! `tokio-tungstenite` (RFC6455 CDP WebSocket) and `reqwest`, plus Unix
 //! `SIGSTOP`/`SIGCONT` for rapid low-overhead suspend/resume with a persistent
 //! user profile.
@@ -227,15 +227,16 @@ fn cached_chromium_roots(home: Option<&Path>) -> Vec<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
         let t = xdg.trim();
         if !t.is_empty() {
-            roots.push(PathBuf::from(t).join("ms-playwright"));
+            roots.push(PathBuf::from(t).join("hanzo-browser"));
         }
     }
     if let Some(h) = home {
         #[cfg(target_os = "macos")]
-        roots.push(h.join("Library/Caches/ms-playwright"));
-        roots.push(h.join(".cache/ms-playwright"));
+        roots.push(h.join("Library/Caches/hanzo-browser"));
+        roots.push(h.join(".cache/hanzo-browser"));
+        roots.push(h.join(".hanzo/browsers"));
         #[cfg(target_os = "windows")]
-        roots.push(h.join("AppData/Local/ms-playwright"));
+        roots.push(h.join("AppData/Local/hanzo-browser"));
     }
     roots
 }

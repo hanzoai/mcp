@@ -603,7 +603,7 @@ params, the extension's `decodeCmd` body) answered by one RESPONSE (JSON, or
   Python's `ACTIONS` table verbatim: names, topics, usage, extension method,
   `hanzo.act` op. Core parameters are typed; the rest ride in `args`, and an
   unknown `args` key is refused. An action with a method goes to the browser;
-  with none registered it falls back to headless Playwright, except a ref
+  with none registered it falls back to native headless CDP, except a ref
   (`@e2`), `annotate`, or an explicit `BROWSER_BACKEND`, which error instead.
   Rust's fallback is the full driver; TypeScript's covers core, navigation and
   tabs. A capture is saved under `~/.hanzo/screenshots` and returned as an MCP
@@ -632,9 +632,8 @@ from code, one row per registered Python tool: **72 tools**. TypeScript: 17 yes,
 | billing, commerce, iam, ingress, kms, team, s3 (†) | partial `hanzo.ts` (resource=…, catalog ops) | partial `hanzo_tool.rs` (resource=…) |
 | paas (paas) † | partial `hanzo.ts` (resource=platform) | partial `hanzo_tool.rs` (resource=platform) |
 | mpc (mpc) ‡ | missing | missing |
-| browser (browser) | partial `src/tools/browser.ts` (all 88 names; Playwright fallback core/navigation/tabs) | yes `rust/src/tools/browser_tool.rs` (no Firefox BiDi fast path) |
+| browser (browser) | partial `src/tools/browser.ts` (all 88 names; native headless CDP fallback) | yes `rust/src/tools/browser_tool.rs` (no Firefox BiDi fast path) |
 | cdp (browser) | yes `src/tools/browser.ts` | yes `rust/src/tools/cdp_tool.rs` |
-| playwright (browser) | partial (`browser` with `BROWSER_BACKEND=playwright`) | partial (same) |
 | code (code) | partial `src/tools/unified/code.ts` (search/context/ask/index are `code_*`) | partial `rust/src/tools/code_tool.rs` |
 | computer (computer) | relay to the native tool (`src/tools/computer.ts`) | partial `rust/src/tools/computer_tool/` (no touch, record, locate, pixel, regions) |
 | config (config) | missing | yes `rust/src/tools/config_tool.rs` |

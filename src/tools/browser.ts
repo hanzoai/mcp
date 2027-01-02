@@ -1,7 +1,7 @@
 /**
  * browser and cdp — the user's own browser through the Hanzo extension, over
  * this user's ZAP router (`../zap.ts`), with `@hanzo/browser`'s native
- * zero-Playwright headless CDP + WebMCP engine as the fallback when no browser
+ * headless CDP + WebMCP engine as the fallback when no browser
  * is registered.
  *
  * The same surface as python-sdk `hanzo_tools.browser` and the Rust runtime:

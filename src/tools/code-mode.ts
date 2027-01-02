@@ -64,7 +64,7 @@ const DOMAIN_HINTS: Array<{ domain: string; match: RegExp }> = [
   { domain: 'shell', match: /^(shell|exec|repl|bash|run_command|run_background|process|processes|npx|uvx)$/i },
   { domain: 'code', match: /^(code|code_search|code_context|code_ask|code_index|ast|refactor|jq|symbols|lsp)$/i },
   { domain: 'git', match: /^(git|vcs|diff|commit|branch|worktree)$/i },
-  { domain: 'network', match: /^(fetch|web_search|web_read|curl|browser|cdp|playwright)$/i },
+  { domain: 'network', match: /^(fetch|web_search|web_read|curl|browser|cdp|desktop_control)$/i },
   { domain: 'cloud', match: /^(hanzo|cloud|vault|kms|connectors|crm|tracker|coding|research|skills|zoo|iam|s3)$/i },
   { domain: 'ai', match: /^(kai|kai_.*|think|llm|plan|memory|tasks|todo|mode|rsi|agent.*)$/i },
   { domain: 'ui', match: /^(ui|ui_.*|figma|component|theme|desktop|computer|gimp)$/i },
@@ -91,7 +91,7 @@ const NETWORK_TOOLS = new Set([
   'curl',
   'browser',
   'cdp',
-  'playwright',
+  'desktop_control',
 ]);
 
 const PATH_ARG_KEYS = [

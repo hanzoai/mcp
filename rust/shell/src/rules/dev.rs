@@ -12,7 +12,7 @@ use crate::walk::{Io, Out, State, Walker};
 /// Compilers, test runners, linters and formatters: they read the project and write to it.
 const TOOLS: &[&str] = &[
     "gcc", "g++", "cc", "c++", "clang", "clang++", "cpp", "tcc", "ld", "lld", "gold", "as", "ar", "ranlib", "nm_", "strip", "objcopy", "pkg-config", "ccache", "sccache", "rustc", "rustfmt", "rustdoc", "clippy-driver", "cargo-clippy", "cargo-fmt", "javac", "javadoc", "jar", "kotlinc", "scalac", "sbt", "ghc", "cabal", "stack", "nim", "crystal",
-    "swiftc", "zig", "dotnet_", "tsc", "tsx", "ts-node", "esbuild", "vite", "webpack", "rollup", "parcel", "next", "nuxt", "astro", "svelte-kit", "turbo", "nx", "lerna", "jest", "vitest", "mocha", "ava", "karma", "cypress", "eslint", "prettier", "biome", "oxlint", "stylelint", "sass", "tailwindcss", "postcss", "babel", "swc", "terser", "pytest", "py.test", "tox", "nox", "mypy", "pyright", "pyflakes",
+    "swiftc", "zig", "dotnet_", "tsc", "tsx", "ts-node", "esbuild", "vite", "webpack", "rollup", "parcel", "next", "nuxt", "astro", "svelte-kit", "turbo", "nx", "lerna", "jest", "vitest", "mocha", "ava", "karma", "eslint", "prettier", "biome", "oxlint", "stylelint", "sass", "tailwindcss", "postcss", "babel", "swc", "terser", "pytest", "py.test", "tox", "nox", "mypy", "pyright", "pyflakes",
     "flake8", "pylint", "ruff", "black", "isort", "bandit", "autopep8", "yapf", "pycodestyle", "pydocstyle", "coverage", "gofmt", "goimports", "gopls", "golangci-lint", "staticcheck", "govulncheck", "ginkgo", "gotestsum", "mockgen", "protoc", "buf", "sqlc", "air", "shellcheck", "shfmt", "hadolint", "markdownlint", "yamllint", "taplo", "actionlint", "typos", "codespell", "cargo-nextest",
     "cargo-llvm-cov", "cargo-deny", "cargo-audit", "cargo-udeps", "cargo-expand", "cargo-machete", "cargo-outdated", "cargo-license", "cargo-zigbuild", "cargo-hack", "cargo-semver-checks", "tokei", "cloc", "scc", "hyperfine", "wasm-bindgen", "wasm-pack", "wasm-opt", "wasm2wat", "wat2wasm", "wasm2es6js", "wasm-bindgen-test-runner", "cmake_", "ctest", "cpack", "meson_", "ninja_", "bazel_", "pre-commit", "lefthook", "husky", "lint-staged",
     "docker-compose_", "storybook", "nodemon", "serve", "http-server", "tsc-alias", "vue-tsc", "svelte-check", "knip", "depcheck", "madge", "size-limit", "markdownlint-cli2", "ts-node-dev", "zx", "tsup", "unbuild", "wrangler_", "elm", "purs", "spago", "dune", "opam_", "ocamlfind", "ocamlc", "ocamlopt", "rebar3_", "mix_", "lein_", "gleam_", "v", "odin",
@@ -80,22 +80,6 @@ impl Walker<'_> {
                     _ => {}
                 }
             }
-            "playwright" => {
-                let sub = args.iter().find(|a| !a.starts("-")).and_then(|a| a.exact()).unwrap_or("").to_string();
-                match sub.as_str() {
-                    "install" | "install-deps" | "uninstall" => self.ask(Kind::Write, format!("playwright {sub} changes the installed browsers")),
-                    "open" | "codegen" | "screenshot" | "pdf" | "cr" | "ff" | "wk" => {
-                        let o = getopt(args, "o", &["output", "save-storage", "load-storage", "save-har"]);
-                        for k in ["o", "output", "save-storage", "save-har"] {
-                            if let Some(f) = o.val(k) {
-                                let f = f.clone();
-                                self.write_path(&f, st, "playwright writes");
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
             "rustc_" => {}
             _ => return None,
         }
@@ -136,9 +120,6 @@ impl Walker<'_> {
         }
         if name == "wasm-pack" && o.ops.first().is_some_and(|v| v.is("publish")) {
             self.ask(Kind::Publishing, "wasm-pack publish releases a package");
-        }
-        if matches!(name, "playwright") && o.ops.first().is_some_and(|v| v.is("install")) {
-            self.ask(Kind::Write, "installs browsers outside the workspace");
         }
     }
 
@@ -411,9 +392,8 @@ impl Walker<'_> {
                     _ => tool,
                 };
                 let cmd = match bare {
-                    "@playwright/test" => Some("playwright"),
                     "@biomejs/biome" => Some("biome"),
-                    "tsc" | "eslint" | "prettier" | "vitest" | "jest" | "mocha" | "playwright" | "tsx" | "ts-node" | "vite" | "next" | "esbuild" | "rollup" | "tsup" | "biome" | "turbo" | "nx" | "wrangler" | "drizzle-kit" | "prisma" | "tailwindcss" | "postcss" | "sass" | "babel" | "webpack" | "nuxt" | "astro" | "storybook" | "cypress" | "ava" | "karma" | "lint-staged" | "stylelint" | "markdownlint" | "markdownlint-cli2" | "nodemon" | "tsc-alias" | "vue-tsc" | "svelte-check" | "knip" | "depcheck" | "madge" | "size-limit" | "ts-node-dev" | "concurrently" | "cross-env" | "rimraf" | "serve" | "http-server" | "oxlint" | "zx" => Some(bare),
+                    "tsc" | "eslint" | "prettier" | "vitest" | "jest" | "mocha" | "tsx" | "ts-node" | "vite" | "next" | "esbuild" | "rollup" | "tsup" | "biome" | "turbo" | "nx" | "wrangler" | "drizzle-kit" | "prisma" | "tailwindcss" | "postcss" | "sass" | "babel" | "webpack" | "nuxt" | "astro" | "storybook" | "ava" | "karma" | "lint-staged" | "stylelint" | "markdownlint" | "markdownlint-cli2" | "nodemon" | "tsc-alias" | "vue-tsc" | "svelte-check" | "knip" | "depcheck" | "madge" | "size-limit" | "ts-node-dev" | "concurrently" | "cross-env" | "rimraf" | "serve" | "http-server" | "oxlint" | "zx" => Some(bare),
                     _ => None,
                 };
                 if let Some(cmd) = cmd {

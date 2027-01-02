@@ -73,9 +73,8 @@ const HEADLESS_BROWSER_MARKERS: &[&str] = &[
     "--headless",
     "chromium_headless",
     "chrome-headless-shell",
-    "playwright",
-    "puppeteer",
-    "selenium",
+    "headless-shell",
+    "headless_shell",
 ];
 
 /// Temp profile markers that distinguish ephemeral automation browsers from a user's browser.
@@ -469,14 +468,14 @@ mod tests {
             5100,
             100,
             "chrome-headless-shell",
-            "/Users/z/Library/Caches/ms-playwright/chromium/chrome-headless-shell --headless=new",
+            "/usr/local/share/chromium/chrome-headless-shell --headless=new",
             Some("Cursor"),
         ));
         assert!(is_leaked_headless_browser(
             5101,
             100,
             "Chromium",
-            "/usr/bin/chromium --remote-debugging-port=9222 --user-data-dir=/tmp/pw-profile-123",
+            "/usr/bin/chromium --remote-debugging-port=9222 --user-data-dir=/tmp/hb-profile-123",
             Some("Cursor"),
         ));
         // Must never target self or PID 1

@@ -53,7 +53,8 @@ describe('Configuration System', () => {
       }
       expect(names).toContain('spawn_agent');
       expect(names).toContain('computer');
-      expect(names).toContain('playwright_control');
+      expect(names).toContain('desktop_control');
+      expect(names).not.toContain('playwright_control');
       expect(new Set(names).size).toBe(names.length);
     });
 

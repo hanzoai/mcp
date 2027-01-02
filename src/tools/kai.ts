@@ -450,7 +450,7 @@ const SAFE = new RegExp('^(' + [
   String.raw`git\s+(status|diff|log|show|branch|checkout|switch|add|commit|stash|fetch|pull|remote|rev-parse|tag|blame|grep|ls-files|describe|worktree\s+list|config\s+--(get|list))\b`,
   String.raw`cargo\s+(build|test|check|clippy|fmt|run|bench|doc|tree|metadata|nextest)\b`,
   String.raw`(npm|pnpm|yarn|bun)\s+(test|run|ci|install|i|add|exec|build|lint|ls|list|outdated|why|audit|tsc|vitest|jest)\b`,
-  String.raw`npx\s+(tsc|eslint|prettier|jest|vitest|tsx|playwright\s+test)\b`,
+  String.raw`npx\s+(tsc|eslint|prettier|jest|vitest|tsx)\b`,
   String.raw`(python3?|uv\s+run\s+python3?)\s+(-m\s+(pytest|unittest|mypy|ruff|black|pip\s+install\s+-r)|[\w./-]+\.py)\b`, String.raw`(pytest|mypy|ruff|black|tsc|eslint|prettier|vitest|jest|rspec)\b`,
   String.raw`uv\s+(run|sync|lock|add|pip\s+install\s+-r|venv)\b`, String.raw`pip3?\s+install\s+(-r|-e)\s`,
   String.raw`go\s+(test|build|vet|fmt|run|mod\s+(tidy|download|verify)|generate)\b`,

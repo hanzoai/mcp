@@ -1,13 +1,13 @@
 /**
- * Playwright Control for Hanzo Desktop App
- * 
- * Provides high-level automation capabilities using Playwright to control
- * the Hanzo Desktop application through Chrome DevTools Protocol compatibility.
+ * Desktop Control for Hanzo Desktop App
+ *
+ * Provides high-level automation capabilities over native Chrome DevTools
+ * Protocol (CDP) to control the Hanzo Desktop application.
  */
 
 import { Tool } from '../types';
 
-interface PlaywrightAction {
+interface DesktopAction {
   type: 'click' | 'type' | 'wait' | 'screenshot' | 'evaluate' | 'navigate' | 'waitForSelector';
   selector?: string;
   text?: string;
@@ -19,12 +19,12 @@ interface PlaywrightAction {
 interface AutomationSequence {
   name: string;
   description: string;
-  actions: PlaywrightAction[];
+  actions: DesktopAction[];
 }
 
-export class PlaywrightControlTool implements Tool {
-  name = 'playwright_control';
-  description = 'High-level automation control for Hanzo Desktop app using Playwright-compatible methods';
+export class DesktopControlTool implements Tool {
+  name = 'desktop_control';
+  description = 'High-level automation control for Hanzo Desktop app over native CDP';
   
   inputSchema = {
     type: 'object' as const,
@@ -47,7 +47,7 @@ export class PlaywrightControlTool implements Tool {
           'listSequences',
           'status'
         ],
-        description: 'Playwright automation action to perform'
+        description: 'Desktop CDP automation action to perform'
       },
       selector: {
         type: 'string',
@@ -568,4 +568,4 @@ export class PlaywrightControlTool implements Tool {
   }
 }
 
-export default PlaywrightControlTool;
+export default DesktopControlTool;

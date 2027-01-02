@@ -68,7 +68,7 @@ import { planTools } from './plan.js';
 import { uiTools } from '../ui/ui-tools.js';
 import { multiFrameworkTools } from '../ui/multi-framework-tools.js';
 import { orchestrationTools } from '../orchestration/agent-tools.js';
-import PlaywrightControlTool from './playwright-control.js';
+import DesktopControlTool from './desktop-control.js';
 import { unifiedUITool } from './unified-ui.js';
 import { uiRegistryTools } from './ui-registry.js';
 import { githubUITools } from './ui-github-api.js';
@@ -78,7 +78,7 @@ import { cryptuonCommunityTools } from './community/cryptuon/index.js';
 
 // Desktop automation tools
 export const desktopTools: Tool[] = [
-  new PlaywrightControlTool()
+  new DesktopControlTool()
 ];
 
 // Legacy individual tools

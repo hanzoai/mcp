@@ -1,12 +1,12 @@
 /**
- * Zero-Playwright Native WebSocket CDP + WebMCP + Snapshot Engine for `hanzo-mcp`.
+ * Native WebSocket CDP + WebMCP + Snapshot Engine for `hanzo-mcp`.
  *
  * Mirrors `@hanzo/browser`'s headless CDP driver: spawns local Chrome / Chromium /
  * Lightpanda / Obscura with Chrome WebMCP flags enabled by default (unless
  * `HANZO_BROWSER_NO_WEBMCP=1` or `AGENT_BROWSER_NO_WEBMCP=1` is set), speaks raw
- * CDP over built-in Node RFC 6455 WebSockets, and injects the exact `PAGE_BUNDLE`
+ * CDP over built-in WebSockets, and injects the exact `PAGE_BUNDLE`
  * (`snapshot.ts` + `read.ts` + `keys.ts`) so `@e1` refs, `>>>` shadow-DOM selectors,
- * and WebMCP catalog diffing work identically without Playwright.
+ * and WebMCP catalog diffing work natively over CDP.
  */
 
 import { execFileSync, spawn, type ChildProcess } from 'child_process';
