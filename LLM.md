@@ -15,7 +15,7 @@ Guidance for AI agents working in this repo.
 - **Multi-Agent Coordination & Factory:** Coordinate via `hanzo-mcp` (`memory`, `tracker`, `think`, `research`). Push, open PRs, track issues, and run CI strictly on Hanzo Factory (`git@git.zt` / `https://factory.hanzo.ai`) — never push to GitHub. Keep `LLM.md` as the sole tracked repo memory file; symlink `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `QWEN.md` → `LLM.md` locally (gitignored, never tracked).
 
 ## What this is
-The Rust and TypeScript servers advertise the same 24 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
+The Rust and TypeScript servers advertise the same 25 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
 2. `shell` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
