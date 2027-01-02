@@ -83,10 +83,10 @@ enum Cmd {
         fix: bool,
     },
     /// Configure Hanzo MCP for one or all AI clients (`all`, `hanzo`, `codex`,
-    /// `claude`, `claude-desktop`, `cursor`, `gemini`, `antigravity`) and ensure
+    /// `claude`, `claude-desktop`, `cursor`, `gemini`, `antigravity`, `opencode`) and ensure
     /// browser native messaging is registered.
     Install {
-        /// Target client: all, hanzo, codex, claude, claude-desktop, cursor, gemini, or antigravity
+        /// Target client: all, hanzo, codex, claude, claude-desktop, cursor, gemini, antigravity, or opencode
         target: String,
         /// Optional path to the hanzo-mcp binary to register (defaults to this executable)
         #[clap(long)]

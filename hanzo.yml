@@ -92,3 +92,4 @@ test:
       unset RUSTC_WRAPPER HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
       export NO_PROXY=127.0.0.1,localhost
       cargo test --manifest-path rust/Cargo.toml --test test_msg --test test_parity --test test_tool_surface
+      cargo test --manifest-path rust/Cargo.toml --lib -- protocol:: install_all_configures_every_client
