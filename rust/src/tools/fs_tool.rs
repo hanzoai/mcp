@@ -529,6 +529,10 @@ pub fn parse_patch(text: &str) -> Vec<PatchFile> {
     files
 }
 
+/// A unified-diff range (`@@ -1,3 +1,4 @@`) is not text of the file.
+static DIFF_RANGE: once_cell::sync::Lazy<regex::Regex> =
+    once_cell::sync::Lazy::new(|| regex::Regex::new(r"^-\d+(,\d+)? \+\d+(,\d+)? @@").unwrap());
+
 fn apply_update_hunks(original: &str, hunks: &[PatchHunk]) -> std::result::Result<(String, usize), String> {
     let had_trailing_newline = original.ends_with('\n');
     let mut content = original.to_string();
@@ -536,15 +540,19 @@ fn apply_update_hunks(original: &str, hunks: &[PatchHunk]) -> std::result::Resul
 
     for (idx, h) in hunks.iter().enumerate() {
         let (old, new) = (h.old_lines.join("\n"), h.new_lines.join("\n"));
+        let anchor = h.context.strip_prefix("@@").unwrap_or(&h.context).trim();
         if !old.is_empty() {
-            if content.contains(&old) {
-                content = content.replacen(&old, &new, 1);
+            let anchor = if DIFF_RANGE.is_match(anchor) { "" } else { anchor };
+            let at = content.find(anchor).ok_or_else(|| format!("Hunk {} failed to apply: anchor not found ({})", idx + 1, anchor))?;
+            // From the start of the anchor's line, so a hunk may also edit that line.
+            let from = content[..at].rfind('\n').map_or(0, |i| i + 1);
+            if let Some(pos) = content[from..].find(&old).map(|i| from + i) {
+                content.replace_range(pos..pos + old.len(), &new);
                 applied += 1;
             } else {
                 return Err(format!("Hunk {} failed to apply: context not found ({})", idx + 1, h.context));
             }
         } else if !new.is_empty() {
-            let anchor = h.context.strip_prefix("@@").unwrap_or(&h.context).trim();
             if !anchor.is_empty() {
                 if let Some(pos) = content.find(anchor) {
                     let line_end = content[pos..].find('\n').map(|i| pos + i + 1).unwrap_or(content.len());

@@ -158,13 +158,14 @@ async function applyPatch(a: any) {
   return envelope('apply_patch', { uri: fileUri(p), hash: contentHash(next), previous_hash: current });
 }
 
-interface PatchFile { op: 'add' | 'update' | 'delete'; path: string; hunks: { old: string[]; new: string[] }[]; content: string }
+interface PatchHunk { context: string; old: string[]; new: string[] }
+interface PatchFile { op: 'add' | 'update' | 'delete'; path: string; hunks: PatchHunk[]; content: string }
 
 /** Parse `*** Begin Patch` / `*** Add|Update|Delete File:` / `@@` / `-old` `+new`. */
 export function parsePatch(text: string): PatchFile[] {
   const files: PatchFile[] = [];
   let file: PatchFile | null = null;
-  let hunk: PatchFile['hunks'][number] | null = null;
+  let hunk: PatchHunk | null = null;
   const close = () => { if (file) { if (hunk) file.hunks.push(hunk); files.push(file); } file = null; hunk = null; };
   for (const line of text.trim().split('\n')) {
     if (line.trim() === '*** Begin Patch' || line.trim() === '*** End Patch') continue;
@@ -178,7 +179,7 @@ export function parsePatch(text: string): PatchFile[] {
     if (!f) continue;
     if (line.startsWith('@@')) {
       if (hunk) f.hunks.push(hunk);
-      hunk = { old: [], new: [] };
+      hunk = { context: line.trim(), old: [], new: [] };
     } else if (f.op === 'add') {
       f.content += (line.startsWith('+') ? line.slice(1) : line) + '\n';
     } else if (hunk) {
@@ -189,6 +190,38 @@ export function parsePatch(text: string): PatchFile[] {
   }
   close();
   return files;
+}
+
+/** A unified-diff range (`@@ -1,3 +1,4 @@`) is not text of the file. */
+const DIFF_RANGE = /^-\d+(,\d+)? \+\d+(,\d+)? @@/;
+
+/** Apply hunks in order, or throw before anything is written. Same rules as apply_update_hunks in rust/src/tools/fs_tool.rs. */
+function applyUpdateHunks(original: string, hunks: PatchHunk[]): { content: string; applied: number } {
+  let content = original;
+  let applied = 0;
+  hunks.forEach((h, i) => {
+    const [o, n] = [h.old.join('\n'), h.new.join('\n')];
+    if (!o && !n) return;
+    let anchor = h.context.replace(/^@@/, '').trim();
+    if (o && DIFF_RANGE.test(anchor)) anchor = '';
+    const at = anchor ? content.indexOf(anchor) : 0;
+    if (at < 0) throw new Error(`Hunk ${i + 1} failed to apply: anchor not found (${anchor})`);
+    if (o) {
+      // From the start of the anchor's line, so a hunk may also edit that line.
+      const from = content.slice(0, at).lastIndexOf('\n') + 1;
+      const pos = content.indexOf(o, from);
+      if (pos < 0) throw new Error(`Hunk ${i + 1} failed to apply: context not found (${h.context})`);
+      content = content.slice(0, pos) + n + content.slice(pos + o.length);
+    } else {
+      const eol = anchor ? content.indexOf('\n', at) : -1;
+      const end = eol < 0 ? content.length : eol + 1;
+      const head = content.slice(0, end);
+      const newline = anchor || original.endsWith('\n') ? '\n' : '';
+      content = head + (head && !head.endsWith('\n') ? '\n' : '') + n + newline + content.slice(end);
+    }
+    applied++;
+  });
+  return { content, applied };
 }
 
 async function patch(a: any) {
@@ -205,14 +238,10 @@ async function patch(a: any) {
         await fs.writeFile(p, f.content, 'utf8');
         results.push({ op: 'add', path: p, hash: contentHash(f.content), success: true });
       } else if (f.op === 'update') {
-        let content = await fs.readFile(p, 'utf8').catch(() => { throw new Error(`File not found: ${p}`); });
-        for (const h of f.hunks) {
-          const [o, n] = [h.old.join('\n'), h.new.join('\n')];
-          if (o && content.includes(o)) content = content.replace(o, () => n);
-          else if (!o && n) content += '\n' + n;
-        }
+        const original = await fs.readFile(p, 'utf8').catch(() => { throw new Error(`File not found: ${p}`); });
+        const { content, applied } = applyUpdateHunks(original, f.hunks);
         await fs.writeFile(p, content, 'utf8');
-        results.push({ op: 'update', path: p, hash: contentHash(content), hunks_applied: f.hunks.length, success: true });
+        results.push({ op: 'update', path: p, hash: contentHash(content), hunks_applied: applied, success: true });
       } else if (!(await exists(p))) {
         results.push({ op: 'delete', path: p, success: true, message: 'File already deleted' });
       } else {

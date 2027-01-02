@@ -183,6 +183,34 @@ async fn patch_insertion_without_its_anchor_fails_and_writes_nothing() {
 }
 
 #[tokio::test]
+async fn patch_replaces_after_its_anchor_not_at_the_first_match() {
+    let d = TempDir::new().unwrap();
+    let f = at(&d, "r.py");
+    let before = "def f():\n    x = 1\ndef g():\n    x = 1\n";
+    for (hunks, after) in [
+        ("@@ def g():\n-    x = 1\n+    x = 2\n", "def f():\n    x = 1\ndef g():\n    x = 2\n"),
+        ("@@ def g():\n-def g():\n+def h():\n", "def f():\n    x = 1\ndef h():\n    x = 1\n"),
+        ("@@ -1,2 +1,2 @@\n-def f():\n+def e():\n", "def e():\n    x = 1\ndef g():\n    x = 1\n"),
+    ] {
+        std::fs::write(&f, before).unwrap();
+        let p = fs(update(&f, hunks)).await;
+        assert_eq!(p["data"]["success"], true, "{p}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), after);
+    }
+}
+
+#[tokio::test]
+async fn patch_replacement_without_its_anchor_fails_and_writes_nothing() {
+    let d = TempDir::new().unwrap();
+    let f = at(&d, "r.py");
+    std::fs::write(&f, "def f():\n    x = 1\n").unwrap();
+    let p = fs(update(&f, "@@ def missing():\n-    x = 1\n+    x = 2\n")).await;
+    assert_eq!(p["data"]["results"][0]["success"], false, "{p}");
+    assert!(p["data"]["results"][0]["error"].as_str().unwrap().contains("anchor"), "{p}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "def f():\n    x = 1\n");
+}
+
+#[tokio::test]
 async fn a_failed_file_does_not_stop_the_next_one() {
     let d = TempDir::new().unwrap();
     let (bad, good) = (at(&d, "bad.txt"), at(&d, "good.txt"));
