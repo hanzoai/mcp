@@ -16,6 +16,9 @@ concurrency:
 jobs:
   cicd:
     uses: hanzoai/ci/.github/workflows/build.yml@v2
+    with:
+      test-runners: '["linux-arm64"]'
+      runner: '["linux-arm64"]'
     permissions:
       contents: write
       packages: write
