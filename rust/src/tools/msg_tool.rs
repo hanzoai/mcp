@@ -9,8 +9,11 @@
 //! A message is delivered, not fetched: [`Seat::fetch`] runs beside a tool call and [`put_first`]
 //! sets what came on its result. The place in the stream moves on once that result was written
 //! out, because a result that was cancelled was never seen.
+//!
+//! From a shell (`hanzo-mcp msg` and `jobs`) the sender is the signed-in person, not a session:
+//! the id the apps give them, and no card.
 
-use crate::hanzo_api::{HanzoApi, SIGNED_OUT_TEXT};
+use crate::hanzo_api::{claims, HanzoApi, SIGNED_OUT_TEXT};
 use crate::{Ctx, MCPTool, ToolResult};
 use anyhow::Result;
 use base64::Engine;
@@ -169,6 +172,63 @@ pub(crate) fn random(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     let _ = getrandom::getrandom(&mut b);
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The sender id of a person: from the IAM subject, as the apps make it (`personId`). Pure.
+pub fn person_id(user: &str) -> String {
+    // FNV-1a, 32 bit: short and stable; not a secret.
+    let hash = user.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    format!("person-{hash:08x}")
+}
+
+/// Make this process the signed-in person's, for a command typed in a shell. Its id.
+pub(crate) async fn sign_in() -> Result<&'static str, Refusal> {
+    let subject = claims(&token(&HanzoApi::from_env())?).and_then(|c| c["sub"].as_str().map(person_id));
+    let Some(id) = subject else {
+        let why = "an API key names no person: unset it and run `hanzo auth login`.";
+        return Err(Refusal::SignedOut(why.into()));
+    };
+    // Already set: this process is this person.
+    let _ = seat().id.set(id);
+    seat().join().await
+}
+
+/// One line of tab-separated fields, for grep and cut. A peer's text stays text: no control
+/// character reaches the terminal.
+pub(crate) fn line(fields: &[&str]) -> String {
+    let plain = |f: &&str| f.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    fields.iter().map(plain).collect::<Vec<_>>().join("\t") + "\n"
+}
+
+/// The latest page of messages, oldest first.
+async fn newest() -> Result<Vec<Entry>, Refusal> {
+    let last = match cloud(Method::GET, "/v1/mq/stream/msg", None, false).await {
+        Err(Refusal::Missing(_)) => return Ok(Vec::new()),
+        stream => stream?["state"]["last_seq"].as_u64().unwrap_or(0),
+    };
+    read("msg", last.saturating_sub(limit("page") as u64 - 1).max(1)).await
+}
+
+/// `hanzo-mcp msg`: who is here and the person's newest messages, or with `to` send `text`.
+pub async fn shell(to: Option<&str>, text: &[String]) -> Result<String, Refusal> {
+    let me = sign_in().await?;
+    if let Some(to) = to {
+        let sent = seat().act(&json!({ "to": to, "body": text.join(" ") })).await?;
+        return Ok(line(&["sent", sent["to"].as_str().unwrap_or("")]));
+    }
+    let (here, messages) = tokio::try_join!(who(), newest())?;
+    let mut out: String = here
+        .iter()
+        .filter(|p| p.id != me)
+        .map(|p| line(&["here", &p.id, &p.kind, &p.host, &p.cwd, &p.jobs.join(","), &p.seen]))
+        .collect();
+    for m in messages {
+        let (from, body) = (m.data["from"].as_str().unwrap_or(""), m.data["body"].as_str().unwrap_or(""));
+        if !body.is_empty() && (m.name == me || m.name == "all" || from == me) {
+            out += &line(&["msg", &m.at, from, &m.name, body]);
+        }
+    }
+    Ok(out)
 }
 
 /// One record of a stream: whom it is to, or whose card it is, and what it says.
@@ -397,7 +457,9 @@ impl Seat {
     async fn card(&self, id: &str) -> Result<(), Refusal> {
         let card = {
             let state = self.state();
-            let kind = state.client.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "agent".into());
+            // A person in a shell has no card: only a connected session does.
+            let Some(client) = state.client.clone() else { return Ok(()) };
+            let kind = if client.is_empty() { "agent".into() } else { client };
             let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
             let host = super::attribution::detect_hostname().unwrap_or_default();
             let jobs: Vec<String> = state.jobs.keys().cloned().collect();

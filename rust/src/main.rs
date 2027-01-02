@@ -2,8 +2,11 @@ mod share;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
+use hanzo_mcp::tools::{jobs_tool, msg_tool};
 use hanzo_mcp::{Config, MCPServer};
 use log::info;
+use serde_json::{json, Value};
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -112,6 +115,20 @@ enum Cmd {
         args: Vec<String>,
     },
 
+    /// Who is here and your newest messages; with TO and TEXT, send (`msg all done`).
+    Msg {
+        /// An id from the list, the start of one, or `all`
+        to: Option<String>,
+        /// The message
+        #[clap(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// The jobs your organization's agents share; with no action, list them.
+    Jobs {
+        #[clap(subcommand)]
+        action: Option<JobCmd>,
+    },
+
     /// The person's side of the local tool broker: install a signed tool package, approve or
     /// deny what an agent asked for, trust a publisher's key, choose local / hybrid / sovereign / cloud.
     /// Hanzo Desktop runs these for its buttons. An agent may not: the exec classifier refuses
@@ -120,6 +137,68 @@ enum Cmd {
         #[clap(subcommand)]
         cmd: BrokerCmd,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum JobCmd {
+    /// Add a job.
+    Add {
+        title: String,
+        /// What done looks like
+        #[clap(long)]
+        goal: Option<String>,
+        /// The things it changes, comma-separated
+        #[clap(long, value_delimiter = ',')]
+        touches: Vec<String>,
+    },
+    /// Take a job before you start on it.
+    Take { id: String },
+    /// Finish it: a link, a commit or a short text.
+    #[clap(name = "result")]
+    Done {
+        id: String,
+        #[clap(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// Fail it, saying why.
+    Failed {
+        id: String,
+        #[clap(trailing_var_arg = true, allow_hyphen_values = true)]
+        why: Vec<String>,
+    },
+    /// Put it back on the queue, saying why.
+    Back {
+        id: String,
+        #[clap(trailing_var_arg = true, allow_hyphen_values = true)]
+        why: Vec<String>,
+    },
+}
+
+/// The arguments the `jobs` tool takes for an action (`schema/jobs.json`).
+fn job_args(action: Option<JobCmd>) -> Value {
+    match action {
+        None => json!({}),
+        Some(JobCmd::Add { title, goal, touches }) => json!({ "title": title, "goal": goal, "touches": touches }),
+        Some(JobCmd::Take { id }) => json!({ "id": id, "take": true }),
+        Some(JobCmd::Done { id, text }) => json!({ "id": id, "result": text.join(" ") }),
+        Some(JobCmd::Failed { id, why }) => json!({ "id": id, "failed": why.join(" ") }),
+        Some(JobCmd::Back { id, why }) => json!({ "id": id, "back": why.join(" ") }),
+    }
+}
+
+/// What `msg` and `jobs` print: their lines on stdout, or why not on stderr.
+fn say(answer: std::result::Result<String, msg_tool::Refusal>) -> Result<()> {
+    match answer {
+        // A reader that stopped early, as `head` does, is not an error.
+        Ok(lines) => {
+            let _ = std::io::stdout().write_all(lines.as_bytes());
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("{}: {}", e.code(), e.message());
+            std::process::exit(1)
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -234,6 +313,12 @@ async fn main() -> Result<()> {
     if let Some(Cmd::Kai { args }) = args.command {
         let code = tokio::task::spawn_blocking(move || hanzo_mcp::actions::cli::main(&args)).await?;
         std::process::exit(code);
+    }
+    if let Some(Cmd::Msg { to, text }) = &args.command {
+        return say(msg_tool::shell(to.as_deref(), text).await);
+    }
+    if let Some(Cmd::Jobs { action }) = args.command {
+        return say(jobs_tool::shell(job_args(action)).await);
     }
     if let Some(Cmd::Doctor { json, fix }) = args.command {
         let report = hanzo_mcp::doctor::run_doctor(fix).await?;

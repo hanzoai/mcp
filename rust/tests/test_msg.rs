@@ -4,7 +4,7 @@
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use hanzo_mcp::tools::jobs_tool::{clash, parse, view, Job, Request};
-use hanzo_mcp::tools::msg_tool::{block, put_first, resolve, Entry, Refusal, Seat};
+use hanzo_mcp::tools::msg_tool::{block, person_id, put_first, resolve, Entry, Refusal, Seat};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -323,4 +323,76 @@ async fn a_server_with_no_one_reader_has_no_messages() {
     let seat = Seat::new(std::time::Duration::ZERO);
     assert_eq!(seat.call(&json!({})).await["ok"], false);
     assert!(!seat.due());
+}
+
+/// One `hanzo-mcp` command as a person types it: whether it succeeded, stdout and stderr.
+fn shell(home: &Path, base: &str, key: &str, args: &[&str]) -> (bool, String, String) {
+    let done = Command::new(env!("CARGO_BIN_EXE_hanzo-mcp"))
+        .args(args)
+        .current_dir(home)
+        .env("HOME", home)
+        .env("HANZO_API_BASE", base)
+        .env("HANZO_API_KEY", key)
+        .output()
+        .unwrap();
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    (done.status.success(), text(done.stdout), text(done.stderr))
+}
+
+/// A login's token for the subject `a`.
+fn login() -> String {
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "sub": "a" }).to_string());
+    format!("e30.{claims}.x")
+}
+
+#[test]
+fn a_person_has_the_id_the_apps_give() {
+    assert_eq!(person_id("a"), "person-e40c292c");
+}
+
+#[test]
+fn a_person_in_a_shell_reads_and_answers_without_a_card() {
+    let base = serve();
+    let home = tempfile::tempdir().unwrap();
+    let mut agent = Server::start(home.path(), &base, "alpha");
+    let other = agent.ask("msg", json!({}))["data"]["self"].as_str().unwrap().to_string();
+    let run = |args: &[&str]| shell(home.path(), &base, &login(), args);
+
+    let (ok, out, err) = run(&["msg", &other, "two", "--words"]);
+    assert_eq!((ok, out), (true, format!("sent\t{other}\n")), "{err}");
+    let got = agent.call("msg", json!({}));
+    assert_eq!(got[0]["msg"]["messages"][0]["body"], "two --words");
+    assert_eq!(got[0]["msg"]["messages"][0]["from"], "person-e40c292c");
+
+    agent.ask("msg", json!({ "to": "person-e40c292c", "body": "one\nline\u{1b}" }));
+    let (_, out, _) = run(&["msg"]);
+    assert!(out.starts_with(&format!("here\t{other}\tclaude-code\t")), "{out}");
+    assert!(out.contains(&format!("\t{other}\tperson-e40c292c\tone line \n")), "{out}");
+    assert_eq!(out.lines().count(), 3, "one card and two messages: {out}");
+    assert_eq!(agent.ask("msg", json!({}))["data"]["who"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_person_in_a_shell_adds_takes_and_ends_a_job() {
+    let base = serve();
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| shell(home.path(), &base, &login(), args);
+
+    let (ok, added, err) = run(&["jobs", "add", "fix it", "--touches", "sql-2,main"]);
+    assert!(ok, "{err}");
+    let id = added.split('\t').next().unwrap().to_string();
+    assert_eq!(added, format!("{id}\topen\t\tperson-e40c292c\tfix it\tsql-2,main\t\t\n"));
+    let (_, taken, _) = run(&["jobs", "take", &id]);
+    assert!(taken.starts_with(&format!("{id}\ttaken\tperson-e40c292c\t")), "{taken}");
+    let (_, done, _) = run(&["jobs", "result", &id, "all", "done"]);
+    assert!(done.starts_with(&format!("{id}\tdone\t")) && done.ends_with("\tall done\n"), "{done}");
+    assert_eq!(run(&["jobs"]).1.lines().count(), 1);
+}
+
+#[test]
+fn an_api_key_is_no_person() {
+    let home = tempfile::tempdir().unwrap();
+    let (ok, out, err) = shell(home.path(), &serve(), "sk-test", &["msg", "all", "hi"]);
+    assert_eq!((ok, out.as_str()), (false, ""));
+    assert!(err.starts_with("SIGNED_OUT: "), "{err}");
 }
