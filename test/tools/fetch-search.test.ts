@@ -111,7 +111,7 @@ describe('fetch:search', () => {
     });
     try {
       const res: any = await fetchTool.handler({ action: 'search', query: 'q' });
-      expect(seen.url).toBe('https://api.example.invalid/v1/websearch');
+      expect(seen.url).toBe('https://api.example.invalid/v1/search/web');
       expect(seen.auth).toBe('Bearer sk-test');
       expect(seen.body).toEqual({ q: 'q' });
       const b = body(res);

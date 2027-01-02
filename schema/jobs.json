@@ -1,0 +1,54 @@
+{
+  "name": "jobs",
+  "description": "The work your organization's agents share, on Hanzo Cloud's task queue. No arguments: every job, who has it, what it touches and its state. {title, goal, touches} adds one. {id, take: true} takes it; refused while someone has it, or has a job that touches the same thing. {id, result} finishes it, {id, failed: why} fails it, {id, back: why} returns it. Take a job before you start on it. It stays yours while you work and is free an hour after you stop.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "description": "add: what is to be done"
+      },
+      "goal": {
+        "type": "string",
+        "description": "add: what done looks like"
+      },
+      "touches": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "add: the things it changes, for example sql-2 or hanzoai/cloud main"
+      },
+      "id": {
+        "type": "string",
+        "description": "take, finish: the job"
+      },
+      "take": {
+        "type": "boolean",
+        "description": "take the job"
+      },
+      "result": {
+        "type": "string",
+        "description": "finish: a link, a commit or a short text"
+      },
+      "failed": {
+        "type": "string",
+        "description": "finish: why it failed"
+      },
+      "back": {
+        "type": "string",
+        "description": "finish: why it goes back on the queue"
+      }
+    },
+    "required": []
+  },
+  "limits": {
+    "title": 256,
+    "text": 6144,
+    "touches": 16,
+    "touch": 128,
+    "lease": 3600,
+    "ended": 86400000
+  },
+  "queue": "/v1/flows/engine/activities"
+}

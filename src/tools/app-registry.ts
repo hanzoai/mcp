@@ -454,12 +454,12 @@ export async function getAppInfo(args: Record<string, any> = {}) {
             machines: '/v1/science/machines',
             studies: '/v1/science/studies',
             hypotheses: '/v1/science/hypotheses',
-            ledger: '/v1/research/evidence',
-            candidates: '/v1/research/candidates',
-            experiments: '/v1/research/experiments',
-            evaluations: '/v1/research/evaluations',
-            claims: '/v1/research/claims',
-            decisions: '/v1/research/decisions',
+            ledger: '/v1/science/evidence',
+            candidates: '/v1/science/candidates',
+            experiments: '/v1/science/experiments',
+            evaluations: '/v1/science/evaluations',
+            claims: '/v1/science/claims',
+            decisions: '/v1/science/decisions',
           },
         }
       : undefined;
@@ -834,7 +834,7 @@ export async function getAppCoverage() {
     honesty_guarantee: {
       advertises_unimplemented_tools: false,
       placeholder_tools_registered: 0,
-      top_level_canonical_tool_count: 23,
+      top_level_canonical_tool_count: 25,
     },
   };
 }

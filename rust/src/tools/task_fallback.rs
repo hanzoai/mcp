@@ -42,11 +42,8 @@ pub(crate) fn is_factory_unavailable(msg: &str) -> bool {
 /// slash or `/v1` suffix.
 fn http_base(base: &str) -> String {
     let trimmed = base.trim().trim_end_matches('/');
-    let rest = if let Some(after) = trimmed
-        .strip_prefix("zap+pq://")
-        .or_else(|| trimmed.strip_prefix("ZAP+PQ://"))
-    {
-        format!("https://{after}")
+    let rest = if let Some(host) = crate::zap::parse_canonical_zt_zap(trimmed) {
+        format!("https://{host}")
     } else {
         trimmed.to_string()
     };
@@ -570,10 +567,10 @@ mod tests {
     }
 
     #[test]
-    fn http_base_normalizes_zap_pq_and_v1_suffix() {
+    fn http_base_normalizes_zap_zt_and_v1_suffix() {
         assert_eq!(http_base("https://api.hanzo.ai/"), "https://api.hanzo.ai");
         assert_eq!(http_base("https://api.hanzo.ai/v1"), "https://api.hanzo.ai");
-        assert_eq!(http_base("zap+pq://api.hanzo.ai"), "https://api.hanzo.ai");
+        assert_eq!(http_base("zap://cloud.zt"), "https://cloud.zt");
     }
 
     #[tokio::test]

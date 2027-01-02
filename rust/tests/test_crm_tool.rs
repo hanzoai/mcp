@@ -686,7 +686,7 @@ async fn tool_surface_stays_19_canonical_and_crm_executes_via_registry_and_hanzo
     let defs = registry.get_definitions();
     let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
     assert_eq!(names.as_slice(), CANONICAL_TOOLS);
-    assert_eq!(defs.len(), 23);
+    assert_eq!(defs.len(), 25);
     assert!(LEGACY_ALIASES.contains(&"crm"));
     assert!(!names.contains(&"crm"), "crm must not leak into default 23-tool tools/list");
 

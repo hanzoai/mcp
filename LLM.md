@@ -2,14 +2,20 @@
 
 Guidance for AI agents working in this repo.
 
-## Executive Leadership & Co-CEOs
-- **Co-CEOs**: Hanzo AI is co-led by **Antje Worring** and **Zach Kelling**.
-  - **Antje Worring**: Co-CEO ([LinkedIn](https://www.linkedin.com/in/antje-worring/) · [GitHub: zooqueen](https://github.com/zooqueen)) — corporate leadership, operations, ecosystem partnerships, and strategic execution.
-  - **Zach Kelling**: Co-CEO & Founding CTO ([LinkedIn](https://www.linkedin.com/in/zeekay/) · [GitHub: zeekay](https://github.com/zeekay)) — foundational architecture, engineering, systems, and open-source models.
+## Executive Leadership
+- **CEO**: **Antje Worring** ([LinkedIn](https://www.linkedin.com/in/antje-worring/) · [GitHub: zooqueen](https://github.com/zooqueen)) — sole CEO, corporate leadership, operations, ecosystem partnerships, and strategic execution.
+- **Founding CTO**: **Zach Kelling** ([LinkedIn](https://www.linkedin.com/in/zeekay/) · [GitHub: zeekay](https://github.com/zeekay)) — foundational architecture, engineering, systems, and open-source models.
 - **Location**: `San Francisco, CA` (do not share street addresses publicly).
 
+## Canonical Standards (HIP-1528)
+
+- **Naming:** Plain CS/systems nouns only (`db`, `lease`, `id`, `idempotency`, `redact`, `geo`, `meter`, `drain`, `rpc`, `cluster`, `testutil`) in flat namespaces with hidden internals. Never introduce poetic/thesaurus-Latin identifiers (`locus`, `tenure`, `mint`, `once`, `scrub`, `locate`, `supply`, `plane`, `coord`, `kit`, `seam`, `wire`, `forge`).
+- **Data Topology:** 1 DB per service (`<service>.db` SQLite locally; `<service>` Postgres DB on the shared `hanzo-sql` cluster in production) with `org_id` + fail-closed Postgres RLS (`USING (org_id = NULLIF(current_setting('app.org_id', true), ''))`). Never create per-tenant `s_<52>` schemas outside lazy `base` custom tables. Offload heavy append-only/index data (`audit_log`, telemetry, search indices, CI logs) to `hanzo-datastore` + `s3`.
+- **Transport & Ports:** All native binary traffic runs on unified Pure-PQ mTLS 1.3 ZAP `:9999` (`zap://<host>.zt`, zero port numbers in config) over the network and ZAP over UDS locally. Zero HTTP for consensus/P2P/bootstrap/state-sync; legacy ports `:9182`, `:2380`, `:9631`, `:19653` are retired. Optional HTTP JSON-RPC is bounded to `127.0.0.1:3690` (`hanzod`), `:9630` (`luxd`), and `:2000` (`zood`).
+- **Multi-Agent Coordination & Factory:** Coordinate via `hanzo-mcp` (`memory`, `tracker`, `think`, `research`). Push, open PRs, track issues, and run CI strictly on Hanzo Factory (`git@git.zt` / `https://factory.hanzo.ai`) — never push to GitHub. Keep `LLM.md` as the sole tracked repo memory file; symlink `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `QWEN.md` → `LLM.md` locally (gitignored, never tracked).
+
 ## What this is
-The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
+The Rust and TypeScript servers advertise the same 25 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
 2. `shell` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
@@ -27,8 +33,8 @@ The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accep
 14. `memory` — Persistent memory & recall (`store`, `recall`, `search`, `list`, `delete`)
 15. `tasks` — Local private session todo list (`~/.hanzo/todos.json`: `list`, `add`, `update`, `complete`, `clear`)
 16. `tracker` — Hanzo Cloud `/v1/tracker` boards & work items (`boards`, `issues`, `create`, `update`)
-17. `coding` — Hanzo Cloud `/v1/agent/coding` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
-18. `research` — source-cited web research: one `query` to `/v1/ask`; `science` — Hanzo Science (`run`, `record`, `start`, `runs`, `status`, `cancel`, `machines`, `live`, `scientists`, `studies`, `hypotheses`, `ledger`, `evidence`, `artifacts`, `candidates`, `compare`, `correlate`, `evaluations`, `lineage`, `replicate`, `release_status`)
+17. `coding` — Hanzo Cloud `/v1/dev/runs` autonomous runs (`start`, `progress`, `changes`, `artifacts`, `tree`, `blob`, `steer`, `pull`, `merge`, `extend`, `stop`)
+18. `research` — source-cited web research: one `query` to `/v1/search/ask`; `science` — Hanzo Science (`run`, `record`, `start`, `runs`, `status`, `cancel`, `machines`, `live`, `scientists`, `studies`, `hypotheses`, `ledger`, `evidence`, `artifacts`, `candidates`, `compare`, `correlate`, `evaluations`, `lineage`, `replicate`, `release_status`)
 19. `rsi` — Pure-Rust `hanzo-rsi` Recursive Self-Improvement toolkit enforcing HIP-0369 §14 immutable safety boundaries (`corpus`, `probe`, `edit`, `quant`, `memory`, `harness`, `eval`)
 20. `skills` — Hanzo Skills catalog (`https://hanzoskills.com/search.json` + `/skills/<slug>/SKILL.md` + `/v1/tool/skills` -> `~/.agents/skills/<slug>/SKILL.md`: `search`, `detect`, `get`, `install`, `list`; the public catalogue answers with no credential, signed in the org's `/v1/tool/skills` is listed ahead of it, a 401 on the org call leaves the public answer and adds `notice: signed out — sign in`)
 21. `hanzo` — Unified Hanzo Cloud platform router (`auth`, `iam`, `kms`/`vault`, `connectors`, `describe`, + all 122 generated `catalog.json` fleet services)
@@ -87,11 +93,11 @@ work" filter (`?source=agent`) is only true if agents say so.
 
 `coding` (`rust/src/tools/coding_tool.rs`) is cloud's autonomous coding run: a repo
 and a task in, a pushed branch out, and a pull request when the work is ready. One tool, `action` picks the
-operation: `start` (`POST /v1/agent/coding`) answers at once with `{session,
+operation: `start` (`POST /v1/dev/runs`) answers at once with `{session,
 branch}` (`session` is the server's `sessionId` said under the name every later
 action takes); `progress` (`/v1/agent/sessions/{id}/progress`) is polled until
 `phase` is `done` or `error`; `changes`, `artifacts`, `tree`, `blob` read what the
-run left (`/v1/agent/coding/{session}/…`); `steer`, `merge` act on it; `stop` ends
+run left (`/v1/dev/runs/{session}/…`); `steer`, `merge` act on it; `stop` ends
 it. `start` with `after=<session>` continues an earlier run.
 
 It exists because the generated catalog reaches these only as ops of the `agent`
@@ -395,15 +401,15 @@ stays `<status>: <sentence>` (in Rust, the `UPSTREAM` envelope).
 bench, eval, train and serve at `POST /v1/science/runs` with `dispatch: true`; `target` is a device id or a
 name that cloud resolves. `record` files a finished bench, eval or train at the same route without `dispatch`
 (cloud refuses a finished build, test or serve). `start` registers an experiment, which neither does; a study is
-`studies`. `live` joins `/v1/research/scientists/live`, machines and runs. `scientists` groups a study's runs by
+`studies`. `live` joins `/v1/science/scientists/live`, machines and runs. `scientists` groups a study's runs by
 the `by` declaration on the ledger row, which `/v1/science/runs` does not take, so `record`ed runs list as
 unattributed. Evidence, experiments, evaluations, claims, artifacts, candidates, compare, correlate and release
-decisions stay on `/v1/research`.
+decisions stay on `/v1/science`.
 Rust also stamps the agent's model, harness and host (`rust/src/tools/attribution.rs`) on writes.
 
 ## `research` — one door, one question
 
-`research` (Rust `rust/src/tools/cloud_web.rs`) is POST `/v1/ask` with
+`research` (Rust `rust/src/tools/cloud_web.rs`) is POST `/v1/search/ask` with
 `mode: "research"` and `Accept: text/event-stream`. Deep research is a MODE of
 that one endpoint, never a second route, and the plan → search → read → rank →
 synthesize → cite loop runs server-side where it is bounded and billed — so the
@@ -563,8 +569,8 @@ answered `initialize` in 52.7s with them as optional dependencies (241 packages)
 The browser is reached the way Python `hanzo-mcp` reaches it: through this
 login's ZAP router (zapd, HIP-0069). An fcntl lock on
 `$XDG_RUNTIME_DIR/zap/zapd.lock` elects one process as router; it owns
-`zapd.sock` and the loopback door (9998, else 21000-21007) that admits the
-Hanzo extension's Blink origin without pairing. The extension registers as
+`zapd.sock` (local ZAP UDS) and the multiplexed canonical `:9999` ZAP door
+that admits the Hanzo extension's origin without pairing. The extension registers as
 `browser/<host>/<engine>-<id>`; a command is one ROUTE (method + string
 params, the extension's `decodeCmd` body) answered by one RESPONSE (JSON, or
 `ERR:<why>`).
@@ -730,7 +736,7 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
   - Python: `hanzo-mcp` (`python-sdk/pkg/hanzo-mcp` — delegates `serve` to native Rust `hanzo-mcp` unless `HANZO_MCP_PURE_PYTHON=1`, and provides all 19 canonical tools in pure-Python mode)
 
 
-## fs apply_patch: base_hash is optional (2026-11-16, hanzo-inc/cloud#758)
+## fs apply_patch: base_hash is optional
 - Rust `fs` (`rust/src/tools/fs_tool.rs`, crate 1.1.x): `apply_patch` takes `uri`, `old_text`
   (must match exactly once), `new_text`; `base_hash` is optional and still refuses a stale edit
   when sent. Requiring a read first made models loop (refused call, read, retry) and burned
@@ -739,3 +745,29 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
   words, and an apply_patch sent a `*** Begin Patch` text in `input` is told to use action `patch`.
   Test: `test/tools/unified/fs.test.ts`. python-sdk `hanzo_tools.fs.FsTool` follows in hanzoai/python-sdk.
 - The Rust fix first ships in hanzo-mcp 1.1.37 (tag `rust-v1.1.37`); 1.1.36 predates it.
+
+## `msg` and `jobs`: agents working together
+
+`msg {}` answers who is here and what each works on; `msg {to, body}` sends, `to` being an id, the start of one or
+`all`. `jobs {}` lists the work; `{title, goal, touches}` adds; `{id, take: true}` takes; `{id, result | failed |
+back}` ends. Defined by `schema/msg.json` and `schema/jobs.json`; the same in Rust, TypeScript and Python.
+
+Both are clients of what the cloud has: `msg` is two streams of `/v1/mq`, `here` (one card for each session, dropped
+an hour after it was last renewed) and `msg` (kept seven days); a job is a task at `/v1/flows/engine/activities`,
+type `job`, on a queue of its own name, with an hour's lease. Nothing is kept on the computer. The bus and the queue
+keep organizations apart. Within one, `from` is what the sender said and the queue records whose login took a job.
+
+Waiting messages are not fetched by the model: at most once in 20 s a tool call reads them beside itself and sets
+them as the **first** content block of its result (at most about 8 KB, the rest counted), with the notice that a peer
+is not the user. Nothing else in the result is rewritten. The place in the stream moves on once the result was written
+out. A session needs one reader, so both work over stdio only.
+
+A person has the same two in a shell: `hanzo-mcp msg [<id|all> <text>]` and `hanzo-mcp jobs
+[add|take|result|failed|back]` (`hanzo msg` and `hanzo jobs` pass their arguments here). The sender is the person's id,
+as the apps make it from the login's subject; no card is written, and each item is one tab-separated line.
+
+## `schema/tools.json`: one tool surface
+
+`tools` is the definition, `differs` what an implementation advertises instead, `absent` what it lacks. Each
+implementation has a test against it, which prints what the server really has when they disagree. Closing a
+difference means deleting its entry. Python keeps a hashed copy (`hanzo_mcp/schema/SHA256`).

@@ -48,6 +48,11 @@ Hanzo MCP: local development tools plus Hanzo Cloud. Each tool takes an `action`
 - A command still running after its timeout (45 s by default) keeps running in the background; read it with `shell action=logs proc_id=...`, and use wait or kill with the same proc_id.
 - Cloud tools use the person's hanzo login. To act as another identity, `hanzo service=auth action=use` changes this session only; `action=switch` changes it for every tool on the machine.";
 
+/// How to work with the other agents, then how to use the tools.
+fn instructions() -> String {
+    format!("{}\n\n{INSTRUCTIONS}", crate::tools::msg_tool::instructions())
+}
+
 /// The answer to `initialize` in `version`. Only what is served is advertised: `resources/list`
 /// and `prompts/list` answer, but hold nothing, so neither is a capability.
 pub fn initialize_result(version: &str) -> Value {
@@ -60,7 +65,7 @@ pub fn initialize_result(version: &str) -> Value {
         "capabilities": {
             "tools": {}
         },
-        "instructions": INSTRUCTIONS
+        "instructions": instructions()
     })
 }
 
@@ -201,12 +206,14 @@ mod tests {
         let r = initialize_result(PROTOCOL_VERSION);
         assert_eq!(r["protocolVersion"], PROTOCOL_VERSION);
         assert_eq!(r["capabilities"], serde_json::json!({ "tools": {} }));
-        assert_eq!(r["instructions"], INSTRUCTIONS);
+        assert_eq!(r["instructions"], instructions());
     }
 
     #[test]
     fn instructions_stay_short() {
         // Every session pays for them: about 250 tokens at most.
         assert!(INSTRUCTIONS.len() < 1200, "{} bytes", INSTRUCTIONS.len());
+        assert!(instructions().starts_with("You are one of several agents"));
+        assert!(instructions().len() < 2400, "{} bytes", instructions().len());
     }
 }

@@ -464,7 +464,7 @@ export const APP_RUNTIME_BINDINGS: Record<string, AppRuntimeBinding> = {
     canonical_tools: [{ tool: 'science', transport: 'cloud', actions: SCIENCE_ACTIONS }],
     fleet_subsystems: ['research', 'experiment', 'benchmark'],
     required_entitlement: 'cloud',
-    honesty_note: 'Backed by the science tool (/v1/science runs and registers, /v1/research evidence) plus experiment and benchmark subsystems.',
+    honesty_note: 'Backed by the science tool (/v1/science runs and registers, /v1/science evidence) plus experiment and benchmark subsystems.',
   },
   train: {
     coverage: 'live',

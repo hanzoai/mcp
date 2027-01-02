@@ -180,6 +180,7 @@ export type {
 
 // Import Tool type and tool configuration for use in function signatures
 import { Tool, listed } from './types/index.js';
+import { INSTRUCTIONS, connect, seat } from './tools/msg.js';
 import { ToolConfig } from './tools/index.js';
 
 // Main server factory
@@ -216,6 +217,7 @@ export async function createMCPServer(config?: {
         tools: {},
         resources: {},
       },
+      instructions: INSTRUCTIONS,
     }
   );
   
@@ -234,7 +236,7 @@ export async function createMCPServer(config?: {
       };
     }
     try {
-      return await tool.handler(params.arguments || {});
+      return await seat.answer(() => tool.handler(params.arguments || {}));
     } catch (error: any) {
       return {
         content: [{ type: 'text', text: `Error executing ${tool.name}: ${error.message}` }],
@@ -281,6 +283,7 @@ export async function createMCPServer(config?: {
 
     async start() {
       const transport = new StdioServerTransport();
+      connect(server, transport);
       await server.connect(transport);
       console.error(`${name} MCP server started with ${configuredTools.length} tools`);
     },

@@ -274,7 +274,7 @@ impl FetchTool {
         // local DuckDuckGo scrape only when the cloud is unreachable / unkeyed.
         let api = HanzoApi::from_env();
         if api.has_key() {
-            if let Ok(body) = api.get("/v1/websearch/search", &[("q", query.to_string())]).await {
+            if let Ok(body) = api.get("/v1/search/web/search", &[("q", query.to_string())]).await {
                 let limit = args.limit.unwrap_or(10);
                 let results: Vec<Value> = body["results"]
                     .as_array()

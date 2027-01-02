@@ -18,7 +18,7 @@ afterAll(() => {
 
 describe('canonical repl & rsi schemas', () => {
   test('repl and rsi are registered in the canonical 23-tool surface with strict schemas', () => {
-    expect(CANONICAL_TOOL_NAMES).toHaveLength(23);
+    expect(CANONICAL_TOOL_NAMES).toHaveLength(25);
     expect(CANONICAL_TOOL_NAMES).toContain('repl');
     expect(CANONICAL_TOOL_NAMES).toContain('rsi');
 

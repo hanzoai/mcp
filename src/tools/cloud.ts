@@ -25,7 +25,7 @@ import catalog from './catalog.json';
 import { NO_KEY, resolveHanzoApiBase, resolveHanzoToken, SIGNED_OUT_TEXT } from './hanzo-auth.js';
 import { send } from './retry.js';
 
-/** The catalog operation that starts a coding run: POST /v1/agent/coding. */
+/** The catalog operation that starts a coding run: POST /v1/dev/runs. */
 const STARTS_A_RUN = 'post_agent_coding';
 
 function endpoint(): string {

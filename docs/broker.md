@@ -1,6 +1,6 @@
 # The local tool and connection broker
 
-hanzoai/mcp#72 (epic hanzo-inc/app#562). Rust runtime only (`rust/src/broker/`); reached as
+hanzoai/mcp#72. Rust runtime only (`rust/src/broker/`); reached as
 `hanzo resource=broker action=<...>`, so the 19-tool surface is unchanged.
 
 It does four things:
@@ -30,7 +30,7 @@ Nothing here is a second vocabulary. It implements:
 | secrets | HIP-1471 §2.11 declarations by name; values at HIP-0136's `<org>/<app>/<NAME>@<env>` |
 | what cannot run here | HIP-1471's "disable, don't fail": the listing installs, its tools that need it report why they are unavailable |
 | dependencies | HIP-1471 `listingRef` (`listing`, `version`, `digest`) |
-| connections | hanzoai/cloud `plugin/provider` (`/v1/connection`, `/v1/provider`), through the fleet's `provider` subsystem |
+| connections | hanzoai/cloud `plugin/provider` (`/v1/provider/connection`, `/v1/provider`), through the fleet's `provider` subsystem |
 
 ## For the person
 
@@ -175,7 +175,7 @@ Windows: no sandbox yet, so local tools refuse to run.
   a call as expired, the credential is refreshed and the call is **not** repeated: it may have
   acted before failing. The agent gets `EXPIRED_REFRESHED` and calls again.
 - `disconnect` marks the connection revoked, removes every agent's `connector:<provider>`
-  grant, then `DELETE /v1/connection/{id}`.
+  grant, then `DELETE /v1/provider/connection/{id}`.
 
 The router enforces broker mode, per-agent `connector:<provider>` grants, and local revocations
 on catalog `provider` and `connectors` actions, and refuses `provider get_connection_by_id_token`
@@ -212,7 +212,7 @@ offline install needs three more things. Proposed, not yet accepted:
   with null stdin into every child process, and mutating `hanzo-mcp broker` CLI commands refuse to
   run when `HANZO_AGENT_EXEC` is set or when stdin is not an interactive TTY. Direct filesystem
   writes from arbitrary scripts outside `fs` still require a separate OS user, Visor microVM
-  (hanzo-inc/universe#224), or Desktop-held consent tokens.
+  isolation, or Desktop-held consent tokens.
 - **The audit chain has no key.** It finds an edited, reordered or dropped receipt, and receipts
   cut off the end (through `audit.head`). Anyone who can write the broker's directory as the
   person's OS user can rewrite the file and its head consistently.

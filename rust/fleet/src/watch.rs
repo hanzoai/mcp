@@ -233,9 +233,9 @@ mod tests {
         let (to, mut heard) = unbounded_channel();
         let mut mores = Vec::new();
         for (name, agents) in [
-            ("dgx", ["claude", "codex"]),
-            ("isis", ["claude", "codex"]),
-            ("ra", ["agy", "opencode"]),
+            ("node-a", ["claude", "codex"]),
+            ("node-b", ["claude", "codex"]),
+            ("node-c", ["agy", "opencode"]),
         ] {
             let (stream, more) = seat(&agents);
             mores.push((name, more));
@@ -253,16 +253,16 @@ mod tests {
             all.insert(c.computer.clone(), c);
         }
         // The same names on two computers stay each on its own.
-        assert_eq!(all["dgx"].terminals, all["isis"].terminals);
+        assert_eq!(all["node-a"].terminals, all["node-b"].terminals);
         let asking = json!({"event": "lines", "lines": [{"id": "p-1-claude", "state": "asking"}]});
         mores[1].1.send(asking).unwrap();
         let c = heard.recv().await.unwrap();
-        assert_eq!((c.computer.as_str(), c.terminals.len()), ("isis", 1));
+        assert_eq!((c.computer.as_str(), c.terminals.len()), ("node-b", 1));
         assert_eq!(c.terminals[0]["state"], "asking");
-        // dgx goes.
+        // node-a goes.
         mores.remove(0);
         let gone = heard.recv().await.unwrap();
-        assert_eq!((gone.computer.as_str(), gone.reachable), ("dgx", false));
+        assert_eq!((gone.computer.as_str(), gone.reachable), ("node-a", false));
         assert!(gone.seen > 0 && gone.terminals.len() == 2);
     }
 

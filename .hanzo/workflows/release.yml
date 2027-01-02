@@ -30,18 +30,38 @@ env:
   ZIGBUILD_SHA256: 'f0aa9cc8220a84788c6e4a9b6d80422f041659227b680fdef982d5a8ddffddb4'
   CI_RUST_PIN: '70160a6990b52342b3e3675d8b3f3286f386c204'
   CI_RUST_SHA256: '3efcd26cc5ad1d219c5348039ecf89df200790835d8854605b1fd198fd823d00'
-  MACOS_SDK_URL: 'https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX11.3.sdk.tar.xz'
-  MACOS_SDK_SHA256: 'cd4f08a75577145b8f05245a2975f7c81401d75e9535dcffbb879ee1deefcbf4'
+  MACOS_SDK_URL: 'https://github.com/joseluisq/macosx-sdks/releases/download/14.5/MacOSX14.5.sdk.tar.xz'
+  MACOS_SDK_SHA256: '6e146275d19f027faa2e8354da5e0267513abf013b8f16ad65a231653a2b1c5d'
 
 jobs:
+  # The draft exists before the targets start, so parallel builds cannot each
+  # create one.
+  draft:
+    runs-on: [linux-amd64]
+    steps:
+      - name: Create the draft release
+        if: startsWith(github.ref, 'refs/tags/rust-v')
+        env:
+          TOKEN: ${{ secrets.GH_PAT }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$REPO"
+          auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
+          # /releases/tags/<tag> does not answer for a draft, so read the list.
+          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
+            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
+          [ -n "$id" ] || curl -fsS -X POST "${auth[@]}" \
+            -d "$(jq -nc --arg t "$TAG" '{tag_name:$t,name:("hanzo-mcp " + $t),draft:true,generate_release_notes:true}')" \
+            "$api/releases" >/dev/null
+
   build:
+    needs: draft
     strategy:
       # One target failing leaves the others uploaded to the draft, so a re-run
       # builds what is missing.
       fail-fast: false
-      # One at a time: five cross-builds on one runner host's disk at once is
-      # what the CLI's matrix measured taking the host down.
-      max-parallel: 1
       matrix:
         include:
           - { target: linux-amd64,   triple: x86_64-unknown-linux-gnu,  bin: hanzo-mcp }
@@ -75,8 +95,8 @@ jobs:
           "$BIN/cargo-zigbuild" --version
           echo "$BIN" >> "$GITHUB_PATH"
 
-      # Zig ships no macOS frameworks (cocoa and objc link AppKit), so a pinned
-      # SDK is vendored and SDKROOT names it.
+      # Zig ships no macOS frameworks, so a pinned SDK is vendored and SDKROOT names
+      # it. 14 is the first one with the screen capture calls used here.
       - name: Vendor macOS SDK
         if: matrix.apple
         run: |
@@ -84,7 +104,7 @@ jobs:
           curl -fsSL --retry 12 --retry-delay 10 --retry-all-errors "${MACOS_SDK_URL}" -o macsdk.tar.xz
           echo "${MACOS_SDK_SHA256}  macsdk.tar.xz" | sha256sum -c -
           tar -xf macsdk.tar.xz -C "$HOME"
-          echo "SDKROOT=$HOME/MacOSX11.3.sdk" >> "$GITHUB_ENV"
+          echo "SDKROOT=$HOME/MacOSX14.5.sdk" >> "$GITHUB_ENV"
 
       # Use hanzoai/ci's Nix-safe bin/rust-toolchain (1.100.1) instead of upstream
       # rustup/dtolnay, whose FHS rustc crashes with missing libz.so.1 on Factory's
@@ -101,6 +121,7 @@ jobs:
           TARGET_TRIPLE: ${{ matrix.triple }}
         run: |
           set -euo pipefail
+          . ../scripts/login.sh
           forge="$(mktemp -d)"
           git init -q "$forge"
           git -C "$forge" fetch -q --depth 1 https://git.hanzo.ai/hanzoai/ci.git "$CI_RUST_PIN"
@@ -171,18 +192,9 @@ jobs:
           api="https://api.github.com/repos/$REPO"
           uploads="https://uploads.github.com/repos/$REPO"
           auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-          # /releases/tags/<tag> does not answer for a draft, so read the list.
-          release_id() {
-            curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
-              | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty'
-          }
-          id="$(release_id)"
-          if [ -z "$id" ]; then
-            id="$(curl -fsS -X POST "${auth[@]}" \
-              -d "$(jq -nc --arg t "$TAG" '{tag_name:$t,name:("hanzo-mcp " + $t),draft:true,generate_release_notes:true}')" \
-              "$api/releases" | jq -r '.id // empty')"
-          fi
-          [ -n "$id" ] || { echo "::error::could not create or find release $TAG"; exit 1; }
+          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
+            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
+          [ -n "$id" ] || { echo "::error::no draft release for $TAG"; exit 1; }
           for f in "hanzo-mcp-${{ matrix.target }}.tar.gz" "hanzo-mcp-${{ matrix.target }}.tar.gz.sha256"; do
             # The same name twice is refused, so a re-run replaces its own file.
             old="$(curl -fsS "${auth[@]}" "$api/releases/$id/assets" | jq -r --arg n "$f" '.[] | select(.name==$n) | .id')"

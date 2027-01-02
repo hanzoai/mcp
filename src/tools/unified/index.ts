@@ -1,7 +1,7 @@
 /**
- * HIP-0300: Canonical 23-Tool MCP Surface ("One and One Way to Do Everything")
+ * HIP-0300: Canonical 25-Tool MCP Surface ("One and One Way to Do Everything")
  *
- * Exact same 23 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
+ * Exact same 25 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
  * and Python (`hanzo-mcp`):
  *   fs, shell, repl, code, git, fetch, workspace, browser, computer, ui,
  *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, zoo, hanzo
@@ -27,6 +27,8 @@ import { thinkTool } from '../think.js';
 import { planTool } from '../plan.js';
 import { memoryTool } from '../memory.js';
 import { tasksTool } from '../tasks.js';
+import { msgTool } from '../msg.js';
+import { jobsTool } from '../jobs.js';
 import { trackerTool, trackerTools } from '../tracker.js';
 import { codingTool } from '../coding.js';
 import { researchTool } from '../research.js';
@@ -66,7 +68,7 @@ import { vaultTool } from '../vault.js';
 import { connectorsTool } from '../connectors.js';
 import { crmTool } from '../crm.js';
 import { refactorTool } from '../refactor.js';
-import { researchPlaneTools } from '../research-plane.js';
+import { researchScienceTools } from '../research-science.js';
 
 export const CANONICAL_TOOL_NAMES = [
   'fs',
@@ -83,6 +85,8 @@ export const CANONICAL_TOOL_NAMES = [
   'think',
   'plan',
   'memory',
+  'msg',
+  'jobs',
   'tasks',
   'tracker',
   'coding',
@@ -114,6 +118,8 @@ export const optionalTools: Tool[] = [
   thinkTool,
   planTool,
   memoryTool,
+  msgTool,
+  jobsTool,
   tasksTool,
   trackerTool,
   codingTool,
@@ -125,7 +131,7 @@ export const optionalTools: Tool[] = [
   hanzoTool,
 ];
 
-// The exact 23-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
+// The exact 25-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
 export const allUnifiedTools: Tool[] = [
   fsTool,
   execTool,
@@ -141,6 +147,8 @@ export const allUnifiedTools: Tool[] = [
   thinkTool,
   planTool,
   memoryTool,
+  msgTool,
+  jobsTool,
   tasksTool,
   trackerTool,
   codingTool,
@@ -204,7 +212,7 @@ export const legacyAliasTools: Tool[] = [
   kaiCompactTool,
   ...trackerTools,
   ...codeIntelTools,
-  ...researchPlaneTools,
+  ...researchScienceTools,
   llmTool,
   agentAlias,
   modeTool,

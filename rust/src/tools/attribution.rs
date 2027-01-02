@@ -21,7 +21,7 @@ fn is_sentinel(s: &str) -> bool {
 }
 
 /// Sanitized short local hostname (strips `.local`/domain suffix, lowercase).
-pub(super) fn detect_hostname() -> Option<String> {
+pub(crate) fn detect_hostname() -> Option<String> {
     #[cfg(unix)]
     let raw = {
         let mut buf = [0u8; 256];

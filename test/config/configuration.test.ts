@@ -5,7 +5,7 @@ import { createMCPServer } from '../../src/index.js';
 // HIP-0300 canonical 23-tool surface ("one and one way to do everything")
 const UNIFIED_TOOLSET = [
   'fs', 'shell', 'repl', 'code', 'git', 'fetch', 'workspace', 'browser', 'computer', 'ui',
-  'kai', 'think', 'plan', 'memory', 'tasks', 'tracker', 'coding', 'research', 'science', 'rsi', 'skills', 'zoo', 'hanzo',
+  'kai', 'think', 'plan', 'memory', 'msg', 'jobs', 'tasks', 'tracker', 'coding', 'research', 'science', 'rsi', 'skills', 'zoo', 'hanzo',
 ];
 
 describe('Configuration System', () => {
@@ -15,8 +15,8 @@ describe('Configuration System', () => {
       const names = tools.map((t) => t.name);
 
       expect(names).toEqual(UNIFIED_TOOLSET);
-      expect(names).toHaveLength(23);
-      expect(new Set(names).size).toBe(23);
+      expect(names).toHaveLength(25);
+      expect(new Set(names).size).toBe(25);
       for (const legacy of ['exec', 'kai_decide', 'kai_choice', 'tracker_boards', 'code_search', 'web_search', 'vault', 'connectors', 'llm', 'npx', 'uvx']) {
         expect(names).not.toContain(legacy);
       }

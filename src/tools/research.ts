@@ -1,5 +1,5 @@
 /**
- * research — source-cited web research: one question to POST /v1/ask.
+ * research — source-cited web research: one question to POST /v1/search/ask.
  * Builds, runs and evidence are the `science` tool (./science.ts).
  */
 
@@ -85,7 +85,7 @@ const refuse = (code: string, message: string) => answer(false, null, { code, me
 export const researchTool: Tool = {
   name: 'research',
   description:
-    'Ask a question of the web and get a source-cited report (/v1/ask). Builds, runs and evidence are the `science` tool.',
+    'Ask a question of the web and get a source-cited report (/v1/search/ask). Builds, runs and evidence are the `science` tool.',
   inputSchema: {
     type: 'object',
     properties: { query: { type: 'string', description: 'The question to research' } },
@@ -101,7 +101,7 @@ export const researchTool: Tool = {
     const query = typeof args.query === 'string' ? args.query.trim() : '';
     if (!query) return refuse('INVALID_ARGS', 'query required');
     try {
-      const r = await hanzoFetch(`${apiBase()}/v1/ask`, {
+      const r = await hanzoFetch(`${apiBase()}/v1/search/ask`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

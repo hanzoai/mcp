@@ -192,6 +192,7 @@ pub fn inspect_clients(home: &Path) -> Vec<ClientRegistration> {
             home.join(".gemini/antigravity/mcp_config.json"),
             &["mcpServers", "hanzo"],
         ),
+        inspect_json_client("opencode", home.join(OPENCODE), &["mcp", "servers", "hanzo"]),
     ];
     let agy_legacy = home.join(".gemini/config/mcp_config.json");
     if agy_legacy.exists() {
@@ -324,9 +325,12 @@ fn inspect_json_client(client: &str, path: PathBuf, keys: &[&str]) -> ClientRegi
             }
         }
     }
+    // OpenCode gives the program and its arguments as one list.
+    let line: Vec<&str> = cur.get("command").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
     let command = cur
         .get("command")
         .and_then(Value::as_str)
+        .or_else(|| line.first().copied())
         .or_else(|| cur.get("serverUrl").and_then(Value::as_str))
         .map(String::from);
     let args: Vec<String> = cur
@@ -338,7 +342,7 @@ fn inspect_json_client(client: &str, path: PathBuf, keys: &[&str]) -> ClientRegi
                 .map(String::from)
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| line.iter().skip(1).map(ToString::to_string).collect());
     let backend = cur
         .get("env")
         .and_then(|e| e.get("BROWSER_BACKEND"))
@@ -693,6 +697,7 @@ pub fn install_in(home: &Path, target: &str, exe: &Path, dry_run: bool) -> Resul
                     exe,
                     dry_run,
                 )?,
+                install_opencode_in(home, exe, dry_run)?,
             ];
             let agy_legacy = home.join(".gemini/config/mcp_config.json");
             if agy_legacy.exists() {
@@ -733,6 +738,7 @@ pub fn install_in(home: &Path, target: &str, exe: &Path, dry_run: bool) -> Resul
             dry_run,
         )?,
         "cursor" => install_json_client_in("cursor", home.join(".cursor/mcp.json"), exe, dry_run)?,
+        "opencode" => install_opencode_in(home, exe, dry_run)?,
         "claude" | "claude-code" => {
             install_json_client_in("claude", home.join(".claude.json"), exe, dry_run)?
         }
@@ -741,7 +747,7 @@ pub fn install_in(home: &Path, target: &str, exe: &Path, dry_run: bool) -> Resul
         }
         other => {
             return Err(anyhow!(
-                "Unknown install target {other:?}. Supported targets: all, hanzo, codex, claude, claude-desktop, cursor, gemini, antigravity"
+                "Unknown install target {other:?}. Supported targets: all, hanzo, codex, claude, claude-desktop, cursor, gemini, antigravity, opencode"
             ));
         }
     };
@@ -822,6 +828,44 @@ fn install_toml_client_in(client: &str, path: PathBuf, exe: &Path, dry_run: bool
         "command": exe.display().to_string(),
         "args": ["--transport", "stdio"],
         "browser_backend": "extension",
+        "dry_run": dry_run,
+    }))
+}
+
+/// OpenCode's settings, under the home folder.
+const OPENCODE: &str = ".config/opencode/opencode.json";
+
+/// OpenCode keeps its servers under `mcp.servers`, each with its command as one list.
+fn install_opencode_in(home: &Path, exe: &Path, dry_run: bool) -> Result<Value> {
+    let path = home.join(OPENCODE);
+    let mut doc: Value = if path.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&path)?)
+            .map_err(|e| anyhow!("failed to parse {}: {e}", path.display()))?
+    } else {
+        json!({ "$schema": "https://opencode.ai/config.json" })
+    };
+    let mut at = &mut doc;
+    for key in ["mcp", "servers"] {
+        at = at
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("{} does not hold an object above `{key}`", path.display()))?
+            .entry(key)
+            .or_insert_with(|| json!({}));
+    }
+    let servers = at.as_object_mut().ok_or_else(|| anyhow!("`mcp.servers` in {} is not an object", path.display()))?;
+    let command = json!([exe.display().to_string(), "--transport", "stdio"]);
+    servers.insert("hanzo".into(), json!({ "type": "local", "command": command }));
+    if !dry_run {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&doc)? + "\n")?;
+    }
+    Ok(json!({
+        "success": true,
+        "client": "opencode",
+        "config_path": path.display().to_string(),
+        "command": command,
         "dry_run": dry_run,
     }))
 }
@@ -924,11 +968,19 @@ mod tests {
         assert_eq!(res["success"], true);
         assert_eq!(res["client"], "all");
         let clients = inspect_clients(home);
-        for name in ["hanzo", "codex", "claude", "claude-desktop", "cursor", "gemini", "antigravity"] {
+        for name in ["hanzo", "codex", "claude", "claude-desktop", "cursor", "gemini", "antigravity", "opencode"] {
             let c = clients.iter().find(|c| c.client == name).expect(name);
             assert!(c.registered, "{name} should be registered");
             assert!(c.computer_enabled, "{name} should have computer enabled");
         }
+
+        // What OpenCode's settings held stays.
+        let path = home.join(OPENCODE);
+        std::fs::write(&path, r#"{"theme":"x","mcp":{"servers":{"other":{"type":"local","command":["o"]}}}}"#).unwrap();
+        install_in(home, "opencode", &exe, false).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((&doc["theme"], &doc["mcp"]["servers"]["other"]["command"][0]), (&json!("x"), &json!("o")));
+        assert_eq!(doc["mcp"]["servers"]["hanzo"]["command"][1], "--transport");
 
         // Legacy uvx wrapper and restricted --tools should flag computer_enabled = false
         assert!(!args_allow_computer(Some("uvx"), &["hanzo-mcp".into()]).0);

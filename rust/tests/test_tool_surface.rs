@@ -20,7 +20,7 @@ fn the_list_has_one_canonical_order_however_many_times_it_is_built() {
     }
     let expected: Vec<String> = CANONICAL_TOOLS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(first, expected);
-    assert_eq!(first.len(), 23);
+    assert_eq!(first.len(), 25);
     assert!(first.contains(&"repl".to_string()));
     assert!(first.contains(&"rsi".to_string()));
     assert!(first.contains(&"zoo".to_string()));
@@ -57,7 +57,7 @@ fn an_unknown_or_empty_list_is_an_error() {
     assert!(err.starts_with("unknown tool \"serach\""), "{err}");
     assert!(ToolRegistry::with_defaults().restrict(["", " "]).is_err());
     assert!(ToolRegistry::with_defaults().restrict(Vec::<String>::new()).is_err());
-    assert_eq!(registry.list().len(), 23);
+    assert_eq!(registry.list().len(), 25);
 }
 
 #[test]

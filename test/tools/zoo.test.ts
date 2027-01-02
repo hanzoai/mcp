@@ -110,9 +110,9 @@ afterEach(() => {
 
 describe('zoo canonical registration & schema', () => {
   test('registers zoo in canonical 23-tool HIP-0300 surface with all 29 actions and 10 species', () => {
-    expect(CANONICAL_TOOL_NAMES).toHaveLength(23);
+    expect(CANONICAL_TOOL_NAMES).toHaveLength(25);
     expect(CANONICAL_TOOL_NAMES).toContain('zoo');
-    expect(allUnifiedTools).toHaveLength(23);
+    expect(allUnifiedTools).toHaveLength(25);
     expect(allUnifiedTools.filter((t) => t.name === 'zoo')).toHaveLength(1);
     expect(ZOO_SPECIES).toEqual([
       'zen', 'kai', 'enso', 'sekai', 'jin', 'satori', 'zoo', 'search', 'guard', 'agents',
@@ -232,7 +232,7 @@ describe('zoo actions over local HTTP mock server', () => {
         body: 'Independent BF16 and PTQ1_0 gates passed.',
         metrics: { propaganda_eval: 1.0, identity: 1.0 },
         commit_sha: 'abcdef1234567890',
-        receipt_url: 'https://api.hanzo.ai/v1/research/artifacts/abc',
+        receipt_url: 'https://api.hanzo.ai/v1/science/artifacts/abc',
         visibility: 'internal',
       }),
     );
@@ -246,7 +246,7 @@ describe('zoo actions over local HTTP mock server', () => {
       body: 'Independent BF16 and PTQ1_0 gates passed.',
       metrics: { propaganda_eval: 1.0, identity: 1.0 },
       commit_sha: 'abcdef1234567890',
-      receipt_url: 'https://api.hanzo.ai/v1/research/artifacts/abc',
+      receipt_url: 'https://api.hanzo.ai/v1/science/artifacts/abc',
       visibility: 'internal',
     });
 
