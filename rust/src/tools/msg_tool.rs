@@ -9,8 +9,11 @@
 //! A message is delivered, not fetched: [`Seat::fetch`] runs beside a tool call and [`put_first`]
 //! sets what came on its result. The place in the stream moves on once that result was written
 //! out, because a result that was cancelled was never seen.
+//!
+//! From a shell (`hanzo-mcp msg` and `jobs`) the sender is the signed-in person, not a session:
+//! the id the apps give them, and no card.
 
-use crate::hanzo_api::{HanzoApi, SIGNED_OUT_TEXT};
+use crate::hanzo_api::{claims, set_using, HanzoApi, SIGNED_OUT_TEXT};
 use crate::{Ctx, MCPTool, ToolResult};
 use anyhow::Result;
 use base64::Engine;
@@ -116,9 +119,14 @@ fn token(api: &HanzoApi) -> Result<String, Refusal> {
             return Ok(token.clone());
         }
     }
-    let token = api.require_key().map_err(Refusal::SignedOut)?;
+    let token = api.credential(None).map_err(Refusal::SignedOut)?.token;
     *held = Some((token.clone(), until(&token, now)));
     Ok(token)
+}
+
+/// `HANZO_ORG`: an organization, or `owner/name`.
+fn named() -> Option<String> {
+    std::env::var("HANZO_ORG").ok().map(|org| org.trim().to_string()).filter(|org| !org.is_empty())
 }
 
 async fn request(method: Method, path: &str, body: Option<&Value>) -> Result<Value, Refusal> {
@@ -126,10 +134,9 @@ async fn request(method: Method, path: &str, body: Option<&Value>) -> Result<Val
     let api = HanzoApi::from_env();
     let url = format!("{}{path}", api.base().trim_end_matches('/').trim_end_matches("/v1"));
     let mut request = HTTP.get_or_init(reqwest::Client::new).request(method, url).bearer_auth(token(&api)?).timeout(WAIT);
-    if let Ok(org) = std::env::var("HANZO_ORG") {
-        if !org.trim().is_empty() {
-            request = request.header("X-Org-Id", org.trim());
-        }
+    if let Some(named) = named() {
+        // `owner/name` picks a login; the organization is its owner.
+        request = request.header("X-Org-Id", named.split('/').next().unwrap_or_default());
     }
     if let Some(body) = body {
         request = request.json(body);
@@ -169,6 +176,64 @@ pub(crate) fn random(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     let _ = getrandom::getrandom(&mut b);
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The sender id of a person: from the IAM subject, as the apps make it (`personId`). Pure.
+pub fn person_id(user: &str) -> String {
+    // FNV-1a, 32 bit: short and stable; not a secret.
+    let hash = user.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    format!("person-{hash:08x}")
+}
+
+/// Whether `id` is a person's, as [`person_id`] makes it. Pure.
+pub(crate) fn is_person(id: &str) -> bool {
+    let hex = |s: &str| s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    id.strip_prefix("person-").is_some_and(hex)
+}
+
+/// Make this process the signed-in person's, for a command typed in a shell. Its id.
+pub(crate) async fn sign_in() -> Result<&'static str, Refusal> {
+    // The token is then that organization's login, whatever the CLI would pick by itself.
+    set_using(named());
+    let subject = claims(&token(&HanzoApi::from_env())?).and_then(|c| c["sub"].as_str().map(person_id));
+    let Some(id) = subject else {
+        let why = "an API key names no person: unset it and run `hanzo auth login`.";
+        return Err(Refusal::SignedOut(why.into()));
+    };
+    // Already set: this process is this person.
+    let _ = seat().id.set(id);
+    seat().join().await
+}
+
+/// One line of tab-separated fields, for grep and cut. A peer's text stays text: no control
+/// character reaches the terminal.
+pub fn line(fields: &[&str]) -> String {
+    let plain = |f: &&str| f.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    fields.iter().map(plain).collect::<Vec<_>>().join("\t") + "\n"
+}
+
+/// `hanzo-mcp msg`: who is here and the person's newest messages, or with `to` send `text`.
+pub async fn shell(to: Option<&str>, text: &[String]) -> Result<String, Refusal> {
+    let me = sign_in().await?;
+    if let Some(to) = to {
+        let sent = seat().act(&json!({ "to": to, "body": text.join(" ") })).await?;
+        return Ok(line(&["sent", sent["to"].as_str().unwrap_or("")]));
+    }
+    let (here, mut messages) = tokio::try_join!(who(), all("msg"))?;
+    messages.retain(|m| {
+        let said = m.data["body"].as_str().is_some_and(|body| !body.is_empty());
+        said && (m.name == me || m.name == "all" || m.data["from"] == me)
+    });
+    let mut out: String = here
+        .iter()
+        .filter(|p| p.id != me)
+        .map(|p| line(&["here", &p.id, &p.kind, &p.host, &p.cwd, &p.jobs.join(","), &p.seen]))
+        .collect();
+    for m in &messages[messages.len().saturating_sub(limit("page"))..] {
+        let (from, body) = (m.data["from"].as_str().unwrap_or(""), m.data["body"].as_str().unwrap_or(""));
+        out += &line(&["msg", &m.at, from, &m.name, body]);
+    }
+    Ok(out)
 }
 
 /// One record of a stream: whom it is to, or whose card it is, and what it says.
@@ -236,6 +301,19 @@ async fn read(stream: &str, seq: u64) -> Result<Vec<Entry>, Refusal> {
     Ok(found["messages"].as_array().into_iter().flatten().map(entry).collect())
 }
 
+/// Every record a stream keeps, oldest first.
+async fn all(stream: &str) -> Result<Vec<Entry>, Refusal> {
+    let mut records: Vec<Entry> = Vec::new();
+    loop {
+        let page = read(stream, records.last().map_or(1, |last| last.seq + 1)).await?;
+        let full = page.len() == limit("page");
+        records.extend(page);
+        if !full {
+            return Ok(records);
+        }
+    }
+}
+
 /// A session that is here.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Peer {
@@ -250,21 +328,13 @@ pub struct Peer {
 /// The sessions that are here, the latest heard from first.
 pub(crate) async fn who() -> Result<Vec<Peer>, Refusal> {
     let mut peers = BTreeMap::new();
-    let mut seq = 1;
-    loop {
-        let page = read("here", seq).await?;
-        for e in &page {
-            let text = |key: &str| e.data[key].as_str().unwrap_or("").to_string();
-            let jobs = e.data["jobs"].as_array().into_iter().flatten().filter_map(|j| j.as_str().map(String::from)).collect();
-            let peer = Peer {
-                id: e.name.clone(), kind: text("kind"), host: text("host"), cwd: text("cwd"), jobs, seen: e.at.clone(),
-            };
-            peers.insert(e.name.clone(), peer);
-        }
-        match page.last() {
-            Some(last) if page.len() == limit("page") => seq = last.seq + 1,
-            _ => break,
-        }
+    for e in all("here").await? {
+        let text = |key: &str| e.data[key].as_str().unwrap_or("").to_string();
+        let jobs = e.data["jobs"].as_array().into_iter().flatten().filter_map(|j| j.as_str().map(String::from)).collect();
+        let peer = Peer {
+            id: e.name.clone(), kind: text("kind"), host: text("host"), cwd: text("cwd"), jobs, seen: e.at.clone(),
+        };
+        peers.insert(e.name.clone(), peer);
     }
     let mut here: Vec<Peer> = peers.into_values().collect();
     here.sort_by(|a, b| b.seen.cmp(&a.seen));
@@ -274,8 +344,7 @@ pub(crate) async fn who() -> Result<Vec<Peer>, Refusal> {
 /// The one of `ids` that `to` names: itself, or the only one it is the start of. A person keeps
 /// one id and reads later, so a person need not be here. Pure.
 pub fn resolve(to: &str, ids: &[String]) -> Result<String, Refusal> {
-    let hex = |s: &str| s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    if to == "all" || ids.iter().any(|id| id == to) || to.strip_prefix("person-").is_some_and(hex) {
+    if to == "all" || ids.iter().any(|id| id == to) || is_person(to) {
         return Ok(to.to_string());
     }
     let fits: Vec<&String> = ids.iter().filter(|id| id.starts_with(to)).collect();
@@ -397,7 +466,9 @@ impl Seat {
     async fn card(&self, id: &str) -> Result<(), Refusal> {
         let card = {
             let state = self.state();
-            let kind = state.client.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "agent".into());
+            // A person in a shell has no card: only a connected session does.
+            let Some(client) = state.client.clone() else { return Ok(()) };
+            let kind = if client.is_empty() { "agent".into() } else { client };
             let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
             let host = super::attribution::detect_hostname().unwrap_or_default();
             let jobs: Vec<String> = state.jobs.keys().cloned().collect();

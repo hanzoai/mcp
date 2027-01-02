@@ -762,6 +762,10 @@ them as the **first** content block of its result (at most about 8 KB, the rest 
 is not the user. Nothing else in the result is rewritten. The place in the stream moves on once the result was written
 out. A session needs one reader, so both work over stdio only.
 
+A person has the same two in a shell: `hanzo-mcp msg [<id|all> <text>]` and `hanzo-mcp jobs
+[add|take|result|failed|back]` (`hanzo msg` and `hanzo jobs` pass their arguments here). The sender is the person's id,
+as the apps make it from the login's subject; no card is written, and each item is one tab-separated line.
+
 ## `schema/tools.json`: one tool surface
 
 `tools` is the definition, `differs` what an implementation advertises instead, `absent` what it lacks. Each

@@ -4,7 +4,7 @@
 //! same. A job is one task on a queue of its own name, so a claim is for that job and the queue
 //! gives it to one. The lease is renewed while the session works. Nothing is kept here.
 
-use super::msg_tool::{cloud, envelope, random, seat, who, Peer, Refusal};
+use super::msg_tool::{cloud, envelope, is_person, line, random, seat, sign_in, who, Peer, Refusal};
 use crate::{MCPTool, ToolResult};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -278,8 +278,11 @@ async fn end(id: &str, how: &str, said: String) -> Result<Value, Refusal> {
     if job.state != "taken" {
         return Err(Refusal::Conflict(format!("nobody has it; it is {}.", job.state)));
     }
-    if let Some(other) = now.peers.iter().find(|p| p.id != me && Some(&p.id) == job.by.as_ref()) {
-        return Err(Refusal::Conflict(format!("{} has it.", other.id)));
+    // Another's job while they are here. A person has no card, and keeps it all the same.
+    if let Some(other) = job.by.as_deref().filter(|by| *by != me) {
+        if is_person(other) || now.peers.iter().any(|p| p.id == other) {
+            return Err(Refusal::Conflict(format!("{other} has it.")));
+        }
     }
     let lease = lease(&now.tasks[id]);
     let task = match how {
@@ -299,6 +302,25 @@ async fn act(args: &Value) -> Result<Value, Refusal> {
         Request::Take(id) => tokio::spawn(take(id)).await.unwrap_or_else(|e| Err(Refusal::Refused(e.to_string()))),
         Request::End(id, how, said) => end(&id, how, said).await,
     }
+}
+
+/// A job on one line: id, state, holder, who added it, title, what it touches, goal, note.
+fn row(job: &Value) -> String {
+    let text = |key: &str| job[key].as_str().unwrap_or("");
+    let touches: Vec<&str> = job["touches"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let touches = touches.join(",");
+    line(&[text("id"), text("state"), text("by"), text("from"), text("title"), &touches, text("goal"), text("note")])
+}
+
+/// `hanzo-mcp jobs`: the tool's own request, as the signed-in person.
+pub async fn shell(args: Value) -> Result<String, Refusal> {
+    sign_in().await?;
+    let answer = act(&args).await?;
+    let jobs = match answer["jobs"].as_array() {
+        Some(all) => all.as_slice(),
+        None => std::slice::from_ref(&answer),
+    };
+    Ok(jobs.iter().map(row).collect())
 }
 
 #[derive(Default)]
