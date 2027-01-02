@@ -34,14 +34,37 @@ env:
   MACOS_SDK_SHA256: 'cd4f08a75577145b8f05245a2975f7c81401d75e9535dcffbb879ee1deefcbf4'
 
 jobs:
+  # The draft exists before the targets start, so parallel builds cannot each
+  # create one.
+  draft:
+    runs-on: [linux-amd64]
+    steps:
+      - name: Create the draft release
+        if: startsWith(github.ref, 'refs/tags/rust-v')
+        env:
+          TOKEN: ${{ secrets.GH_PAT }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$REPO"
+          auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
+          # /releases/tags/<tag> does not answer for a draft, so read the list.
+          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
+            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
+          [ -n "$id" ] || curl -fsS -X POST "${auth[@]}" \
+            -d "$(jq -nc --arg t "$TAG" '{tag_name:$t,name:("hanzo-mcp " + $t),draft:true,generate_release_notes:true}')" \
+            "$api/releases" >/dev/null
+
   build:
+    needs: draft
     strategy:
       # One target failing leaves the others uploaded to the draft, so a re-run
       # builds what is missing.
       fail-fast: false
-      # One at a time: five cross-builds on one runner host's disk at once is
-      # what the CLI's matrix measured taking the host down.
-      max-parallel: 1
+      # Each target has a worker with a disk of its own; three at once leaves
+      # room for other work.
+      max-parallel: 3
       matrix:
         include:
           - { target: linux-amd64,   triple: x86_64-unknown-linux-gnu,  bin: hanzo-mcp }
@@ -171,18 +194,9 @@ jobs:
           api="https://api.github.com/repos/$REPO"
           uploads="https://uploads.github.com/repos/$REPO"
           auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json")
-          # /releases/tags/<tag> does not answer for a draft, so read the list.
-          release_id() {
-            curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
-              | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty'
-          }
-          id="$(release_id)"
-          if [ -z "$id" ]; then
-            id="$(curl -fsS -X POST "${auth[@]}" \
-              -d "$(jq -nc --arg t "$TAG" '{tag_name:$t,name:("hanzo-mcp " + $t),draft:true,generate_release_notes:true}')" \
-              "$api/releases" | jq -r '.id // empty')"
-          fi
-          [ -n "$id" ] || { echo "::error::could not create or find release $TAG"; exit 1; }
+          id="$(curl -fsS "${auth[@]}" "$api/releases?per_page=100" \
+            | jq -r --arg t "$TAG" 'first(.[] | select(.tag_name == $t) | .id) // empty')"
+          [ -n "$id" ] || { echo "::error::no draft release for $TAG"; exit 1; }
           for f in "hanzo-mcp-${{ matrix.target }}.tar.gz" "hanzo-mcp-${{ matrix.target }}.tar.gz.sha256"; do
             # The same name twice is refused, so a re-run replaces its own file.
             old="$(curl -fsS "${auth[@]}" "$api/releases/$id/assets" | jq -r --arg n "$f" '.[] | select(.name==$n) | .id')"
