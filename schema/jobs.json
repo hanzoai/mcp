@@ -1,0 +1,64 @@
+{
+  "name": "jobs",
+  "description": "The work your organization's people and agents share. With no arguments: every job, who has it, what it touches and its state. {title, goal, touches, to} adds one. {id, take: true} takes it; taking is refused while another job holds something it touches. {id, result} finishes it, {id, failed: why} fails it, {id, back: why} returns it.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "description": "add: what is to be done"
+      },
+      "goal": {
+        "type": "string",
+        "description": "add: what done looks like"
+      },
+      "touches": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "add: the things it changes, for example sql-2 or hanzoai/cloud main"
+      },
+      "to": {
+        "type": "string",
+        "description": "add: the address it is for; anyone when absent"
+      },
+      "id": {
+        "type": "string",
+        "description": "take, finish: the job, for example ENG-14"
+      },
+      "take": {
+        "type": "boolean",
+        "description": "take the job"
+      },
+      "result": {
+        "type": "string",
+        "description": "finish: a link, a commit or a short text"
+      },
+      "failed": {
+        "type": "string",
+        "description": "finish: why it failed"
+      },
+      "back": {
+        "type": "string",
+        "description": "finish: why it goes back on the queue"
+      }
+    },
+    "required": []
+  },
+  "limits": {
+    "title": 256,
+    "text": 6144,
+    "touches": 16,
+    "touch": 128
+  },
+  "patterns": {
+    "id": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+  },
+  "cloud": {
+    "list": "GET /v1/jobs",
+    "add": "POST /v1/jobs {title, goal, touches, to}",
+    "take": "POST /v1/jobs/{id}/take {session}",
+    "done": "POST /v1/jobs/{id}/done {session, result | failed | back}"
+  }
+}

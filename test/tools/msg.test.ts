@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { allUnifiedTools } from '../../src/tools/unified/index.js';
 import { Seat, block, msgTool, putFirst, wellFormed } from '../../src/tools/msg.js';
+import { jobsTool, parse } from '../../src/tools/jobs.js';
 
 const here = path.resolve('schema');
 const mail: { to: string; message: any; acked: boolean }[] = [];
@@ -53,7 +54,7 @@ afterAll(() => {
 });
 
 const seat = (name: string) => {
-  const s = new Seat(path.join(dir, name));
+  const s = new Seat(path.join(dir, name), 0);
   s.connect('claude-code');
   return s;
 };
@@ -61,17 +62,18 @@ const data = async (s: Seat, args: Record<string, unknown>) => JSON.parse((await
 const plain = async () => ({ content: [{ type: 'text' as const, text: '{"n":123456789012345678901}' }] });
 
 describe('msg', () => {
-  test('delivery goes first and is acknowledged by the next call', async () => {
+  test('delivery goes first, holds nothing up and is acknowledged with the next ask', async () => {
     const a = seat('a');
     const b = seat('b');
     const to = await b.join();
     expect((await data(a, { to, body: 'hello' })).ok).toBe(true);
+    await b.ask();
     const result = await b.answer(plain);
     expect(JSON.parse(result.content[0].text!).msg.messages[0].parts[0].text).toBe('hello');
     expect(result.content[1].text).toBe('{"n":123456789012345678901}');
     b.written(JSON.stringify(result));
     expect(mail[0].acked).toBe(false);
-    expect((await b.answer(plain)).content).toHaveLength(1);
+    await b.ask();
     expect(mail[0].acked).toBe(true);
   });
 
@@ -95,7 +97,25 @@ describe('msg', () => {
   });
 });
 
+describe('jobs', () => {
+  test('a request is one thing', () => {
+    expect(parse({})).toEqual({ kind: 'list' });
+    expect(parse({ id: 'ENG-14', take: true })).toEqual({ kind: 'take', id: 'ENG-14' });
+    expect(parse({ id: 'ENG-14', back: 'why' })).toEqual({ kind: 'done', id: 'ENG-14', end: 'back', text: 'why' });
+    for (const bad of [{ id: '../x', take: true }, { id: 'ENG-14' }, { id: 'ENG-14', take: true, result: 'r' }, { take: true }, { goal: 'g' }]) {
+      expect(() => parse(bad)).toThrow();
+    }
+  });
+});
+
 describe('parity', () => {
+  test('jobs is listed with exactly the schema that defines it', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(here, 'jobs.json'), 'utf-8'));
+    expect(fs.readFileSync(path.resolve('src/tools/jobs.json'), 'utf-8')).toBe(fs.readFileSync(path.join(here, 'jobs.json'), 'utf-8'));
+    expect(jobsTool.description).toBe(schema.description);
+    expect(jobsTool.inputSchema).toEqual(schema.inputSchema);
+  });
+
   test('msg is listed with exactly the schema that defines it', () => {
     const schema = JSON.parse(fs.readFileSync(path.join(here, 'msg.json'), 'utf-8'));
     expect(fs.readFileSync(path.resolve('src/tools/msg.json'), 'utf-8')).toBe(fs.readFileSync(path.join(here, 'msg.json'), 'utf-8'));

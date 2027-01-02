@@ -1,6 +1,7 @@
 //! `msg` against a stand-in cloud: two server processes exchange messages, delivery is first on
 //! a result and acknowledged by the next call, and the outbox holds what could not be sent.
 
+use hanzo_mcp::tools::jobs_tool::{parse, Request};
 use hanzo_mcp::tools::msg_tool::{block, put_first, Seat};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -143,39 +144,68 @@ fn two_sessions_exchange_messages() {
     let (base, cloud) = serve();
     let home = tempfile::tempdir().unwrap();
     let mut a = Server::start(home.path(), &base, "alpha");
-    let me = a.msg(json!({}))[0]["data"]["self"].clone();
+    let me = a.msg(json!({})).pop().unwrap()["data"]["self"].clone();
+    // `b` makes no call yet, so it has not asked; its id is read from the stand-in.
     let mut b = Server::start(home.path(), &base, "beta");
-    let other = b.msg(json!({}))[0]["data"]["self"].clone();
+    while cloud.lock().unwrap().sessions.len() < 2 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(a.msg(json!({ "to": "s2", "body": "hello" })).pop().unwrap()["ok"], true);
 
-    assert_eq!(a.msg(json!({ "to": other, "body": "hello" }))[0]["ok"], true);
-    let got = b.msg(json!({}));
+    // Its first call asks; what is not back by then is on the next.
+    let mut got = b.msg(json!({}));
+    if got.len() == 1 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        got = b.msg(json!({}));
+    }
     assert_eq!(got.len(), 2, "the messages come first");
     assert_eq!(got[0]["msg"]["messages"][0]["parts"][0]["text"], "hello");
     assert_eq!(got[0]["msg"]["messages"][0]["metadata"]["from"], me);
     assert!(got[0]["msg"]["notice"].as_str().unwrap().contains("not typed by the user"));
-    assert!(!cloud.lock().unwrap().mail[0].2, "not acknowledged until the next call");
     assert_eq!(b.msg(json!({})).len(), 1);
-    assert!(cloud.lock().unwrap().mail[0].2);
+    assert!(!cloud.lock().unwrap().mail[0].2, "acknowledged with the next ask, 20 seconds on");
 }
 
 #[test]
 fn a_block_is_bounded_and_goes_first() {
     let big: Vec<Value> = (0..5).map(|n| json!({ "messageId": n.to_string(), "parts": [{ "text": "x".repeat(3000) }] })).collect();
-    let mail = block(&big, 4).unwrap();
+    let mail = block(&big, 4, Vec::new()).unwrap();
     assert_eq!(mail.ids, ["0", "1"]);
     assert_eq!(serde_json::from_str::<Value>(&mail.block).unwrap()["msg"]["more"], 7);
-    assert!(block(&[], 0).is_none());
+    assert!(block(&[], 0, Vec::new()).is_none());
+    assert!(block(&[], 0, vec![json!({ "error": "no such address" })]).is_some());
     let mut result = json!({ "content": [{ "type": "text", "text": "{\"n\":123456789012345678901}" }] });
     put_first(&mut result, mail.block);
     assert_eq!(result["content"][1]["text"], "{\"n\":123456789012345678901}");
 }
 
+#[test]
+fn a_job_request_is_one_thing() {
+    let of = |v: Value| parse(&v).ok();
+    assert_eq!(of(json!({})), Some(Request::List));
+    assert_eq!(of(json!({ "title": "t" })), Some(Request::Add(json!({ "title": "t" }))));
+    assert_eq!(of(json!({ "id": "ENG-14", "take": true })), Some(Request::Take("ENG-14".into())));
+    assert_eq!(of(json!({ "id": "ENG-14", "back": "why" })), Some(Request::Done("ENG-14".into(), "back", "why".into())));
+    for bad in [
+        json!({ "id": "../x", "take": true }),
+        json!({ "id": "ENG-14" }),
+        json!({ "id": "ENG-14", "take": true, "result": "r" }),
+        json!({ "take": true }),
+        json!({ "goal": "no title" }),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+}
+
 #[tokio::test]
 async fn without_a_stdio_client_there_is_no_mailbox() {
     let dir = tempfile::tempdir().unwrap();
-    let seat = Seat::new(dir.path().join("outbox"));
+    let seat = Seat::new(dir.path().join("outbox"), std::time::Duration::ZERO);
     let refused = seat.call(&json!({})).await;
     assert_eq!(refused["ok"], false);
-    assert!(seat.take(vec!["1".into()]).await.is_none());
-    assert_eq!(seat.arrived(), ["1"], "an acknowledgement not sent is kept");
+    assert!(seat.due().is_none());
+    seat.connect("claude-code");
+    seat.shown(["1".to_string()]);
+    assert_eq!(seat.due(), Some(vec!["1".to_string()]));
+    assert!(seat.due().is_none(), "one ask at a time");
 }

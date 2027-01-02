@@ -1,6 +1,6 @@
 {
  "about": "The tool surface of every Hanzo MCP server. `tools` is the definition; `differs` is what an implementation still advertises instead, and `absent` what it lacks. Each repository tests its server against this file. Python shows actions only where its schema or description names them.",
- "order": ["fs", "shell", "repl", "code", "git", "fetch", "workspace", "browser", "computer", "ui", "kai", "think", "plan", "memory", "msg", "tasks", "tracker", "coding", "research", "science", "rsi", "skills", "zoo", "hanzo"],
+ "order": ["fs", "shell", "repl", "code", "git", "fetch", "workspace", "browser", "computer", "ui", "kai", "think", "plan", "memory", "msg", "jobs", "tasks", "tracker", "coding", "research", "science", "rsi", "skills", "zoo", "hanzo"],
  "tools": {
   "fs": {"actions": ["apply_patch", "help", "list", "mkdir", "mv", "patch", "read", "rm", "search_text", "stat", "write"], "params": ["base_hash", "confirm", "content", "cursor", "depth", "destination", "encoding", "glob", "input", "limit", "new_text", "offset", "old_text", "pattern", "uri"]},
   "shell": {"actions": ["exec", "help", "kill", "logs", "npx", "ps", "uvx", "wait"], "params": ["args", "command", "cwd", "env", "filter", "package", "proc_id", "shell", "signal", "tail", "timeout", "timeout_ms", "workdir"]},
@@ -17,6 +17,7 @@
   "plan": {"actions": ["clear", "get", "help", "update"], "params": ["error", "name", "output", "status", "step_id", "step_index", "steps"]},
   "memory": {"actions": ["clear", "create", "delete", "export", "facts", "help", "history", "import", "kb", "list", "manage", "merge", "namespaces", "recall", "stats", "summarize", "tag", "untag", "update"], "params": ["content", "creations", "data", "deletions", "description", "facts", "id", "ids", "kb_name", "key", "limit", "metadata", "namespace", "queries", "query", "scope", "statement", "statements", "sub_action", "tag", "topic", "ttl", "updates"]},
   "msg": {"actions": [], "params": ["body", "to"]},
+  "jobs": {"actions": [], "params": ["back", "failed", "goal", "id", "result", "take", "title", "to", "touches"]},
   "tasks": {"actions": ["add", "clear", "help", "list", "remove", "update"], "params": ["id", "priority", "status", "text"]},
   "tracker": {"actions": ["boards", "create", "issues", "update", "workspaces"], "params": ["assignee", "description", "extRef", "key", "kind", "labels", "number", "priority", "repo", "session", "source", "status", "title", "workspace"]},
   "coding": {"actions": ["artifacts", "blob", "changes", "extend", "merge", "progress", "pull", "start", "steer", "stop", "tree"], "params": ["after", "agentRef", "base", "body", "branch", "budget_micro_usd", "desktop", "draft", "effort", "idempotency_key", "issue", "mode", "model", "path", "project", "prompt", "pull", "repo", "seconds", "session", "targetId", "text", "timeoutSeconds", "title", "tool"]},

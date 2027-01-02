@@ -1,7 +1,7 @@
 /**
- * HIP-0300: Canonical 24-Tool MCP Surface ("One and One Way to Do Everything")
+ * HIP-0300: Canonical 25-Tool MCP Surface ("One and One Way to Do Everything")
  *
- * Exact same 24 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
+ * Exact same 25 orthogonal tools across Rust (`hanzo-mcp`), TypeScript (`@hanzo/mcp`),
  * and Python (`hanzo-mcp`):
  *   fs, shell, repl, code, git, fetch, workspace, browser, computer, ui,
  *   kai, think, plan, memory, tasks, tracker, coding, research, rsi, skills, zoo, hanzo
@@ -28,6 +28,7 @@ import { planTool } from '../plan.js';
 import { memoryTool } from '../memory.js';
 import { tasksTool } from '../tasks.js';
 import { msgTool } from '../msg.js';
+import { jobsTool } from '../jobs.js';
 import { trackerTool, trackerTools } from '../tracker.js';
 import { codingTool } from '../coding.js';
 import { researchTool } from '../research.js';
@@ -85,6 +86,7 @@ export const CANONICAL_TOOL_NAMES = [
   'plan',
   'memory',
   'msg',
+  'jobs',
   'tasks',
   'tracker',
   'coding',
@@ -117,6 +119,7 @@ export const optionalTools: Tool[] = [
   planTool,
   memoryTool,
   msgTool,
+  jobsTool,
   tasksTool,
   trackerTool,
   codingTool,
@@ -128,7 +131,7 @@ export const optionalTools: Tool[] = [
   hanzoTool,
 ];
 
-// The exact 24-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
+// The exact 25-tool canonical surface, ordered identically to Rust CANONICAL_TOOLS
 export const allUnifiedTools: Tool[] = [
   fsTool,
   execTool,
@@ -145,6 +148,7 @@ export const allUnifiedTools: Tool[] = [
   planTool,
   memoryTool,
   msgTool,
+  jobsTool,
   tasksTool,
   trackerTool,
   codingTool,

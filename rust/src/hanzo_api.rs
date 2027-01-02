@@ -342,6 +342,11 @@ impl HanzoApi {
     }
 
     /// Whether an API key was resolved. Tools surface a clear error when false.
+    /// The API this client calls, without a trailing `/v1`.
+    pub(crate) fn base(&self) -> &str {
+        &self.base_url
+    }
+
     pub fn has_key(&self) -> bool {
         self.key().is_some()
     }

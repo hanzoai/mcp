@@ -314,8 +314,12 @@ impl MCPServer {
                 None
             };
 
-            // Taken as the call arrives: what an earlier result showed has now been seen.
-            let ack = direct_call.as_ref().map(|_| msg_tool::seat().arrived());
+            // A tool call is the one occasion to ask for messages; nothing waits for the answer.
+            if direct_call.is_some() {
+                if let Some(ack) = msg_tool::seat().due() {
+                    tokio::spawn(msg_tool::seat().fetch(ack));
+                }
+            }
 
             let (handler, tools_clone, out, in_flight, slots) = (
                 handler.clone(),
@@ -331,15 +335,12 @@ impl MCPServer {
                     answer = async {
                         let _slot = slots.acquire_owned().await.ok();
                         if let Some((tool_name, tool_params)) = direct_call {
-                            let (mut result_val, mail) = tokio::join!(
-                                execute_tool_call(&tools_clone, &tool_name, tool_params, &ctx),
-                                msg_tool::seat().take(ack.unwrap_or_default()),
-                            );
-                            let ids = mail.map(|mail| {
+                            let mut result_val = execute_tool_call(&tools_clone, &tool_name, tool_params, &ctx).await;
+                            let mail = msg_tool::seat().carry().map(|mail| {
                                 msg_tool::put_first(&mut result_val, mail.block);
-                                mail.ids
+                                (mail.ids, mail.failed)
                             });
-                            (id.as_ref().map(|id_json| format_jsonrpc_result(id_json, &result_val)), ids)
+                            (id.as_ref().map(|id_json| format_jsonrpc_result(id_json, &result_val)), mail)
                         } else {
                             (handler.handle_request(&line, ctx).await, None)
                         }
@@ -348,12 +349,15 @@ impl MCPServer {
                 if let (Some(id), Ok(mut map)) = (&id, in_flight.lock()) {
                     map.remove(id);
                 }
-                // A cancelled request is not answered, so its messages were not shown.
-                let (answer, ids) = answer;
-                if let Some(answer) = answer.filter(|_| !cancel.is_cancelled()) {
-                    if out.send(answer).is_ok() {
-                        msg_tool::seat().shown(ids.unwrap_or_default());
-                    }
+                // A cancelled request is not answered, so what it carried was not shown.
+                let (answer, mail) = answer;
+                let sent = answer
+                    .filter(|_| !cancel.is_cancelled())
+                    .is_some_and(|answer| out.send(answer).is_ok());
+                match mail {
+                    Some((ids, _)) if sent => msg_tool::seat().shown(ids),
+                    Some((_, failed)) => msg_tool::seat().unsent(failed),
+                    None => {}
                 }
             });
             while running.try_join_next().is_some() {}

@@ -92,7 +92,7 @@ const sent = (i: number) => JSON.parse(recorded[i].body);
 
 describe('the tool surface', () => {
   test('science has one set of actions and research takes a question only', () => {
-    expect(CANONICAL_TOOL_NAMES).toHaveLength(24);
+    expect(CANONICAL_TOOL_NAMES).toHaveLength(25);
     expect(CANONICAL_TOOL_NAMES).toContain('science');
     expect(CANONICAL_TOOL_NAMES).toContain('research');
     expect(scienceTool.inputSchema.properties.action.enum).toEqual([...SCIENCE_ACTIONS]);

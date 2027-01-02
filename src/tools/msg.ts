@@ -16,13 +16,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Tool, ToolResult } from '../types/index.js';
-import { SignedOut, hanzoFetch, requireHanzoToken, resolveHanzoApiBase, applyHanzoOrgHeader } from './hanzo-auth.js';
+import { SIGNED_OUT_TEXT, requireHanzoToken, resolveHanzoApiBase, applyHanzoOrgHeader } from './hanzo-auth.js';
 import schema from './msg.json';
 
 const LIMITS = schema.limits;
-const TAKE_MS = 2000;
-const SEND_MS = 10000;
-const AWAY_MS = 60000;
+const WAIT_MS = 10000;
 
 export type Code = 'INVALID_ARGS' | 'SIGNED_OUT' | 'UPSTREAM' | 'UNREACHABLE';
 
@@ -36,8 +34,12 @@ export class Refusal extends Error {
 /** Text with each lone surrogate replaced, so that it is valid Unicode. */
 export const wellFormed = (s: string) => s.replace(/\p{Surrogate}/gu, '\uFFFD');
 
-/** The block for `messages`, with as many as fit its size (always one), the rest counted. Pure. */
-export function block(messages: any[], more: number): { text: string; ids: string[] } | undefined {
+/** What goes on one result: the block, the ids of the messages in it, and the refusals it reports. */
+export interface Mail { text: string; ids: string[]; failed: object[] }
+
+/** The block for `messages`, with as many as fit its size (always one), the rest counted, and
+ *  for `failed`, the queued messages the cloud refused. Pure. */
+export function block(messages: any[], more: number, failed: object[] = []): Mail | undefined {
   const carried: any[] = [];
   let size = 0;
   for (const m of messages) {
@@ -45,30 +47,51 @@ export function block(messages: any[], more: number): { text: string; ids: strin
     if (carried.length && size > LIMITS.block) break;
     carried.push(m);
   }
-  if (!carried.length) return undefined;
+  if (!carried.length && !failed.length) return undefined;
   const ids = carried.map((m) => m.messageId).filter((id): id is string => typeof id === 'string');
-  const text = JSON.stringify({ msg: { notice: schema.notice, messages: carried, more: more + messages.length - carried.length } });
-  return { text, ids };
+  const body = { notice: schema.notice, messages: carried, more: more + messages.length - carried.length };
+  return { text: JSON.stringify({ msg: failed.length ? { ...body, failed } : body }), ids, failed };
 }
 
 /** Set the block as the first content block; the result's own blocks are not rewritten. */
 export const putFirst = (result: ToolResult, text: string): ToolResult =>
   ({ ...result, content: [{ type: 'text', text }, ...result.content] });
 
-async function cloud(method: 'GET' | 'POST', route: string, body: object | undefined, ms: number): Promise<any> {
-  const auth = requireHanzoToken();
-  if (!auth.ok) throw new Refusal('SIGNED_OUT', auth.error);
-  const headers = applyHanzoOrgHeader({ Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' });
+/** The login's token, kept until it expires rather than asked of the CLI on every request. */
+let held: { token: string; until: number } | undefined;
+
+/** When `token` stops being used: half a minute before its `exp`, or in a minute without one. */
+function until(token: string): number {
+  try {
+    const exp = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')).exp;
+    if (typeof exp === 'number') return (exp - 30) * 1000;
+  } catch {
+    // Not a JWT.
+  }
+  return Date.now() + 60000;
+}
+
+/** One request to Hanzo Cloud, as the signed-in person. */
+export async function cloud(method: 'GET' | 'POST', route: string, body?: object): Promise<any> {
+  if (!held || Date.now() >= held.until) {
+    const auth = requireHanzoToken();
+    if (!auth.ok) throw new Refusal('SIGNED_OUT', auth.error);
+    held = { token: auth.token, until: until(auth.token) };
+  }
+  const headers = applyHanzoOrgHeader({ Authorization: `Bearer ${held.token}`, 'Content-Type': 'application/json' });
   let res: Response;
   let text: string;
   try {
-    res = await hanzoFetch(`${resolveHanzoApiBase()}${route}`, {
-      method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(ms),
+    res = await fetch(`${resolveHanzoApiBase()}${route}`, {
+      method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(WAIT_MS),
     });
     text = await res.text();
   } catch (e: any) {
-    if (e instanceof SignedOut) throw new Refusal('SIGNED_OUT', e.message);
     throw new Refusal('UNREACHABLE', `Hanzo Cloud could not be reached: ${e.message}.`);
+  }
+  if (res.status === 401) {
+    held = undefined;
+    throw new Refusal('SIGNED_OUT', SIGNED_OUT_TEXT);
   }
   if (res.status >= 500) throw new Refusal('UNREACHABLE', `Hanzo Cloud could not be reached: ${res.status}.`);
   if (!res.ok) throw new Refusal('UPSTREAM', `${res.status}: ${text.slice(0, 200)}`);
@@ -87,9 +110,24 @@ export class Seat {
   private shownIds = new Set<string>();
   /** Ids on results not yet written out. */
   private readonly sending = new Set<string>();
-  private awayAt = 0;
+  private askedAt = -Infinity;
+  private asking?: Promise<void>;
+  /** Fetched and not yet on a result. */
+  private messages: any[] = [];
+  private more = 0;
+  private failed: object[] = [];
 
-  constructor(readonly outbox: string) {}
+  constructor(private readonly root: string, private readonly every: number = LIMITS.every) {}
+
+  /** The outbox of this session's name, so that a restart finds what it queued. */
+  private get outbox(): string {
+    const name = `${path.basename(process.cwd())}-${this.client ?? ''}`.toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 64);
+    return path.join(this.root, name);
+  }
+
+  get session(): string | undefined {
+    return this.id;
+  }
 
   /** A stdio client connected: this process has one reader, so it may have a mailbox. */
   connect(client: string): void {
@@ -102,16 +140,9 @@ export class Seat {
     if (this.client === undefined) throw new Refusal('UPSTREAM', 'msg works over stdio, where a mailbox has one reader.');
     const cwd = process.cwd();
     const kind = this.client || 'agent';
-    const answer = await cloud('POST', '/v1/msg/join', { name: `${path.basename(cwd) || 'root'}-${kind}`, kind, cwd }, TAKE_MS);
+    const answer = await cloud('POST', '/v1/msg/join', { name: `${path.basename(cwd) || 'root'}-${kind}`, kind, cwd });
     if (typeof answer.id !== 'string') throw new Refusal('UPSTREAM', 'the cloud gave this session no id.');
     return (this.id = answer.id as string);
-  }
-
-  /** A call arrived: what earlier results showed is now to be acknowledged. */
-  arrived(): string[] {
-    const ids = [...this.shownIds];
-    this.shownIds = new Set();
-    return ids;
   }
 
   /** `output` has been written out: the messages it carries were shown. */
@@ -152,38 +183,57 @@ export class Seat {
         continue;
       }
       try {
-        await cloud('POST', '/v1/msg/send', { ...record, session }, SEND_MS);
+        await cloud('POST', '/v1/msg/send', { ...record, session });
       } catch (e: any) {
         if (e.code !== 'UPSTREAM') throw e;
-        // Refused for good; keeping it would refuse it forever.
-        console.error(`msg: dropped an unsent message: ${e.message}`);
+        const { messageId, to } = record as { messageId?: string; to?: string };
+        this.failed.push({ messageId, to, error: e.message });
       }
       fs.rmSync(at, { force: true });
     }
   }
 
-  /** Acknowledge `ack` and fetch what waits. Never fails a tool call. */
-  async take(ack: string[]): Promise<{ text: string; ids: string[] } | undefined> {
-    const keep = () => ack.forEach((id) => this.shownIds.add(id));
-    if (this.client === undefined || Date.now() - this.awayAt < AWAY_MS) {
-      keep();
+  /**
+   * Ask for messages if this tool call is to: at most once in `every`, one ask at a time, and
+   * none while some still wait for a result. Nothing waits for the answer.
+   */
+  ask(): Promise<void> | undefined {
+    if (this.client === undefined || this.asking || this.messages.length || Date.now() - this.askedAt < this.every) {
       return undefined;
     }
-    try {
-      const session = await this.join();
-      await this.flush(session);
-      const answer = await cloud('POST', '/v1/msg/take', { session, ack, bytes: LIMITS.block }, TAKE_MS);
-      return block(Array.isArray(answer.messages) ? answer.messages : [], Number(answer.more) || 0);
-    } catch (e: any) {
-      if (e.code === 'UNREACHABLE') this.awayAt = Date.now();
-      keep();
-      return undefined;
-    }
+    this.askedAt = Date.now();
+    const ack = [...this.shownIds];
+    this.shownIds = new Set();
+    this.asking = (async () => {
+      try {
+        const session = await this.join();
+        await this.flush(session);
+        const answer = await cloud('POST', '/v1/msg/take', { session, ack, bytes: LIMITS.block });
+        this.messages = Array.isArray(answer.messages) ? answer.messages : [];
+        this.more = Number(answer.more) || 0;
+      } catch {
+        ack.forEach((id) => this.shownIds.add(id));
+      } finally {
+        this.asking = undefined;
+      }
+    })();
+    return this.asking;
   }
 
-  /** Run one tool call with its messages fetched beside it. */
+  /** What has arrived, for the result at hand. What does not fit is given again by the cloud. */
+  carry(): Mail | undefined {
+    const mail = block(this.messages, this.more, this.failed);
+    this.messages = [];
+    this.more = 0;
+    this.failed = [];
+    return mail;
+  }
+
+  /** Run one tool call; put what has arrived by the time it is done first on its result. */
   async answer(call: () => Promise<ToolResult>): Promise<ToolResult> {
-    const [result, mail] = await Promise.all([call(), this.take(this.arrived())]);
+    void this.ask();
+    const result = await call();
+    const mail = this.carry();
     if (!mail) return result;
     mail.ids.forEach((id) => this.sending.add(id));
     return putFirst(result, mail.text);
@@ -193,7 +243,7 @@ export class Seat {
     if (this.client === undefined) throw new Refusal('UPSTREAM', 'msg works over stdio, where a mailbox has one reader.');
     if (args.to === undefined && args.body === undefined) {
       const self = await this.join();
-      return { ...(await cloud('GET', '/v1/msg/who', undefined, SEND_MS)), self };
+      return { ...(await cloud('GET', '/v1/msg/who')), self };
     }
     const text = (key: 'to' | 'body'): string => {
       const v = args[key];
@@ -205,7 +255,7 @@ export class Seat {
     try {
       const session = await this.join();
       await this.flush(session);
-      return await cloud('POST', '/v1/msg/send', { ...record, session }, SEND_MS);
+      return await cloud('POST', '/v1/msg/send', { ...record, session });
     } catch (e: any) {
       if (e.code !== 'UNREACHABLE') throw e;
       if (this.queued().length >= LIMITS.outbox) throw new Refusal('UNREACHABLE', `${e.message} The outbox is full.`);

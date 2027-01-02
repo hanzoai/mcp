@@ -78,10 +78,10 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
     it('preserves the exact 23 canonical top-level tools without registering fake per-app tools', async () => {
       const tools = getConfiguredTools({});
       expect(tools.map((t) => t.name)).toEqual([...CANONICAL_TOOL_NAMES]);
-      expect(tools).toHaveLength(24);
+      expect(tools).toHaveLength(25);
 
       const server = await createMCPServer({ name: 'test-99-apps', version: '1.0.0' });
-      expect(server.tools).toHaveLength(24);
+      expect(server.tools).toHaveLength(25);
       // Must NOT register unimplemented per-app top-level tools
       for (const fakeName of ['docs', 'sheets', 'slides', 'pdf', 'film', 'cad', '3d', 'maps', 'apps_list']) {
         expect(server.tools.some((t) => t.name === fakeName)).toBe(false);
@@ -131,7 +131,7 @@ describe('HIP-0300 / HIP-1418 99-App Unified MCP Discovery & Launch Registry (Is
       expect(data.honesty_guarantee).toEqual({
         advertises_unimplemented_tools: false,
         placeholder_tools_registered: 0,
-        top_level_canonical_tool_count: 24,
+        top_level_canonical_tool_count: 25,
       });
 
       // Exact same output via hanzo(resource="apps", action="app_coverage")

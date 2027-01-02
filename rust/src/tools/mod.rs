@@ -55,12 +55,14 @@ pub mod kai_suite_tool;
 pub mod repl_tool;
 pub mod rsi_tool;
 pub mod msg_tool;
+pub mod jobs_tool;
 mod zoo_builders;
 pub mod zoo_schema;
 pub mod zoo_tool;
 
 // Re-export tools — HIP-0300 canonical names
 pub use msg_tool::MsgTool;
+pub use jobs_tool::JobsTool;
 pub use fs_tool::{FsTool, FsToolArgs, FsToolDefinition};
 pub use exec_tool::{ExecTool, ExecToolArgs, ExecToolDefinition};
 pub use verdict::{Classify, Risk, Verdict};
@@ -148,7 +150,7 @@ pub(crate) fn refused(tool: &str, action: &str, e: &anyhow::Error) -> Option<cra
 /// Tool category for organization
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolCategory {
-    /// Core & Canonical HIP-0300 tools (24 orthogonal tools)
+    /// Core & Canonical HIP-0300 tools (25 orthogonal tools)
     FileSystem,    // fs
     Execution,     // exec
     Repl,          // repl
@@ -164,6 +166,7 @@ pub enum ToolCategory {
     Planning,      // plan
     Memory,        // memory
     Message,       // msg
+    Jobs,          // jobs
     Tasks,         // tasks
     Tracker,       // tracker
     Coding,        // coding
@@ -183,7 +186,7 @@ pub struct ToolEntry {
     pub category: ToolCategory,
 }
 
-/// Get all available tools (HIP-0300 canonical 24-tool surface)
+/// Get all available tools (HIP-0300 canonical 25-tool surface)
 pub fn list_tools() -> Vec<ToolEntry> {
     vec![
         ToolEntry { name: "fs".into(), description: "Local filesystem & native tgrep search".into(), category: ToolCategory::FileSystem },
@@ -201,6 +204,7 @@ pub fn list_tools() -> Vec<ToolEntry> {
         ToolEntry { name: "plan".into(), description: "Execution plan creation & step tracking".into(), category: ToolCategory::Planning },
         ToolEntry { name: "memory".into(), description: "Persistent memory & recall".into(), category: ToolCategory::Memory },
         ToolEntry { name: "msg".into(), description: "Messages between agent sessions".into(), category: ToolCategory::Message },
+        ToolEntry { name: "jobs".into(), description: "Shared work of the organization".into(), category: ToolCategory::Jobs },
         ToolEntry { name: "tasks".into(), description: "Local private session todo list".into(), category: ToolCategory::Tasks },
         ToolEntry { name: "tracker".into(), description: "Cloud /v1/tracker boards & work items".into(), category: ToolCategory::Tracker },
         ToolEntry { name: "coding".into(), description: "Cloud /v1/dev/runs autonomous runs".into(), category: ToolCategory::Coding },
@@ -225,7 +229,7 @@ pub fn parity_status() -> serde_json::Value {
             "backend": "https://api.hanzo.ai",
             "auth": "HANZO_API_KEY / HANZO_USER_KEY, else hanzo auth token"
         },
-        "notes": "Canonical 24-tool HIP-0300 surface (one and one way to do everything) identical across Rust, TypeScript, and Python."
+        "notes": "Canonical 25-tool HIP-0300 surface (one and one way to do everything) identical across Rust, TypeScript, and Python."
     })
 }
 
@@ -236,7 +240,7 @@ mod tests {
     #[test]
     fn test_list_tools() {
         let tools = list_tools();
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 25);
 
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names.as_slice(), crate::CANONICAL_TOOLS);
@@ -245,7 +249,7 @@ mod tests {
     #[test]
     fn test_parity_status() {
         let status = parity_status();
-        assert_eq!(status["tools_implemented"], 24);
+        assert_eq!(status["tools_implemented"], 25);
         assert_eq!(status["hip"], "0300");
     }
 }
