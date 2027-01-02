@@ -1,4 +1,5 @@
 use crate::context::Ctx;
+use crate::tools::msg_tool;
 use crate::{Config, ToolRegistry};
 use anyhow::Result;
 use jsonrpc_core::{MetaIoHandler, Params};
@@ -194,7 +195,13 @@ impl MCPServer {
             }
 
             if method == Some("initialize") {
-                if let Some(info) = message.as_ref().and_then(extract_client_info) {
+                let info = message.as_ref().and_then(extract_client_info);
+                // The session enters the directory when its client connects. A store that
+                // cannot be written leaves the server working, and `msg` says why.
+                if let Err(e) = msg_tool::seat().join(info.as_deref().unwrap_or("")) {
+                    log::warn!("[msg] not listed: {}", e.message);
+                }
+                if let Some(info) = info {
                     if let Ok(mut guard) = client_info.lock() {
                         *guard = Some(info);
                     }
@@ -338,6 +345,7 @@ impl MCPServer {
         }
 
         while running.join_next().await.is_some() {}
+        msg_tool::seat().leave();
         drop(out);
         // Every answer is queued by now. A sender some tool still holds would keep the writer
         // open, so it gets a moment to flush, not forever.
@@ -392,6 +400,20 @@ impl MCPServer {
 }
 
 async fn execute_tool_call(
+    tools: &Arc<RwLock<ToolRegistry>>,
+    tool_name: &str,
+    tool_params: Value,
+    ctx: &Ctx,
+) -> Value {
+    let seat = msg_tool::seat();
+    let busy = seat.busy();
+    let mut answer = call(tools, tool_name, tool_params, ctx).await;
+    drop(busy);
+    msg_tool::stamp(&mut answer, seat.unread());
+    answer
+}
+
+async fn call(
     tools: &Arc<RwLock<ToolRegistry>>,
     tool_name: &str,
     tool_params: Value,

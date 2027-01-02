@@ -72,8 +72,8 @@ async fn research_asks_the_one_door_and_folds_the_stream() {
 async fn science_and_research_are_advertised() {
     let registry = ToolRegistry::with_defaults();
     let advertised = registry.get_definitions();
-    assert_eq!(advertised.len(), 23);
-    assert_eq!(CANONICAL_TOOLS.len(), 23);
+    assert_eq!(advertised.len(), 24);
+    assert_eq!(CANONICAL_TOOLS.len(), 24);
     let def = |name: &str| {
         advertised
             .iter()
