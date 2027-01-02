@@ -8,43 +8,61 @@ cd "$(dirname "$0")/../rust"
 
 # The compiler brings the standard library of its own machine; the others are added to a copy of it.
 root=$(mktemp -d)
+out=$(mktemp -d)
+trap 'rm -rf "$root" "$out"' EXIT
 cp -rs "$(rustc --print sysroot)/." "$root/"
 find "$root" -type d -exec chmod u+w {} +
-while read -r target sum; do
-  name="rust-std-1.100.1-$target"
+fetch_std() {
+  local target=$1 sum=$2 name="rust-std-1.100.1-$1" archive="$root/std-$1.tar.xz"
   curl -fsSL --proto '=https' --retry 12 --retry-delay 10 --retry-all-errors \
-    "https://static.rust-lang.org/dist/2026-11-27/$name.tar.xz" -o "$root/std.tar.xz"
-  echo "$sum  $root/std.tar.xz" | sha256sum -c -
-  tar -xJf "$root/std.tar.xz" -C "$root" --strip-components=2 "$name/rust-std-$target"
+    "https://static.rust-lang.org/dist/2026-11-27/$name.tar.xz" -o "$archive"
+  printf '%s  %s\n' "$sum" "$archive" | sha256sum -c -
+}
+std_targets=()
+pids=()
+while read -r target sum; do
+  std_targets+=("$target")
+  fetch_std "$target" "$sum" &
+  pids+=("$!")
 done <<'STD'
 aarch64-unknown-linux-gnu 0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26
 x86_64-pc-windows-gnu 3a0f58898d137dd68c8cfc3533989914420d7f4135cde62fbefec2d9a83058d6
 x86_64-apple-darwin c3e882195d02fc6af0444a67e2929431f041d867ca1018a853acb61052108c4c
 aarch64-apple-darwin 8095a1b29a4ea8cc9233515a47aacc7708c2ff79a5b9b914242ce4dff1627b84
 STD
-rm "$root/std.tar.xz"
+for pid in "${pids[@]}"; do
+  wait "$pid"
+done
+for target in "${std_targets[@]}"; do
+  name="rust-std-1.100.1-$target"
+  tar -xJf "$root/std-$target.tar.xz" -C "$root" --strip-components=2 "$name/rust-std-$target"
+  rm -f "$root/std-$target.tar.xz"
+done
 export RUSTFLAGS="--sysroot=$root ${RUSTFLAGS:-}"
 
-# One processor at a time: cargo gives every target of one call the same features, and
-# hanzo-rsi asks for sha2's assembler on ARM only, which refuses Windows.
-build() { cargo zigbuild --release --locked --bin hanzo-mcp "${@/#/--target=}"; }
-build x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
-build aarch64-unknown-linux-gnu
-export SDKROOT="$MACOS_SDK"
-build x86_64-apple-darwin
-build aarch64-apple-darwin
-
-# hanzo.sh asks for these names, and for a checksum in the form `sha256sum -c` reads.
-out=$(mktemp -d)
-pack() {
-  tar -C "target/$1/release" -czf "$out/hanzo-mcp-$2.tar.gz" "$3"
-  (cd "$out" && sha256sum "hanzo-mcp-$2.tar.gz" > "hanzo-mcp-$2.tar.gz.sha256")
+# Build, pack, and immediately drop target/$triple one target at a time:
+# keeps peak disk under ~2.5 GiB, avoids concurrent heavy links, and respects
+# per-architecture crate features (hanzo-rsi asks for sha2's ARM assembler).
+# hanzo.sh asks for these names and `sha256sum -c` checksum files.
+build_and_pack() {
+  local triple=$1 name=$2 bin=$3
+  case "$triple" in
+    *-apple-darwin)
+      SDKROOT="$MACOS_SDK" cargo zigbuild --release --locked --bin hanzo-mcp --target="$triple"
+      ;;
+    *)
+      cargo zigbuild --release --locked --bin hanzo-mcp --target="$triple"
+      ;;
+  esac
+  tar -C "target/$triple/release" -czf "$out/hanzo-mcp-$name.tar.gz" "$bin"
+  (cd "$out" && sha256sum "hanzo-mcp-$name.tar.gz" > "hanzo-mcp-$name.tar.gz.sha256")
+  rm -rf "target/$triple"
 }
-pack x86_64-unknown-linux-gnu linux-amd64 hanzo-mcp
-pack aarch64-unknown-linux-gnu linux-arm64 hanzo-mcp
-pack x86_64-apple-darwin darwin-amd64 hanzo-mcp
-pack aarch64-apple-darwin darwin-arm64 hanzo-mcp
-pack x86_64-pc-windows-gnu windows-amd64 hanzo-mcp.exe
+build_and_pack x86_64-unknown-linux-gnu linux-amd64 hanzo-mcp
+build_and_pack x86_64-pc-windows-gnu windows-amd64 hanzo-mcp.exe
+build_and_pack aarch64-unknown-linux-gnu linux-arm64 hanzo-mcp
+build_and_pack x86_64-apple-darwin darwin-amd64 hanzo-mcp
+build_and_pack aarch64-apple-darwin darwin-arm64 hanzo-mcp
 ls -l "$out"
 [ -n "$tag" ] || exit 0
 
