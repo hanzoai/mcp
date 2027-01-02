@@ -24,7 +24,7 @@ jobs:
   # One job: the targets share what they have in common, and the release waits for
   # one machine instead of seven.
   release:
-    runs-on: [linux-amd64, cpu=12, mem=3Gi, disk-req=3Gi]
+    runs-on: [linux-amd64, cpu=8, mem=8Gi, disk-req=5Gi]
     steps:
       - uses: actions/checkout@v4
 
@@ -52,6 +52,8 @@ jobs:
           TAG: ${{ startsWith(github.ref, 'refs/tags/rust-v') && github.ref_name || '' }}
           CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
           CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '4'
+          CARGO_PROFILE_RELEASE_LTO: 'thin'
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: '1'
           GIT_TERMINAL_PROMPT: '0'
