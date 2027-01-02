@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   cicd:
-    uses: hanzoai/ci/.github/workflows/build.yml@v2
+    uses: hanzoai/ci/.github/workflows/build.yml@7da542ba7adf1e981153b7a79ddca2bb3954f9a5
     with:
       test-runners: '["linux-arm64"]'
       runner: '["linux-arm64"]'
