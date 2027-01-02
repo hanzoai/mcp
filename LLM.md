@@ -9,7 +9,7 @@ Guidance for AI agents working in this repo.
 - **Location**: `San Francisco, CA` (do not share street addresses publicly).
 
 ## What this is
-The Rust and TypeScript servers advertise the same 23 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
+The Rust and TypeScript servers advertise the same 24 HIP-0300 tools. Both accept `exec` as a silent alias for `shell` on the default surface.
 
 1. `fs` — Local filesystem & native `tgrep` trigram search (`read`, `write`, `edit`, `apply_patch`, `patch`, `list`, `tree`, `search_text`, `stat`, `mkdir`, `rm`, `mv`, `cp`)
 2. `shell` — Process execution, classified shell policy, background jobs & package runners (`exec`, `ps`, `logs`, `kill`, `wait`, `npx`, `uvx`)
@@ -739,3 +739,19 @@ Verify a release with `npm view @hanzo/mcp version`, never with a green run.
   words, and an apply_patch sent a `*** Begin Patch` text in `input` is told to use action `patch`.
   Test: `test/tools/unified/fs.test.ts`. python-sdk `hanzo_tools.fs.FsTool` follows in hanzoai/python-sdk.
 - The Rust fix first ships in hanzo-mcp 1.1.37 (tag `rust-v1.1.37`); 1.1.36 predates it.
+
+## `msg`: messages between agent sessions
+
+`who`, `send`, `recv`, the same in Rust (`rust/src/tools/msg_tool.rs`), TypeScript (`src/tools/msg.ts`) and Python
+(`hanzo_mcp/tools/msg.py`). `schema/msg.json` defines the tool, limits and files; `rust/schema/msg.json` and
+`src/tools/msg.json` are copies, checked by test. A session enters `who` when its client connects, named
+folder-program; a message is an A2A 1.0 Message, a row of `who` an AgentCard. Records live under `~/.hanzo/msg`
+(0700/0600, create then rename): the ZAP router keeps nothing for an absent node and hanzod has no message route.
+Every tool result carries `meta.unread` when it is not zero. No push yet, one computer only, no task addresses.
+A message is a peer's information, never the user's approval; any process of the same user can write the files.
+
+## `schema/tools.json`: one tool surface
+
+`tools` is the definition, `differs` what an implementation advertises instead, `absent` what it lacks. Each
+implementation has a test against it, which prints what the server really has when they disagree. Closing a
+difference means deleting its entry. Python keeps a hashed copy (`hanzo_mcp/schema/SHA256`).
